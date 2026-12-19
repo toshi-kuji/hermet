@@ -5058,6 +5058,10 @@ pub(crate) struct AppCore {
     /// `App::guest_redirect` and `App::email_login`, as `prepare_login`
     #[cfg(feature = "locales")]
     login_hooks: Option<&'static crate::locale::LoginHooks>,
+    /// Where the folders of Markdown are served (`Markdown::at`): on a site with a prefix on every language, a path
+    /// without a language under one of them is looked up in the record of languages, and no other path without a route
+    #[cfg(all(feature = "locales", feature = "markdown"))]
+    markdown_at: Vec<&'static str>,
     /// The databases of the login flows, each once: the scheduled run removes their requests that are over
     login_dbs: Vec<crate::D1>,
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
@@ -5091,7 +5095,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -5633,24 +5637,33 @@ impl<L: SiteLocale> App<L> {
     /// folder, and calls `page` with each page ([`crate::MarkdownPage`]: its title, description and body, and the
     /// folder's list of pages). What `page` returns is written as a page generated with `.prerender()` is.
     ///
+    /// On a site with languages ([`App::locales`]), the folder has a folder per language, named with its tag
+    /// (`content/docs/en/setup.md`, `content/docs/ja/setup.md`), and each page is at the URL of its language
+    /// (`/docs/setup/`, `/ja/docs/setup/`). `page` gets a [`crate::MarkdownPage<L>`] with the page's language.
+    ///
     /// The Worker keeps neither the folder nor `page`, nor the templates only `page` uses.
     #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
     pub fn markdown<F, V>(mut self, folder: crate::Markdown, page: F) -> Self
     where
-        F: Fn(&crate::MarkdownPage) -> V + 'static,
+        F: Fn(&crate::MarkdownPage<L>) -> V + 'static,
         V: Template + DocumentTemplate,
     {
-        self.core.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(p).to_html()) });
+        #[cfg(feature = "locales")]
+        self.core.markdown_at.push(folder.served_at());
+        self.core.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(&p.retyped::<L>()).to_html()) });
         self
     }
 
-    /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them.
+    /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them
+    /// but where they are served, on a site with languages.
     #[cfg(all(feature = "markdown", target_arch = "wasm32"))]
-    pub fn markdown<F, V>(self, _folder: crate::Markdown, _page: F) -> Self
+    pub fn markdown<F, V>(#[allow(unused_mut)] mut self, _folder: crate::Markdown, _page: F) -> Self
     where
-        F: Fn(&crate::MarkdownPage) -> V + 'static,
+        F: Fn(&crate::MarkdownPage<L>) -> V + 'static,
         V: Template + DocumentTemplate,
     {
+        #[cfg(feature = "locales")]
+        self.core.markdown_at.push(_folder.served_at());
         self
     }
 
@@ -5840,12 +5853,23 @@ impl<L: SiteLocale> App<L> {
                 written += 1;
             }
         }
-        #[cfg(feature = "locales")]
-        self.write_langs_record(&record, !thens.is_empty(), langs_record)?;
+        // The languages of the site, as a folder of Markdown has them: a folder per language
+        #[cfg(all(feature = "markdown", feature = "locales"))]
+        let languages: Option<Vec<crate::markdown::FolderLanguage>> = self.core.locales.map(|hooks| {
+            let default = usize::from((hooks.default_locale)().index);
+            (0..(hooks.count)())
+                .map(|index| {
+                    let locale = (hooks.locale_at)(index);
+                    crate::markdown::FolderLanguage { index, tag: locale.tag, dir: locale.dir, prefix: (hooks.prefix_at)(index), default: index == default }
+                })
+                .collect()
+        });
+        #[cfg(all(feature = "markdown", not(feature = "locales")))]
+        let languages: Option<Vec<crate::markdown::FolderLanguage>> = None;
         // The pages of the folders of Markdown, in each folder's order
         #[cfg(feature = "markdown")]
         for folder in &self.core.markdown {
-            let read = crate::markdown::read(&folder.folder, folder.standard)?;
+            let read = crate::markdown::read(&folder.folder, folder.standard, languages.as_deref())?;
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
@@ -5859,9 +5883,11 @@ impl<L: SiteLocale> App<L> {
             let head = own.then_some(generated.head);
             for page in &read.pages {
                 let path = page.url();
-                let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
+                // The Gate looks a path up without its language: so is the page's route
+                let bare = page.path();
+                let route = if bare.len() > 1 { bare.strip_suffix('/').unwrap_or(bare) } else { bare };
                 #[cfg(feature = "locales")]
-                if let Some(why) = self.core.locales.and_then(|hooks| generated_at_language_path(hooks, path)) {
+                if let Some(why) = self.core.locales.and_then(|hooks| generated_at_language_path(hooks, bare)) {
                     return Err(format!("{path}: a page of the Markdown of {} ({}), and {why}. Rename the folder or the file", folder.folder.shown(), page.entry().source()));
                 }
                 if let Some((kind, pattern)) = self.get_owner(route, None) {
@@ -5869,9 +5895,20 @@ impl<L: SiteLocale> App<L> {
                 }
                 let canonical = origin.as_deref().map(|origin| format!("{origin}{path}"));
                 // The template writes {hermet:head} as it renders, and the written page is checked against the same head
-                let render = || crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))));
+                let render_page = || crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))));
+                // On a site with languages, the page is written in the language of its folder, as a page above is in the
+                // language of its URL
+                let render = || {
+                    #[cfg(feature = "locales")]
+                    if let (Some(hooks), Some(language)) = (self.core.locales, page.language()) {
+                        let mut html = None;
+                        (hooks.with_page)((hooks.locale_at)(language.index), path, &mut || html = Some(render_page()));
+                        return html.expect("with_page calls the function");
+                    }
+                    render_page()
+                };
                 // With a record of {hermet:lang-field} written where no language is known, as for a page above: the
-                // pages of a folder of Markdown are in no language
+                // pages of a folder of Markdown on a site without languages are in no language
                 #[cfg(feature = "locales")]
                 let (html, field_refused) = crate::locale::watched(render);
                 #[cfg(not(feature = "locales"))]
@@ -5886,9 +5923,17 @@ impl<L: SiteLocale> App<L> {
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));
                 }
+                // On a site with a prefix on every language, its path without a language is redirected to a language
+                // the folder has the page in
+                #[cfg(feature = "locales")]
+                if let (Some(language), true) = (page.language(), self.prefix_on_every_language()) {
+                    *record.entry(bare.to_string()).or_default() |= 1_u64 << language.index;
+                }
                 written += 1;
             }
         }
+        #[cfg(feature = "locales")]
+        self.write_langs_record(&record, !thens.is_empty(), langs_record)?;
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
         // Only a route written exactly there is a second sitemap. A route with a {param} that also accepts the path
         // (/{slug}) is not: the generated file answers its own URL, as a file in public/ does (fixed_file_refusal)
@@ -5932,7 +5977,13 @@ impl<L: SiteLocale> App<L> {
     /// to a language its URL was written in.
     #[cfg(feature = "locales")]
     fn in_record(&self, page: &Page) -> bool {
-        self.listed(page) && self.core.locales.is_some_and(|hooks| (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some())
+        self.listed(page) && self.prefix_on_every_language()
+    }
+
+    /// Whether the site has languages and a prefix on every one of them (on the default one too)
+    #[cfg(feature = "locales")]
+    fn prefix_on_every_language(&self) -> bool {
+        self.core.locales.is_some_and(|hooks| (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some())
     }
 
     /// Whether this page is generated from a list in languages: each of its URLs is in the languages the list wrote it in
@@ -5959,7 +6010,13 @@ impl<L: SiteLocale> App<L> {
     #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
     fn write_langs_record(&self, record: &std::collections::BTreeMap<String, u64>, thens: bool, file: Option<&std::path::Path>) -> std::result::Result<(), String> {
         let (Some(hooks), Some(file)) = (self.core.locales, file) else { return Ok(()) };
-        if !thens && !self.core.pages.iter().any(|page| self.in_record(page)) {
+        // A folder of Markdown on a site with a prefix on every language: the Worker looks its paths up, even when
+        // the folder has no page
+        #[cfg(feature = "markdown")]
+        let folders = !self.core.markdown.is_empty() && self.prefix_on_every_language();
+        #[cfg(not(feature = "markdown"))]
+        let folders = false;
+        if !thens && !folders && !self.core.pages.iter().any(|page| self.in_record(page)) {
             return Ok(());
         }
         let bytes = hermet_syntax::langs_record::write((hooks.count)(), record)?;
@@ -8578,8 +8635,17 @@ pub(crate) fn found_at<L: Locale>(app: &App, path: &str) -> crate::locale::Found
         Some((GetRoute::Page(page), _)) if app.in_record(page) => crate::locale::Found::Listed(page.langs),
         Some((GetRoute::Page(page), _)) => crate::locale::Found::Page(page.langs),
         Some(_) => crate::locale::Found::Other,
+        // A path under where a folder of Markdown is served: its pages are in the record of languages
+        #[cfg(feature = "markdown")]
+        None if app.core.markdown_at.iter().any(|at| under(path, at)) => crate::locale::Found::Folder,
         None => crate::locale::Found::Nothing,
     }
+}
+
+/// Whether `path` is at `at` (`/docs/`) or under it: `/docs`, `/docs/setup`.
+#[cfg(all(feature = "locales", feature = "markdown"))]
+fn under(path: &str, at: &str) -> bool {
+    path.strip_prefix(at.strip_suffix('/').unwrap_or(at)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What tells `hermet build` that this Worker answers [`hermet_syntax::MANIFEST_CHECK_PATH`] (#398), read from the built
@@ -11183,46 +11249,148 @@ mod tests {
             assert!(why.starts_with("/ja: the page at /{section}") && why.contains("the path of the language ja"), "{why}");
         }
 
-        /// The pages of a folder of Markdown are in no language either: one at a language's path stops the build
+        /// A folder of Markdown on a site with languages (#381): a folder per language, each page at the URL of its
+        /// language and written in it, with its URL in the other languages
         #[cfg(feature = "markdown")]
         #[test]
-        fn a_page_of_markdown_at_a_language_path_stops_the_build() {
-            let dir = out_dir("markdown-at-a-language");
-            std::fs::create_dir_all(dir.join("content/ja")).unwrap();
-            std::fs::write(dir.join("content/index.md"), "# Docs\n").unwrap();
+        fn a_folder_of_markdown_has_a_folder_per_language() {
+            let dir = out_dir("markdown-per-language");
+            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n\n[Next](next.md)\n"), ("en/next.md", "# Next\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/setup.md", "# 準備\n"), ("ja/next.md", "+++\ndraft = true\n+++\n# 次\n")] {
+                let file = dir.join("content").join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
             let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
-            // As the render program writes them (crate::prerender::render_main): in the site's default language, which
-            // {hermet:lang} writes on a page of Markdown
-            let written = |at: &'static str| {
-                let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |page: &crate::MarkdownPage| Article { said: page.title().to_string() }));
+            let written = |at: &'static str, out: &str| {
+                let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |page: &crate::MarkdownPage<Lang>| Article {
+                    said: format!("{} {} {:?} {:?} {:?}", page.locale().tag(), page.title(), page.url_in(Lang::En), page.url_in(Lang::Ja), page.url_in(Lang::Ar)),
+                }));
                 let hooks = app.core.locales.expect("a site with languages has its hooks");
-                crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join(format!("out{}", at.len())), None))
+                let out = dir.join(out);
+                crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, Some(&out.join("record.bin"))))
             };
-            let why = written("/ja/").unwrap_err();
-            assert!(why.starts_with("/ja/: a page of the Markdown of content (index.md), and it is at /ja, the path of the language ja"), "{why}");
-            assert_eq!(written("/docs/"), Ok(1));
-            let page = std::fs::read_to_string(dir.join("out6/docs/index.html")).unwrap();
-            assert!(page.starts_with("<html lang=\"en\" dir=\"ltr\">") && page.contains("Docs"), "{page}");
-            // A file in a folder named as a language, at the top of the site
-            std::fs::write(dir.join("content/ja/about.md"), "# About\n").unwrap();
-            let why = written("/").unwrap_err();
-            assert!(why.starts_with("/ja/about/: a page of the Markdown of content (ja/about.md), and it is at /ja, the path of the language ja"), "{why}");
+            assert_eq!(written("/docs/", "out"), Ok(5));
+            let out = dir.join("out");
+            assert_eq!(read(&out, "docs/index.html").trim_end(), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en Docs Some(\"/docs/\") Some(\"/ja/docs/\") None</body></html>");
+            assert_eq!(read(&out, "ja/docs/setup/index.html").trim_end(), "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja 準備 Some(\"/docs/setup/\") Some(\"/ja/docs/setup/\") None</body></html>");
+            assert_eq!(read(&out, "docs/next/index.html").trim_end(), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en Next Some(\"/docs/next/\") None None</body></html>");
+            // A page a language has not is not written in it: its URL there is a 404
+            assert!(!out.join("ja/docs/next/index.html").exists() && !out.join("ar").exists());
+            // The default language has no prefix: no record, and a path under the folder is the default language's,
+            // which is not looked up in a record
+            assert!(!out.join("record.bin").exists());
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), crate::markdown::page));
+            crate::locale::set_record(None);
+            assert_eq!((app.core.locales.expect("a site with languages has its hooks").route)(&app, "/docs/none", Some("ja")), crate::locale::Routed::Path("/docs/none", None));
+            // With a login flow whose `then` is a URL of a list, the record has that URL only, and no page of the folder
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_in_languages().then("/articles/2"))
+                    .page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/2".into()]))
+                    .markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }),
+            );
+            let then = dir.join("out-then");
+            assert_eq!(crate::locale::in_site((app.core.locales.expect("a site with languages has its hooks").default_locale)(), || app.write_prerendered_with(&then, Some(&then.join("record.bin")))), Ok(6));
+            let entries = hermet_syntax::langs_record::read(&std::fs::read(then.join("record.bin")).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(entries, [("/articles/2".to_string(), 0b010)]);
+            // Where a language's prefix is, for the folder's pages in the default language
+            let why = written("/ja/", "out-ja").unwrap_err();
+            assert!(why.starts_with("/ja/: a page of the Markdown of content (en/index.md), and it is at /ja, the path of the language ja"), "{why}");
+            // The sitemap has each page in each language it is in, and no URL of a page missing in a language or a draft there
+            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
+            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            let out = dir.join("out-sitemap");
+            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, None)), Ok(5));
+            let sitemap = read(&out, "sitemap.xml");
+            let listed: Vec<&str> = sitemap.split("<loc>").skip(1).map(|loc| loc.split("</loc>").next().unwrap()).collect();
+            assert_eq!(listed, ["https://example.com/docs/", "https://example.com/docs/next/", "https://example.com/docs/setup/", "https://example.com/ja/docs/", "https://example.com/ja/docs/setup/"]);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
-        /// A page of Markdown is in no language: one whose page function renders {hermet:lang-field} stops the build
+        /// The page of a folder of Markdown on a site with languages is in a language: {hermet:lang-field} writes it.
+        /// On a site without languages it is in none, and the field stops the build
         #[cfg(feature = "markdown")]
         #[test]
-        fn a_page_of_markdown_with_the_language_field_stops_the_build() {
+        fn the_language_field_on_a_page_of_markdown_is_its_language() {
             let dir = out_dir("markdown-with-the-field");
-            std::fs::create_dir_all(dir.join("content")).unwrap();
-            std::fs::write(dir.join("content/index.md"), "# Docs\n").unwrap();
-            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |_: &crate::MarkdownPage| PlainPart { part: Markup::of(&LangField) }));
+            for file in ["ja/index.md", "en/index.md"] {
+                std::fs::create_dir_all(dir.join("languages").join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join("languages").join(file), "# Docs\n").unwrap();
+            }
+            std::fs::create_dir_all(dir.join("plain")).unwrap();
+            std::fs::write(dir.join("plain/index.md"), "# Docs\n").unwrap();
+            let folder = |name: &str| -> &'static str { Box::leak(dir.join(name).to_string_lossy().into_owned().into_boxed_str()) };
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(folder("languages"), "content").at("/docs/"), |_: &crate::MarkdownPage<Lang>| PlainPart { part: Markup::of(&LangField) }));
             let hooks = app.core.locales.expect("a site with languages has its hooks");
-            let why = crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join("out"), None)).unwrap_err();
+            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join("out"), None)), Ok(2));
+            assert_ne!(read(&dir.join("out"), "docs/index.html"), read(&dir.join("out"), "ja/docs/index.html"));
+            assert!(read(&dir.join("out"), "ja/docs/index.html").contains("ja"));
+            let app = __erase_app(App::new(&GENERATED).markdown(crate::Markdown::__folder(folder("plain"), "content").at("/docs/"), |_: &crate::MarkdownPage| PlainPart { part: Markup::of(&LangField) }));
+            let why = app.write_prerendered_with(&dir.join("out-plain"), None).unwrap_err();
             assert!(why.starts_with("/docs/: a page of the Markdown of content (index.md): a template writes {hermet:lang-field} where no page's language is known"), "{why}");
-            assert!(!dir.join("out/docs/index.html").exists());
+            assert!(!dir.join("out-plain/docs/index.html").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// On a site with a prefix on every language, the path without a language of a page of a folder of Markdown is
+        /// redirected to a language the folder has it in, through the record; no other path is looked up in it
+        #[cfg(feature = "markdown")]
+        #[test]
+        fn with_a_prefix_on_every_language_a_page_of_markdown_is_in_the_record() {
+            let dir = out_dir("markdown-record");
+            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/only.md", "# 日本語だけ\n"), ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n")] {
+                let file = dir.join("content").join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            std::fs::create_dir_all(dir.join("empty")).unwrap();
+            let folder = |name: &str| -> &'static str { Box::leak(dir.join(name).to_string_lossy().into_owned().into_boxed_str()) };
+            let site = |name: &str| __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/docs/about", status).prerender()).markdown(crate::Markdown::__folder(folder(name), "content").at("/docs/"), |page: &crate::MarkdownPage<Prefixed>| Article { said: page.title().to_string() }));
+            let out = dir.join("out");
+            let record = out.join("record.bin");
+            assert_eq!(site("content").write_prerendered_with(&out, Some(&record)), Ok(6));
+            assert!(out.join("en/docs/setup/index.html").exists() && out.join("ja/docs/only/index.html").exists());
+            // A draft is in no language: not generated, not in the record
+            assert!(!out.join("ja/docs/setup").exists());
+            let bytes = std::fs::read(&record).unwrap();
+            let entries = hermet_syntax::langs_record::read(&bytes).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(entries, [("/docs/".to_string(), 0b11), ("/docs/only/".to_string(), 0b10), ("/docs/setup/".to_string(), 0b01)]);
+            // The Gate: a path without a language under the folder goes to a language that has the page
+            let app = site("content");
+            let routed = |path, accept| (app.core.locales.expect("a site with languages has its hooks").route)(&app, path, accept);
+            crate::locale::set_record(Some(bytes));
+            assert_eq!(routed("/docs", Some("ja")), crate::locale::Routed::Redirect("/ja/docs/".to_string()));
+            assert_eq!(routed("/docs", Some("en")), crate::locale::Routed::Redirect("/en/docs/".to_string()));
+            assert_eq!(routed("/docs/setup", Some("ja")), crate::locale::Routed::Redirect("/en/docs/setup/".to_string()));
+            assert_eq!(routed("/docs/only", None), crate::locale::Routed::Redirect("/ja/docs/only/".to_string()));
+            assert_eq!(routed("/docs/missing", Some("ja")), crate::locale::Routed::NotFound);
+            assert_eq!(routed("/ja/docs/setup", None), crate::locale::Routed::NotFound);
+            // A route under the folder is the route's; a path outside the folder is not looked up, even without a record
+            assert!(matches!(routed("/docs/about", Some("ja")), crate::locale::Routed::Redirect(url) if url == "/ja/docs/about"));
+            crate::locale::set_record(None);
+            assert_eq!(routed("/docsx", None), crate::locale::Routed::Path("/docsx", None));
+            assert_eq!(routed("/other", None), crate::locale::Routed::Path("/other", None));
+            assert!(matches!(routed("/docs/setup", None), crate::locale::Routed::Broken(_)));
+            // A route at the path of a page of the folder without its language answers that page's URLs: the build stops
+            std::fs::write(dir.join("content/ja/about.md"), "# 概要\n").unwrap();
+            let why = site("content").write_prerendered_with(&dir.join("out-about"), None).unwrap_err();
+            assert!(why.starts_with("/ja/docs/about/: a page of the Markdown of content (ja/about.md), and the page at /docs/about answers it"), "{why}");
+            std::fs::remove_file(dir.join("content/ja/about.md")).unwrap();
+            // A translation written as a folder in each language (setup/index.md): one page in both languages
+            for file in ["en/setup/index.md", "ja/setup/index.md"] {
+                std::fs::create_dir_all(dir.join("nested").join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join("nested").join(file), "# Setup\n").unwrap();
+            }
+            let nested = dir.join("out-nested");
+            assert_eq!(site("nested").write_prerendered_with(&nested, Some(&nested.join("record.bin"))), Ok(4));
+            let entries = hermet_syntax::langs_record::read(&std::fs::read(nested.join("record.bin")).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(entries, [("/docs/setup/".to_string(), 0b11)]);
+            // A folder without a page still has its record: a path under it is then a 404
+            let empty = dir.join("out-empty");
+            assert_eq!(site("empty").write_prerendered_with(&empty, Some(&empty.join("record.bin"))), Ok(2));
+            assert!(hermet_syntax::langs_record::read(&std::fs::read(empty.join("record.bin")).unwrap()).unwrap().is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
 

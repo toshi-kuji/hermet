@@ -28,6 +28,10 @@ pub enum Piece {
     Pagination,
     /// `{hermet:head}`
     Head,
+    /// `{hermet:lang}` in `<html lang>`: the language tag of the page, on a site with languages
+    Lang,
+    /// `{hermet:dir}` in `<html dir>`: the direction of the page's language (`ltr`, `rtl`), on a site with languages
+    Dir,
 }
 
 /// The values a layout has, for the messages.
@@ -73,6 +77,16 @@ pub struct Layout {
 ///   after it would be left out of every page, and the build would still pass. `{body}`, `{nav}` and `{pagination}`
 ///   stand inside `<body>`.
 pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
+    parse_for(rel, src, false)
+}
+
+/// [`parse`], for a folder of Markdown on a site with languages: the layout can also write `{hermet:lang}` and
+/// `{hermet:dir}` in `<html lang>` and `<html dir>`, the language of each page.
+pub fn parse_in_languages(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
+    parse_for(rel, src, true)
+}
+
+fn parse_for(rel: &str, src: &str, languages: bool) -> Result<Layout, Vec<SyntaxError>> {
     check_comments(src).map_err(|e| vec![e])?;
     check_scripts(src).map_err(|mut e| {
         e.msg = e.msg.replace("the component's file", "layout.html");
@@ -82,7 +96,7 @@ pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
     // before, and a line found in it is said as the line of the file
     let scripts = extract_scripts_mapped(src);
     let script_lines = script_lines(src, scripts.scripts.len());
-    let (pieces, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line))?;
+    let (pieces, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line), languages)?;
     Ok(Layout { pieces, css, classes, keyframes, scripts, script_lines })
 }
 
@@ -104,7 +118,7 @@ type Read = (Vec<Piece>, String, std::collections::BTreeSet<String>, std::collec
 /// [`parse`] for a file without `<script>`: the pieces, the CSS, the file's own classes and its `@keyframes`.
 /// `file_line` gives the line in the file as it was written for a line of `src` (not 0, the file as a whole): every
 /// line said, in a problem or in its message, is one of the file.
-fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize) -> Result<Read, Vec<SyntaxError>> {
+fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, languages: bool) -> Result<Read, Vec<SyntaxError>> {
     let in_file = |mut e: SyntaxError| {
         e.line = file_line(e.line);
         e
@@ -187,9 +201,11 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize) -> Resul
                 heads.push(line(at));
                 pieces.push(Piece::Head);
             }
-            // The pages of a folder of Markdown are in one language until a folder can be given one per language
-            Part::PageLang | Part::PageDir => problem("{hermet:lang} and {hermet:dir} are not values of layout.html: write the language of the folder's pages (lang=\"en\")".to_string()),
-            Part::LangField => problem("{hermet:lang-field} is not a value of layout.html: the pages of a folder of Markdown are in one language".to_string()),
+            // On a site with languages, each page of the folder is in the language of its folder (en/, ja/)
+            Part::PageLang if languages => pieces.push(Piece::Lang),
+            Part::PageDir if languages => pieces.push(Piece::Dir),
+            Part::PageLang | Part::PageDir => problem("{hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only: write the language of the folder's pages (lang=\"en\")".to_string()),
+            Part::LangField => problem("{hermet:lang-field} is not a value of layout.html: write a form in the language of its page in a template of the site, which a page function of the site's own puts the page in".to_string()),
             Part::Text(name) => match name.as_str() {
                 "title" => pieces.push(Piece::Text(Value::Title)),
                 "description" => pieces.push(Piece::Text(Value::Description)),
@@ -255,6 +271,19 @@ mod tests {
 
     fn problems(src: &str) -> Vec<(usize, String)> {
         parse(REL, src).unwrap_err().into_iter().map(|e| (e.line, e.msg)).collect()
+    }
+
+    #[test]
+    fn the_language_of_the_page_is_a_value_on_a_site_with_languages_only() {
+        let src = OK.replacen("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">", 1);
+        let pieces = parse_in_languages(REL, &src).unwrap().pieces;
+        assert_eq!(pieces.iter().filter(|p| matches!(p, Piece::Lang | Piece::Dir)).count(), 2);
+        assert!(matches!(pieces[1], Piece::Lang) && matches!(pieces[3], Piece::Dir), "{pieces:?}");
+        let refused = parse(REL, &src).unwrap_err();
+        assert_eq!(refused.len(), 2);
+        assert!(refused.iter().all(|e| e.line == 2 && e.msg.starts_with("{hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only")), "{refused:?}");
+        // Only in <html lang> and <html dir>, as in a template of the site
+        assert!(parse_in_languages(REL, &OK.replacen("<main>", "<main lang=\"{hermet:lang}\">", 1)).is_err());
     }
 
     #[test]

@@ -564,7 +564,7 @@ fn site(sample: &str, tag: &str, cargo_extra: &str) -> PathBuf {
     let from = repo.join("examples").join(sample);
     let dir = std::env::temp_dir().join(format!("hermet-deploy-mock-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    for f in ["build.rs", "cloudflare.rs", "src", "static", "public", "db"] {
+    for f in ["build.rs", "cloudflare.rs", "src", "static", "public", "db", "content"] {
         if from.join(f).exists() {
             copy(&from.join(f), &dir.join(f));
         }
@@ -1946,7 +1946,7 @@ fn session_keys_against_a_mock_api() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// The record of languages (#302, the sample examples/languages: every language has a prefix, and pages of lists are
+/// The record of languages (#302, the sample examples/languages: every language has a prefix, and pages of lists and of a folder of Markdown are
 /// generated in languages): it goes up with the Worker as a data module the main module imports, and `--no-build`
 /// refuses a record changed since the build, before anything is sent.
 #[test]
@@ -1968,7 +1968,7 @@ fn the_record_of_languages_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert!(out.contains("the languages of 3 URL(s) of lists are in the Worker (hermet-langs.bin)"), "{out}");
+    assert!(out.contains("the languages of 7 generated path(s) are in the Worker (hermet-langs.bin)"), "{out}");
     let record = fs::read(site.join("build/hermet-langs.bin")).unwrap();
     assert!(record.starts_with(b"HMLR"));
     let sent = upload(&mock);

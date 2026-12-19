@@ -14,6 +14,10 @@
 #  4. The page rendered on request is in each language, with its Server Island in the language of the page
 #  5. The page marked .unlocalized() is at its path only
 #  6. The sitemap lists the URLs that were written
+#  7. The folder of Markdown (content/docs/en/, content/docs/ja/): each page at the URL of its language, with its lang,
+#     its links and its navigation in that language; a page one language has not is a 404 in it; a path without a
+#     language goes to a language the folder has the page in (308 first for a / at its end), and a path under the
+#     folder that no language has is a 404
 # Mode local-checks: an API, a webhook and a WebSocket route answer at the URLs they have without languages, and at
 # no language's path
 import hashlib, hmac, json, os, re, sys, time
@@ -81,7 +85,30 @@ if MODE == "default":
     # 6. The sitemap
     sitemap = get("/sitemap.xml")[2]
     listed = re.findall(r"<loc>https://languages\.example([^<]*)</loc>", sitemap)
-    check("sitemap.xml lists the URLs that were written", sorted(listed) == sorted(["/en", "/ja", "/en/posts/a", "/ja/posts/a", "/en/posts/b", "/ja/posts/c"]), listed)
+    docs = ["/en/docs/", "/en/docs/start/", "/en/docs/english-only/", "/ja/docs/", "/ja/docs/start/", "/ja/docs/japanese-only/"]
+    check("sitemap.xml lists the URLs that were written", sorted(listed) == sorted(["/en", "/ja", "/en/posts/a", "/ja/posts/a", "/en/posts/b", "/ja/posts/c"] + docs), listed)
+
+    # 7. The folder of Markdown in both languages
+    for path, lang, title in [("/en/docs/", "en", "Documentation"), ("/en/docs/start/", "en", "Getting started"), ("/en/docs/english-only/", "en", "Notes in English only"),
+                              ("/ja/docs/", "ja", "ドキュメント"), ("/ja/docs/start/", "ja", "はじめに"), ("/ja/docs/japanese-only/", "ja", "日本語だけのメモ")]:
+        code, _, body = get(path)
+        check(f"{path}: 200, lang={lang} dir=ltr, {title}", code == 200 and f'<html lang="{lang}" dir="ltr">' in body and f"<title>{title}</title>" in body, f"{code} {body[:300]}")
+    _, _, start_ja = get("/ja/docs/start/")
+    check("a relative link is to the page of the same language", '<a href="/ja/docs/">ドキュメント</a>' in start_ja and '<a href="/ja/docs/japanese-only/">日本語だけのメモ</a>' in start_ja, start_ja)
+    check("{nav} has the pages of the page's language only", '<a href="/ja/docs/start/" aria-current="page">はじめに</a>' in start_ja and "/en/docs/" not in start_ja, start_ja)
+    _, _, home_ja = get("/ja/docs/")
+    check("a link by its path to another language, with its heading", '<a href="/en/docs/start/#c-install">/en/docs/start/</a>' in home_ja, home_ja)
+    # (with a / at its end, a URL no file answers goes first to the path without it, as on every site)
+    for path in ["/ja/docs/english-only", "/en/docs/japanese-only", "/en/docs/none"]:
+        check(f"{path}: 404", status(path) == 404)
+    for path, accept, to in [("/docs/start", "ja", "/ja/docs/start/"), ("/docs/start", "en-US,en;q=0.9", "/en/docs/start/"), ("/docs/start", "fr", "/en/docs/start/"),
+                             ("/docs", "ja", "/ja/docs/"), ("/docs/english-only", "ja", "/en/docs/english-only/"), ("/docs/japanese-only", "en", "/ja/docs/japanese-only/")]:
+        code, location, h = redirect(path, accept)
+        check(f"{path} with Accept-Language {accept}: 302 to {to}", code == 302 and location == to and h.get("cache-control") == "private, no-store", f"{code} {location} {h}")
+    code, location, _ = redirect("/docs/start/", "ja")
+    check("/docs/start/: 308 to /docs/start first, as on every site", code == 308 and location == "/docs/start", f"{code} {location}")
+    code, location, _ = redirect("/docs/none", "ja")
+    check("a page of the folder in no language: 404, with no redirect", code == 404 and location == "", f"{code} {location}")
 else:
     # The API: at its path, and at no language's path
     code, _, body = get("/checks/api?q=x")

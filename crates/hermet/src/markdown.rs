@@ -35,12 +35,15 @@ pub struct Markdown {
     /// Where the folder's pages are served: `/` by default
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     at: &'static str,
+    /// A page missing in a language stops the build (`.require_all_languages()`)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    all_languages: bool,
 }
 
 impl Markdown {
     #[doc(hidden)]
     pub const fn __folder(dir: &'static str, written: &'static str) -> Markdown {
-        Markdown { dir, written, at: "/" }
+        Markdown { dir, written, at: "/", all_languages: false }
     }
 
     /// The folder as the site wrote it, for the messages.
@@ -56,6 +59,36 @@ impl Markdown {
         self.at = prefix;
         self
     }
+
+    /// On a site with languages, a page that is in one language and not in another stops the build, with the files
+    /// missing. Without it, the build lists them as a warning, and their URLs in that language are 404.
+    pub const fn require_all_languages(mut self) -> Markdown {
+        self.all_languages = true;
+        self
+    }
+
+    /// Where the folder's pages are served, as `.at(…)` gave it.
+    #[cfg(feature = "locales")]
+    pub(crate) const fn served_at(&self) -> &'static str {
+        self.at
+    }
+}
+
+/// A language of the site, as a folder of Markdown reads it on a site with languages: the folder named with its tag
+/// holds its pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct FolderLanguage {
+    /// Its index in `Locale::ALL`
+    pub(crate) index: usize,
+    /// Its tag as declared (`pt-BR`): the name of its folder, and `<html lang>`
+    pub(crate) tag: &'static str,
+    /// `ltr` or `rtl`: `<html dir>`
+    pub(crate) dir: &'static str,
+    /// The first segment of its URLs, or `None` (the default language without a prefix)
+    pub(crate) prefix: Option<&'static str>,
+    /// The site's default language
+    pub(crate) default: bool,
 }
 
 /// A folder of Markdown files in the site's package, whose pages are generated at build time: give it to
@@ -118,7 +151,7 @@ impl MarkdownEntry {
         self.order
     }
 
-    /// The file, from the folder: `guide/setup.md`.
+    /// The file, from the folder: `guide/setup.md`, and `ja/guide/setup.md` on a site with languages.
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -130,17 +163,89 @@ impl MarkdownEntry {
 }
 
 /// A page of a folder of Markdown, given to the site's function that puts it in a template (`App::markdown`).
-#[derive(Clone, Debug)]
-pub struct MarkdownPage {
+///
+/// On a site with languages (`App::locales`), it is `MarkdownPage<Lang>`, with the site's language type, as a page's
+/// load takes `context::Page<Lang>`: [`MarkdownPage::locale`] is the page's language, and the list of pages, the pages
+/// before and after and the navigation are those of that language.
+pub struct MarkdownPage<L = crate::NoLocale> {
+    /// The pages of the page's language
     pages: std::rc::Rc<[MarkdownEntry]>,
     index: usize,
     body: crate::TrustedHtml,
+    /// The language of the page, on a site with languages
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    language: Option<FolderLanguage>,
+    /// The page's URL in each language of the site (by index in `Locale::ALL`), `None` where it is not. Empty on a site
+    /// without languages
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    urls: std::rc::Rc<[Option<String>]>,
+    /// The page's URL without its language (`/docs/setup/` for `/ja/docs/setup/`): what the routes are checked with
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    path: String,
     /// What the standard page is made with, for a folder given to `App::markdown` with [`page`]
     #[cfg(not(target_arch = "wasm32"))]
     standard: Option<std::rc::Rc<read::Standard>>,
+    _locale: std::marker::PhantomData<fn() -> L>,
 }
 
-impl MarkdownPage {
+impl<L> Clone for MarkdownPage<L> {
+    fn clone(&self) -> Self {
+        self.retyped()
+    }
+}
+
+impl<L> std::fmt::Debug for MarkdownPage<L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MarkdownPage").field("url", &self.url()).field("language", &self.language.map(|l| l.tag)).finish_non_exhaustive()
+    }
+}
+
+impl<L> MarkdownPage<L> {
+    /// The same page with another language type: what the site's function is given, and what the standard page keeps
+    pub(crate) fn retyped<M>(&self) -> MarkdownPage<M> {
+        MarkdownPage {
+            pages: self.pages.clone(),
+            index: self.index,
+            body: self.body.clone(),
+            language: self.language,
+            urls: self.urls.clone(),
+            path: self.path.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            standard: self.standard.clone(),
+            _locale: std::marker::PhantomData,
+        }
+    }
+
+    /// The page's URL without its language: `/docs/setup/` for `/ja/docs/setup/`, and the URL itself on a site without
+    /// languages.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The page's language, as the folder read it.
+    #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+    pub(crate) fn language(&self) -> Option<FolderLanguage> {
+        self.language
+    }
+}
+
+impl<L: crate::Locale> MarkdownPage<L> {
+    /// The page's language: the language of its folder (`ja/`).
+    pub fn locale(&self) -> L {
+        self.language.and_then(|language| L::ALL.get(language.index).copied()).unwrap_or(L::DEFAULT)
+    }
+
+    /// The URL of this page in another language (the file at the same path in that language's folder), or `None` when
+    /// the page is not in that language: for links between languages. `page.url_in(page.locale())` is
+    /// `Some(page.url())`.
+    pub fn url_in(&self, language: L) -> Option<&str> {
+        let index = L::ALL.iter().position(|l| *l == language)?;
+        self.urls.get(index)?.as_deref()
+    }
+}
+
+impl<L> MarkdownPage<L> {
     /// This page in the folder's list.
     pub fn entry(&self) -> &MarkdownEntry {
         &self.pages[self.index]
@@ -168,17 +273,18 @@ impl MarkdownPage {
     }
 
     /// Every page of the folder that is generated (not a draft), in the folder's order: by `order`, then the pages
-    /// without one, each group by URL (a folder's `index.md` comes before the pages in it).
+    /// without one, each group by URL (a folder's `index.md` comes before the pages in it). On a site with languages,
+    /// the pages of this page's language, in the order of that language's files.
     pub fn pages(&self) -> &[MarkdownEntry] {
         &self.pages
     }
 
-    /// The page before this one in [`MarkdownPage::pages`].
+    /// The page before this one in [`MarkdownPage::pages`]: in the same language, `None` at the first.
     pub fn previous(&self) -> Option<&MarkdownEntry> {
         self.index.checked_sub(1).map(|i| &self.pages[i])
     }
 
-    /// The page after this one in [`MarkdownPage::pages`].
+    /// The page after this one in [`MarkdownPage::pages`]: in the same language, `None` at the last.
     pub fn next(&self) -> Option<&MarkdownEntry> {
         self.pages.get(self.index + 1)
     }
@@ -214,9 +320,9 @@ pub(crate) struct MarkdownFolder {
 ///
 /// The order of the navigation is the order of the links to the pages before and after: at each level by `order`, then
 /// the pages without one by URL, with a subfolder's pages under its own page.
-pub fn page(page: &MarkdownPage) -> StandardPage {
+pub fn page<L>(page: &MarkdownPage<L>) -> StandardPage {
     #[cfg(not(target_arch = "wasm32"))]
-    return StandardPage { page: page.clone() };
+    return StandardPage { page: page.retyped() };
     #[cfg(target_arch = "wasm32")]
     {
         let _ = page;
@@ -256,6 +362,9 @@ impl crate::Template for StandardPage {
                 Piece::Nav => standard.write_nav(&page.pages, page.index, out),
                 Piece::Pagination => standard.write_pagination(&page.pages, page.index, out),
                 Piece::Head => out.push_str(crate::head()),
+                // A layout writes them on a site with languages only, where each page has its language
+                Piece::Lang => out.push_str(page.language.map_or("", |language| language.tag)),
+                Piece::Dir => out.push_str(page.language.map_or("", |language| language.dir)),
             }
         }
     }
@@ -313,17 +422,47 @@ mod read {
 
     /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
     /// the file (and the line, where there is one).
-    pub(crate) fn read(folder: &Markdown, standard: bool) -> Result<super::FolderRead, String> {
+    pub(crate) fn read(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
+        let mut warnings = Vec::new();
         if let Err(why) = check_at(folder.at) {
             return Err(format!("{}: .at({:?}): {why}", folder.written, folder.at));
         }
         let dir = check_root(folder)?;
-        let mut files = Vec::new();
-        list(dir, dir, folder.written, &mut files, &mut problems);
-        files.sort();
+        // The files of each language: the folder itself on a site without languages, and a folder per language, named
+        // with its tag, on a site with them
+        let mut groups: Vec<Group> = Vec::new();
+        match languages {
+            None => {
+                let mut files = Vec::new();
+                list(dir, dir, folder.written, None, &mut files, &mut problems);
+                files.sort();
+                groups.push(Group { language: None, dir: dir.to_path_buf(), shown: folder.written.to_string(), files, sources: Vec::new() });
+                if folder.all_languages {
+                    warnings.push(format!("warning: {}: .require_all_languages() does nothing on a site without languages (App::locales): take it out", folder.written));
+                }
+            }
+            Some(languages) => {
+                language_folders(dir, folder.written, languages, &mut problems);
+                for language in languages {
+                    let sub = dir.join(language.tag);
+                    let shown = format!("{}/{}", folder.written, language.tag);
+                    let mut files = Vec::new();
+                    // A language without a folder has no page: each page of another language is missing in it
+                    if fs::symlink_metadata(&sub).is_ok_and(|meta| meta.is_dir()) {
+                        list(&sub, &sub, &shown, Some(folder.written), &mut files, &mut problems);
+                    }
+                    files.sort();
+                    groups.push(Group { language: Some(*language), dir: sub, shown, files, sources: Vec::new() });
+                }
+            }
+        }
+        // The layout on a site with languages can write the language of each page
+        let parse_layout = |rel: &str, text: &str| match languages {
+            Some(_) => hermet_syntax::markdown_layout::parse_in_languages(rel, text),
+            None => hermet_syntax::markdown_layout::parse(rel, text),
+        };
         // The two files at the folder's root that are not Markdown
-        let mut warnings = Vec::new();
         let own_layout = match read_own(dir, "layout.html") {
             Ok(Some(bytes)) => match String::from_utf8(bytes) {
                 Ok(text) => Some(text),
@@ -344,7 +483,7 @@ mod read {
         let layout = match (&own_layout, standard) {
             // The file's own classes are named from its path as the manifest writes it: two folders can each have a
             // class of one name
-            (Some(text), true) => match hermet_syntax::markdown_layout::parse(&format!("{}/layout.html", folder.written), text) {
+            (Some(text), true) => match parse_layout(&format!("{}/layout.html", folder.written), text) {
                 Ok(layout) => {
                     layout_css = layout.css.clone();
                     let pieces = layout.pieces.clone();
@@ -360,7 +499,7 @@ mod read {
                 warnings.push(format!("warning: {0}/layout.html is not used: the pages of {0} are made by a page function of the site's own, which puts them in a template of the site. The file is read with hermet::markdown::page. Take the file out, or give hermet::markdown::page to App::markdown", folder.written));
                 Vec::new()
             }
-            (None, _) => standard_layout(),
+            (None, _) => standard_layout(languages.is_some()),
         };
         let (css, style_keyframes) = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
         problems.extend(css_names(folder, own_names.as_ref(), style_keyframes));
@@ -373,55 +512,221 @@ mod read {
             None => None,
         };
 
-        let mut sources = Vec::new();
-        for rel in files {
-            let shown = format!("{}/{rel}", folder.written);
-            match read_one(dir, &rel, folder.at) {
-                Ok(source) => sources.push(source),
-                Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+        for group in &mut groups {
+            // The URLs of a language with a prefix start with it: /ja/docs/setup/
+            let prefix = group.language.and_then(|language| language.prefix).map_or(String::new(), |prefix| format!("/{prefix}"));
+            for rel in &group.files {
+                let shown = format!("{}/{rel}", group.shown);
+                match read_one(&group.dir, rel, folder.at, &prefix) {
+                    Ok(source) => group.sources.push(source),
+                    Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+                }
             }
         }
 
-        // Two files for one URL (a.md and a/index.md)
-        let mut by_url: BTreeMap<&str, &str> = BTreeMap::new();
-        for source in sources.iter().filter(|s| !s.draft) {
-            if let Some(other) = by_url.insert(&source.url, &source.rel) {
-                problems.push(format!("{0}/{other} and {0}/{1} are both the page {2}: rename one", folder.written, source.rel, source.url));
+        // On a site with languages, the URL of each file in each language that has it (by index in `Locale::ALL`), in
+        // the order of the files: for the pages missing in a language and for MarkdownPage::url_in. Drafts are in none
+        let count = languages.map_or(0, |languages| languages.len());
+        let mut in_languages: BTreeMap<&str, Vec<Option<String>>> = BTreeMap::new();
+        // A translation is the file at the same path in each language's folder. Two paths whose pages have one URL
+        // without a language (en/setup.md and ja/setup/index.md) are refused: the redirect of that URL would take either
+        let mut by_path: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        let mut split = false;
+        // The drafts of each language (by index in `Locale::ALL`, then file): a page missing as a draft is told as one
+        let mut drafts_in: BTreeSet<(usize, &str)> = BTreeSet::new();
+        for group in &groups {
+            let Some(language) = group.language else { continue };
+            drafts_in.extend(group.sources.iter().filter(|s| s.draft).map(|s| (language.index, s.rel.as_str())));
+            for source in group.sources.iter().filter(|s| !s.draft) {
+                in_languages.entry(source.rel.as_str()).or_insert_with(|| vec![None; count])[language.index] = Some(source.url.clone());
+                match by_path.get(source.path.as_str()) {
+                    // (two files of one language for one URL are told below, with the folder of that language)
+                    Some((tag, rel)) if *rel != source.rel && *tag != language.tag => {
+                        split = true;
+                        problems.push(format!(
+                            "{0}/{tag}/{rel} and {0}/{1}/{2} are the page {3} in two languages, from two paths: a translation is the file at the same path in each language's folder. Name both {rel}, or both {2}",
+                            folder.written, language.tag, source.rel, source.path
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        by_path.insert(&source.path, (language.tag, &source.rel));
+                    }
+                }
             }
         }
 
-        let site = Site {
-            pages: sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
-            urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
-            drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
-            draft_urls: sources.iter().filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect(),
-        };
-        let mut converted = Vec::new();
-        for source in sources.iter().filter(|s| !s.draft) {
-            let shown = format!("{}/{}", folder.written, source.rel);
-            match convert(source, &site) {
-                Ok(html) => match crate::TrustedHtml::checked(html) {
-                    Ok(body) => converted.push((source, body)),
-                    // Hermet writes the HTML: a page that does not pass is Hermet's mistake, named with the file all the same
-                    Err(why) => problems.push(format!("{shown}: the converted page does not pass the trusted HTML check: {why}")),
-                },
-                Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+        // The pages of every language by URL, for a link by its path: its heading is checked in whichever language
+        let urls: BTreeMap<&str, &Vec<String>> = groups.iter().flat_map(|g| g.sources.iter()).filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect();
+        let draft_urls: BTreeMap<&str, &str> = groups.iter().flat_map(|g| g.sources.iter()).filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect();
+        let mut converted: Vec<Vec<(&Source, crate::TrustedHtml)>> = Vec::new();
+        for group in &groups {
+            // Two files for one URL (a.md and a/index.md)
+            let mut by_url: BTreeMap<&str, &str> = BTreeMap::new();
+            for source in group.sources.iter().filter(|s| !s.draft) {
+                if let Some(other) = by_url.insert(&source.url, &source.rel) {
+                    problems.push(format!("{0}/{other} and {0}/{1} are both the page {2}: rename one", group.shown, source.rel, source.url));
+                }
+            }
+            // The files of the other languages that this one has not: a relative link to one is refused, with its URL
+            // (the first language in the site's order that has it: the later ones are put in first)
+            let elsewhere: BTreeMap<&str, (&str, &str)> = groups
+                .iter()
+                .rev()
+                .filter(|other| other.language != group.language)
+                .flat_map(|other| other.sources.iter().filter(|s| !s.draft).map(move |s| (s.rel.as_str(), (other.language.map_or("", |l| l.tag), s.url.as_str()))))
+                .collect();
+            // With a prefix on every language, a path without one is the Gate's to send to a language (#381)
+            let redirected: BTreeMap<&str, Vec<&str>> = match (languages, group.language) {
+                (Some(languages), Some(language)) if languages.iter().any(|l| l.default && l.prefix.is_some()) => by_path
+                    .iter()
+                    .filter_map(|(path, (_, rel))| {
+                        let urls = in_languages.get(rel)?;
+                        let first = urls[language.index].as_deref();
+                        let rest = languages.iter().filter(|l| l.index != language.index).filter_map(|l| urls[l.index].as_deref());
+                        Some((*path, first.into_iter().chain(rest).collect()))
+                    })
+                    .collect(),
+                _ => BTreeMap::new(),
+            };
+            let site = Site {
+                pages: group.sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
+                urls: urls.clone(),
+                drafts: group.sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
+                draft_urls: draft_urls.clone(),
+                language: group.language.map(|l| l.tag),
+                elsewhere,
+                redirected,
+            };
+            let mut pages = Vec::new();
+            for source in group.sources.iter().filter(|s| !s.draft) {
+                let shown = format!("{}/{}", group.shown, source.rel);
+                match convert(source, &site) {
+                    Ok(html) => match crate::TrustedHtml::checked(html) {
+                        Ok(body) => pages.push((source, body)),
+                        // Hermet writes the HTML: a page that does not pass is Hermet's mistake, named with the file all the same
+                        Err(why) => problems.push(format!("{shown}: the converted page does not pass the trusted HTML check: {why}")),
+                    },
+                    Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+                }
+            }
+            converted.push(pages);
+        }
+        // A page of one language that another has not: a 404 in that language, listed, or a stop when the folder asks
+        // for every page in every language. Not told beside two paths for one page, which name the files to rename
+        if let (Some(languages), false) = (languages, split) {
+            for group in &groups {
+                let Some(language) = group.language else { continue };
+                let tag = language.tag;
+                // Each with the languages that have it, and whether it is a draft in this one
+                let missing: Vec<(&str, String, bool)> = in_languages
+                    .iter()
+                    .filter(|(_, urls)| urls[language.index].is_none())
+                    .map(|(rel, urls)| (*rel, languages.iter().filter(|l| urls[l.index].is_some()).map(|l| l.tag).collect::<Vec<_>>().join(", "), drafts_in.contains(&(language.index, *rel))))
+                    .collect();
+                if missing.is_empty() {
+                } else if folder.all_languages {
+                    problems.extend(missing.iter().map(|(rel, others, draft)| match draft {
+                        true => format!("{}/{rel}: a draft (draft = true), published in {others}, and .require_all_languages() asks for each page in every language: publish it, or take the setting out", group.shown),
+                        false => format!("{}/{rel}: missing (written in {others}), and .require_all_languages() asks for each page in every language: write it, or take the setting out", group.shown),
+                    }));
+                } else {
+                    let listed: Vec<String> = missing
+                        .iter()
+                        .map(|(rel, others, draft)| match draft {
+                            true => format!("{rel} (a draft, published in {others})"),
+                            false => format!("{rel} (written in {others})"),
+                        })
+                        .collect();
+                    warnings.push(format!("warning: {}: not in {tag}, and a 404 at its URL in {tag}: {}. Give .require_all_languages() to the folder to stop the build on a page missing in a language", group.shown, listed.join(", ")));
+                }
             }
         }
         if !problems.is_empty() {
             return Err(format!("{} problem(s) in the Markdown of {}:\n  {}", problems.len(), folder.written, problems.join("\n  ")));
         }
 
-        // The folder's order: by order, then the pages without one; each by URL, so a folder's own page (index.md)
-        // comes before the pages in it
-        converted.sort_by(|(a, _), (b, _)| (a.order.is_none(), a.order, &a.url).cmp(&(b.order.is_none(), b.order, &b.url)));
-        let entries: std::rc::Rc<[MarkdownEntry]> = converted
-            .iter()
-            .map(|(s, _)| MarkdownEntry { url: s.url.clone(), title: s.title.clone(), description: s.description.clone(), order: s.order, source: s.rel.clone(), source_hash: s.hash.clone() })
-            .collect();
-        let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout, &entries, folder.at)));
-        let pages = converted.into_iter().enumerate().map(|(index, (_, body))| MarkdownPage { pages: entries.clone(), index, body, standard: standard.clone() }).collect();
+        let mut pages = Vec::new();
+        for (group, mut converted) in groups.iter().zip(converted) {
+            // The folder's order: by order, then the pages without one; each by URL, so a folder's own page (index.md)
+            // comes before the pages in it
+            converted.sort_by(|(a, _), (b, _)| (a.order.is_none(), a.order, &a.url).cmp(&(b.order.is_none(), b.order, &b.url)));
+            let folder_of = group.language.map_or(String::new(), |l| format!("{}/", l.tag));
+            let entries: std::rc::Rc<[MarkdownEntry]> = converted
+                .iter()
+                .map(|(s, _)| MarkdownEntry { url: s.url.clone(), title: s.title.clone(), description: s.description.clone(), order: s.order, source: format!("{folder_of}{}", s.rel), source_hash: s.hash.clone() })
+                .collect();
+            let prefix = group.language.and_then(|language| language.prefix).map_or(String::new(), |prefix| format!("/{prefix}"));
+            let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout.clone(), &entries, &format!("{prefix}{}", folder.at), &folder_of)));
+            for (index, (source, body)) in converted.into_iter().enumerate() {
+                let urls: std::rc::Rc<[Option<String>]> = in_languages.get(source.rel.as_str()).map_or_else(|| std::rc::Rc::from(Vec::new()), |urls| std::rc::Rc::from(urls.clone()));
+                pages.push(MarkdownPage { pages: entries.clone(), index, body, language: group.language, urls, path: source.path.clone(), standard: standard.clone(), _locale: std::marker::PhantomData });
+            }
+        }
         Ok(super::FolderRead { pages, css, script, warnings })
+    }
+
+    /// The files of one language (or of the folder, on a site without languages), read
+    struct Group {
+        language: Option<super::FolderLanguage>,
+        dir: PathBuf,
+        /// The folder as the messages name it: `content/docs/ja`
+        shown: String,
+        files: Vec<String>,
+        sources: Vec<Source>,
+    }
+
+    /// On a site with languages, what is at the root of a folder of Markdown: a folder per language, named with its tag,
+    /// and `layout.html` and `style.css` for all of them. A Markdown file there, and a folder that is no language of the
+    /// site, are problems: an existing `ja/` of ordinary pages is never taken for the Japanese pages without a word.
+    fn language_folders(dir: &Path, written: &str, languages: &[super::FolderLanguage], problems: &mut Vec<String>) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => return problems.push(format!("{written}: cannot read {}: {e}", dir.display())),
+        };
+        let tags = languages.iter().map(|l| format!("{}/", l.tag)).collect::<Vec<_>>().join(", ");
+        let default = languages.iter().find(|l| l.default).or(languages.first()).map_or("", |l| l.tag);
+        let mut found: Vec<(String, std::io::Result<fs::FileType>)> = entries.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.file_type())).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, kind) in found {
+            if name.starts_with('.') {
+                continue;
+            }
+            let kind = match kind {
+                Ok(kind) => kind,
+                Err(e) => {
+                    problems.push(format!("{written}/{name}: cannot read: {e}"));
+                    continue;
+                }
+            };
+            if kind.is_symlink() {
+                problems.push(format!("{written}/{name}: symbolic links are not allowed. Put the Markdown files in the folder itself"));
+            } else if kind.is_dir() {
+                if languages.iter().any(|l| l.tag == name) {
+                    continue;
+                }
+                match languages.iter().find(|l| l.tag.eq_ignore_ascii_case(&name)) {
+                    Some(language) => problems.push(format!("{written}/{name}/: the folder of a language is named with its tag as the site declares it: rename it {written}/{}/", language.tag)),
+                    None => problems.push(format!("{written}/{name}/: on a site with languages, a folder at the root of a folder of Markdown is the folder of one of its languages ({tags}), and {name} is not one. Move it into the folder of its language ({written}/{default}/{name}/)")),
+                }
+            } else if kind.is_file() {
+                if name == "layout.html" || name == "style.css" {
+                    continue;
+                }
+                if name.ends_with(".md") {
+                    problems.push(format!("{written}/{name}: on a site with languages, the pages of a folder of Markdown are in a folder per language. Move the file into the folder of its language ({written}/{default}/{name})"));
+                } else {
+                    problems.push(not_markdown(written, &name));
+                }
+            } else {
+                problems.push(format!("{written}/{name}: not a regular file"));
+            }
+        }
+    }
+
+    /// The problem of a file in a folder of Markdown that is not Markdown
+    fn not_markdown(written: &str, rel: &str) -> String {
+        format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)")
     }
 
     /// The standard layout: what a page of the standard page is put in when the folder has no `layout.html`.
@@ -430,8 +735,14 @@ mod read {
     /// The standard CSS, for the pages in the standard layout.
     pub(super) const STANDARD_CSS: &str = include_str!("markdown/style.css");
 
-    fn standard_layout() -> Vec<Piece> {
-        hermet_syntax::markdown_layout::parse("hermet/markdown/layout.html", STANDARD_LAYOUT).expect("Hermet's standard layout is a layout").pieces
+    /// The standard layout. On a site with languages, its `<html>` has the language and the direction of each page.
+    fn standard_layout(languages: bool) -> Vec<Piece> {
+        let layout = if languages {
+            hermet_syntax::markdown_layout::parse_in_languages("hermet/markdown/layout.html", &STANDARD_LAYOUT.replacen("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">", 1))
+        } else {
+            hermet_syntax::markdown_layout::parse("hermet/markdown/layout.html", STANDARD_LAYOUT)
+        };
+        layout.expect("Hermet's standard layout is a layout").pieces
     }
 
     /// What the standard page of a folder is made with: the layout, and the folder's pages as `{nav}` shows them.
@@ -457,11 +768,14 @@ mod read {
     }
 
     impl Standard {
-        fn new(layout: Vec<Piece>, entries: &[MarkdownEntry], at: &str) -> Standard {
+        /// `at` is where the pages are served (with the prefix of their language), and `folder_of` the folder of their
+        /// language at the start of their sources (`ja/`), or nothing.
+        fn new(layout: Vec<Piece>, entries: &[MarkdownEntry], at: &str, folder_of: &str) -> Standard {
             let mut root = Node { url: at.to_string(), ..Node::default() };
             for (index, entry) in entries.iter().enumerate() {
                 // content/guide/setup.md is the page /docs/guide/setup/: one name on disk for each part of the URL
-                let stem = entry.source.strip_suffix(".md").unwrap_or(&entry.source);
+                let source = entry.source.strip_prefix(folder_of).unwrap_or(&entry.source);
+                let stem = source.strip_suffix(".md").unwrap_or(source);
                 let names: Vec<&str> = stem.split('/').collect();
                 let names = if names.last() == Some(&"index") { &names[..names.len() - 1] } else { &names[..] };
                 let mut node = &mut root;
@@ -811,8 +1125,9 @@ mod read {
 
     /// The Markdown files under `dir`, as paths from `base` with `/`. A file of another kind is a problem: nothing
     /// serves it from here. Names that start with `.` are passed over. Symbolic links and non-regular files are
-    /// rejected without following links.
-    fn list(base: &Path, dir: &Path, written: &str, out: &mut Vec<String>, problems: &mut Vec<String>) {
+    /// rejected without following links. `root` is the folder of Markdown when `base` is the folder of one of its
+    /// languages, whose `layout.html` and `style.css` are at the root of all of them.
+    fn list(base: &Path, dir: &Path, written: &str, root: Option<&str>, out: &mut Vec<String>, problems: &mut Vec<String>) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => return problems.push(format!("{written}: cannot read {}: {e}", dir.display())),
@@ -841,16 +1156,20 @@ mod read {
             if kind.is_symlink() {
                 problems.push(format!("{written}/{rel}: symbolic links are not allowed. Put the Markdown files in the folder itself"));
             } else if kind.is_dir() {
-                list(base, &path, written, out, problems);
+                list(base, &path, written, root, out, problems);
             } else if kind.is_file() {
                 if rel.ends_with(".md") {
                     out.push(rel);
-                } else if rel == "layout.html" || rel == "style.css" {
+                } else if root.is_none() && (rel == "layout.html" || rel == "style.css") {
                     // The two files at the folder's root that are not Markdown: read by `read`
-                } else if rel.ends_with("/layout.html") || rel.ends_with("/style.css") {
-                    problems.push(format!("{written}/{rel}: layout.html and style.css are read at the folder's root only ({written}/{}), for all the pages of the folder", rel.rsplit('/').next().unwrap_or(&rel)));
+                } else if rel == "layout.html" || rel == "style.css" || rel.ends_with("/layout.html") || rel.ends_with("/style.css") {
+                    let name = rel.rsplit('/').next().unwrap_or(&rel);
+                    match root {
+                        Some(root) => problems.push(format!("{written}/{rel}: layout.html and style.css are read at the folder's root only ({root}/{name}), for the pages of all its languages")),
+                        None => problems.push(format!("{written}/{rel}: layout.html and style.css are read at the folder's root only ({written}/{name}), for all the pages of the folder")),
+                    }
                 } else {
-                    problems.push(format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)"));
+                    problems.push(not_markdown(written, &rel));
                 }
             } else {
                 problems.push(format!("{written}/{rel}: not a regular file"));
@@ -862,6 +1181,8 @@ mod read {
     struct Source {
         rel: String,
         url: String,
+        /// The URL without the prefix of its language: `/docs/setup/` for `/ja/docs/setup/`
+        path: String,
         title: String,
         description: Option<String>,
         order: Option<i64>,
@@ -877,7 +1198,8 @@ mod read {
 
     type Problems = Vec<(usize, String)>;
 
-    fn read_one(dir: &Path, rel: &str, at: &str) -> Result<Source, Problems> {
+    /// `prefix` is the prefix of the file's language (`/ja`), or nothing.
+    fn read_one(dir: &Path, rel: &str, at: &str, prefix: &str) -> Result<Source, Problems> {
         let full = dir.join(rel);
         let meta = fs::symlink_metadata(&full).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
         if meta.file_type().is_symlink() {
@@ -896,7 +1218,8 @@ mod read {
             Some(folder) if folder.is_empty() || folder.ends_with('/') => folder.to_string(),
             _ => format!("{stem}/"),
         };
-        let url = format!("{at}{path}");
+        let bare = format!("{at}{path}");
+        let url = format!("{prefix}{bare}");
         let mut problems = Vec::new();
         if !path.bytes().all(url_byte) {
             problems.push((0, format!("the page's URL would be {url}, and a generated URL holds letters and digits, -._~ and / only: rename the file")));
@@ -923,7 +1246,7 @@ mod read {
         if !problems.is_empty() {
             return Err(problems);
         }
-        Ok(Source { rel: rel.to_string(), url, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids })
+        Ok(Source { rel: rel.to_string(), url, path: bare, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids })
     }
 
     /// The block at the top (between a first line `+++` and the next line `+++`), the text after it, and how many
@@ -1062,6 +1385,14 @@ mod read {
         drafts: BTreeSet<&'a str>,
         /// The URL a draft would have, with its file: a link to it by its path leads nowhere too
         draft_urls: BTreeMap<&'a str, &'a str>,
+        /// The tag of the pages' language, on a site with languages
+        language: Option<&'a str>,
+        /// By file: a page of another language that this one has not, with that language's tag and the page's URL
+        elsewhere: BTreeMap<&'a str, (&'a str, &'a str)>,
+        /// On a site with a prefix on every language, the paths without a language that the Gate redirects to a page
+        /// of the folder in a language chosen for the visitor (`/docs/setup/`), each with the page's URLs in the
+        /// languages that have it: this one's first, then in the site's order
+        redirected: BTreeMap<&'a str, Vec<&'a str>>,
     }
 
     /// One page, as HTML that passes the trusted HTML check.
@@ -1401,6 +1732,18 @@ mod read {
                     return Err(format!("the link {dest} is to the page of {rel}, which is a draft (draft = true): its page is not generated"));
                 }
             }
+            // A heading of a page whose path has no language: the Gate sends the visitor to the page in a language
+            // chosen for them, whose headings are not this language's
+            if let (None, Some(fragment)) = (ids, fragment) {
+                if let Some(urls) = site.redirected.get(path).or_else(|| site.redirected.get(format!("{path}/").as_str())) {
+                    // The URL in a language whose page has the heading, this one's first; or else in the first language
+                    let name = percent_decoded(fragment);
+                    let url = urls.iter().find(|url| site.urls.get(**url).is_some_and(|ids| ids.contains(&name))).or(urls.first()).copied().unwrap_or(path);
+                    return Err(format!(
+                        "the link {dest} names a heading of a page by its path without a language: {path} is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language ({url}{query}#{fragment}), or to {path} without a heading"
+                    ));
+                }
+            }
             let href = match (ids, fragment) {
                 (Some(ids), Some(fragment)) => format!("{path}{query}#c-{}", encoded(&heading(ids, fragment, path)?)),
                 _ => escaped,
@@ -1408,7 +1751,10 @@ mod read {
             return hermet_syntax::trusted_href_ok(&href).then_some(href).ok_or_else(refused);
         }
         let Some(target) = resolve(&source.rel, &percent_decoded(path)) else {
-            return Err(format!("the link {dest} leaves the folder"));
+            return Err(match site.language {
+                Some(language) => format!("the link {dest} leaves the folder of {language}: a relative link is to a page of the same language. Link to a page in another language with its URL (/ja/docs/setup/)"),
+                None => format!("the link {dest} leaves the folder"),
+            });
         };
         if !target.ends_with(".md") {
             return Err(format!("the link {dest} names a file that is not Markdown: a relative link is to a Markdown file of the folder (setup.md). Link to another file with its path from the root (/images/a.png)"));
@@ -1417,6 +1763,9 @@ mod read {
             return Err(format!("the link {dest} is to {target}, which is a draft (draft = true): its page is not generated"));
         }
         let Some((url, ids)) = site.pages.get(target.as_str()) else {
+            if let (Some(language), Some((tag, url))) = (site.language, site.elsewhere.get(target.as_str())) {
+                return Err(format!("the link {dest} is to {target}, which is not in {language} ({tag} has it): a relative link is to a page of the same language. Link to the page in another language with its URL ({url})"));
+            }
             return Err(format!("the link {dest} is to {target}, and the folder has no such file"));
         };
         let href = match fragment {
@@ -1500,7 +1849,7 @@ mod read {
         }
         let mut sources = Vec::new();
         for (path, _) in std::iter::once((rel, text)).chain(others.iter().copied()) {
-            sources.push(read_one(&tmp, path, "/d/")?);
+            sources.push(read_one(&tmp, path, "/d/", "")?);
         }
         let _ = fs::remove_dir_all(&tmp);
         let site = Site {
@@ -1508,6 +1857,9 @@ mod read {
             urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
             drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
             draft_urls: sources.iter().filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect(),
+            language: None,
+            elsewhere: BTreeMap::new(),
+            redirected: BTreeMap::new(),
         };
         convert(&sources[0], &site)
     }
@@ -1700,7 +2052,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::os::unix::fs::symlink(".", dir.join("loop")).unwrap();
         let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content");
-        let error = super::read(&folder, false).err().unwrap();
+        let error = super::read(&folder, false, None).err().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(error.contains("content/loop: symbolic links are not allowed"), "{error}");
     }
@@ -1722,7 +2074,7 @@ mod tests {
         // 1. Symlinked .md file pointing outside the folder
         std::os::unix::fs::symlink(outside.join("canary.txt"), docs.join("leaked.md")).unwrap();
         let docs_folder = crate::Markdown::__folder(Box::leak(docs.to_string_lossy().into_owned().into_boxed_str()), "content/docs").at("/docs/");
-        let err = super::read(&docs_folder, false).err().unwrap();
+        let err = super::read(&docs_folder, false, None).err().unwrap();
         assert!(err.contains("content/docs/leaked.md: symbolic links are not allowed"), "{err}");
 
         let out_file = base.join("out-file");
@@ -1734,19 +2086,19 @@ mod tests {
         // 2. Symlinked .md file pointing to a file inside the same folder
         std::fs::remove_file(docs.join("leaked.md")).unwrap();
         std::os::unix::fs::symlink("real.md", docs.join("alias.md")).unwrap();
-        let err = super::read(&docs_folder, false).err().unwrap();
+        let err = super::read(&docs_folder, false, None).err().unwrap();
         assert!(err.contains("content/docs/alias.md: symbolic links are not allowed"), "{err}");
         std::fs::remove_file(docs.join("alias.md")).unwrap();
 
         // 3. Dangling .md symlink
         std::os::unix::fs::symlink(outside.join("does-not-exist.md"), docs.join("dangling.md")).unwrap();
-        let err = super::read(&docs_folder, false).err().unwrap();
+        let err = super::read(&docs_folder, false, None).err().unwrap();
         assert!(err.contains("content/docs/dangling.md: symbolic links are not allowed"), "{err}");
         std::fs::remove_file(docs.join("dangling.md")).unwrap();
 
         // 4. Symlinked subdirectory
         std::os::unix::fs::symlink(&outside_docs, docs.join("sub")).unwrap();
-        let err = super::read(&docs_folder, false).err().unwrap();
+        let err = super::read(&docs_folder, false, None).err().unwrap();
         assert!(err.contains("content/docs/sub: symbolic links are not allowed"), "{err}");
         std::fs::remove_file(docs.join("sub")).unwrap();
 
@@ -1754,12 +2106,12 @@ mod tests {
         let linked_docs = base.join("content/linked_docs");
         std::os::unix::fs::symlink(&outside_docs, &linked_docs).unwrap();
         let linked_folder = crate::Markdown::__folder(Box::leak(linked_docs.to_string_lossy().into_owned().into_boxed_str()), "content/linked_docs").at("/linked/");
-        let err = super::read(&linked_folder, false).err().unwrap();
+        let err = super::read(&linked_folder, false, None).err().unwrap();
         assert!(err.contains("content/linked_docs: symbolic links are not allowed"), "{err}");
 
         let linked_trailing = format!("{}/", linked_docs.display());
         let linked_trailing_folder = crate::Markdown::__folder(Box::leak(linked_trailing.into_boxed_str()), "content/linked_docs/").at("/linked/");
-        let err = super::read(&linked_trailing_folder, false).err().unwrap();
+        let err = super::read(&linked_trailing_folder, false, None).err().unwrap();
         assert!(err.contains("content/linked_docs: symbolic links are not allowed"), "{err}");
 
         let out_root = base.join("out-root");
@@ -1773,20 +2125,20 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &linked_parent).unwrap();
         let nested_via_symlink = linked_parent.join("linked_docs");
         let nested_folder = crate::Markdown::__folder(Box::leak(nested_via_symlink.to_string_lossy().into_owned().into_boxed_str()), "linked_parent/linked_docs").at("/nested/");
-        let err = super::read(&nested_folder, false).err().unwrap();
+        let err = super::read(&nested_folder, false, None).err().unwrap();
         assert!(err.contains("linked_parent: symbolic links are not allowed"), "{err}");
 
         // 7. Non-regular file (FIFO) rejected if mkfifo is available
         let fifo = docs.join("pipe.md");
         if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
-            let err = super::read(&docs_folder, false).err().unwrap();
+            let err = super::read(&docs_folder, false, None).err().unwrap();
             assert!(err.contains("content/docs/pipe.md: not a regular file"), "{err}");
             std::fs::remove_file(&fifo).unwrap();
         }
 
         // 8. Root folder pointing to a regular file (not a directory)
         let file_as_root = crate::Markdown::__folder(Box::leak(docs.join("real.md").to_string_lossy().into_owned().into_boxed_str()), "content/docs/real.md").at("/docs/");
-        let err = super::read(&file_as_root, false).err().unwrap();
+        let err = super::read(&file_as_root, false, None).err().unwrap();
         assert!(err.contains("not a directory"), "{err}");
 
         std::fs::remove_dir_all(&base).unwrap();
@@ -1807,17 +2159,17 @@ mod tests {
         let posts_folder = crate::Markdown::__folder(Box::leak(posts.to_string_lossy().into_owned().into_boxed_str()), "posts").at("/posts/");
         let backslash_folder = crate::Markdown::__folder(Box::leak(posts_backslash.to_string_lossy().into_owned().into_boxed_str()), r"posts\").at("/posts/");
 
-        let pages = super::read(&posts_folder, false).unwrap().pages;
+        let pages = super::read(&posts_folder, false, None).unwrap().pages;
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].title(), "From Posts");
 
-        let backslash_pages = super::read(&backslash_folder, false).unwrap().pages;
+        let backslash_pages = super::read(&backslash_folder, false, None).unwrap().pages;
         assert_eq!(backslash_pages.len(), 1);
         assert_eq!(backslash_pages[0].title(), "From Posts Backslash");
 
         let backslash_with_slash = format!("{}/", posts_backslash.display());
         let backslash_with_slash_folder = crate::Markdown::__folder(Box::leak(backslash_with_slash.into_boxed_str()), r"posts\/").at("/posts/");
-        let backslash_with_slash_pages = super::read(&backslash_with_slash_folder, false).unwrap().pages;
+        let backslash_with_slash_pages = super::read(&backslash_with_slash_folder, false, None).unwrap().pages;
         assert_eq!(backslash_with_slash_pages.len(), 1);
         assert_eq!(backslash_with_slash_pages[0].title(), "From Posts Backslash");
 
@@ -1843,7 +2195,7 @@ mod tests {
         write("draft.md", "+++\ndraft = true\n+++\nNo title is needed in a draft.\n");
         write(".hidden", "passed over");
         let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content").at("/docs/");
-        let pages = super::read(&folder, false).unwrap().pages;
+        let pages = super::read(&folder, false, None).unwrap().pages;
         let urls: Vec<&str> = pages.iter().map(|p| p.url()).collect();
         assert_eq!(urls, ["/docs/", "/docs/z/", "/docs/a/", "/docs/b/", "/docs/y/", "/docs/y/a/"]);
         let home = &pages[0];
@@ -1863,12 +2215,12 @@ mod tests {
         write("a/index.md", "# A again\n");
         write("cat.png", "");
         write("bad.md", "# Bad\n\n<br>\n");
-        let why = super::read(&folder, false).err().unwrap();
+        let why = super::read(&folder, false, None).err().unwrap();
         assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
         assert!(why.contains("\n  content/cat.png: only Markdown files (.md) are read"), "{why}");
         assert!(why.contains("\n  content/a.md and content/a/index.md are both the page /docs/a/: rename one"), "{why}");
         assert!(why.contains("\n  content/bad.md:3: HTML in Markdown is not read (<br>"), "{why}");
-        let why = super::read(&crate::Markdown::__folder(folder.dir, "content").at("docs"), false).err().unwrap();
+        let why = super::read(&crate::Markdown::__folder(folder.dir, "content").at("docs"), false, None).err().unwrap();
         assert_eq!(why, "content: .at(\"docs\"): it starts and ends with /");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2158,7 +2510,7 @@ mod tests {
             std::fs::write(dir.join(file), text).unwrap();
         }
         let layout = |script: &str| format!("<!doctype html>\n<html><head><title>{{title}}</title>{{hermet:head}}</head>\n<body>{{body}}</body></html>\n{script}\n");
-        let read = |name: &str, script: &str| super::read(&folder_of(&dir, name, &[("index.md", "# A\n"), ("layout.html", &layout(script))]), true);
+        let read = |name: &str, script: &str| super::read(&folder_of(&dir, name, &[("index.md", "# A\n"), ("layout.html", &layout(script))]), true, None);
         let problem = |script: &str| read("content", script).err().unwrap();
 
         // What is read: the JS as written, and what for and load say
@@ -2187,7 +2539,7 @@ mod tests {
         assert!(why.contains("\n  content/layout.html:4: line 2 of the <script>: ") && why.contains("is a static import, and a Client Island <script> cannot have one"), "{why}");
 
         // A folder whose pages a function of the site's own makes: its layout.html is not read, so it has no JS
-        let own = super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout("<script>el.innerHTML = a;</script>"))]), false).unwrap();
+        let own = super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout("<script>el.innerHTML = a;</script>"))]), false, None).unwrap();
         assert!(own.script.is_none() && own.warnings.len() == 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2239,7 +2591,7 @@ mod tests {
             ],
         )
         .at("/docs/");
-        let read = super::read(&folder, true).unwrap();
+        let read = super::read(&folder, true, None).unwrap();
         assert!(read.warnings.is_empty());
         // The folder's list, as a page function of the site's own gets it: by order, then by URL
         let listed: Vec<&str> = read.pages[0].pages().iter().map(|entry| entry.url()).collect();
@@ -2274,19 +2626,19 @@ mod tests {
 
         // When guide/deep gets an index.md, its entry is a link with that file's title
         std::fs::write(dir.join("content/guide/deep/index.md"), "# Going deeper\n").unwrap();
-        let read = super::read(&folder, true).unwrap();
+        let read = super::read(&folder, true, None).unwrap();
         let more = crate::Template::to_html(&super::page(read.pages.iter().find(|page| page.url() == "/docs/guide/deep/more/").unwrap()));
         assert!(more.contains("<li><a href=\"/docs/guide/deep/\">Going deeper</a>\n<ul>\n<li><a href=\"/docs/guide/deep/more/\" aria-current=\"page\">More</a></li>\n</ul>\n</li>\n"), "{more}");
         assert!(more.contains("<a href=\"/docs/guide/deep/\" rel=\"prev\"><span>Previous</span> Going deeper</a>"), "{more}");
 
         // A folder of one page has no links to other pages
         let one = folder_of(&dir, "one", &[("index.md", "# One\n")]);
-        let read = super::read(&one, true).unwrap();
+        let read = super::read(&one, true, None).unwrap();
         let only = crate::Template::to_html(&super::page(&read.pages[0]));
         assert!(!only.contains("md-pagination") && only.contains("<li><a href=\"/\" aria-current=\"page\">One</a></li>"), "{only}");
         // a.md with a folder a/ beside it is that folder's own page
         let beside = folder_of(&dir, "beside", &[("a.md", "# A\n"), ("a/b.md", "# B\n")]);
-        let read = super::read(&beside, true).unwrap();
+        let read = super::read(&beside, true, None).unwrap();
         assert!(crate::Template::to_html(&super::page(&read.pages[0])).contains("<li><a href=\"/a/\" aria-current=\"page\">A</a>\n<ul>\n<li><a href=\"/a/b/\">B</a></li>\n</ul>\n</li>\n"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2307,7 +2659,7 @@ mod tests {
             std::fs::write(dir.join(file), text).unwrap();
         }
         let layout = |style: &str| format!("<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"wide box\">{{body}}</main></body></html>\n<style>\n{style}\n</style>\n");
-        let read = |style: &str| super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout(style))]), true);
+        let read = |style: &str| super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout(style))]), true, None);
 
         // Names of its own: a class a template of the site also has (each is renamed from its file), and a @keyframes
         // no other file has
@@ -2321,11 +2673,11 @@ mod tests {
         assert!(why.contains("\n  content/layout.html: @keyframes fade has the same name as one in components/card.html"), "{why}");
         // A layout without a <style> names nothing, whatever the site has
         std::fs::write(dir.join("content/layout.html"), "<!doctype html><html><head><title>{title}</title>{hermet:head}</head><body><main class=\"wide\">{body}</main></body></html>").unwrap();
-        assert!(super::read(&folder_of(&dir, "content", &[]), true).is_ok());
+        assert!(super::read(&folder_of(&dir, "content", &[]), true, None).is_ok());
 
         // The folder's style.css: its @keyframes are on the same pages as the site's CSS and the folder's layout.html.
         // A name that global.css, a template of the site or that layout.html has stops the build
-        let with_style = |layout_style: &str, style: &str, standard: bool| super::read(&folder_of(&dir, "content", &[("layout.html", &layout(layout_style)), ("style.css", style)]), standard);
+        let with_style = |layout_style: &str, style: &str, standard: bool| super::read(&folder_of(&dir, "content", &[("layout.html", &layout(layout_style)), ("style.css", style)]), standard, None);
         let slide = ".box { animation: slide 1s }\n@keyframes slide { from { translate: 0 1rem } }";
         for (style, name, other) in [
             ("@keyframes spin { to { rotate: 3turn } }", "spin", "global.css"),
@@ -2355,9 +2707,9 @@ mod tests {
         assert!(fine.css.unwrap().contains(".wide{max-width:40rem}"));
         // Another folder of Markdown is on other pages: its style.css and its layout.html can have the same names
         let other = folder_of(&dir, "blog", &[("index.md", "# B\n"), ("layout.html", &layout(slide)), ("style.css", "@keyframes grow { to { scale: 1.2 } }")]);
-        assert!(super::read(&other, true).is_ok());
+        assert!(super::read(&other, true, None).is_ok());
         let again = folder_of(&dir, "news", &[("index.md", "# N\n"), ("layout.html", &layout(".box { animation: grow 1s }\n@keyframes grow { to { scale: 2 } }")), ("style.css", "@keyframes slide { to { translate: 1rem 0 } }")]);
-        assert!(super::read(&again, true).is_ok());
+        assert!(super::read(&again, true, None).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2375,12 +2727,12 @@ mod tests {
         for (name, target) in [("style.css", "linked.css"), ("layout.html", "linked.html")] {
             std::os::unix::fs::symlink(dir.join("outside").join(target), dir.join("content").join(name)).unwrap();
             for standard in [true, false] {
-                let why = super::read(&folder, standard).err().unwrap();
+                let why = super::read(&folder, standard, None).err().unwrap();
                 assert!(why.starts_with("1 problem(s) in the Markdown of content:") && why.contains(&format!("\n  content/{name}: symbolic links are not allowed")), "{name} {standard}: {why}");
             }
             std::fs::remove_file(dir.join("content").join(name)).unwrap();
         }
-        assert!(super::read(&folder, true).is_ok());
+        assert!(super::read(&folder, true, None).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2391,7 +2743,7 @@ mod tests {
         let dir = temp("layout");
         let layout = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>{title} | Site</title>\n{hermet:head}\n</head>\n<body>\n<header>{nav}</header>\n<article>{body}</article>\n</body>\n</html>\n";
         let folder = folder_of(&dir, "content", &[("index.md", "# 文書\n"), ("layout.html", layout)]);
-        let read = super::read(&folder, true).unwrap();
+        let read = super::read(&folder, true, None).unwrap();
         assert_eq!(read.css, None);
         let html = crate::with_head(Some("<style>a{}</style>"), || crate::Template::to_html(&super::page(&read.pages[0])));
         assert_eq!(
@@ -2399,7 +2751,7 @@ mod tests {
             "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>文書 | Site</title>\n<style>a{}</style>\n</head>\n<body>\n<header><nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/\" aria-current=\"page\">文書</a></li>\n</ul>\n</nav></header>\n<article><h1 id=\"c-文書\">文書</h1>\n</article>\n</body>\n</html>\n"
         );
         // A page function of the site's own does not read it: a warning, and the build goes on
-        let read = super::read(&folder, false).unwrap();
+        let read = super::read(&folder, false, None).unwrap();
         assert_eq!(read.warnings.len(), 1);
         assert!(read.warnings[0].starts_with("warning: content/layout.html is not used: the pages of content are made by a page function of the site's own"), "{:?}", read.warnings);
 
@@ -2409,7 +2761,7 @@ mod tests {
         std::fs::write(dir.join("content/bad.md"), "# Bad\n\n<br>\n").unwrap();
         std::fs::create_dir_all(dir.join("content/guide")).unwrap();
         std::fs::write(dir.join("content/guide/style.css"), "h1 { color: red }\n").unwrap();
-        let why = super::read(&folder, true).err().unwrap();
+        let why = super::read(&folder, true, None).err().unwrap();
         assert!(why.starts_with("4 problem(s) in the Markdown of content:\n"), "{why}");
         assert!(why.contains("\n  content/guide/style.css: layout.html and style.css are read at the folder's root only (content/style.css), for all the pages of the folder"), "{why}");
         assert!(why.contains("\n  content/layout.html:10: innerHTML is not allowed in a Client Island <script>"), "{why}");
@@ -2419,11 +2771,248 @@ mod tests {
         std::fs::remove_file(dir.join("content/bad.md")).unwrap();
         std::fs::write(dir.join("content/style.css"), "@import \"a.css\";\n").unwrap();
         std::fs::write(dir.join("content/layout.html"), layout.replace("{nav}", "{menu}").replace("<article>{body}</article>", "")).unwrap();
-        let why = super::read(&folder, true).err().unwrap();
+        let why = super::read(&folder, true, None).err().unwrap();
         assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
         assert!(why.contains("\n  content/layout.html: {body} is missing: write it once"), "{why}");
         assert!(why.contains("\n  content/layout.html:8: {menu} is not a value of layout.html. Its values are {title}, {description}, {body}, {nav}, {pagination} and {hermet:head}"), "{why}");
         assert!(why.contains("\n  content/style.css:1: @import is not allowed"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// English (the default, without a prefix), Japanese at /ja, Arabic at /ar from right to left
+    const LANGUAGES: [super::FolderLanguage; 3] = [
+        super::FolderLanguage { index: 0, tag: "en", dir: "ltr", prefix: None, default: true },
+        super::FolderLanguage { index: 1, tag: "ja", dir: "ltr", prefix: Some("ja"), default: false },
+        super::FolderLanguage { index: 2, tag: "ar", dir: "rtl", prefix: Some("ar"), default: false },
+    ];
+
+    /// On a site with languages (#381), a folder per language: each language has its own order, its own pages before
+    /// and after, its own {nav}, and each page knows its URL in the other languages
+    #[test]
+    fn a_folder_has_a_folder_per_language() {
+        let dir = temp("languages");
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("en/index.md", "+++\norder = 1\n+++\n# Docs\n\nSee [setup](guide/setup.md#install) and [日本語](/ja/docs/).\n"),
+                ("en/guide/setup.md", "# Setup\n\n## Install\n\n[Home](../index.md)\n"),
+                ("en/zebra.md", "# Zebra\n"),
+                ("ja/index.md", "# ドキュメント\n\n[準備](guide/setup.md) and [English](/docs/guide/setup/#install).\n"),
+                ("ja/guide/setup.md", "+++\norder = 1\n+++\n# 準備\n"),
+                ("ar/zebra.md", "# حمار وحشي\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let urls: Vec<&str> = read.pages.iter().map(|page| page.url()).collect();
+        assert_eq!(urls, ["/docs/", "/docs/guide/setup/", "/docs/zebra/", "/ja/docs/guide/setup/", "/ja/docs/", "/ar/docs/zebra/"]);
+        let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
+        // The URL without the language, the language, and the URLs of the same file in each language
+        let ja = page("/ja/docs/");
+        assert_eq!((ja.path(), ja.language.map(|l| l.tag)), ("/docs/", Some("ja")));
+        assert_eq!(&*ja.urls, [Some("/docs/".to_string()), Some("/ja/docs/".to_string()), None]);
+        assert_eq!(&*page("/ar/docs/zebra/").urls, [Some("/docs/zebra/".to_string()), None, Some("/ar/docs/zebra/".to_string())]);
+        // The list, the pages before and after, and the sources: in the page's language only
+        assert_eq!(ja.pages().iter().map(|entry| entry.source()).collect::<Vec<_>>(), ["ja/guide/setup.md", "ja/index.md"]);
+        assert_eq!((ja.previous().map(|e| e.title()), ja.next()), (Some("準備"), None));
+        assert_eq!(page("/docs/zebra/").previous().map(|e| e.url()), Some("/docs/guide/setup/"));
+        assert_eq!((page("/ar/docs/zebra/").previous(), page("/ar/docs/zebra/").next()), (None, None));
+        // Links to a file of the folder are to the page in the same language; a link by its path is to that path
+        assert_eq!(page("/docs/").body().as_str(), "<h1 id=\"c-docs\">Docs</h1>\n<p>See <a href=\"/docs/guide/setup/#c-install\">setup</a> and <a href=\"/ja/docs/\">日本語</a>.</p>\n");
+        assert_eq!(ja.body().as_str(), "<h1 id=\"c-ドキュメント\">ドキュメント</h1>\n<p><a href=\"/ja/docs/guide/setup/\">準備</a> and <a href=\"/docs/guide/setup/#c-install\">English</a>.</p>\n");
+        // The standard page: the language and the direction of the page, and {nav} of its language
+        let html = |url: &str| crate::Template::to_html(&super::page(page(url)));
+        let ar = html("/ar/docs/zebra/");
+        assert!(ar.starts_with("<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n"), "{ar}");
+        assert!(ar.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/ar/docs/zebra/\" aria-current=\"page\">حمار وحشي</a></li>\n</ul>\n</nav>"), "{ar}");
+        let setup = html("/ja/docs/guide/setup/");
+        assert!(setup.starts_with("<!doctype html>\n<html lang=\"ja\" dir=\"ltr\">\n"), "{setup}");
+        assert!(setup.contains("<li><a href=\"/ja/docs/\">ドキュメント</a></li>\n<li><span>guide</span>\n<ul>\n<li><a href=\"/ja/docs/guide/setup/\" aria-current=\"page\">準備</a></li>"), "{setup}");
+        assert!(setup.contains("<a href=\"/ja/docs/\" rel=\"prev\"><span>Previous</span> ドキュメント</a>"), "{setup}");
+        // The pages a language has not: a warning for each language, with the languages that have them
+        assert_eq!(read.warnings.len(), 2, "{:?}", read.warnings);
+        assert_eq!(read.warnings[0], "warning: content/ja: not in ja, and a 404 at its URL in ja: zebra.md (written in en, ar). Give .require_all_languages() to the folder to stop the build on a page missing in a language");
+        assert!(read.warnings[1].starts_with("warning: content/ar: not in ar, and a 404 at its URL in ar: guide/setup.md (written in en, ja), index.md (written in en, ja). "), "{:?}", read.warnings);
+        // ... a problem for each page, when the folder asks for every page in every language
+        let why = super::read(&folder.require_all_languages(), true, Some(&LANGUAGES)).err().unwrap();
+        assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
+        assert!(why.contains("\n  content/ja/zebra.md: missing (written in en, ar), and .require_all_languages() asks for each page in every language: write it, or take the setting out"), "{why}");
+        assert!(why.contains("\n  content/ar/index.md: missing (written in en, ja)") && why.contains("\n  content/ar/guide/setup.md: missing"), "{why}");
+        // ... and a warning on a site without languages, where it does nothing
+        let plain = folder_of(&dir, "plain", &[("index.md", "# A\n")]).require_all_languages();
+        let warnings = super::read(&plain, true, None).unwrap().warnings;
+        assert_eq!(warnings, ["warning: plain: .require_all_languages() does nothing on a site without languages (App::locales): take it out"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A translation is the file at the same path in each language's folder: `setup.md` in both, or `setup/index.md` in
+    /// both. Two paths for one page (`en/setup.md`, `ja/setup/index.md`) stop the build, missing pages or not
+    #[test]
+    fn a_translation_is_the_file_at_the_same_path() {
+        let dir = temp("same-path");
+        let two = &LANGUAGES[..2];
+        for (name, en, ja) in [("files", "setup.md", "setup.md"), ("folders", "setup/index.md", "setup/index.md")] {
+            let folder = folder_of(&dir, name, &[(&format!("en/{en}"), "# Setup\n"), (&format!("ja/{ja}"), "# 準備\n")]).at("/docs/");
+            for strict in [false, true] {
+                let folder = if strict { folder.require_all_languages() } else { folder };
+                let read = super::read(&folder, false, Some(two)).unwrap_or_else(|why| panic!("{name} {strict}: {why}"));
+                assert!(read.warnings.is_empty(), "{name}: {:?}", read.warnings);
+                let urls = [Some("/docs/setup/".to_string()), Some("/ja/docs/setup/".to_string())];
+                assert!(read.pages.iter().all(|page| *page.urls == urls), "{name}: {:?}", read.pages);
+            }
+        }
+        let split = folder_of(&dir, "split", &[("en/setup.md", "# Setup\n"), ("ja/setup/index.md", "# 準備\n"), ("en/other.md", "# Other\n")]).at("/docs/");
+        for strict in [false, true] {
+            let folder = if strict { split.require_all_languages() } else { split };
+            let why = super::read(&folder, false, Some(two)).err().unwrap();
+            assert_eq!(
+                why,
+                "1 problem(s) in the Markdown of split:\n  split/en/setup.md and split/ja/setup/index.md are the page /docs/setup/ in two languages, from two paths: a translation is the file at the same path in each language's folder. Name both setup.md, or both setup/index.md"
+            );
+        }
+        // Two files of one language for one page: told once, as on a site without languages
+        let twice = folder_of(&dir, "twice", &[("en/a.md", "# A\n"), ("en/a/index.md", "# A\n"), ("ja/a.md", "# A\n")]).at("/docs/");
+        let why = super::read(&twice, false, Some(two)).err().unwrap();
+        assert_eq!(why, "1 problem(s) in the Markdown of twice:\n  twice/en/a.md and twice/en/a/index.md are both the page /docs/a/: rename one");
+        // A language without a folder: each page is missing in it, and in it alone
+        let complete = folder_of(&dir, "complete", &[("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# 文書\n"), ("ja/setup.md", "# 準備\n"), ("ja/draft.md", "+++\ndraft = true\n+++\n")]);
+        let read = super::read(&complete, false, Some(&LANGUAGES)).unwrap();
+        assert_eq!(read.warnings, ["warning: complete/ar: not in ar, and a 404 at its URL in ar: index.md (written in en, ja), setup.md (written in en, ja). Give .require_all_languages() to the folder to stop the build on a page missing in a language"]);
+        let why = super::read(&complete.require_all_languages(), false, Some(&LANGUAGES)).err().unwrap();
+        assert!(why.starts_with("2 problem(s) in the Markdown of complete:\n  complete/ar/index.md: missing (written in en, ja)") && why.contains("\n  complete/ar/setup.md: missing (written in en, ja)"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A heading named on a path without a language stops the build where the Gate sends that path to a language:
+    /// the visitor's language may be one whose page has other headings
+    #[test]
+    fn a_heading_on_a_path_without_a_language_is_refused_where_the_gate_chooses_the_language() {
+        let dir = temp("redirected-heading");
+        const PREFIXED: [super::FolderLanguage; 2] = [
+            super::FolderLanguage { index: 0, tag: "en", dir: "ltr", prefix: Some("en"), default: true },
+            super::FolderLanguage { index: 1, tag: "ja", dir: "ltr", prefix: Some("ja"), default: false },
+        ];
+        let start = ("en/start.md", "# Start\n\n## Install\n");
+        let with = |name: &str, links: &str| folder_of(&dir, name, &[start, ("en/index.md", "# Docs\n"), ("ja/index.md", &format!("# 文書\n\n{links}\n"))]).at("/docs/");
+        let bad = with("bad", "[a](/docs/start/#install) [b](/docs/start#install) [c](/docs/start/?x=1#instal)");
+        let why = super::read(&bad, false, Some(&PREFIXED)).err().unwrap();
+        assert_eq!(
+            why,
+            [
+                "3 problem(s) in the Markdown of bad:",
+                "bad/ja/index.md:3: the link /docs/start/#install names a heading of a page by its path without a language: /docs/start/ is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/#install), or to /docs/start/ without a heading",
+                "bad/ja/index.md:3: the link /docs/start#install names a heading of a page by its path without a language: /docs/start is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/#install), or to /docs/start without a heading",
+                "bad/ja/index.md:3: the link /docs/start/?x=1#instal names a heading of a page by its path without a language: /docs/start/ is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/?x=1#instal), or to /docs/start/ without a heading",
+            ]
+            .join("\n  ")
+        );
+        // The path alone is the Gate's to send to a language; a URL in one language has that page's headings
+        let good = with("good", "[a](/docs/start/) [b](/en/docs/start/#install) [c](/about#team) [d](/docs/other#x)");
+        let read = super::read(&good, false, Some(&PREFIXED)).unwrap();
+        let ja = read.pages.iter().find(|page| page.url() == "/ja/docs/").unwrap();
+        assert_eq!(ja.body().as_str(), "<h1 id=\"c-文書\">文書</h1>\n<p><a href=\"/docs/start/\">a</a> <a href=\"/en/docs/start/#c-install\">b</a> <a href=\"/about#team\">c</a> <a href=\"/docs/other#x\">d</a></p>\n");
+        let typo = with("typo", "[b](/en/docs/start/#instal)");
+        assert!(super::read(&typo, false, Some(&PREFIXED)).err().unwrap().contains("the link names #instal, and /en/docs/start/ has no heading of that id (its headings are #start, #install)"));
+        // The suggestion is in a language whose page has the heading: this one's first
+        let both = folder_of(&dir, "both", &[start, ("ja/start.md", "# 開始\n\n## 準備\n"), ("ja/index.md", "# 文書\n\n[a](/docs/start/#準備) [b](/docs/start/#install) [c](start.md#準備)\n")]).at("/docs/");
+        let why = super::read(&both, false, Some(&PREFIXED)).err().unwrap();
+        assert!(why.starts_with("2 problem(s)") && why.contains("(/ja/docs/start/#準備)") && why.contains("(/en/docs/start/#install)"), "{why}");
+        // Without a prefix on the default language, the path is the default language's page, and its headings are checked
+        let plain = with("plain", "[a](/docs/start/#install)");
+        let read = super::read(&plain, false, Some(&LANGUAGES[..2])).unwrap();
+        assert!(read.pages.iter().any(|page| page.body().as_str().contains("<a href=\"/docs/start/#c-install\">a</a>")));
+        let typo = with("plain-typo", "[a](/docs/start/#instal)");
+        assert!(super::read(&typo, false, Some(&LANGUAGES[..2])).err().unwrap().contains("the link names #instal, and /docs/start/ has no heading of that id"));
+        // and a path the Gate does not send to a language is not looked up: a page in Japanese only is at /ja/docs/only/
+        let only = folder_of(&dir, "plain-only", &[start, ("ja/only.md", "# 唯一\n"), ("ja/index.md", "# 文書\n\n[a](/docs/only/#x)\n")]).at("/docs/");
+        let read = super::read(&only, false, Some(&LANGUAGES[..2])).unwrap();
+        assert!(read.pages.iter().any(|page| page.body().as_str().contains("<a href=\"/docs/only/#x\">a</a>")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page that is a draft in a language is missing there, as a page with no file is, and the message says to publish it
+    #[test]
+    fn a_draft_in_one_language_is_told_as_a_draft() {
+        let dir = temp("draft-translation");
+        let folder = folder_of(&dir, "drafts", &[("en/setup.md", "# Setup\n"), ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n"), ("en/guide.md", "# Guide\n")]).at("/docs/");
+        let two = &LANGUAGES[..2];
+        let read = super::read(&folder, false, Some(two)).unwrap();
+        assert_eq!(read.warnings, ["warning: drafts/ja: not in ja, and a 404 at its URL in ja: guide.md (written in en), setup.md (a draft, published in en). Give .require_all_languages() to the folder to stop the build on a page missing in a language"]);
+        // Not generated, and not a URL of the page in Japanese
+        assert_eq!(read.pages.iter().map(|page| page.url()).collect::<Vec<_>>(), ["/docs/guide/", "/docs/setup/"]);
+        assert!(read.pages.iter().all(|page| page.urls.len() == 2 && page.urls[1].is_none()), "{:?}", read.pages);
+        let why = super::read(&folder.require_all_languages(), false, Some(two)).err().unwrap();
+        assert_eq!(
+            why,
+            [
+                "2 problem(s) in the Markdown of drafts:",
+                "drafts/ja/guide.md: missing (written in en), and .require_all_languages() asks for each page in every language: write it, or take the setting out",
+                "drafts/ja/setup.md: a draft (draft = true), published in en, and .require_all_languages() asks for each page in every language: publish it, or take the setting out",
+            ]
+            .join("\n  ")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On a site with languages, what is not a folder of a language at the root of a folder stops the build, and so
+    /// does a relative link to a page of another language: an existing folder is never read as pages in no language
+    #[test]
+    fn what_is_not_in_the_folder_of_a_language_stops_the_build() {
+        let dir = temp("not-languages");
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("index.md", "# Home\n"),
+                ("notes.txt", "x"),
+                ("JA/index.md", "# A\n"),
+                ("guide/setup.md", "# Setup\n"),
+                ("en/index.md", "# Docs\n"),
+                ("en/only.md", "# Only\n"),
+                ("ja/only.md", "# 唯一\n"),
+                ("en/style.css", "h1 { color: red }\n"),
+                ("ar/index.md", "# Ar\n\n[only](only.md) [up](../en/index.md) [none](none.md)\n"),
+            ],
+        )
+        .at("/docs/");
+        let why = super::read(&folder, false, Some(&LANGUAGES)).err().unwrap();
+        assert!(why.starts_with("8 problem(s) in the Markdown of content:\n"), "{why}");
+        for problem in [
+            "content/JA/: the folder of a language is named with its tag as the site declares it: rename it content/ja/",
+            "content/guide/: on a site with languages, a folder at the root of a folder of Markdown is the folder of one of its languages (en/, ja/, ar/), and guide is not one. Move it into the folder of its language (content/en/guide/)",
+            "content/index.md: on a site with languages, the pages of a folder of Markdown are in a folder per language. Move the file into the folder of its language (content/en/index.md)",
+            "content/notes.txt: only Markdown files (.md) are read in this folder",
+            "content/en/style.css: layout.html and style.css are read at the folder's root only (content/style.css), for the pages of all its languages",
+            "content/ar/index.md:3: the link only.md is to only.md, which is not in ar (en has it): a relative link is to a page of the same language. Link to the page in another language with its URL (/docs/only/)",
+            "content/ar/index.md:3: the link ../en/index.md leaves the folder of ar: a relative link is to a page of the same language",
+            "content/ar/index.md:3: the link none.md is to none.md, and the folder has no such file",
+        ] {
+            assert!(why.contains(&format!("\n  {problem}")), "{problem}\n{why}");
+        }
+        // The same folder on a site without languages: its folders are folders of pages
+        std::fs::remove_file(dir.join("content/notes.txt")).unwrap();
+        std::fs::remove_file(dir.join("content/en/style.css")).unwrap();
+        std::fs::write(dir.join("content/ar/index.md"), "# Ar\n").unwrap();
+        let urls: Vec<String> = super::read(&folder, false, None).unwrap().pages.iter().map(|page| page.url().to_string()).collect();
+        assert_eq!(urls, ["/docs/", "/docs/JA/", "/docs/ar/", "/docs/en/", "/docs/en/only/", "/docs/guide/setup/", "/docs/ja/only/"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// {hermet:lang} and {hermet:dir} in the <html> of a layout.html write the language of each page, on a site with
+    /// languages only
+    #[test]
+    fn a_layout_writes_the_language_of_each_page() {
+        let dir = temp("layout-languages");
+        let layout = "<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n<head>\n<title>{title}</title>\n{hermet:head}\n</head>\n<body>\n{body}\n</body>\n</html>\n";
+        let folder = folder_of(&dir, "content", &[("layout.html", layout), ("en/index.md", "# Docs\n"), ("ar/index.md", "# وثائق\n")]);
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let html: Vec<String> = read.pages.iter().map(|page| crate::with_head(Some(""), || crate::Template::to_html(&super::page(page)))).collect();
+        assert!(html[0].starts_with("<!doctype html>\n<html lang=\"en\" dir=\"ltr\">\n"), "{}", html[0]);
+        assert!(html[1].starts_with("<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n"), "{}", html[1]);
+        let plain = folder_of(&dir, "plain", &[("layout.html", layout), ("index.md", "# Docs\n")]);
+        let why = super::read(&plain, true, None).err().unwrap();
+        assert!(why.contains("\n  plain/layout.html:2: {hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -4,7 +4,8 @@ A site in two languages, English and Japanese, with a prefix on every language (
 generated at build time, each in the languages it was written in: post `a` in both, `b` in English only, `c` in
 Japanese only. A post's URL in a language it was not written in is a 404, with no page of another language in its
 place. A path without a language (`/posts/a`) is redirected to the visitor's language among those the post was
-written in.
+written in. A folder of Markdown, `content/docs/`, has a folder per language: its pages are at `/en/docs/…` and
+`/ja/docs/…`, and one page of each language has no translation.
 
 Not deployed. It is the code to read for a site in more than one language, and `tests/local.py` checks it on
 `hermet dev`.
@@ -14,7 +15,8 @@ Not deployed. It is the code to read for a site in more than one language, and `
 | `cloudflare.rs` | Mode default: static generation and the public origin (for the canonical URLs and `sitemap.xml`). Mode local-checks: the same site with the routes for checks, built without static generation |
 | `src/lang.rs` | The languages: `#[derive(hermet::Locale)]`, `#[locale(prefix = "all")]` |
 | `src/posts.rs` | The posts and their texts in each language, and the list of URLs to generate: each post in each language it was written in, made with `Lang::url` |
-| `src/manifest.rs` | `App<Lang>` with `.locales()`: the top page (`.prerender()`), the posts (`.prerender_each(posts::urls)`), a page rendered on request with a Server Island, and a page at its path only (`.unlocalized()`) |
+| `src/manifest.rs` | `App<Lang>` with `.locales()`: the top page (`.prerender()`), the posts (`.prerender_each(posts::urls)`), a page rendered on request with a Server Island, a page at its path only (`.unlocalized()`), and the folder of Markdown (`App::markdown`, in the standard page) |
+| `content/docs/en/`, `content/docs/ja/` | The pages of the folder of Markdown in each language. `english-only.md` is in `en/` only, and `japanese-only.md` in `ja/` only: the build writes a warning for each |
 | `src/pages/` | The pages. A page in languages writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`; the `.unlocalized()` page writes `lang="en"` as text |
 | `src/components/greeting.rs` | A Server Island that reads the language of the page it is on (`context::ServerIsland<Lang>`) |
 | `src/bin/render.rs` | The render program (`hermet::render_main!`), which writes the generated pages |
@@ -33,6 +35,10 @@ Not deployed. It is the code to read for a site in more than one language, and `
 4. `GET /posts/b` with `Accept-Language: ja`: the Gate finds that `/posts/b` was written in English only, and
    redirects (302) to `/en/posts/b`. `GET /posts/zzz`: written in no language, so a 404, with no redirect.
 5. `GET /ja/hello`: the Renderer renders the page in Japanese, and the Server Island on it gets Japanese too.
+6. The render program writes each file of `content/docs/en/` and `content/docs/ja/` at the URL of its language
+   (`ja/start.md` is `/ja/docs/start/`), in that language, with a navigation of that language's pages. The paths of
+   the folder's pages go into the record too: `GET /docs/start` with `Accept-Language: ja` is redirected to
+   `/ja/docs/start/`, and `GET /docs/english-only` to `/en/docs/english-only/` whatever the visitor's language.
 
 ## Run it
 

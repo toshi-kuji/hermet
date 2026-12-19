@@ -3,7 +3,7 @@ name = "hermet-languages"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "A site in two languages: pages in each language, generated at build time and rendered on request, a Server Island that reads the language, and posts that are not translated into every language"
+description = "A site in two languages: pages in each language, generated at build time and rendered on request, a Server Island that reads the language, posts that are not translated into every language, and a folder of Markdown in both languages"
 
 [lib]
 # cdylib: the Worker (worker-build). The render program below reads src/lib.rs as a module
@@ -20,7 +20,8 @@ test = false
 native = "hermet-languages"
 
 [dependencies]
-hermet = { path = "../../crates/hermet", features = ["locales"] }
+# markdown: the folder of Markdown in both languages (content/docs/en/, content/docs/ja/)
+hermet = { path = "../../crates/hermet", features = ["locales", "markdown"] }
 worker = { workspace = true }
 # The answers of the routes of the build for checks
 serde = { version = "1", features = ["derive"] }
