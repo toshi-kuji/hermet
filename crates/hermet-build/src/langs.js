@@ -1,3 +1,4 @@
+// hermet-langs.js: the record of languages, written by hermet build.
 // The record of the languages each URL of a list was written in (#302), as the Worker reads it. Static generation puts
 // this module, the record (hermet-langs.bin, a data module) and a line that imports this module at the top of the main
 // module into the Worker, only when the site's render program wrote a record. The form is in hermet-syntax

@@ -26,8 +26,13 @@ pub const DATA_MODULE: &str = "hermet-langs.bin";
 pub const JS_MODULE: &str = "hermet-langs.js";
 /// The line the main module gets first when the Worker has the record.
 pub const IMPORT_LINE: &str = "import \"./hermet-langs.js\";\n";
+/// The first line of the module that reads the record: static generation takes out or replaces a file of that name
+/// beside the main module only when it begins so (one the site's build wrote is the site's).
+pub const JS_MARK: &str = "// hermet-langs.js: the record of languages, written by hermet build.\n";
 
-const MAGIC: &[u8; 4] = b"HMLR";
+/// The first bytes of a record: static generation takes out or replaces a file named [`DATA_MODULE`] only when it
+/// begins so.
+pub const MAGIC: &[u8; 4] = b"HMLR";
 /// The version of the form this crate writes and reads.
 pub const VERSION: u8 = 1;
 const HEADER: usize = 12;

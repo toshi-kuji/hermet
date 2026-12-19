@@ -354,31 +354,65 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 /// and the module that reads it, beside the main module, and a line at the top of the main module that imports the
 /// second. A record that cannot be read stops the build. Without a record, takes out what an earlier build put there.
 /// The number of paths in the record when the Worker has it.
+///
+/// A file of those names that Hermet did not write (the record begins with `HMLR`, the module with
+/// [`JS_MARK`](hermet_syntax::langs_record::JS_MARK)) is the site's: it is never taken out or replaced. Without a record
+/// it stays as the site's build wrote it, and so does the main module's import of it; with one, it stops the build.
 fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &Path) -> Result<Option<usize>, String> {
-    use hermet_syntax::langs_record::{DATA_MODULE, IMPORT_LINE, JS_MODULE};
+    use hermet_syntax::langs_record::{DATA_MODULE, IMPORT_LINE, JS_MARK, JS_MODULE, MAGIC};
     let Some(main) = resolved.table.get("main").and_then(|v| v.as_str()) else { return Ok(None) };
     let main = root.join(main);
     let dir = main.parent().ok_or_else(|| format!("{} has no folder", main.display()))?;
     let js = fs::read_to_string(&main).map_err(|e| format!("cannot read {}: {e}", main.display()))?;
-    let plain = js.strip_prefix(IMPORT_LINE).unwrap_or(&js);
-    for name in [DATA_MODULE, JS_MODULE] {
-        match fs::remove_file(dir.join(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot remove {}: {e}", dir.join(name).display())),
-        }
-    }
-    let bytes = match fs::read(record) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if plain.len() != js.len() {
-                fs::write(&main, plain).map_err(|e| format!("cannot write {}: {e}", main.display()))?;
+    // Each name: absent (None), Hermet's (Some(true)) or the site's (Some(false))
+    let whose = |name: &str, mark: &[u8]| -> Result<Option<bool>, String> {
+        let path = dir.join(name);
+        match fs::File::open(&path) {
+            Ok(file) => {
+                let mut start = Vec::with_capacity(mark.len());
+                std::io::Read::read_to_end(&mut std::io::Read::take(file, mark.len() as u64), &mut start).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                Ok(Some(start == mark))
             }
-            return Ok(None);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
         }
+    };
+    let data = whose(DATA_MODULE, MAGIC)?;
+    let reader = whose(JS_MODULE, JS_MARK.as_bytes())?;
+    let bytes = match fs::read(record) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read the record of languages the render program wrote: {e}")),
     };
-    let paths = hermet_syntax::langs_record::read(&bytes).map_err(|why| format!("the render program wrote a record of languages that cannot be read: {why}"))?.len();
+    // A record that cannot be read stops the build before anything is changed
+    let paths = match &bytes {
+        Some(bytes) => Some(hermet_syntax::langs_record::read(bytes).map_err(|why| format!("the render program wrote a record of languages that cannot be read: {why}"))?.len()),
+        None => None,
+    };
+    if paths.is_some() {
+        if let Some(name) = [(DATA_MODULE, data), (JS_MODULE, reader)].into_iter().find_map(|(name, whose)| (whose == Some(false)).then_some(name)) {
+            return Err(format!(
+                "{} is in the Worker's folder, and Hermet did not write it: static generation puts the record of languages there under this name (#302). Rename the file in the site's build",
+                dir.join(name).display()
+            ));
+        }
+    }
+    for (name, whose) in [(DATA_MODULE, data), (JS_MODULE, reader)] {
+        if whose == Some(true) {
+            fs::remove_file(dir.join(name)).map_err(|e| format!("cannot remove {}: {e}", dir.join(name).display()))?;
+        }
+    }
+    // The import is Hermet's unless the module it names is the site's
+    let plain = match reader {
+        Some(false) => js.as_str(),
+        _ => js.strip_prefix(IMPORT_LINE).unwrap_or(&js),
+    };
+    let (Some(bytes), Some(paths)) = (bytes, paths) else {
+        if plain.len() != js.len() {
+            fs::write(&main, plain).map_err(|e| format!("cannot write {}: {e}", main.display()))?;
+        }
+        return Ok(None);
+    };
     fs::write(dir.join(DATA_MODULE), &bytes).map_err(|e| format!("cannot write {}: {e}", dir.join(DATA_MODULE).display()))?;
     fs::write(dir.join(JS_MODULE), include_str!("langs.js")).map_err(|e| format!("cannot write {}: {e}", dir.join(JS_MODULE).display()))?;
     fs::write(&main, format!("{IMPORT_LINE}{plain}")).map_err(|e| format!("cannot write {}: {e}", main.display()))?;
@@ -1457,18 +1491,60 @@ mod tests {
         // Placed again: one import line
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(Some(1)));
         assert_eq!(fs::read_to_string(&main).unwrap().matches(IMPORT_LINE).count(), 1);
-        // A broken record stops the build, with the reason
+        // A broken record stops the build, with the reason, and changes nothing
         let mut broken = bytes.clone();
         broken.push(0);
         fs::write(&record, &broken).unwrap();
         let why = place_langs_record(&site, &resolved, &record).unwrap_err();
         assert!(why.starts_with("the render program wrote a record of languages that cannot be read: the record of languages is broken: there are bytes after its last entry"), "{why}");
+        assert_eq!(fs::read_to_string(&main).unwrap(), format!("{IMPORT_LINE}{built}"));
+        assert_eq!(fs::read(site.join("build").join(DATA_MODULE)).unwrap(), bytes);
         // A later build without a record takes out what an earlier one put there
         fs::remove_file(&record).unwrap();
-        fs::write(&main, format!("{IMPORT_LINE}{built}")).unwrap();
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(None));
         assert_eq!(fs::read_to_string(&main).unwrap(), built);
         assert!(!site.join("build").join(DATA_MODULE).exists() && !site.join("build").join(JS_MODULE).exists());
+        let _ = fs::remove_dir_all(&site);
+    }
+
+    /// Files of the record's names that the site's build wrote are the site's: a site without a record keeps them as
+    /// they are, the main module's import of one too, and a site with a record is stopped, with nothing changed.
+    #[test]
+    fn files_of_the_names_of_the_record_that_the_site_wrote_are_kept() {
+        use hermet_syntax::langs_record::{self, DATA_MODULE, IMPORT_LINE, JS_MARK, JS_MODULE};
+        assert!(include_str!("langs.js").starts_with(JS_MARK), "the module that reads the record begins with its mark");
+        let site = std::env::temp_dir().join(format!("hermet-langs-site-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&site);
+        fs::create_dir_all(site.join("build")).unwrap();
+        let main = site.join("build/index.js");
+        let record = site.join("record");
+        let resolved = resolved_dev();
+        let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect()).unwrap();
+        for (name, theirs) in [(JS_MODULE, &b"export const languages = [];\n"[..]), (DATA_MODULE, &b"the site's data\n"[..])] {
+            // The site's main module imports its module
+            let built = format!("{}export default {{ fetch() {{}} }};\n", if name == JS_MODULE { IMPORT_LINE } else { "" });
+            let other = site.join("build").join(if name == JS_MODULE { DATA_MODULE } else { JS_MODULE });
+            let _ = fs::remove_file(&other);
+            fs::write(&main, &built).unwrap();
+            fs::write(site.join("build").join(name), theirs).unwrap();
+            // Without a record: kept, and so is the main module's import of the site's module
+            let _ = fs::remove_file(&record);
+            assert_eq!(place_langs_record(&site, &resolved, &record), Ok(None));
+            assert_eq!(fs::read(site.join("build").join(name)).unwrap(), theirs);
+            assert_eq!(fs::read_to_string(&main).unwrap(), built);
+            // With a record: the build stops and names the file
+            fs::write(&record, &bytes).unwrap();
+            let why = place_langs_record(&site, &resolved, &record).unwrap_err();
+            let path = site.join("build").join(name);
+            assert_eq!(
+                why,
+                format!("{} is in the Worker's folder, and Hermet did not write it: static generation puts the record of languages there under this name (#302). Rename the file in the site's build", path.display())
+            );
+            assert_eq!(fs::read(&path).unwrap(), theirs);
+            assert_eq!(fs::read_to_string(&main).unwrap(), built);
+            assert!(!other.exists());
+            fs::remove_file(&path).unwrap();
+        }
         let _ = fs::remove_dir_all(&site);
     }
 
