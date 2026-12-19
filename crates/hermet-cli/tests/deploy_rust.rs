@@ -1088,7 +1088,11 @@ fn a_new_site_checks_and_builds_as_it_is_made() {
     assert!(output.contains("No problems. Warnings: 0"), "{output}");
     let (status, output) = run("hermet build", "build.log");
     assert_eq!(status.code(), Some(0), "{output}");
-    assert!(output.contains("rendered 1 page(s)") && output.contains("Manifest: complete") && !output.contains("warning"), "{output}");
+    assert!(output.contains("rendered 1 page(s)") && output.contains("Manifest: complete"), "{output}");
+    // No warning about the site: none from the compiler, and none from Hermet's checks. A warning about a tool of
+    // the machine (`tool.…`: how worker-build was installed on a CI runner, for one) is not about the site.
+    let about_the_site: Vec<&str> = output.lines().filter(|line| line.contains("warning") && !line.starts_with("warning [tool.")).collect();
+    assert!(about_the_site.is_empty(), "{about_the_site:?}\n{output}");
 
     // The page, and no other file
     let public = site.join(".hermet/public");
