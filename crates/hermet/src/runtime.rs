@@ -11255,7 +11255,7 @@ mod tests {
         #[test]
         fn a_folder_of_markdown_has_a_folder_per_language() {
             let dir = out_dir("markdown-per-language");
-            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n\n[Next](next.md)\n"), ("en/next.md", "# Next\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/setup.md", "# 準備\n")] {
+            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n\n[Next](next.md)\n"), ("en/next.md", "# Next\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/setup.md", "# 準備\n"), ("ja/next.md", "+++\ndraft = true\n+++\n# 次\n")] {
                 let file = dir.join("content").join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, text).unwrap();
@@ -11297,7 +11297,7 @@ mod tests {
             // Where a language's prefix is, for the folder's pages in the default language
             let why = written("/ja/", "out-ja").unwrap_err();
             assert!(why.starts_with("/ja/: a page of the Markdown of content (en/index.md), and it is at /ja, the path of the language ja"), "{why}");
-            // The sitemap has each page in each language it is in, and no URL of a page missing in a language
+            // The sitemap has each page in each language it is in, and no URL of a page missing in a language or a draft there
             static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
             let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
             let hooks = app.core.locales.expect("a site with languages has its hooks");
@@ -11340,7 +11340,7 @@ mod tests {
         #[test]
         fn with_a_prefix_on_every_language_a_page_of_markdown_is_in_the_record() {
             let dir = out_dir("markdown-record");
-            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/only.md", "# 日本語だけ\n")] {
+            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/only.md", "# 日本語だけ\n"), ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n")] {
                 let file = dir.join("content").join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, text).unwrap();
@@ -11352,6 +11352,8 @@ mod tests {
             let record = out.join("record.bin");
             assert_eq!(site("content").write_prerendered_with(&out, Some(&record)), Ok(6));
             assert!(out.join("en/docs/setup/index.html").exists() && out.join("ja/docs/only/index.html").exists());
+            // A draft is in no language: not generated, not in the record
+            assert!(!out.join("ja/docs/setup").exists());
             let bytes = std::fs::read(&record).unwrap();
             let entries = hermet_syntax::langs_record::read(&bytes).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
             assert_eq!(entries, [("/docs/".to_string(), 0b11), ("/docs/only/".to_string(), 0b10), ("/docs/setup/".to_string(), 0b01)]);

@@ -532,8 +532,11 @@ mod read {
         // without a language (en/setup.md and ja/setup/index.md) are refused: the redirect of that URL would take either
         let mut by_path: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
         let mut split = false;
+        // The drafts of each language (by index in `Locale::ALL`, then file): a page missing as a draft is told as one
+        let mut drafts_in: BTreeSet<(usize, &str)> = BTreeSet::new();
         for group in &groups {
             let Some(language) = group.language else { continue };
+            drafts_in.extend(group.sources.iter().filter(|s| s.draft).map(|s| (language.index, s.rel.as_str())));
             for source in group.sources.iter().filter(|s| !s.draft) {
                 in_languages.entry(source.rel.as_str()).or_insert_with(|| vec![None; count])[language.index] = Some(source.url.clone());
                 match by_path.get(source.path.as_str()) {
@@ -573,6 +576,19 @@ mod read {
                 .filter(|other| other.language != group.language)
                 .flat_map(|other| other.sources.iter().filter(|s| !s.draft).map(move |s| (s.rel.as_str(), (other.language.map_or("", |l| l.tag), s.url.as_str()))))
                 .collect();
+            // With a prefix on every language, a path without one is the Gate's to send to a language (#381)
+            let redirected: BTreeMap<&str, Vec<&str>> = match (languages, group.language) {
+                (Some(languages), Some(language)) if languages.iter().any(|l| l.default && l.prefix.is_some()) => by_path
+                    .iter()
+                    .filter_map(|(path, (_, rel))| {
+                        let urls = in_languages.get(rel)?;
+                        let first = urls[language.index].as_deref();
+                        let rest = languages.iter().filter(|l| l.index != language.index).filter_map(|l| urls[l.index].as_deref());
+                        Some((*path, first.into_iter().chain(rest).collect()))
+                    })
+                    .collect(),
+                _ => BTreeMap::new(),
+            };
             let site = Site {
                 pages: group.sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
                 urls: urls.clone(),
@@ -580,6 +596,7 @@ mod read {
                 draft_urls: draft_urls.clone(),
                 language: group.language.map(|l| l.tag),
                 elsewhere,
+                redirected,
             };
             let mut pages = Vec::new();
             for source in group.sources.iter().filter(|s| !s.draft) {
@@ -601,16 +618,26 @@ mod read {
             for group in &groups {
                 let Some(language) = group.language else { continue };
                 let tag = language.tag;
-                let missing: Vec<(&str, String)> = in_languages
+                // Each with the languages that have it, and whether it is a draft in this one
+                let missing: Vec<(&str, String, bool)> = in_languages
                     .iter()
                     .filter(|(_, urls)| urls[language.index].is_none())
-                    .map(|(rel, urls)| (*rel, languages.iter().filter(|l| urls[l.index].is_some()).map(|l| l.tag).collect::<Vec<_>>().join(", ")))
+                    .map(|(rel, urls)| (*rel, languages.iter().filter(|l| urls[l.index].is_some()).map(|l| l.tag).collect::<Vec<_>>().join(", "), drafts_in.contains(&(language.index, *rel))))
                     .collect();
                 if missing.is_empty() {
                 } else if folder.all_languages {
-                    problems.extend(missing.iter().map(|(rel, others)| format!("{}/{rel}: missing (written in {others}), and .require_all_languages() asks for each page in every language: write it, or take the setting out", group.shown)));
+                    problems.extend(missing.iter().map(|(rel, others, draft)| match draft {
+                        true => format!("{}/{rel}: a draft (draft = true), published in {others}, and .require_all_languages() asks for each page in every language: publish it, or take the setting out", group.shown),
+                        false => format!("{}/{rel}: missing (written in {others}), and .require_all_languages() asks for each page in every language: write it, or take the setting out", group.shown),
+                    }));
                 } else {
-                    let listed: Vec<String> = missing.iter().map(|(rel, others)| format!("{rel} (written in {others})")).collect();
+                    let listed: Vec<String> = missing
+                        .iter()
+                        .map(|(rel, others, draft)| match draft {
+                            true => format!("{rel} (a draft, published in {others})"),
+                            false => format!("{rel} (written in {others})"),
+                        })
+                        .collect();
                     warnings.push(format!("warning: {}: not in {tag}, and a 404 at its URL in {tag}: {}. Give .require_all_languages() to the folder to stop the build on a page missing in a language", group.shown, listed.join(", ")));
                 }
             }
@@ -1362,6 +1389,10 @@ mod read {
         language: Option<&'a str>,
         /// By file: a page of another language that this one has not, with that language's tag and the page's URL
         elsewhere: BTreeMap<&'a str, (&'a str, &'a str)>,
+        /// On a site with a prefix on every language, the paths without a language that the Gate redirects to a page
+        /// of the folder in a language chosen for the visitor (`/docs/setup/`), each with the page's URLs in the
+        /// languages that have it: this one's first, then in the site's order
+        redirected: BTreeMap<&'a str, Vec<&'a str>>,
     }
 
     /// One page, as HTML that passes the trusted HTML check.
@@ -1701,6 +1732,18 @@ mod read {
                     return Err(format!("the link {dest} is to the page of {rel}, which is a draft (draft = true): its page is not generated"));
                 }
             }
+            // A heading of a page whose path has no language: the Gate sends the visitor to the page in a language
+            // chosen for them, whose headings are not this language's
+            if let (None, Some(fragment)) = (ids, fragment) {
+                if let Some(urls) = site.redirected.get(path).or_else(|| site.redirected.get(format!("{path}/").as_str())) {
+                    // The URL in a language whose page has the heading, this one's first; or else in the first language
+                    let name = percent_decoded(fragment);
+                    let url = urls.iter().find(|url| site.urls.get(**url).is_some_and(|ids| ids.contains(&name))).or(urls.first()).copied().unwrap_or(path);
+                    return Err(format!(
+                        "the link {dest} names a heading of a page by its path without a language: {path} is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language ({url}{query}#{fragment}), or to {path} without a heading"
+                    ));
+                }
+            }
             let href = match (ids, fragment) {
                 (Some(ids), Some(fragment)) => format!("{path}{query}#c-{}", encoded(&heading(ids, fragment, path)?)),
                 _ => escaped,
@@ -1816,6 +1859,7 @@ mod read {
             draft_urls: sources.iter().filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect(),
             language: None,
             elsewhere: BTreeMap::new(),
+            redirected: BTreeMap::new(),
         };
         convert(&sources[0], &site)
     }
@@ -2837,6 +2881,77 @@ mod tests {
         assert_eq!(read.warnings, ["warning: complete/ar: not in ar, and a 404 at its URL in ar: index.md (written in en, ja), setup.md (written in en, ja). Give .require_all_languages() to the folder to stop the build on a page missing in a language"]);
         let why = super::read(&complete.require_all_languages(), false, Some(&LANGUAGES)).err().unwrap();
         assert!(why.starts_with("2 problem(s) in the Markdown of complete:\n  complete/ar/index.md: missing (written in en, ja)") && why.contains("\n  complete/ar/setup.md: missing (written in en, ja)"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A heading named on a path without a language stops the build where the Gate sends that path to a language:
+    /// the visitor's language may be one whose page has other headings
+    #[test]
+    fn a_heading_on_a_path_without_a_language_is_refused_where_the_gate_chooses_the_language() {
+        let dir = temp("redirected-heading");
+        const PREFIXED: [super::FolderLanguage; 2] = [
+            super::FolderLanguage { index: 0, tag: "en", dir: "ltr", prefix: Some("en"), default: true },
+            super::FolderLanguage { index: 1, tag: "ja", dir: "ltr", prefix: Some("ja"), default: false },
+        ];
+        let start = ("en/start.md", "# Start\n\n## Install\n");
+        let with = |name: &str, links: &str| folder_of(&dir, name, &[start, ("en/index.md", "# Docs\n"), ("ja/index.md", &format!("# 文書\n\n{links}\n"))]).at("/docs/");
+        let bad = with("bad", "[a](/docs/start/#install) [b](/docs/start#install) [c](/docs/start/?x=1#instal)");
+        let why = super::read(&bad, false, Some(&PREFIXED)).err().unwrap();
+        assert_eq!(
+            why,
+            [
+                "3 problem(s) in the Markdown of bad:",
+                "bad/ja/index.md:3: the link /docs/start/#install names a heading of a page by its path without a language: /docs/start/ is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/#install), or to /docs/start/ without a heading",
+                "bad/ja/index.md:3: the link /docs/start#install names a heading of a page by its path without a language: /docs/start is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/#install), or to /docs/start without a heading",
+                "bad/ja/index.md:3: the link /docs/start/?x=1#instal names a heading of a page by its path without a language: /docs/start/ is sent to the page in a language chosen for the visitor, whose headings may not be these. Link to the heading in one language (/en/docs/start/?x=1#instal), or to /docs/start/ without a heading",
+            ]
+            .join("\n  ")
+        );
+        // The path alone is the Gate's to send to a language; a URL in one language has that page's headings
+        let good = with("good", "[a](/docs/start/) [b](/en/docs/start/#install) [c](/about#team) [d](/docs/other#x)");
+        let read = super::read(&good, false, Some(&PREFIXED)).unwrap();
+        let ja = read.pages.iter().find(|page| page.url() == "/ja/docs/").unwrap();
+        assert_eq!(ja.body().as_str(), "<h1 id=\"c-文書\">文書</h1>\n<p><a href=\"/docs/start/\">a</a> <a href=\"/en/docs/start/#c-install\">b</a> <a href=\"/about#team\">c</a> <a href=\"/docs/other#x\">d</a></p>\n");
+        let typo = with("typo", "[b](/en/docs/start/#instal)");
+        assert!(super::read(&typo, false, Some(&PREFIXED)).err().unwrap().contains("the link names #instal, and /en/docs/start/ has no heading of that id (its headings are #start, #install)"));
+        // The suggestion is in a language whose page has the heading: this one's first
+        let both = folder_of(&dir, "both", &[start, ("ja/start.md", "# 開始\n\n## 準備\n"), ("ja/index.md", "# 文書\n\n[a](/docs/start/#準備) [b](/docs/start/#install) [c](start.md#準備)\n")]).at("/docs/");
+        let why = super::read(&both, false, Some(&PREFIXED)).err().unwrap();
+        assert!(why.starts_with("2 problem(s)") && why.contains("(/ja/docs/start/#準備)") && why.contains("(/en/docs/start/#install)"), "{why}");
+        // Without a prefix on the default language, the path is the default language's page, and its headings are checked
+        let plain = with("plain", "[a](/docs/start/#install)");
+        let read = super::read(&plain, false, Some(&LANGUAGES[..2])).unwrap();
+        assert!(read.pages.iter().any(|page| page.body().as_str().contains("<a href=\"/docs/start/#c-install\">a</a>")));
+        let typo = with("plain-typo", "[a](/docs/start/#instal)");
+        assert!(super::read(&typo, false, Some(&LANGUAGES[..2])).err().unwrap().contains("the link names #instal, and /docs/start/ has no heading of that id"));
+        // and a path the Gate does not send to a language is not looked up: a page in Japanese only is at /ja/docs/only/
+        let only = folder_of(&dir, "plain-only", &[start, ("ja/only.md", "# 唯一\n"), ("ja/index.md", "# 文書\n\n[a](/docs/only/#x)\n")]).at("/docs/");
+        let read = super::read(&only, false, Some(&LANGUAGES[..2])).unwrap();
+        assert!(read.pages.iter().any(|page| page.body().as_str().contains("<a href=\"/docs/only/#x\">a</a>")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page that is a draft in a language is missing there, as a page with no file is, and the message says to publish it
+    #[test]
+    fn a_draft_in_one_language_is_told_as_a_draft() {
+        let dir = temp("draft-translation");
+        let folder = folder_of(&dir, "drafts", &[("en/setup.md", "# Setup\n"), ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n"), ("en/guide.md", "# Guide\n")]).at("/docs/");
+        let two = &LANGUAGES[..2];
+        let read = super::read(&folder, false, Some(two)).unwrap();
+        assert_eq!(read.warnings, ["warning: drafts/ja: not in ja, and a 404 at its URL in ja: guide.md (written in en), setup.md (a draft, published in en). Give .require_all_languages() to the folder to stop the build on a page missing in a language"]);
+        // Not generated, and not a URL of the page in Japanese
+        assert_eq!(read.pages.iter().map(|page| page.url()).collect::<Vec<_>>(), ["/docs/guide/", "/docs/setup/"]);
+        assert!(read.pages.iter().all(|page| page.urls.len() == 2 && page.urls[1].is_none()), "{:?}", read.pages);
+        let why = super::read(&folder.require_all_languages(), false, Some(two)).err().unwrap();
+        assert_eq!(
+            why,
+            [
+                "2 problem(s) in the Markdown of drafts:",
+                "drafts/ja/guide.md: missing (written in en), and .require_all_languages() asks for each page in every language: write it, or take the setting out",
+                "drafts/ja/setup.md: a draft (draft = true), published in en, and .require_all_languages() asks for each page in every language: publish it, or take the setting out",
+            ]
+            .join("\n  ")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
