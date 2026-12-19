@@ -2407,9 +2407,11 @@ impl LoggedIn {
     }
 }
 
-type AskPageFn = Box<dyn Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage>;
-type CodePageFn = Box<dyn Fn(crate::CodeRefused) -> InvalidPage>;
-type LoginMessageFn = Box<dyn Fn(&crate::LoginCode) -> crate::LoginMessage>;
+// The site's functions of a login flow, as the flow keeps them: with the context of its language type. A flow that
+// reads no language ([`NoLocale`]) keeps a function of the earlier form behind one that drops the context
+type AskPageFn<L> = Box<dyn Fn(crate::context::Login<L>, &str, Option<&crate::LocalUrl>) -> InvalidPage>;
+type CodePageFn<L> = Box<dyn Fn(crate::context::Login<L>, crate::CodeRefused) -> InvalidPage>;
+type LoginMessageFn<L> = Box<dyn Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage>;
 type LoginMemberFn = Box<dyn Fn(Deps, String) -> Boxed<std::result::Result<LoggedIn, Reject>>>;
 
 /// [`EmailLogin`] marker: this page of the flow has not been given yet.
@@ -2453,19 +2455,23 @@ pub struct WithPage;
 /// not take. Every other part is needed as well: `App::email_login` stops at startup when one is missing. So are sessions
 /// (`App::sessions`, before or after `App::email_login`): without them both forms answer 500 before a code is counted,
 /// sent or used.
-pub struct EmailLogin<Ask = NoPage, Code = NoPage> {
+///
+/// On a site with languages, `.with_locale::<Lang>()`, right after `EmailLogin::new`, gives the flow the site's language
+/// type `L`: the visitor stays in the language of the page they log in from (see [`EmailLogin::with_locale`]). A site
+/// without languages writes `EmailLogin` without it.
+pub struct EmailLogin<Ask = NoPage, Code = NoPage, L: SiteLocale = NoLocale> {
     db: crate::D1,
     mail: crate::Email,
     secret: Option<&'static str>,
     from_var: Option<&'static str>,
-    ask: Option<(Page, AskPageFn)>,
-    code: Option<(Page, CodePageFn)>,
-    message: Option<LoginMessageFn>,
+    ask: Option<(Page, AskPageFn<L>)>,
+    code: Option<(Page, CodePageFn<L>)>,
+    message: Option<LoginMessageFn<L>>,
     member: Option<LoginMemberFn>,
     then: Option<crate::LocalUrl>,
     minutes: u32,
     limits: Vec<crate::Limit>,
-    _pages: std::marker::PhantomData<(Ask, Code)>,
+    _pages: std::marker::PhantomData<(Ask, Code, fn() -> L)>,
 }
 
 impl EmailLogin {
@@ -2477,14 +2483,100 @@ impl EmailLogin {
     }
 }
 
-impl<Ask, Code> EmailLogin<Ask, Code> {
+impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// The same flow at another stage of its two pages.
-    fn stage<A, C>(self) -> EmailLogin<A, C> {
+    fn stage<A, C>(self) -> EmailLogin<A, C, L> {
         EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: self.ask, code: self.code, message: self.message, member: self.member, then: self.then, minutes: self.minutes, limits: self.limits, _pages: std::marker::PhantomData }
     }
 }
 
-impl<Code> EmailLogin<NoPage, Code> {
+#[cfg(feature = "locales")]
+impl EmailLogin<NoPage, NoPage, NoLocale> {
+    /// The site's language type, given once, right after `EmailLogin::new`: `.with_locale::<Lang>()`, with the `Lang` of
+    /// `.locales()`. The flow keeps the visitor in the language of the page they log in from:
+    ///
+    /// - the functions given to `ask`, `code` and `message` take a [`crate::context::Login<Lang>`] first, with the
+    ///   language of the form the visitor sent (`ctx.locale()`), and show their page in it (`ctx.invalid_page(&view)`);
+    /// - the address and the email that carries the code are in the language of the form that sent the address, and so
+    ///   is the code page the browser is sent to (`/ja/login/code`);
+    /// - a code is checked in the language of the form that sent it, and the visitor goes to `next`, as it was sent, or
+    ///   to the page of `then` in that language (`/ja/account`).
+    ///
+    /// Both forms keep one URL each, the path of their page without a language (`/login`, `/login/code`): the pages of
+    /// every language send their form there, with `{hermet:lang-field}`. The Gate refuses with 400 a form whose field
+    /// is missing, empty, sent twice, or not one of the site's languages, before a code is counted, sent or used.
+    ///
+    /// A flow with another language type than the site's, and a flow with a language on a site without languages, do not
+    /// compile (`App::email_login`). Without `with_locale`, a site with languages has a flow in its default language (see
+    /// [`App::email_login`]).
+    ///
+    /// Stops at startup when `message` was given before it: give `with_locale` first, so that `message` takes the language.
+    ///
+    /// The closures need no types: the language type was given once.
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// use hermet::{EmailLogin, LoginMessage, Page, WithPage};
+    /// fn flow(ask: Page, code: Page) -> EmailLogin<WithPage, WithPage, Lang> {
+    ///     EmailLogin::new(hermet::D1::binding("DB"), hermet::Email::binding("MAIL"))
+    ///         .with_locale::<Lang>()
+    ///         .ask(ask, |ctx, typed, _next| { let _ = (ctx.locale(), typed.len()); unimplemented!() })
+    ///         .code(code, |ctx, _why| { let _ = ctx.locale(); unimplemented!() })
+    ///         .message(|ctx, code| LoginMessage::new(ctx.locale().tag(), code.digits().to_string()))
+    /// }
+    /// fn add(app: hermet::App<Lang>, flow: EmailLogin<WithPage, WithPage, Lang>) -> hermet::App<Lang> {
+    ///     app.email_login(flow)
+    /// }
+    /// ```
+    ///
+    /// A flow of another language type than the site's does not compile:
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// use hermet::{EmailLogin, WithPage};
+    /// fn add(app: hermet::App<Lang>, flow: EmailLogin<WithPage, WithPage, Other>) -> hermet::App<Lang> {
+    ///     app.email_login(flow)
+    /// }
+    /// ```
+    ///
+    /// Nor a flow with a language on a site without languages:
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// use hermet::{EmailLogin, WithPage};
+    /// fn add(app: hermet::App, flow: EmailLogin<WithPage, WithPage, Lang>) -> hermet::App {
+    ///     app.email_login(flow)
+    /// }
+    /// ```
+    ///
+    /// Nor a function that does not take the language, once the flow has one:
+    ///
+    /// ```compile_fail,E0593
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// fn refused(_typed: &str, _next: Option<&hermet::LocalUrl>) -> hermet::InvalidPage { unimplemented!() }
+    /// fn flow(ask: hermet::Page) {
+    ///     let _ = hermet::EmailLogin::new(hermet::D1::binding("DB"), hermet::Email::binding("MAIL")).with_locale::<Lang>().ask(ask, refused);
+    /// }
+    /// ```
+    pub fn with_locale<L: Locale>(self) -> EmailLogin<NoPage, NoPage, L> {
+        assert!(self.message.is_none(), "EmailLogin::with_locale comes after message here: give with_locale first, right after EmailLogin::new, so that the function given to message takes the language (context::Login<Lang>)");
+        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: None, code: None, message: None, member: self.member, then: self.then, minutes: self.minutes, limits: self.limits, _pages: std::marker::PhantomData }
+    }
+}
+
+#[cfg(not(feature = "locales"))]
+impl EmailLogin<NoPage, NoPage, NoLocale> {
+    /// The site's language type: for a site built with the Cargo feature `locales`.
+    pub fn with_locale<L: Locale>(self) -> Self
+    where
+        L: crate::locale::LocalesFeature,
+    {
+        self
+    }
+}
+
+impl<Code> EmailLogin<NoPage, Code, NoLocale> {
     /// The first page and its form. `page` answers `GET` and holds a form that sends `POST` to the page's own path
     /// with the field `email` (and optionally `next`, where to go after logging in: the login redirect puts it in the
     /// page's query, and the page's form sends it on). Hermet adds that form and runs it. `refused` makes the page
@@ -2495,12 +2587,30 @@ impl<Code> EmailLogin<NoPage, Code> {
     /// startup.
     pub fn ask<F: Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage + 'static>(mut self, page: Page, refused: F) -> EmailLogin<WithPage, Code> {
         login_page_check("ask", &page);
+        self.ask = Some((page, Box::new(move |_, typed, next| refused(typed, next))));
+        self.stage()
+    }
+}
+
+#[cfg(feature = "locales")]
+impl<Code, L: Locale> EmailLogin<NoPage, Code, L> {
+    /// The first page and its form, as [`EmailLogin::ask`] of a flow without a language. `refused` takes the context of
+    /// the form that sent the address first: `fn refused(ctx: context::Login<Lang>, typed: &str, next: Option<&LocalUrl>)`,
+    /// and shows the page in its language (`ctx.invalid_page(&view)`). The page can be one in every language, one marked
+    /// `.only_in(…)`, or one marked `.unlocalized()`.
+    pub fn ask<Lp, F>(mut self, page: Page<Lp>, refused: F) -> EmailLogin<WithPage, Code, L>
+    where
+        Lp: crate::locale::PageOf<L>,
+        F: Fn(crate::context::Login<L>, &str, Option<&crate::LocalUrl>) -> InvalidPage + 'static,
+    {
+        let page: Page = page.retyped();
+        login_page_check("ask", &page);
         self.ask = Some((page, Box::new(refused)));
         self.stage()
     }
 }
 
-impl<Ask> EmailLogin<Ask, NoPage> {
+impl<Ask> EmailLogin<Ask, NoPage, NoLocale> {
     /// The second page and its form. `page` answers `GET` (the first form sends the browser there) and holds a form
     /// that sends `POST` to the page's own path with the field `code`. Hermet adds that form and runs it. `refused`
     /// makes the page shown again (422) for a wrong code and for a code that is gone.
@@ -2508,12 +2618,46 @@ impl<Ask> EmailLogin<Ask, NoPage> {
     /// The page must be one a guest can open at one path, as for [`EmailLogin::ask`].
     pub fn code<F: Fn(crate::CodeRefused) -> InvalidPage + 'static>(mut self, page: Page, refused: F) -> EmailLogin<Ask, WithPage> {
         login_page_check("code", &page);
+        self.code = Some((page, Box::new(move |_, why| refused(why))));
+        self.stage()
+    }
+}
+
+impl<Ask, Code> EmailLogin<Ask, Code, NoLocale> {
+    /// The email that carries the code: its subject and its plain text, from the code and the minutes it can be used.
+    pub fn message<F: Fn(&crate::LoginCode) -> crate::LoginMessage + 'static>(mut self, message: F) -> Self {
+        self.message = Some(Box::new(move |_, code| message(code)));
+        self
+    }
+}
+
+#[cfg(feature = "locales")]
+impl<Ask, L: Locale> EmailLogin<Ask, NoPage, L> {
+    /// The second page and its form, as [`EmailLogin::code`] of a flow without a language. `refused` takes the context
+    /// of the form that sent the code first: `fn refused(ctx: context::Login<Lang>, why: CodeRefused)`.
+    pub fn code<Lp, F>(mut self, page: Page<Lp>, refused: F) -> EmailLogin<Ask, WithPage, L>
+    where
+        Lp: crate::locale::PageOf<L>,
+        F: Fn(crate::context::Login<L>, crate::CodeRefused) -> InvalidPage + 'static,
+    {
+        let page: Page = page.retyped();
+        login_page_check("code", &page);
         self.code = Some((page, Box::new(refused)));
         self.stage()
     }
 }
 
-impl<Ask, Code> EmailLogin<Ask, Code> {
+#[cfg(feature = "locales")]
+impl<Ask, Code, L: Locale> EmailLogin<Ask, Code, L> {
+    /// The email that carries the code, in the language of the form that sent the address:
+    /// `fn message(ctx: context::Login<Lang>, code: &LoginCode) -> LoginMessage`.
+    pub fn message<F: Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage + 'static>(mut self, message: F) -> Self {
+        self.message = Some(Box::new(message));
+        self
+    }
+}
+
+impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// The name of a secret of the Worker (a long random value; locally a line of `.dev.vars`). What is stored of a
     /// code is an HMAC under it, so that the database alone cannot be used to log in. Changing it ends the requests
     /// that are open. Only Hermet reads it: `Bindings` refuses the name to the site's code. An empty value is
@@ -2526,12 +2670,6 @@ impl<Ask, Code> EmailLogin<Ask, Code> {
     /// The name of the variable that holds the address the codes are sent from (an address the binding may send from).
     pub fn from_var(mut self, name: &'static str) -> Self {
         self.from_var = Some(name);
-        self
-    }
-
-    /// The email that carries the code: its subject and its plain text, from the code and the minutes it can be used.
-    pub fn message<F: Fn(&crate::LoginCode) -> crate::LoginMessage + 'static>(mut self, message: F) -> Self {
-        self.message = Some(Box::new(message));
         self
     }
 
@@ -2579,25 +2717,131 @@ fn login_page_check(method: &str, page: &Page) {
 
 /// What the two forms of an [`EmailLogin`] need, once `App::email_login` took the pages out: the paths stay, the pages
 /// are routes of the `App`.
-struct LoginFlow {
+struct LoginFlow<L: SiteLocale> {
     db: crate::D1,
     mail: crate::Email,
     secret: &'static str,
     from_var: &'static str,
-    ask_page: AskPageFn,
-    code_page: CodePageFn,
+    ask_page: AskPageFn<L>,
+    code_page: CodePageFn<L>,
     /// The second page's path: where the first form sends the browser
     code_path: crate::LocalUrl,
-    message: LoginMessageFn,
+    message: LoginMessageFn<L>,
     member: LoginMemberFn,
     then: crate::LocalUrl,
     minutes: u32,
+    /// On a site with languages, the code page and the page of `then` in each language: made when the manifest is
+    /// complete (`__erase_app`), since the page of `then` may be added after the flow
+    #[cfg(feature = "locales")]
+    urls: LoginUrls,
+}
+
+/// The pages a login flow sends the browser to, in each language of the site, in the order of `Locale::ALL`
+#[cfg(feature = "locales")]
+type LoginUrls = std::rc::Rc<std::cell::OnceCell<LoginTargets>>;
+
+#[cfg(feature = "locales")]
+struct LoginTargets {
+    /// The index of the site's default language: a flow without a language is in it
+    default: usize,
+    code: Vec<crate::LocalUrl>,
+    then: Vec<crate::LocalUrl>,
+}
+
+#[cfg(feature = "locales")]
+impl LoginTargets {
+    /// The code page in the language at `index` (`None`: a flow without a language, the default language's)
+    fn code_at(&self, index: Option<usize>) -> &crate::LocalUrl {
+        &self.code[index.unwrap_or(self.default)]
+    }
+
+    /// The page of `then` in the language at `index`, as [`LoginTargets::code_at`]
+    fn then_at(&self, index: Option<usize>) -> &crate::LocalUrl {
+        &self.then[index.unwrap_or(self.default)]
+    }
+}
+
+impl<L: SiteLocale> LoginFlow<L> {
+    /// The code page in the language at `index` of the site's languages (`None`: the default language), as the paths were
+    /// written on a site without languages.
+    #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
+    fn code_to(&self, index: Option<usize>) -> crate::LocalUrl {
+        #[cfg(feature = "locales")]
+        if let Some(urls) = self.urls.get() {
+            return urls.code_at(index).clone();
+        }
+        self.code_path.clone()
+    }
+
+    /// The page of `then` in the language at `index`, as [`LoginFlow::code_to`].
+    #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
+    fn then_to(&self, index: Option<usize>) -> crate::LocalUrl {
+        #[cfg(feature = "locales")]
+        if let Some(urls) = self.urls.get() {
+            return urls.then_at(index).clone();
+        }
+        self.then.clone()
+    }
+}
+
+/// The language types of login flows a site with the language type `Site` takes (`App::email_login`): a flow that reads
+/// no language (`EmailLogin::new` alone), and, on a site with languages, one declared `.with_locale::<Site>()`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "an EmailLogin of language type `{Self}` cannot be added to an `App<{Site}>`",
+    label = "the login flow's language type is not the site's",
+    note = "a flow declared `.with_locale::<Lang>()` is added to the `App<Lang>` that `.locales()` made, with the same `Lang`; a site without languages declares no `with_locale`"
+)]
+pub trait LoginOf<Site>: LoginLocale + FormOf<Site> {}
+impl<S: SiteLocale> LoginOf<S> for NoLocale {}
+#[cfg(feature = "locales")]
+impl<L: Locale> LoginOf<L> for L {}
+
+/// How the two forms of a login flow read the language: not at all ([`NoLocale`]), or from the field of the form, as
+/// `Form::with_context` does.
+#[doc(hidden)]
+pub trait LoginLocale: SiteLocale + Sized {
+    #[doc(hidden)]
+    fn login_form<H, Fut>(path: &str, handle: H) -> Form<Self>
+    where
+        H: Fn(Deps, Self::Current, FormData) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static;
+    /// The index of the language in the site's languages, for [`LoginFlow::code_to`]
+    #[doc(hidden)]
+    fn login_index(locale: Self::Current) -> Option<usize>;
+}
+
+impl LoginLocale for NoLocale {
+    fn login_form<H, Fut>(path: &str, handle: H) -> Form
+    where
+        H: Fn(Deps, (), FormData) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
+    {
+        Form::at(path, move |deps, _session, form| handle(deps, (), form))
+    }
+    fn login_index(_: ()) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(feature = "locales")]
+impl<L: Locale> LoginLocale for L {
+    fn login_form<H, Fut>(path: &str, handle: H) -> Form<L>
+    where
+        H: Fn(Deps, L, FormData) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
+    {
+        Form::with_context(path, move |ctx: crate::context::Form<L>, form| handle(ctx.deps, ctx.locale, form))
+    }
+    fn login_index(locale: L) -> Option<usize> {
+        Some(usize::from(crate::locale::locale_index(locale).index))
+    }
 }
 
 /// The flow's secret. Read from the Worker directly: `Bindings` refuses the name to the site's code (as it does a
 /// webhook's signing secret), so a handler or a Server Island cannot give it away. An empty value is refused (500):
 /// an HMAC under an empty key would protect nothing.
-fn login_secret(flow: &LoginFlow, deps: &Deps) -> std::result::Result<String, Reject> {
+fn login_secret<L: SiteLocale>(flow: &LoginFlow<L>, deps: &Deps) -> std::result::Result<String, Reject> {
     let name = flow.secret;
     let secret = deps.bindings.env.secret(name)?.to_string();
     if secret.is_empty() {
@@ -2606,8 +2850,9 @@ fn login_secret(flow: &LoginFlow, deps: &Deps) -> std::result::Result<String, Re
     Ok(secret)
 }
 
-/// The first form of [`EmailLogin`]: stores a request and sends its code. The same work for every address.
-async fn login_ask(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
+/// The first form of [`EmailLogin`]: stores a request and sends its code. The same work for every address. `locale`:
+/// the language of the form, for its page, the email and the code page.
+async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, locale: L::Current, form: FormData) -> std::result::Result<Redirect, Reject> {
     // Without sessions the second form could not log anyone in: stop before a code is counted and sent
     deps.sessions().declared()?;
     let typed = form.get("email").unwrap_or_default();
@@ -2615,7 +2860,7 @@ async fn login_ask(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -> 
     let next = form.get("next").and_then(crate::LocalUrl::new);
     let Some(address) = crate::login_address(typed) else {
         let page = &flow.ask_page;
-        return Err(Reject::Invalid(page(typed, next.as_ref())));
+        return Err(Reject::Invalid(page(crate::context::Login { locale }, typed, next.as_ref())));
     };
     let secret = login_secret(&flow, &deps)?;
     let from = deps.bindings.var(flow.from_var)?;
@@ -2649,7 +2894,7 @@ async fn login_ask(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -> 
     ];
     db.batch(store).await.map_err(|e| login_d1_error(&e))?;
 
-    let message = (flow.message)(&crate::LoginCode::new(digits, flow.minutes));
+    let message = (flow.message)(crate::context::Login { locale }, &crate::LoginCode::new(digits, flow.minutes));
     let email = SendEmailBuilder::builder(&from, &address, &message.subject).text(&message.text).build();
     if let Err(error) = deps.bindings.email(flow.mail.name())?.send_with_builder(&email).await {
         // The request cannot be answered: its code never left. The address is not logged
@@ -2657,14 +2902,14 @@ async fn login_ask(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -> 
         let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code")).ok().and_then(|c| c.as_string()).unwrap_or_else(|| "no code".to_string());
         return Err(Reject::Internal(Error::RustError(format!("login: the code was not sent ({code})"))));
     }
-    let to = flow.code_path.clone();
+    let to = flow.code_to(L::login_index(locale));
     let cookie = Cookie::new(crate::LOGIN_COOKIE, &id).ok_or(Reject::BadRequest)?.max_age(flow.minutes * 60);
     Ok(Redirect::to(to).set_cookie(cookie))
 }
 
 /// The second form of [`EmailLogin`]: counts the answer, compares it, and on the right code uses the request and
-/// starts the session.
-async fn login_check(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
+/// starts the session. `locale`: the language of the form, for its page and the page of `then`.
+async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, locale: L::Current, form: FormData) -> std::result::Result<Redirect, Reject> {
     #[derive(serde::Deserialize)]
     struct Tried {
         address: String,
@@ -2683,7 +2928,7 @@ async fn login_check(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -
     // Without sessions the right code would be used and no one logged in: stop before an answer is counted
     deps.sessions().declared()?;
     let page = &flow.code_page;
-    let refused = |why: crate::CodeRefused| Reject::Invalid(page(why));
+    let refused = |why: crate::CodeRefused| Reject::Invalid(page(crate::context::Login { locale }, why));
     let Some(id) = deps.cookie(crate::LOGIN_COOKIE).filter(|id| crate::login_id_ok(id)) else {
         return Err(refused(crate::CodeRefused::Gone));
     };
@@ -2741,7 +2986,8 @@ async fn login_check(flow: std::rc::Rc<LoginFlow>, deps: Deps, form: FormData) -
     let logged_in = (flow.member)(deps.clone(), tried.address).await?;
     let values: Vec<(&str, &str)> = logged_in.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let session = deps.sessions().start(logged_in.user, logged_in.member, &values).await?;
-    let to = tried.next.as_deref().and_then(crate::LocalUrl::new).unwrap_or_else(|| flow.then.clone());
+    // `next` is the page the visitor was sent from, with its language: it is kept as it is
+    let to = tried.next.as_deref().and_then(crate::LocalUrl::new).unwrap_or_else(|| flow.then_to(L::login_index(locale)));
     let done = Cookie::new(crate::LOGIN_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0);
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
@@ -4772,6 +5018,10 @@ pub(crate) struct AppCore {
     own_sitemap: bool,
     /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
     login_secrets: Vec<&'static str>,
+    /// The login flows' pages per language, made when the manifest is complete, with the paths of the code page and of
+    /// `then` (`App::email_login`)
+    #[cfg(feature = "locales")]
+    login_urls: Vec<(LoginUrls, String, String)>,
     /// The databases of the login flows, each once: the scheduled run removes their requests that are over
     login_dbs: Vec<crate::D1>,
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
@@ -4805,7 +5055,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -5169,6 +5419,110 @@ fn lookup_path<'a>(_app: &App, path: &'a str) -> &'a str {
     path
 }
 
+/// The page a guest opened is the login page itself, in its language, and it has `only_for`: a redirect would lead back to
+/// it, with a longer `next` each time, until the browser gives up. A manifest that cannot work answers 500 with the
+/// reason, like `only_for_mistake`
+struct LoginPageAsksForLogin;
+
+impl App {
+    /// Where a guest on the page at `path` (a request's path; `next`: with its query) is sent: the login page in that
+    /// page's language, with `next`. `None` without a login page (401).
+    fn guest_location(&self, path: &str, next: &str) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
+        let login = self.login_page_for(path)?;
+        if crate::page_path(path) == crate::page_path(login.as_str()) {
+            return Some(Err(LoginPageAsksForLogin));
+        }
+        Some(Ok(login_location(&login, next)))
+    }
+
+    /// The login page (`App::guest_redirect`) for a visitor on the page at `path` (a request's path, without its query).
+    /// On a site with languages, in the language of that page: `/ja/login` from `/ja/account`, the default language's
+    /// from a page marked `.unlocalized()` and from a path that is no page in a language. `None` without a login page.
+    #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
+    fn login_page_for(&self, path: &str) -> Option<Url> {
+        let login = self.core.login.as_ref()?;
+        #[cfg(feature = "locales")]
+        if let Some(hooks) = self.core.locales {
+            let index = island_lang(self, path).map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
+            return Url::local(&url_in_page_language(self, hooks, login.as_str(), index));
+        }
+        Some(login.clone())
+    }
+
+    /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page in that page's
+    /// language, with `next` (that page's path and query) to come back to. `None` without a login page, and on the login
+    /// page itself, where the link would lead to the page it is on. `path` is a request's path that matched a route, so
+    /// it is in the form [`App::guest_redirect`] keeps.
+    fn login_link(&self, path: &str, next: &str) -> Option<Url> {
+        self.login_page_for(path).filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(&login, next)))
+    }
+
+    /// The login link an Island may show on the page a form shows again for input it did not accept (422), and where it
+    /// comes back to after logging in:
+    ///
+    /// - when a page answers at the form's own path (`page_at_form`), that address: the 422 page is shown there, so it
+    ///   is where the visitor is, whatever the Referer says (a Referer cut down to the origin would say the top page);
+    /// - otherwise the page the form was sent from ([`crate::form_sent_from`]): the form at `/session` may be on the page
+    ///   `/login`;
+    /// - `None` when neither says where the visitor is. The page cannot be known then, and it may be the login page.
+    ///
+    /// The login page is in the language of that page. Also `None` without a login page, and when the form's path or the
+    /// page it was sent from is the login page: the link would lead to the page it is on. A form has one path for every
+    /// language, the login page's path without a language (`/login` for `/ja/login`).
+    fn form_login_link(&self, form_path: &str, form_next: &str, page_at_form: bool, referer: Option<&str>, self_origin: &str) -> Option<Url> {
+        let written = self.core.login.as_ref()?;
+        let next = match page_at_form {
+            true => form_next,
+            false => crate::form_sent_from(referer, self_origin, form_path, false)?,
+        };
+        let login = self.login_page_for(next.split('?').next().unwrap_or(next))?;
+        if written.as_str() == form_path || login.as_str() == form_path || login.as_str() == crate::page_path(next) {
+            return None;
+        }
+        Url::local(&login_location(&login, next))
+    }
+}
+
+/// On a site with languages: the login page (`App::guest_redirect`) and the page of each login flow's `then` are paths
+/// without a language, and each flow knows its code page and its page of `then` in each language. Stops otherwise.
+#[cfg(feature = "locales")]
+fn login_in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks) {
+    let refuse_prefix = |what: &str, path: &str| {
+        let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+        if let Some(tag) = (hooks.prefix_of)(first) {
+            panic!("{what}: {path} starts with the prefix of the language {tag}. On a site with languages, write the path without a language (/{}): the visitor is sent to the page in their language", path.trim_start_matches('/').split_once('/').map_or("", |(_, rest)| rest));
+        }
+    };
+    if let Some(login) = &app.core.login {
+        refuse_prefix("App::guest_redirect", login.as_str());
+    }
+    let default = usize::from((hooks.default_locale)().index);
+    for (urls, code, then) in &app.core.login_urls {
+        refuse_prefix("EmailLogin::then", then);
+        let at = |path: &str, index: usize| crate::LocalUrl::new(&url_in_page_language(app, hooks, path, index)).expect("a path of the site with a language's prefix");
+        let count = (hooks.count)();
+        let targets = LoginTargets { default, code: (0..count).map(|index| at(code, index)).collect(), then: (0..count).map(|index| at(then, index)).collect() };
+        // Made once per manifest: a flow is in one manifest
+        let _ = urls.set(targets);
+    }
+}
+
+/// The URL of the page at `path` (a path without a language) in the language at `index`: in that language when the page
+/// is in it, else in the site's default language, else in the first language the page is in (`.only_in(…)`). A page
+/// marked `.unlocalized()`, and a path that is no page, stay as they are.
+#[cfg(feature = "locales")]
+fn url_in_page_language<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, path: &str, index: usize) -> String {
+    let Some((page, _)) = app.find(path) else {
+        return path.to_string();
+    };
+    if page.langs == PageLangs::UNLOCALIZED {
+        return path.to_string();
+    }
+    let default = usize::from((hooks.default_locale)().index);
+    let chosen = [index, default].into_iter().chain(0..(hooks.count)()).find(|i| page.langs.has(*i)).unwrap_or(default);
+    url_in_language(hooks, chosen, path)
+}
+
 /// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
 /// classes of `hermet::websocket_classes!` call it, and the render program. A site does not.
 ///
@@ -5180,6 +5534,10 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
     #[cfg(feature = "locales")]
     if !L::LOCALIZED {
         refuse_language_without_languages(&app.core.pages);
+    }
+    #[cfg(feature = "locales")]
+    if let Some(hooks) = L::hooks() {
+        login_in_languages(&app, hooks);
     }
     #[cfg(feature = "locales")]
     refuse_islands_of_other_languages(&app.core.pages, L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())));
@@ -5843,7 +6201,16 @@ impl<L: SiteLocale> App<L> {
     ///     app.email_login(flow)
     /// }
     /// ```
-    pub fn email_login(mut self, flow: EmailLogin<WithPage, WithPage>) -> Self {
+    ///
+    /// On a site with languages, a flow declared `.with_locale::<Lang>()` keeps the visitor in the language of the page
+    /// they log in from ([`EmailLogin::with_locale`]). A flow without it is in the site's default language from the
+    /// first form on: the page shown again for an address or a code, the email, the code page the browser is sent to,
+    /// and the page of `then` are those of the default language, whatever the language of the page the form was on. The
+    /// login page itself is shown in the language of its URL (`/ja/login`), as any page, and a guest is sent to it in
+    /// the language of the page they opened (`App::guest_redirect`), so a visitor can see the first page in Japanese and
+    /// the next ones in English. On a site with languages, a path given to `then` is one without a language (`/account`,
+    /// not `/ja/account`), with or without `with_locale`: the manifest stops otherwise.
+    pub fn email_login<Lc: LoginOf<L>>(mut self, flow: EmailLogin<WithPage, WithPage, Lc>) -> Self {
         let missing: Vec<&str> = [
             ("secret", flow.secret.is_none()),
             ("from_var", flow.from_var.is_none()),
@@ -5863,7 +6230,7 @@ impl<L: SiteLocale> App<L> {
         if !self.core.login_dbs.contains(&flow.db) {
             self.core.login_dbs.push(flow.db);
         }
-        let run = std::rc::Rc::new(LoginFlow {
+        let run = std::rc::Rc::new(LoginFlow::<Lc> {
             db: flow.db,
             mail: flow.mail,
             secret,
@@ -5875,46 +6242,19 @@ impl<L: SiteLocale> App<L> {
             member: flow.member.expect("checked above"),
             then: flow.then.expect("checked above"),
             minutes: flow.minutes,
+            #[cfg(feature = "locales")]
+            urls: Default::default(),
         });
+        #[cfg(feature = "locales")]
+        self.core.login_urls.push((run.urls.clone(), run.code_path.as_str().to_string(), run.then.as_str().to_string()));
         let (asks, checks) = (run.clone(), run);
-        let mut ask = Form::at(&ask_path, move |deps, _session, form| login_ask(asks.clone(), deps, form));
-        let mut check = Form::at(&code_path, move |deps, _session, form| login_check(checks.clone(), deps, form));
+        let mut ask = Lc::login_form(&ask_path, move |deps, locale, form| login_ask(asks.clone(), deps, locale, form));
+        let mut check = Lc::login_form(&code_path, move |deps, locale, form| login_check(checks.clone(), deps, locale, form));
         for limit in flow.limits {
             ask = ask.limit(limit);
             check = check.limit(limit);
         }
         self.page(ask_page).form(ask).page(code_page).form(check)
-    }
-
-    /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page, with `next`
-    /// (that page's path and query) to come back to. `None` without a login page, and on the login page itself, where
-    /// the link would lead to the page it is on. `path` is a request's path that matched a route, so it is in the
-    /// form [`App::guest_redirect`] keeps.
-    fn login_link(&self, path: &str, next: &str) -> Option<Url> {
-        self.core.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
-    }
-
-    /// The login link an Island may show on the page a form shows again for input it did not accept (422), and where it
-    /// comes back to after logging in:
-    ///
-    /// - when a page answers at the form's own path (`page_at_form`), that address: the 422 page is shown there, so it
-    ///   is where the visitor is, whatever the Referer says (a Referer cut down to the origin would say the top page);
-    /// - otherwise the page the form was sent from ([`crate::form_sent_from`]): the form at `/session` may be on the page
-    ///   `/login`;
-    /// - `None` when neither says where the visitor is. The page cannot be known then, and it may be the login page.
-    ///
-    /// Also `None` without a login page, and when the form's path or the page it was sent from is the login page: the
-    /// link would lead to the page it is on.
-    fn form_login_link(&self, form_path: &str, form_next: &str, page_at_form: bool, referer: Option<&str>, self_origin: &str) -> Option<Url> {
-        let login = self.core.login.as_ref()?;
-        let next = match page_at_form {
-            true => form_next,
-            false => crate::form_sent_from(referer, self_origin, form_path, false)?,
-        };
-        if login.as_str() == form_path || login.as_str() == crate::page_path(next) {
-            return None;
-        }
-        Url::local(&login_location(login, next))
     }
 
     /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
@@ -6883,17 +7223,16 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
                 Access::Allow => {}
                 Access::Login => {
-                    let Some(login) = &app.core.login else {
-                        return plain(401, "Unauthorized");
+                    let location = match app.guest_location(&path, &next) {
+                        None => return plain(401, "Unauthorized"),
+                        Some(Ok(location)) => location,
+                        Some(Err(LoginPageAsksForLogin)) => {
+                            console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                            return plain(500, "Internal Server Error");
+                        }
                     };
-                    // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
-                    // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
-                    if crate::page_path(&path) == crate::page_path(login.as_str()) {
-                        console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
-                        return plain(500, "Internal Server Error");
-                    }
                     let headers = write_headers()?;
-                    headers.set("location", &login_location(login, &next))?;
+                    headers.set("location", &location)?;
                     return Ok(Response::empty()?.with_status(302).with_headers(headers));
                 }
                 Access::Forbidden => {
@@ -7168,12 +7507,14 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     if only_for.is_some() {
         let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
-        let guest_to = match (&route, &app.core.login) {
+        let guest_to = match &route {
             // A Referer that is the form's own address, where no page answers (a second submission from the page shown
-            // for refused input), is not a page to come back to: the guest goes back to the top page
-            (Kind::Form(_), Some(login)) => {
-                let sent_from = crate::form_sent_from(referer.as_deref(), &self_origin, path, app.find(path).is_some());
-                Some(login_location(login, sent_from.unwrap_or("/")))
+            // for refused input), is not a page to come back to: the guest goes back to the top page. The login page is in
+            // the language of the page the form was sent from, as its path says: the body, where the form's language is,
+            // is not read before only_for. A page that cannot be known is the top page, in the default language
+            Kind::Form(_) => {
+                let sent_from = crate::form_sent_from(referer.as_deref(), &self_origin, path, app.find(path).is_some()).unwrap_or("/");
+                app.login_page_for(sent_from.split('?').next().unwrap_or(sent_from)).map(|login| login_location(&login, sent_from))
             }
             _ => None,
         };
@@ -8084,7 +8425,7 @@ fn generated_at_language_path(hooks: &crate::locale::LocaleHooks, url: &str) -> 
 }
 
 /// The URL of `path` (a path without a language) in the language at `index`: `/about` is `/ja/about`, and `/` is `/ja`.
-#[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+#[cfg(feature = "locales")]
 fn url_in_language(hooks: &crate::locale::LocaleHooks, index: usize, path: &str) -> String {
     match (hooks.prefix_at)(index) {
         None => path.to_string(),
@@ -8628,6 +8969,40 @@ mod tests {
     fn a_login_flow_without_a_part_stops() {
         let flow = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL")).from_var("LOGIN_FROM").message(|code| crate::LoginMessage::new("Your code", code.digits().to_string())).member(login_member);
         let _ = App::new(&GENERATED).email_login(flow.ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+    }
+
+    /// A login flow without a language, as sites write it (Issue #302, 6-b): the functions and the closures without types
+    /// of before still compile, and a site without languages takes the flow. A flow that takes the language is the
+    /// third type argument of `EmailLogin`, so the methods of a flow without one keep the types of their arguments.
+    #[test]
+    fn a_login_flow_takes_the_functions_and_closures_of_before() {
+        let flow = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
+            .secret("LOGIN_KEY")
+            .from_var("LOGIN_FROM")
+            .ask(login_page("/login"), |typed, next| {
+                let _ = (typed.len(), next.map(|n| n.as_str().len()));
+                InvalidPage::of(&LoginDoc)
+            })
+            .code(login_page("/login/code"), |why| {
+                let _ = matches!(why, crate::CodeRefused::Wrong);
+                InvalidPage::of(&LoginDoc)
+            })
+            .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
+            .member(|_deps, address| async move {
+                let _ = address.len();
+                Err(Reject::Forbidden)
+            })
+            .then("/account");
+        let app = App::new(&GENERATED).email_login(flow);
+        assert_eq!((app.core.pages.len(), app.core.forms.len()), (2, 2));
+        // The functions, and the message given before the pages
+        let _ = App::new(&GENERATED).email_login(login_flow().ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+        // On a site without languages, the flow sends the browser to the paths as written
+        #[cfg(feature = "locales")]
+        {
+            let app = __erase_app(app);
+            assert!(app.core.login_urls[0].0.get().is_none());
+        }
     }
 
     /// `Page::keep_across_deploys` (Issue #165): the page is cached under the build's value, its own version and its
@@ -10208,6 +10583,138 @@ mod tests {
         use super::*;
         use crate::locale::Routed;
         use crate::{Dir, Locale, Prefix};
+
+        /// A login flow in the site's languages (#302, 6-b), with closures without types: the language type is given once
+        async fn no_member(_deps: Deps, _address: String) -> std::result::Result<LoggedIn, Reject> {
+            Err(Reject::Forbidden)
+        }
+        fn login_in_languages() -> EmailLogin<WithPage, WithPage, Lang> {
+            EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
+                .with_locale::<Lang>()
+                .secret("LOGIN_KEY")
+                .from_var("LOGIN_FROM")
+                .ask(Page::at("/login", article).until_deploy(), |ctx, typed, next| ctx.invalid_page(&Article { said: format!("{} {typed} {}", ctx.locale().tag(), next.map_or("-", |n| n.as_str())) }))
+                .code(Page::at("/login/code", campaign).until_deploy(), |ctx, why| {
+                    assert!(matches!(why, crate::CodeRefused::Gone));
+                    ctx.invalid_page_in_layout(LangField, |main| WithPart { part: main.into_markup().0 })
+                })
+                .message(|ctx, code| crate::LoginMessage::new(ctx.locale().tag(), code.digits().to_string()))
+                .member(no_member)
+                .then("/account")
+        }
+        fn login_without_language() -> EmailLogin<WithPage, WithPage> {
+            EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
+                .secret("LOGIN_KEY")
+                .from_var("LOGIN_FROM")
+                .ask(Page::at("/login", campaign).until_deploy(), |_typed, _next| InvalidPage::of(&Fixed))
+                .code(Page::at("/login/code", campaign).until_deploy(), |_why| InvalidPage::of(&Fixed))
+                .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
+                .member(no_member)
+                .then("/account")
+        }
+        fn targets(app: &App, flow: usize) -> (Vec<&str>, Vec<&str>, usize) {
+            let urls = app.core.login_urls[flow].0.get().expect("made when the manifest is complete");
+            (urls.code.iter().map(|u| u.as_str()).collect(), urls.then.iter().map(|u| u.as_str()).collect(), urls.default)
+        }
+
+        #[test]
+        fn a_login_flow_shows_its_pages_and_writes_its_email_in_the_forms_language() {
+            let flow = login_in_languages();
+            let (_, ask) = flow.ask.as_ref().expect("given");
+            let page = ask(crate::context::Login { locale: Lang::Ja }, "aki", crate::LocalUrl::new("/ja/account").as_ref());
+            assert_eq!(page.html, "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja aki /ja/account</body></html>");
+            let (_, code) = flow.code.as_ref().expect("given");
+            let page = code(crate::context::Login { locale: Lang::Ar }, crate::CodeRefused::Gone);
+            assert_eq!(page.html, format!("<html lang=\"ar\"><head></head><body>{}</body></html>", field_of("ar")));
+            let message = (flow.message.as_ref().expect("given"))(crate::context::Login { locale: Lang::Ja }, &crate::LoginCode::new("123456".into(), 10));
+            assert_eq!((message.subject.as_str(), message.text.as_str()), ("ja", "123456"));
+            assert_eq!((<Lang as LoginLocale>::login_index(Lang::En), <Lang as LoginLocale>::login_index(Lang::Ar), <NoLocale as LoginLocale>::login_index(())), (Some(0), Some(2), None));
+            assert!(crate::locale::rendering_is_empty());
+        }
+
+        #[test]
+        fn a_login_flow_sends_the_browser_to_its_pages_in_the_forms_language() {
+            // In the site's languages: the code page and the page of `then` in each language, in the order of Lang::ALL
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().guest_redirect("/login").email_login(login_in_languages()).page(Page::at("/account", article).until_deploy()));
+            assert_eq!(targets(&app, 0), (vec!["/login/code", "/ja/login/code", "/ar/login/code"], vec!["/account", "/ja/account", "/ar/account"], 0));
+            // The form's language (its index), and none: the default language's
+            let urls = app.core.login_urls[0].0.get().expect("made");
+            let at = |index| (urls.code_at(index).as_str(), urls.then_at(index).as_str());
+            assert_eq!((at(Some(1)), at(Some(2)), at(None)), (("/ja/login/code", "/ja/account"), ("/ar/login/code", "/ar/account"), ("/login/code", "/account")));
+            // Without with_locale: the default language's pages, the same in each (a site with a prefix on every language too)
+            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language()).page(Page::at("/account", campaign).until_deploy()));
+            assert_eq!(targets(&app, 0), (vec!["/en/login/code", "/ja/login/code"], vec!["/en/account", "/ja/account"], 0));
+            let urls = app.core.login_urls[0].0.get().expect("made");
+            assert_eq!((urls.code_at(None).as_str(), urls.then_at(None).as_str()), ("/en/login/code", "/en/account"));
+            // A page of `then` marked .unlocalized() on a site with a prefix on every language: at its path, with no prefix
+            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/status")).page(Page::at("/status", status).until_deploy().unlocalized()));
+            assert_eq!(targets(&app, 0).1, vec!["/status", "/status"]);
+            // A page of `then` added before the flow, marked .unlocalized(), or in some languages, and a path that is no page
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/status", fixed).until_deploy().unlocalized()).email_login(login_in_languages().then("/status")));
+            assert_eq!(targets(&app, 0).1, vec!["/status", "/status", "/status"]);
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/campaign")).page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja])));
+            assert_eq!(targets(&app, 0).1, vec!["/ja/campaign", "/ja/campaign", "/ja/campaign"]);
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/nowhere")));
+            assert_eq!(targets(&app, 0).1, vec!["/nowhere", "/nowhere", "/nowhere"]);
+        }
+
+        #[test]
+        fn a_guest_is_sent_to_the_login_page_in_the_language_of_the_page_they_opened() {
+            let app = __erase_app(app().guest_redirect("/login").email_login(login_in_languages()));
+            let to = |path: &str, next: &str| app.guest_location(path, next).map(|to| to.map_err(|_| "loop"));
+            assert_eq!(to("/ja/articles/1", "/ja/articles/1?sort=new"), Some(Ok("/ja/login?next=/ja/articles/1%3Fsort%3Dnew".to_string())));
+            assert_eq!(to("/articles/1", "/articles/1"), Some(Ok("/login?next=/articles/1".to_string())));
+            assert_eq!(to("/ar/articles/1", "/ar/articles/1"), Some(Ok("/ar/login?next=/ar/articles/1".to_string())));
+            // From a page marked .unlocalized(), and from a path that is no page: the default language's
+            assert_eq!(to("/status", "/status"), Some(Ok("/login?next=/status".to_string())));
+            // The login page itself, in any language, with only_for: no redirect back to it
+            assert_eq!(to("/ja/login", "/ja/login"), Some(Err("loop")));
+            assert_eq!(to("/login", "/login"), Some(Err("loop")));
+            // The link an Island shows: none on the login page itself, in any language
+            assert_eq!(app.login_link("/ja/login", "/ja/login?next=/ja/account"), None);
+            assert_eq!(app.login_link("/ar/articles/1", "/ar/articles/1").map(|u| u.as_str().to_string()).as_deref(), Some("/ar/login?next=/ar/articles/1"));
+            // A form: one path for every language. Its page shown again on the login page in Japanese gets no link to it
+            let origin = "https://example.com";
+            assert_eq!(app.form_login_link("/login", "/login", false, Some("https://example.com/ja/login"), origin), None);
+            assert_eq!(app.form_login_link("/cart", "/cart", false, Some("https://example.com/ja/login"), origin), None);
+            // The login form itself, sent from another page (a form in a sidebar): its page shown again is the login page
+            assert_eq!(app.form_login_link("/login", "/login", false, Some("https://example.com/ja/articles/1"), origin), None);
+            assert_eq!(app.form_login_link("/cart", "/cart", false, Some("https://example.com/ja/articles/1"), origin).map(|u| u.as_str().to_string()).as_deref(), Some("/ja/login?next=/ja/articles/1"));
+            // The login page of a form with only_for: from the path of the page the form was sent from (the body is not read)
+            assert_eq!(app.login_page_for("/ja/articles/1").map(|u| u.as_str().to_string()).as_deref(), Some("/ja/login"));
+            // A prefix on every language: the default language's has one too
+            let prefixed = __erase_app(App::new(&GENERATED).locales::<Prefixed>().guest_redirect("/login").page(Page::at("/login", campaign).until_deploy()).page(Page::at("/status", status).until_deploy().unlocalized()));
+            let to = |path: &str| prefixed.guest_location(path, path).map(|to| to.map_err(|_| "loop"));
+            assert_eq!(to("/status"), Some(Ok("/en/login?next=/status".to_string())));
+            assert_eq!(to("/ja/status"), Some(Ok("/en/login?next=/ja/status".to_string())), "no page there: the default language's");
+            assert_eq!(to("/en/login"), Some(Err("loop")));
+            // Without a login page: 401
+            assert!(__erase_app(self::app()).guest_location("/ja/articles/1", "/ja/articles/1").is_none());
+        }
+
+        #[test]
+        #[should_panic(expected = "App::guest_redirect: /ja/login starts with the prefix of the language ja. On a site with languages, write the path without a language (/login)")]
+        fn a_login_page_with_a_languages_prefix_stops() {
+            let _ = __erase_app(app().guest_redirect("/ja/login"));
+        }
+
+        #[test]
+        #[should_panic(expected = "EmailLogin::then: /ja/account starts with the prefix of the language ja. On a site with languages, write the path without a language (/account)")]
+        fn a_page_of_then_with_a_languages_prefix_stops() {
+            let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/ja/account")));
+        }
+
+        #[test]
+        #[should_panic(expected = "EmailLogin::then: /ja/account starts with the prefix")]
+        fn a_page_of_then_with_a_languages_prefix_stops_without_with_locale() {
+            let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_without_language().then("/ja/account")));
+        }
+
+        #[test]
+        #[should_panic(expected = "EmailLogin::with_locale comes after message here")]
+        fn with_locale_after_message_stops() {
+            let _ = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL")).message(|code| crate::LoginMessage::new("Your code", code.digits().to_string())).with_locale::<Lang>();
+        }
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum Lang {

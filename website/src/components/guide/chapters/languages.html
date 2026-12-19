@@ -187,9 +187,53 @@ fn wording(lang: Lang) -&gt; impl Fn(&amp;str, &amp;Reason) -&gt; Option&lt;Stri
 <li><strong><code>ctx.locale()</code> is for what the answer shows</strong>: the words of a message, the page to send the visitor to. The field comes from the browser, so a visitor can send any language of the site. It does not decide who may do what (the session and <code>only_for</code> do), nor a price or another decision of the site.</li>
 <li><strong>The page shown again</strong>: <code>ctx.invalid_page(&amp;view)</code> and <code>ctx.invalid_page_in_layout(view, layout)</code> write it in the form's language, and run its Server Islands in it, including one that takes <code>context::ServerIsland&lt;Lang&gt;</code>.</li>
 <li><strong>A form registered with <code>Form::at</code></strong> is as on a site without languages: it reads no language, and its values are as they were sent.</li>
+</ul><h2 id="login">Logging in by email in the visitor's language</h2><p>A login flow (<code>EmailLogin</code>, in the chapter on members) takes the language with <code>.with_locale::&lt;Lang&gt;()</code>, given right after <code>EmailLogin::new</code>. Its two pages are pages in languages like any other (<code>/login/code</code>, <code>/ja/login/code</code>). Each of its two forms keeps one path without a language: both templates write <code>&#123;hermet:lang-field}</code> in their form, whose <code>action</code> is <code>/login</code> or <code>/login/code</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre><code>.guest_redirect("/login")                    // a path without a language: a guest goes to the page in theirs
+.email_login(
+    EmailLogin::new(DB, MAIL)
+        .with_locale::&lt;Lang&gt;()               // first: the functions below take the language
+        .secret("LOGIN_KEY")
+        .from_var("LOGIN_FROM")
+        .ask(Page::at("/login", pages::login::load).until_deploy(), pages::login::refused)
+        .code(Page::at("/login/code", pages::code::load).until_deploy(), pages::code::refused)
+        .message(members::message)
+        .member(members::of)                 // as before: it takes no language
+        .then("/account"),                   // a path without a language
+)
+
+// context::Login&lt;Lang&gt;: the language of the form that was sent
+pub fn refused(ctx: context::Login&lt;Lang&gt;, typed: &amp;str, next: Option&lt;&amp;LocalUrl&gt;) -&gt; InvalidPage &#123;
+    ctx.invalid_page(&amp;LoginView::again(ctx.locale(), typed, next))
+}
+
+pub fn message(ctx: context::Login&lt;Lang&gt;, code: &amp;LoginCode) -&gt; LoginMessage &#123;
+    match ctx.locale() &#123;
+        Lang::Ja =&gt; LoginMessage::new("ログインコード", format!("コード：\n\n&#123;}\n\n&#123;}分間、1回だけ使えます。\n", code.digits(), code.minutes())),
+        _ =&gt; LoginMessage::new("Your login code", format!("Your code:\n\n&#123;}\n\nIt can be used once, for &#123;} minutes.\n", code.digits(), code.minutes())),
+    }
+}</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="The language of each step of the login"><table>
+<thead>
+<tr>
+<th scope="col">What</th>
+<th scope="col">In the language of</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>A guest sent to the login page from a page with <code>only_for</code></td><td>The page they opened: <code>/ja/account</code> sends them to <code>/ja/login?next=/ja/account</code>. From an <code>.unlocalized()</code> page, the default language's</td></tr>
+<tr><td>A guest who sends a form with <code>only_for</code></td><td>The page the form was sent from, by the path of its Referer (the body is not read before <code>only_for</code>). Without one, the default language's</td></tr>
+<tr><td>The page shown again for what is not an address, the email, and the code page</td><td>The first form's field</td></tr>
+<tr><td>The page shown again for a wrong or gone code</td><td>The second form's field</td></tr>
+<tr><td>The page after the login</td><td><code>next</code> as it was sent. Without <code>next</code>, the page of <code>then</code> in the second form's language</td></tr>
+</tbody></table></div><ul>
+<li><strong><code>ctx</code></strong>: <code>ctx.locale()</code> gives the language, and <code>ctx.invalid_page(&amp;view)</code> and <code>ctx.invalid_page_in_layout(view, layout)</code> write the page shown again in it, as for a form. <code>member</code> is as before.</li>
+<li><strong>A page in some languages only</strong> (<code>.only_in(…)</code>): the code page and the page of <code>then</code> are in the form's language when the page is in it, else in the default language, else in the first language the page is in. A <code>then</code> that is an <code>.unlocalized()</code> page, or no page of the manifest, stays as it is written.</li>
+<li><strong>The field</strong> is checked as on any form with a language: a 400 before an email is sent, a code is counted or a code is used.</li>
+<li><strong>Paths without a language</strong>: the path given to <code>App::guest_redirect</code> and the one given to <code>then</code>. On a site with a prefix on every language, it is still <code>/login</code>.</li>
+<li><strong>The login link of an Island</strong> (<code>ctx.login_url()</code>) is in the language of its page, and there is none on the login page, in any language.</li>
+<li><strong>Without <code>with_locale</code></strong>, the flow is as on a site without languages: its functions take no language, and its forms read no field. The guest redirect and the login link are still in the language of the page, and the login page and the code page answer at their URL in each language. What follows the first form is in the default language: the page shown again, the email, the code page the browser is sent to, the page shown again for the code, and, without <code>next</code>, the page of <code>then</code>. Its templates do not write <code>&#123;hermet:lang-field}</code>, which would make the page shown again a 500.</li>
+<li>On a site without languages, and without the feature <code>locales</code>, nothing changes for a flow.</li>
 </ul><h2 id="mistakes">What stops the build or the server</h2><ul>
-<li><strong>When the code is built</strong> (<code>cargo build</code>, <code>hermet check --full</code>, <code>hermet build</code>): a <code>load</code> or a form's handler (<code>context::Form&lt;Other&gt;</code>) of another language type than the manifest's, <code>.only_in([])</code>, <code>.unlocalized()</code> together with <code>.only_in(…)</code>, and <code>&#123;hermet:lang}</code> or <code>&#123;hermet:dir}</code> anywhere but the whole value of <code>lang</code> or <code>dir</code> on <code>&lt;html&gt;</code>, and <code>&#123;hermet:lang-field}</code> anywhere but once in a <code>&lt;form method="post"&gt;</code>.</li>
-<li><strong>When the server starts</strong> (and so in <code>hermet build</code>, which starts the Worker once; <code>cargo build</code> and <code>hermet check --full</code> pass these): a Server Island of another language type than the manifest's, a route at a language's path (<code>/ja/…</code>), a file in <code>public/</code> at the path of a page in a language, a page in languages whose template writes its language as text, a page whose template writes <code>&#123;hermet:lang-field}</code> on a site that declares no languages, and more than 64 languages.</li>
+<li><strong>When the code is built</strong> (<code>cargo build</code>, <code>hermet check --full</code>, <code>hermet build</code>): a <code>load</code> or a form's handler (<code>context::Form&lt;Other&gt;</code>) of another language type than the manifest's, a login flow of another language type (<code>.with_locale::&lt;Other&gt;()</code>) or with <code>with_locale</code> on a site without languages, a function of a login flow that does not take <code>context::Login&lt;Lang&gt;</code> after <code>with_locale</code>, <code>.only_in([])</code>, <code>.unlocalized()</code> together with <code>.only_in(…)</code>, and <code>&#123;hermet:lang}</code> or <code>&#123;hermet:dir}</code> anywhere but the whole value of <code>lang</code> or <code>dir</code> on <code>&lt;html&gt;</code>, and <code>&#123;hermet:lang-field}</code> anywhere but once in a <code>&lt;form method="post"&gt;</code>.</li>
+<li><strong>When the server starts</strong> (and so in <code>hermet build</code>, which starts the Worker once; <code>cargo build</code> and <code>hermet check --full</code> pass these): a Server Island of another language type than the manifest's, a route at a language's path (<code>/ja/…</code>), a login page (<code>App::guest_redirect</code>) or a page of a login flow's <code>then</code> written with a language's prefix, <code>with_locale</code> given after <code>.message(…)</code>, a file in <code>public/</code> at the path of a page in a language, a page in languages whose template writes its language as text, a page whose template writes <code>&#123;hermet:lang-field}</code> on a site that declares no languages, and more than 64 languages.</li>
 <li><strong>In static generation</strong>: the URLs of a list above, a page in no language at a language's path, a page that writes <code>&#123;hermet:lang-field}</code> where no language is known (a part its <code>load</code> renders on a site without languages, a page of Markdown, a page a render program writes with <code>hermet::write_prerendered</code>), and, when the site gets the record, a file of the site's build named <code>hermet-langs.bin</code> or <code>hermet-langs.js</code> beside the main module (Hermet leaves such a file as it is on a site without the record).</li>
 <li><strong>When a form's page is shown again</strong>: a Server Island of another language type than the form's, on the page <code>ctx.invalid_page</code> makes. That page is made by the handler, which neither the compiler nor the manifest sees, so this one is caught at run time. Hermet compares every Island of the page before the first one runs; when one does not match, none runs, the answer is 500, and the reason goes to the log.</li>
 </ul><div class="doc-table" role="region" tabindex="0" aria-label="When a language type that does not match is caught"><table>

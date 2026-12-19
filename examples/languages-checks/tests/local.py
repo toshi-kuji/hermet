@@ -24,7 +24,16 @@
 #  9. {hermet:lang-field} written where no language is known (a form without the language, an API): written as nothing.
 #     The page a form shows again with it is a 500; a redirect and an API's answer are left as they are; a Server Island
 #     that writes it fails and keeps its placeholder
-import json, os, re, subprocess, sys, urllib.parse
+# 10. The login by a code sent by email (Issue #302 part 6-b), on a site with a prefix on every language. A guest is sent
+#     to the login page in the language of the page they opened (from a page at its path only, and from a form for
+#     members without a page known, the default language's). With `with_locale`: the page shown again for an address or
+#     a code, the email, the code page and the page after the login are in the language of the form sent (the code
+#     form's for the last), and `next` is kept as it was sent, in its language or at its path only. A field of the
+#     language that is missing, sent twice or not a language of the site is a 400 before an email is sent or a code is
+#     counted: the limits of the address and of the request are left as they were. Without `with_locale`: the login page
+#     is in the language of its URL, and the rest in the default language. hermet dev keeps each email as a file under
+#     .hermet/dev/default/mail/MAIL/
+import glob, json, os, re, subprocess, sys, urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
 from ws import check, curl, finish
@@ -176,4 +185,106 @@ check("a page shown again whose Island writes the field: 422, the Island fails, 
       status == 422 and 'data-island="bare"' in body and 'class="where"' not in body and "hermet-lang" not in body, (status, body))
 status, body = got("/checks/no-language")
 check("an API that renders the field: 200 as it is, without the field", status == 200 and 'class=\\"part\\"' in body and "hermet-lang" not in body, (status, body))
+# 10. The login by email
+MAILS = os.path.join(SITE, ".hermet", "dev", "default", "mail", "MAIL")
+LOGIN, SESSION = "__Host-hermet-login", "__Host-hermet-session"
+
+def mails():
+    return [json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob(os.path.join(MAILS, "*.json")), key=os.path.getmtime)]
+
+def code_of(mail):
+    found = re.findall(r"(?m)^(\d{6})$", mail.get("text", ""))
+    return found[0] if len(found) == 1 else None
+
+def send(method, path, *fields, cookies=None, referer=None):
+    """One request: the status, the Location, the cookies set (name -> value) and the body."""
+    args = ["-D", "-", "-w", "__S__%{http_code}", "-X", method]
+    if method == "POST":
+        args += ["-H", "origin: " + B, "-H", "content-type: application/x-www-form-urlencoded", "--data", "&".join(
+            f"{k}={urllib.parse.quote_plus(v)}" if v is not None else k for k, v in fields)]
+    if cookies:
+        args += ["-H", "cookie: " + "; ".join(f"{k}={v}" for k, v in cookies.items())]
+    if referer:
+        args += ["-H", "referer: " + B + referer]
+    out = curl(*args, B + path)
+    text, status = out.rsplit("__S__", 1)
+    head, _, body = text.partition("\r\n\r\n")
+    location = re.search(r"(?mi)^location: (.*?)\r?$", head)
+    set_cookies = dict(re.findall(r"(?mi)^set-cookie: ([^=;]+)=([^;]*)", head))
+    return int(status), location.group(1) if location else None, set_cookies, body
+
+def ask(address, lang, path="/checks/login", **more):
+    """The first form: the status, the Location, the request's cookie and the newest email, if one was sent."""
+    before = len(mails())
+    fields = [("email", address)] + ([("hermet-lang", lang)] if lang else []) + list(more.items())
+    status, location, cookies, body = send("POST", path, *fields)
+    sent = mails()[before:]
+    return status, location, cookies.get(LOGIN), (sent[-1] if sent else None), body
+
+check("fresh local storage: no email kept yet", len(mails()) == 0, len(mails()))
+# A guest is sent to the login page in the language of the page they opened
+for opened, to in [("/ja/checks/account", "/ja/checks/login?next=/ja/checks/account"), ("/en/checks/account", "/en/checks/login?next=/en/checks/account"),
+                   ("/checks/help", "/en/checks/login?next=/checks/help")]:
+    status, location, _, _ = send("GET", opened)
+    check(f"a guest at {opened}: 302 to {to}", (status, location) == (302, to), (status, location))
+status, _, _, body = send("GET", "/ja/checks/login")
+check("/ja/checks/login: in Japanese, with the field in the form", status == 200 and '<html lang="ja"' in body and "login ja" in body and field("ja") in body, (status, body))
+# A form for members: the login page in the language of the page it was sent from, or the default language's
+status, location, _, _ = send("POST", "/checks/members", ("x", "1"), referer="/ja/checks/contact")
+check("a guest sends a form for members from /ja/checks/contact: 303 to the Japanese login page", (status, location) == (303, "/ja/checks/login?next=/ja/checks/contact"), (status, location))
+status, location, _, _ = send("POST", "/checks/members", ("x", "1"))
+check("the same without a Referer: 303 to the default language's login page", (status, location) == (303, "/en/checks/login?next=/"), (status, location))
+
+# The field of the language, refused before an email is sent: six times, one more than the codes an address may have in an
+# hour, and the address can still ask for its code
+for fields, why in [([], "missing"), ([("hermet-lang", "ja"), ("hermet-lang", "en")], "twice"), ([("hermet-lang", "fr")], "not a language of the site")] * 2:
+    before = len(mails())
+    status, location, cookies, _ = send("POST", "/checks/login", ("email", "ann@example.com"), *fields)
+    check(f"the address form, the field {why}: 400, no email, no request", (status, location, LOGIN in cookies, len(mails())) == (400, None, False, before), (status, location, cookies))
+status, _, _, sent, body = ask("ann at example", "ja")
+check("ja, not an address: 422 in Japanese with what was typed, no email", status == 422 and '<html lang="ja"' in body and "not an address ja" in body and 'value="ann at example"' in body and field("ja") in body and sent is None, (status, body))
+
+# In Japanese, then a code in English, then the right code in Japanese without next: the account page in Japanese
+status, location, request, sent, _ = ask("ann@example.com", "ja")
+code = code_of(sent) if sent else None
+check("ja, an address: 303 to the Japanese code page, and the email in Japanese", (status, location) == (303, "/ja/checks/login/code") and request and code and sent.get("subject") == "code ja", (status, location, sent))
+status, _, _, body = send("GET", "/ja/checks/login/code")
+check("/ja/checks/login/code: in Japanese", status == 200 and '<html lang="ja"' in body and "code ja" in body, (status, body))
+wrong = "%06d" % ((int(code or 0) + 1) % 1000000)
+# Six answers whose field is refused: none is counted (five wrong codes would end the request)
+for fields, why in [([], "missing"), ([("hermet-lang", "ja"), ("hermet-lang", "ja")], "twice"), ([("hermet-lang", "de")], "not a language of the site")] * 2:
+    status, location, cookies, _ = send("POST", "/checks/login/code", ("code", wrong), *fields, cookies={LOGIN: request})
+    check(f"the code form, the field {why}: 400, not counted", (status, location, SESSION in cookies) == (400, None, False), (status, location, cookies))
+status, _, cookies, body = send("POST", "/checks/login/code", ("code", wrong), ("hermet-lang", "en"), cookies={LOGIN: request})
+check("en, a wrong code: 422 in the code form's language, English", status == 422 and '<html lang="en"' in body and "wrong en" in body and SESSION not in cookies, (status, body))
+status, location, cookies, _ = send("POST", "/checks/login/code", ("code", code or ""), ("hermet-lang", "ja"), cookies={LOGIN: request})
+check("ja, the right code, no next: 303 to the account page in Japanese, with a session", (status, location) == (303, "/ja/checks/account") and SESSION in cookies, (status, location, cookies))
+status, _, _, body = send("GET", "/ja/checks/account", cookies={SESSION: cookies.get(SESSION, "")})
+check("/ja/checks/account with the session: 200 in Japanese", status == 200 and "account ja" in body, (status, body))
+status, _, _, body = send("POST", "/checks/login/code", ("code", code or ""), ("hermet-lang", "ja"), cookies={LOGIN: request})
+check("the same code again: 422, gone, in Japanese", status == 422 and "gone ja" in body, (status, body))
+
+# next in another language than the forms': kept as it was sent
+status, location, request, sent, _ = ask("ben@example.com", "en", next="/ja/checks/account")
+check("en, with next in Japanese: 303 to the English code page, the email in English", (status, location) == (303, "/en/checks/login/code") and sent and sent.get("subject") == "code en", (status, location, sent))
+status, location, cookies, _ = send("POST", "/checks/login/code", ("code", code_of(sent) if sent else ""), ("hermet-lang", "en"), cookies={LOGIN: request})
+check("en, the right code: 303 to next as it was sent, in Japanese", (status, location) == (303, "/ja/checks/account") and SESSION in cookies, (status, location))
+# next at its path only
+status, location, request, sent, _ = ask("cai@example.com", "ja", next="/checks/help")
+status, location, cookies, _ = send("POST", "/checks/login/code", ("code", code_of(sent) if sent else ""), ("hermet-lang", "ja"), cookies={LOGIN: request})
+check("ja, next at its path only: 303 back to it, without a language", (status, location) == (303, "/checks/help") and SESSION in cookies, (status, location))
+status, _, _, body = send("GET", "/checks/help", cookies={SESSION: cookies.get(SESSION, "")})
+check("/checks/help with the session: 200", status == 200 and "help" in body, (status, body))
+
+# Without with_locale: the login page in the language of its URL, the rest in the default language
+status, _, _, body = send("GET", "/ja/checks/plain-login")
+check("/ja/checks/plain-login: written in Japanese, the language of its URL", status == 200 and '<html lang="ja"' in body and "hermet-lang" not in body, (status, body))
+status, _, _, sent, body = ask("dee at example", None, path="/checks/plain-login")
+check("without with_locale, not an address: 422 in the default language, English", status == 422 and '<html lang="en"' in body and "not an address" in body and sent is None, (status, body))
+status, location, request, sent, _ = ask("dee@example.com", None, path="/checks/plain-login")
+check("without with_locale, an address: 303 to the default language's code page, the email of the flow", (status, location) == (303, "/en/checks/plain-login/code") and sent and sent.get("subject") == "code plain", (status, location, sent))
+status, _, _, body = send("POST", "/checks/plain-login/code", ("code", "000000" if (code_of(sent) if sent else "") != "000000" else "111111"), cookies={LOGIN: request})
+check("without with_locale, a wrong code: 422 in English", status == 422 and '<html lang="en"' in body and "refused" in body, (status, body))
+status, location, cookies, _ = send("POST", "/checks/plain-login/code", ("code", code_of(sent) if sent else ""), cookies={LOGIN: request})
+check("without with_locale, the right code: 303 to the default language's account page", (status, location) == (303, "/en/checks/account") and SESSION in cookies, (status, location))
 finish()

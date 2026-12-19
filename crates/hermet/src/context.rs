@@ -12,6 +12,8 @@
 //! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
+//! | [`Form`] | a form's handler registered with `Form::with_context` | `session()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
+//! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
 //! (`PageBody::bundled`, `Download::bundled`). A page whose `load` takes a bundled context can be cached until the next
@@ -408,6 +410,42 @@ impl<L: Locale> Form<L> {
 
     /// As [`Form::invalid_page`], for a view put in the site's layout: `layout` receives the view as a
     /// [`crate::PageMain`] and returns the whole document, as [`crate::InvalidPage::in_layout`] does.
+    pub fn invalid_page_in_layout<V, U, M>(&self, view: V, layout: M) -> crate::InvalidPage
+    where
+        V: crate::Template,
+        U: crate::Template + crate::DocumentTemplate,
+        M: FnOnce(crate::PageMain<V>) -> U,
+    {
+        crate::InvalidPage::in_layout_in(self.locale, view, layout)
+    }
+}
+
+/// What the functions of an [`crate::EmailLogin`] declared `.with_locale::<Lang>()` receive first: the page shown again
+/// for an address that is not one, the one for a code that is not accepted, and the email that carries the code.
+///
+/// The language is the one of the form the visitor sent, which `{hermet:lang-field}` writes in it: for the address and
+/// the email, the form that sent the address; for a code, the form that sent the code. As with [`Form`], the Gate
+/// refuses with 400 a form whose field is missing, empty, sent twice, or not one of the site's languages, before a code
+/// is counted, sent or used. The language is for what the answer shows: it does not decide who logs in.
+pub struct Login<L: SiteLocale = NoLocale> {
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) locale: L::Current,
+}
+
+#[cfg(feature = "locales")]
+impl<L: Locale> Login<L> {
+    /// The language of the form the visitor sent.
+    pub fn locale(&self) -> L {
+        self.locale
+    }
+
+    /// The page to show again (422), written in the form's language: `{hermet:lang}`, `{hermet:dir}` and
+    /// `{hermet:lang-field}` write it, and its Server Islands run in it. As [`Form::invalid_page`].
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+        crate::InvalidPage::of_in(self.locale, document)
+    }
+
+    /// As [`Login::invalid_page`], for a view put in the site's layout, as [`Form::invalid_page_in_layout`].
     pub fn invalid_page_in_layout<V, U, M>(&self, view: V, layout: M) -> crate::InvalidPage
     where
         V: crate::Template,

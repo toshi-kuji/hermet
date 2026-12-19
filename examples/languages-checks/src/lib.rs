@@ -30,13 +30,22 @@
 //!
 //! `GET /checks/no-language` is an API that renders the part: its 200 is left as it is.
 //!
+//! The login by a code sent by email (Issue #302 part 6-b), on `/checks/login` and `/checks/login/code`, declared
+//! `.with_locale::<Lang>()`: a guest who opens `/ja/checks/account` (for members) is sent to `/ja/checks/login`; the
+//! page shown again for an address or a code, the email, the code page and the page after the login are in the
+//! language of the form that was sent (the code form's for the last), and `next` is kept as it was sent. A second flow on
+//! `/checks/plain-login`, without `with_locale`, is in the default language from its first form on, whatever the
+//! language of the page it was sent from. `/checks/help` is for members, at its path only (`.unlocalized()`), and
+//! `POST /checks/members` is a form for members: a guest is sent to the login page in the language of the page the form
+//! was sent from.
+//!
 //! `GET /checks/up` answers once the site is up (the probe of `scripts/with-hermet-dev.sh`), at its path only, as an API is.
 //!
 //! The form (`POST /checks/notes`) and the queue's consumer (`TRANSLATED`) write a text and purge the note's pages in
 //! that language alone (a translation changed), in every language (a translation added, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
-use hermet::{context, App, Cache, Deps, Form, FormData, FormInput, FormState, LocalUrl, Markup, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Session, Url};
+use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Session, Sessions, Url, User, WithPage};
 use serde::Deserialize;
 
 /// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer`)
@@ -44,7 +53,7 @@ pub mod bindings {
     hermet::bindings!();
 }
 
-use bindings::{NOTES, TRANSLATED};
+use bindings::{DB, MAIL, NOTES, SESSIONS, TRANSLATED};
 
 /// The site's languages: a prefix on each (`/en/…`, `/ja/…`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
@@ -73,6 +82,118 @@ pub fn app() -> App<Lang> {
         .api(hermet::Api::get("/checks/no-language", no_language_api))
         .consumer(TRANSLATED, translated)
         .api(hermet::Api::get("/checks/up", up))
+        .sessions(Sessions::kv(SESSIONS).members([MEMBER]))
+        .guest_redirect("/checks/login")
+        .email_login(login_in_languages())
+        .email_login(login_in_the_default_language())
+        .page(Page::at("/checks/account", account).only_for([MEMBER]).until_deploy())
+        .page(Page::at("/checks/help", help).only_for([MEMBER]).until_deploy().unlocalized())
+        .form(Form::at("/checks/members", members).only_for([MEMBER]))
+}
+
+/// Someone who logged in
+pub const MEMBER: Member = Member::new("member");
+
+/// A login page: what it says (its language, or why the input was not accepted), and what was typed
+pub struct LoginView {
+    said: String,
+    typed: String,
+    next: String,
+}
+hermet::template!(LoginView, "pages/login.html");
+
+/// The code page
+pub struct CodeView {
+    said: String,
+}
+hermet::template!(CodeView, "pages/code.html");
+
+/// The pages of the flow without a language: their forms have no field of the language
+pub struct PlainLoginView {
+    said: String,
+    typed: String,
+}
+hermet::template!(PlainLoginView, "pages/plain-login.html");
+
+pub struct PlainCodeView {
+    said: String,
+}
+hermet::template!(PlainCodeView, "pages/plain-code.html");
+
+/// The flow in the visitor's language. The closures need no types: the language type is given once
+fn login_in_languages() -> EmailLogin<WithPage, WithPage, Lang> {
+    EmailLogin::new(DB, MAIL)
+        .with_locale::<Lang>()
+        .secret("LOGIN_KEY")
+        .from_var("LOGIN_FROM")
+        .ask(Page::at("/checks/login", login_page).until_deploy(), |ctx, typed, next| {
+            let view = LoginView { said: format!("not an address {}", ctx.locale().tag()), typed: typed.to_string(), next: next.map(|n| n.as_str().to_string()).unwrap_or_default() };
+            ctx.invalid_page(&view)
+        })
+        .code(Page::at("/checks/login/code", code_page).until_deploy(), |ctx, why| {
+            let why = match why {
+                CodeRefused::Wrong => "wrong",
+                CodeRefused::Gone => "gone",
+            };
+            ctx.invalid_page(&CodeView { said: format!("{why} {}", ctx.locale().tag()) })
+        })
+        .message(|ctx, code| LoginMessage::new(format!("code {}", ctx.locale().tag()), format!("{}\n", code.digits())))
+        .member(member)
+        .then("/checks/account")
+}
+
+/// The same flow without `with_locale`: the functions of a site without languages, in the default language
+fn login_in_the_default_language() -> EmailLogin<WithPage, WithPage> {
+    EmailLogin::new(DB, MAIL)
+        .secret("LOGIN_KEY")
+        .from_var("LOGIN_FROM")
+        .ask(Page::at("/checks/plain-login", plain_login_page).until_deploy(), plain_refused)
+        .code(Page::at("/checks/plain-login/code", plain_code_page).until_deploy(), |_why| InvalidPage::of(&PlainCodeView { said: "refused".to_string() }))
+        .message(|code: &LoginCode| LoginMessage::new("code plain", format!("{}\n", code.digits())))
+        .member(member)
+        .then("/checks/account")
+}
+
+fn plain_refused(typed: &str, _next: Option<&LocalUrl>) -> InvalidPage {
+    InvalidPage::of(&PlainLoginView { said: "not an address".to_string(), typed: typed.to_string() })
+}
+
+async fn login_page(ctx: context::BundledPage<Lang>) -> Result<LoginView> {
+    Ok(LoginView { said: format!("login {}", ctx.locale().tag()), typed: String::new(), next: String::new() })
+}
+
+async fn code_page(ctx: context::BundledPage<Lang>) -> Result<CodeView> {
+    Ok(CodeView { said: format!("code {}", ctx.locale().tag()) })
+}
+
+/// The pages of a flow without a language read none: they are in every language of the site all the same, and write
+/// the language of their URL (`{hermet:lang}`)
+async fn plain_login_page() -> Result<PlainLoginView> {
+    Ok(PlainLoginView { said: "login".to_string(), typed: String::new() })
+}
+
+async fn plain_code_page() -> Result<PlainCodeView> {
+    Ok(PlainCodeView { said: "code".to_string() })
+}
+
+/// Anyone may log in: the address is the member
+async fn member(_deps: Deps, address: String) -> std::result::Result<LoggedIn, Reject> {
+    Ok(LoggedIn::new(User { id: address }, MEMBER))
+}
+
+/// For members, in the language of the page
+async fn account(ctx: context::BundledMemberPage<Lang>) -> Result<Note> {
+    Ok(Note { text: format!("account {}", ctx.locale().tag()) })
+}
+
+/// For members, at its path only
+async fn help(_ctx: context::BundledMemberPage) -> Result<Note> {
+    Ok(Note { text: "help".to_string() })
+}
+
+/// `POST /checks/members`: a form for members
+async fn members(_deps: Deps, _session: Option<Session>, _form: FormData) -> std::result::Result<Redirect, Reject> {
+    Ok(Redirect::to(LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?))
 }
 
 async fn up(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<&'static str, Reject> {
@@ -364,6 +485,14 @@ mod tests {
         assert_eq!(refused(Lang::En, &format!("name={}", "a".repeat(21))).message("name"), Some(Reason::TooLong { max: 20 }.text().as_str()));
         // What was sent is kept, whatever the language
         assert_eq!(refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).value("name"), "あ".repeat(21));
+    }
+
+    #[test]
+    fn the_migrations_make_the_tables_of_the_login() {
+        let limits = include_str!("../db/migrations/DB/0001_hermet_limits.sql");
+        assert!(limits.contains(hermet::LIMITS_TABLE_SQL.trim()), "{limits}");
+        let logins = include_str!("../db/migrations/DB/0002_hermet_logins.sql");
+        assert!(logins.contains(hermet::LOGIN_TABLES_SQL.trim()), "{logins}");
     }
 
     #[test]
