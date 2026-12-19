@@ -61,8 +61,8 @@ impl<L: Locale> SiteLocale for L {
     type Current = L;
     const LOCALIZED: bool = true;
     fn current(lang: IslandLang) -> L {
-        // The Gate passes an index of the site's languages, and the manifest refuses an Island of another type
-        L::ALL.get(usize::from(lang)).copied().unwrap_or(L::DEFAULT)
+        // The Gate passes a language of the site's, and the manifest refuses an Island of another type
+        lang.and_then(|lang| L::ALL.get(usize::from(lang.index)).copied()).unwrap_or(L::DEFAULT)
     }
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
@@ -107,8 +107,9 @@ impl PageLangs {
 }
 
 /// The language a page is rendered in, as the Renderer and the templates need it.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PageLocale {
+pub struct PageLocale {
     pub(crate) index: u8,
     pub(crate) tag: &'static str,
     pub(crate) dir: &'static str,
@@ -140,6 +141,9 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
         }
     }
     let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path)))));
+    // What the call writes before it returns its future (static generation polls it here, at once) is in the page's
+    // language; what it writes later, the Renderer's future writes in it ([`InLanguage`])
+    let _rendering = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
     f();
 }
 
@@ -154,14 +158,51 @@ pub(crate) fn page_locale() -> Option<PageLocale> {
 /// and the outer one goes on in the outer language.
 pub(crate) fn render_in<R>(locale: Option<PageLocale>, f: impl FnOnce() -> R) -> R {
     let Some(locale) = locale else { return f() };
-    struct Restore(Option<PageLocale>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            RENDERING.with(|rendering| rendering.set(self.0));
-        }
-    }
-    let _restore = Restore(RENDERING.with(|rendering| rendering.replace(Some(locale))));
+    let _restore = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
     f()
+}
+
+/// Puts back the language of the templates being written that was there before, also when what ran panics.
+struct RestoreRendering(Option<PageLocale>);
+
+impl Drop for RestoreRendering {
+    fn drop(&mut self) {
+        RENDERING.with(|rendering| rendering.set(self.0));
+    }
+}
+
+/// A future whose templates are written in a language: a page's `load`, a Server Island, a form's handler that takes
+/// the language. The language is set on each poll and put back when the poll returns (also when it panics), so another
+/// request's work polled in between, on the same thread, writes in its own language, and nothing is left set when the
+/// future is dropped before it finishes.
+///
+/// It is what `{hermet:lang}`, `{hermet:dir}` and `{hermet:lang-field}` read in a view rendered by the work itself
+/// (`Markup::of`, an Island's view, the page a form shows again). Nothing else reads it: a site's own code gets the
+/// language from its context (`ctx.locale()`).
+pub(crate) struct InLanguage<'a, T> {
+    locale: PageLocale,
+    work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+}
+
+impl<T> std::future::Future for InLanguage<'_, T> {
+    type Output = T;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        let _restore = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(self.locale))));
+        self.work.as_mut().poll(cx)
+    }
+}
+
+/// `work` run in `locale` ([`InLanguage`]), or as it is for none.
+pub(crate) fn in_language<'a, T: 'a>(locale: Option<PageLocale>, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    match locale {
+        Some(locale) => Box::pin(InLanguage { locale, work }),
+        None => work,
+    }
+}
+
+/// The language of the templates being written, if any: what a form shows again is in it ([`crate::InvalidPage`]).
+pub(crate) fn rendering() -> Option<PageLocale> {
+    RENDERING.with(|rendering| rendering.get())
 }
 
 std::thread_local! {
@@ -220,6 +261,25 @@ fn written() -> PageLocale {
     RENDERING.with(|rendering| rendering.get()).or_else(|| SITE_DEFAULT.with(|default| default.get())).unwrap_or_else(|| {
         panic!("a template writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages")
     })
+}
+
+/// `{hermet:lang-field}`: the hidden field that sends the language of the page with its form (`hermet-lang`), which a
+/// form's handler that takes the language reads (`context::Form<Lang>`). Called by templates.
+///
+/// Only in a language the work is written in: a page's template, a view its `load` or an Island renders, the page a
+/// form taking the language shows again. Not the site's default language: a template written where no language is known
+/// (a form's handler that does not take the language) would send the default language, and the visitor would get the
+/// answer in another language than the page. It stops there with the reason.
+#[doc(hidden)]
+pub fn __lang_field(out: &mut String) {
+    let Some(locale) = rendering() else {
+        panic!("a template writes {{hermet:lang-field}} where no page's language is known: a view written by a form's handler that does not take the language (context::Form<Lang>), or by code that is not a page's load or a Server Island. Render it from a page, an Island, or a handler that takes context::Form<Lang>")
+    };
+    out.push_str("<input type=\"hidden\" name=\"");
+    out.push_str(hermet_syntax::LANG_FIELD);
+    out.push_str("\" value=\"");
+    crate::escape_attr(locale.tag, out);
+    out.push_str("\">");
 }
 
 /// The value of `{hermet:lang}`: the tag of the language of the page being written. Called by templates.
@@ -830,6 +890,108 @@ mod tests {
         }
         assert_eq!(prefix_of::<L>("PT-BR"), Some("pt-BR"));
         assert_eq!(prefix_of::<L>("en"), None);
+    }
+
+    /// The language the templates would be written in now
+    fn now() -> Option<&'static str> {
+        rendering().map(|locale| locale.tag)
+    }
+
+    /// Waits once: pending on the first poll, ready on the second
+    struct Once(bool);
+    impl std::future::Future for Once {
+        type Output = ();
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if std::mem::replace(&mut self.0, true) {
+                std::task::Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+    }
+
+    fn poll<T>(work: &mut std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>) -> std::task::Poll<T> {
+        work.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    /// The field `{hermet:lang-field}` writes now
+    fn field() -> String {
+        let mut out = String::new();
+        __lang_field(&mut out);
+        out
+    }
+
+    #[test]
+    fn two_works_polled_in_turn_each_write_in_their_own_language() {
+        let work = || async {
+            let before = (now(), field());
+            Once(false).await;
+            (before, (now(), field()))
+        };
+        let mut ja = in_language(Some(locale_of::<L>(1)), Box::pin(work()));
+        let mut pt = in_language(Some(locale_of::<L>(2)), Box::pin(work()));
+        assert!(poll(&mut ja).is_pending());
+        assert!(rendering_is_empty(), "nothing is left set between two polls");
+        assert!(poll(&mut pt).is_pending());
+        assert!(rendering_is_empty());
+        let std::task::Poll::Ready(pt) = poll(&mut pt) else { panic!("pt is ready") };
+        let std::task::Poll::Ready(ja) = poll(&mut ja) else { panic!("ja is ready") };
+        let ja_field = r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string();
+        let pt_field = r#"<input type="hidden" name="hermet-lang" value="pt-BR">"#.to_string();
+        assert_eq!(ja, ((Some("ja"), ja_field.clone()), (Some("ja"), ja_field)), "the language is kept across an await");
+        assert_eq!(pt, ((Some("pt-BR"), pt_field.clone()), (Some("pt-BR"), pt_field)));
+        assert!(rendering_is_empty());
+    }
+
+    #[test]
+    fn a_work_in_another_language_inside_one_puts_the_outer_language_back() {
+        let mut outer = in_language(
+            Some(locale_of::<L>(1)),
+            Box::pin(async {
+                let inner = in_language(Some(locale_of::<L>(2)), Box::pin(async {
+                    Once(false).await;
+                    now()
+                }))
+                .await;
+                (inner, now())
+            }),
+        );
+        assert!(poll(&mut outer).is_pending());
+        assert_eq!(poll(&mut outer), std::task::Poll::Ready((Some("pt-BR"), Some("ja"))));
+        // None leaves the language as it is: a page's work with none, inside another's
+        let mut none = in_language(Some(locale_of::<L>(1)), Box::pin(async { in_language(None, Box::pin(async { now() })).await }));
+        assert_eq!(poll(&mut none), std::task::Poll::Ready(Some("ja")));
+        assert!(rendering_is_empty());
+    }
+
+    #[test]
+    fn nothing_is_left_set_when_a_work_is_dropped_or_panics() {
+        let mut dropped = in_language(Some(locale_of::<L>(1)), Box::pin(Once(false)));
+        assert!(poll(&mut dropped).is_pending());
+        drop(dropped);
+        assert!(rendering_is_empty(), "a work dropped before it finishes (a timeout) leaves nothing");
+        let panicked = std::panic::catch_unwind(|| {
+            let mut work = in_language(Some(locale_of::<L>(1)), Box::pin(async { panic!("a load that panics") }));
+            let _ = poll::<()>(&mut work);
+        });
+        assert!(panicked.is_err());
+        assert!(rendering_is_empty(), "put back when the work panics");
+    }
+
+    #[test]
+    fn the_language_field_is_written_only_in_a_known_language() {
+        assert!(std::panic::catch_unwind(field).is_err(), "no language: it stops, and does not send the default one");
+        // The site's default language, which {hermet:lang} falls back to, is not taken by the field
+        let default = locale_of::<L>(0);
+        in_site(default, || {
+            assert_eq!(__page_lang(), "en");
+            assert!(std::panic::catch_unwind(field).is_err());
+        });
+        render_in(Some(locale_of::<L>(1)), || assert_eq!(field(), r#"<input type="hidden" name="hermet-lang" value="ja">"#));
+        // Static generation calls the load and polls it inside with_page: the language is set there
+        with_page(locale_of::<L>(2), "/pt-br/about", &mut || assert_eq!(now(), Some("pt-BR")));
+        assert!(rendering_is_empty());
     }
 
     #[test]

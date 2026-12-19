@@ -189,6 +189,7 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize) -> Resul
             }
             // The pages of a folder of Markdown are in one language until a folder can be given one per language
             Part::PageLang | Part::PageDir => problem("{hermet:lang} and {hermet:dir} are not values of layout.html: write the language of the folder's pages (lang=\"en\")".to_string()),
+            Part::LangField => problem("{hermet:lang-field} is not a value of layout.html: the pages of a folder of Markdown are in one language".to_string()),
             Part::Text(name) => match name.as_str() {
                 "title" => pieces.push(Piece::Text(Value::Title)),
                 "description" => pieces.push(Piece::Text(Value::Description)),

@@ -323,15 +323,41 @@ impl std::fmt::Display for PagePathRefused {
 
 impl std::error::Error for PagePathRefused {}
 
-/// The language the Gate passes to the Server Islands of a page: its index in [`Locale::ALL`] (the default language's
-/// on a page marked `.unlocalized()`). Nothing without the feature `locales`, whose sites have no language to pass.
+/// The language the Gate passes to the Server Islands of a page: the page's (the default language on a page marked
+/// `.unlocalized()`), `None` where there is none. Nothing without the feature `locales`, whose sites have no language
+/// to pass.
 #[cfg(feature = "locales")]
 #[doc(hidden)]
-pub type IslandLang = u8;
+pub type IslandLang = Option<PageLocale>;
 /// The language the Gate passes to the Server Islands of a page: nothing without the feature `locales`.
 #[cfg(not(feature = "locales"))]
 #[doc(hidden)]
 pub type IslandLang = ();
+
+/// A Server Island's work, polled in the language of its page ([`InLanguage`]): the views it renders write it.
+#[cfg(feature = "locales")]
+#[inline(always)]
+pub(crate) fn island_in<'a, T: 'a>(lang: IslandLang, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    in_language(lang, work)
+}
+
+/// The language of the templates being written, for the Islands of a page a form shows again ([`crate::InvalidPage`]).
+#[cfg(feature = "locales")]
+#[inline(always)]
+pub(crate) fn rendering_lang() -> IslandLang {
+    rendering()
+}
+
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+pub(crate) fn rendering_lang() -> IslandLang {}
+
+/// Without the feature `locales`, an Island's work is as it is.
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+pub(crate) fn island_in<'a, T: 'a>((): IslandLang, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    work
+}
 
 /// The language type of a site that declares none: what the context types take when no language is written
 /// (`context::Page` is `context::Page<NoLocale>`). A site does not write it.

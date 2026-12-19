@@ -427,8 +427,12 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let (parts, offsets) = parse_template_with_offsets(&html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?;
     // {hermet:lang} and {hermet:dir} write the language of a page of a site with languages: the Cargo feature `locales`
     #[cfg(not(feature = "locales"))]
-    if let Some((part, at)) = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find(|(part, _)| matches!(part, Part::PageLang | Part::PageDir)) {
-        let name = if matches!(part, Part::PageLang) { "lang" } else { "dir" };
+    if let Some((part, at)) = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find(|(part, _)| matches!(part, Part::PageLang | Part::PageDir | Part::LangField)) {
+        let name = match part {
+            Part::PageLang => "lang",
+            Part::PageDir => "dir",
+            _ => "lang-field",
+        };
         return Err(format!(
             "{rel}:{}: {{hermet:{name}}} requires the `locales` feature of hermet.\nEnable it on the hermet dependency in Cargo.toml:\nfeatures = [\"locales\"]",
             line(html[..*at].matches('\n').count() + 1)
@@ -451,7 +455,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
         // The line is the one of the placeholder the parser found: the same text may be in a comment before it
         let field = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find_map(|(part, at)| match part {
             Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
-            Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir => None,
+            Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => None,
         });
         if let Some((f, l)) = field {
             return Err(format!(
@@ -506,6 +510,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
             // The language of the page being rendered: what the Renderer set for it (a site with languages)
             Part::PageLang => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_lang(), out);".to_string(),
             Part::PageDir => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_dir(), out);".to_string(),
+            Part::LangField => "::hermet::locale::__lang_field(out);".to_string(),
         });
     }
     // A whole document (<head>…</head> then <body>) is also a DocumentTemplate: the view a page may return as it is. A

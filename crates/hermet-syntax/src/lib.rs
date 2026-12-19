@@ -35,14 +35,33 @@ pub enum Part {
     PageLang,
     /// `{hermet:dir}`: the direction of that language (`ltr`, `rtl`), as the value of `dir` on `<html>`
     PageDir,
+    /// `{hermet:lang-field}`: a hidden field with the language of the page being rendered
+    /// (`<input type="hidden" name="hermet-lang" value="ja">`), once in a `<form method="post">`. A form whose handler
+    /// takes the language refuses a request without it (#302, part 6)
+    LangField,
 }
 
 /// Where `{hermet:lang}` and `{hermet:dir}` may be written, for the messages that refuse them anywhere else.
 const PAGE_LANGUAGE_PLACE: &str = "is written only as the whole value of an attribute of <html>: <html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">";
 
+/// Where `{hermet:lang-field}` may be written, for the messages that refuse it anywhere else.
+const LANG_FIELD_PLACE: &str = "is written once as the content of a <form method=\"post\"> of the same file, where an element can be: <form method=\"post\" action=\"/contact\">{hermet:lang-field} …</form>";
+
+/// The name of the field `{hermet:lang-field}` writes, which a form whose handler takes the language reads.
+pub const LANG_FIELD: &str = "hermet-lang";
+
 /// Whether a placeholder's content is one of Hermet's own (`{hermet:…}`), which a template does not fill.
+/// The message for one of Hermet's own values written where it may not be.
+fn misplaced(inner: &str) -> String {
+    match inner {
+        "hermet:lang-field" => format!("{{hermet:lang-field}} {LANG_FIELD_PLACE}"),
+        "hermet:head" => "{hermet:head} is written only in <head>, as element content".to_string(),
+        _ => format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"),
+    }
+}
+
 fn is_hermet_value(inner: &str) -> bool {
-    matches!(inner, "hermet:head" | "hermet:lang" | "hermet:dir")
+    matches!(inner, "hermet:head" | "hermet:lang" | "hermet:dir" | "hermet:lang-field")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1323,7 +1342,7 @@ pub fn page_language(parts: &[Part]) -> u8 {
             Part::Lit(s) => text.push_str(s),
             Part::PageLang | Part::PageDir => text.push(MARK),
             Part::Text(_) | Part::Attr(_) | Part::Url(_) => text.push('x'),
-            Part::Head => {}
+            Part::Head | Part::LangField => {}
         }
     }
     let masked = mask_html(&text, false, true);
@@ -1366,6 +1385,8 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             }
             Part::Attr(_) | Part::Url(_) | Part::PageLang | Part::PageDir => text.push('x'),
             Part::Head => {}
+            // A void element: what it writes holds no placeholder
+            Part::LangField => text.push_str("<input>"),
         }
     }
     let masked = mask_html(&text, false, true);
@@ -1681,6 +1702,8 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
     let lower = src.to_ascii_lowercase();
     let mut parts = Vec::new();
     let mut lit = String::new();
+    // The <form> being read: whether it sends POST, and whether {hermet:lang-field} is in it
+    let mut form: Option<(bool, bool)> = None;
     let mut i = 0;
     while i < b.len() {
         if src[i..].starts_with("<!--") {
@@ -1707,8 +1730,19 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
             return err(src, i, "browsers read </ followed by a non-letter as a comment. Write < as &lt;");
         }
         if b[i] == b'<' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'/') {
+            let tag_start = i;
             let (end, name, closing) = parse_tag(src, &lower, i, &mut lit, &mut parts, &mut offsets)?;
             i = end;
+            // The form {hermet:lang-field} is in: whether it sends POST, and whether the field is already in it. A
+            // browser does not nest forms, and a <form> inside one is ignored: the outer one stays the form
+            if name == "form" && closing {
+                form = None;
+            } else if name == "form" && form.is_none() {
+                let post = html::start_tag(&lower, tag_start)
+                    .and_then(|tag| tag.attr("method").and_then(|attr| attr.value).map(|(from, to)| lower[from..to].trim() == "post"))
+                    .unwrap_or(false);
+                form = Some((post, false));
+            }
             // Elements whose content browsers do not read as HTML. The escaping of an interpolated value would show as is, so they are not allowed
             // Browsers with scripting enabled do not read <noscript> content as HTML; browsers without scripting (and DOMParser) do.
             // It cannot match both, so it is not allowed (added 2026-11-18)
@@ -1737,7 +1771,7 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                             return err(src, i + k, &format!("{{hermet:head}} is not allowed inside <{name}>"));
                         }
                         if is_hermet_value(inner) {
-                            return err(src, i + k, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                            return err(src, i + k, &misplaced(inner));
                         }
                         if lit.ends_with('&') {
                             return err(src, i + k, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
@@ -1777,6 +1811,19 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                 }
                 if inner == "hermet:lang" || inner == "hermet:dir" {
                     return err(src, i, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                }
+                if inner == "hermet:lang-field" {
+                    match &mut form {
+                        Some((true, written @ false)) => *written = true,
+                        Some((true, true)) => return err(src, i, &format!("{{hermet:lang-field}} is written twice in one form: a request with the field twice is refused. {{hermet:lang-field}} {LANG_FIELD_PLACE}")),
+                        Some((false, _)) => return err(src, i, &format!("{{hermet:lang-field}} is in a form that does not send POST (method=\"post\", written as text): a form of Hermet is sent by POST. {{hermet:lang-field}} {LANG_FIELD_PLACE}")),
+                        None => return err(src, i, &format!("{{hermet:lang-field}} is outside a <form>. {{hermet:lang-field}} {LANG_FIELD_PLACE}")),
+                    }
+                    flush(&mut lit, &mut parts);
+                    parts.push(Part::LangField);
+                    offsets.push(i);
+                    i = end;
+                    continue;
                 }
                 flush(&mut lit, &mut parts);
                 parts.push(if inner == "hermet:head" { Part::Head } else { Part::Text(inner.to_string()) });
@@ -1905,8 +1952,8 @@ fn parse_tag(
             }
             if URL_ATTRS.contains(&attr_lower.as_str()) {
                 match placeholder(value, 0) {
-                    Some((inner, _)) if inner == "hermet:lang" || inner == "hermet:dir" => {
-                        return err(src, value_start, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                    Some((inner, _)) if inner == "hermet:lang" || inner == "hermet:dir" || inner == "hermet:lang-field" => {
+                        return err(src, value_start, &misplaced(inner));
                     }
                     Some((inner, end)) if end == value.len() && !is_hermet_value(inner) => {
                         flush(lit, parts);
@@ -1924,6 +1971,9 @@ fn parse_tag(
                     if let Some((inner, end)) = placeholder(value, k) {
                         if inner == "hermet:head" {
                             return err(src, value_start, "{hermet:head} is not allowed in an attribute value");
+                        }
+                        if inner == "hermet:lang-field" {
+                            return err(src, value_start, &misplaced(inner));
                         }
                         if inner == "hermet:lang" || inner == "hermet:dir" {
                             let wanted = if inner == "hermet:lang" { "lang" } else { "dir" };
@@ -2597,6 +2647,7 @@ mod tests {
                 Part::Head => Some("hermet:head"),
                 Part::PageLang => Some("hermet:lang"),
                 Part::PageDir => Some("hermet:dir"),
+                Part::LangField => Some("hermet:lang-field"),
                 Part::Lit(_) => None,
             })
             .collect();
@@ -3736,6 +3787,34 @@ mod page_language_tests {
 
     fn of(src: &str) -> Result<u8, String> {
         parse_template(src).map(|parts| page_language(&parts)).map_err(|e| e.msg)
+    }
+
+    /// `{hermet:lang-field}` is written once in a `<form method="post">` of the same file, as element content, and
+    /// nowhere else.
+    #[test]
+    fn the_language_field_is_written_once_in_a_post_form() {
+        let parts = parse_template("<form method=\"post\" action=\"/contact\">{hermet:lang-field}<input name=\"email\"></form>").unwrap();
+        assert_eq!(parts.iter().filter(|part| **part == Part::LangField).count(), 1);
+        // The method in any case and with spaces, after other attributes, and one field in each of two forms
+        assert!(parse_template("<form action=\"/a\" METHOD=\" Post \"><p>{hermet:lang-field}</p></form><form method=\"post\">{hermet:lang-field}</form>").is_ok());
+        let refused = |src: &str, wanted: &str| {
+            let message = parse_template(src).unwrap_err().msg;
+            assert!(message.contains(wanted), "{src}: {message}");
+            assert!(message.contains(LANG_FIELD_PLACE), "{src}: {message}");
+        };
+        refused("<p>{hermet:lang-field}</p>", "outside a <form>");
+        refused("<form method=\"post\"></form>{hermet:lang-field}", "outside a <form>");
+        refused("<form action=\"/search\">{hermet:lang-field}</form>", "does not send POST");
+        refused("<form method=\"get\">{hermet:lang-field}</form>", "does not send POST");
+        refused("<form method=\"{method}\">{hermet:lang-field}</form>", "does not send POST");
+        refused("<form method=\"post\">{hermet:lang-field}{hermet:lang-field}</form>", "twice in one form");
+        // A <form> inside a form is ignored by a browser: the field is still the outer form's, and twice is twice
+        refused("<form method=\"post\">{hermet:lang-field}<form method=\"post\">{hermet:lang-field}</form>", "twice in one form");
+        refused("<form method=\"post\"><input value=\"{hermet:lang-field}\"></form>", "");
+        refused("<form method=\"post\"><a href=\"{hermet:lang-field}\">a</a></form>", "");
+        refused("<form method=\"post\"><textarea>{hermet:lang-field}</textarea></form>", "");
+        // In a comment or a <script>, it is text, as any other placeholder there
+        assert!(parse_template("<!-- {hermet:lang-field} --><p>a</p>").is_ok());
     }
 
     #[test]

@@ -2043,6 +2043,9 @@ pub enum Reject {
 pub struct InvalidPage {
     html: String,
     islands: Vec<Island>,
+    /// The language the document was written in, which its Islands are run in: the form's, in a handler that takes it
+    /// (`context::Form<Lang>`); none elsewhere, and nothing on a site without languages
+    language: crate::locale::IslandLang,
 }
 
 impl std::fmt::Debug for InvalidPage {
@@ -2056,7 +2059,7 @@ impl InvalidPage {
     pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands }
+        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands, language: crate::locale::rendering_lang() }
     }
 
     /// A view put in the site's layout, as `PageBody::layout` does for a page: `layout` receives the view as a
@@ -2076,7 +2079,7 @@ impl InvalidPage {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         V::wire(&mut registry);
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands }
+        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands, language: crate::locale::rendering_lang() }
     }
 }
 
@@ -4967,8 +4970,8 @@ fn html_key(app: &App) -> &'static str {
 #[cfg(feature = "locales")]
 fn island_lang(app: &App, path: &str) -> crate::locale::IslandLang {
     match app.core.locales.map(|hooks| (hooks.route)(app, path, None)) {
-        Some(crate::locale::Routed::Path(_, Some(locale))) => locale.index,
-        _ => 0,
+        Some(crate::locale::Routed::Path(_, Some(locale))) => Some(locale),
+        _ => None,
     }
 }
 
@@ -6266,14 +6269,15 @@ fn spawn_islands(
     let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
     for island in islands {
         let name = island.name;
-        let fut = (island.render)(
+        // Polled in the page's language: the Island's view writes it ({hermet:lang-field} in a form it shows)
+        let fut = crate::locale::island_in(lang, (island.render)(
             GetDeps { bindings: bindings.clone(), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             params.clone(),
             // Only the names this Island declared, from the page's query (the Renderer gets none of it)
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { raw_query.unwrap_or("") }, island.query_keys)),
             lang,
-        );
+        ));
         fragments.push(Box::pin(async move {
             let started = now_ms().saturating_sub(t0);
             // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
@@ -7074,7 +7078,8 @@ async fn invalid_response(
     let page_scripts = app.core.generated.page_scripts;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
-        let fut = (island.render)(
+        // Polled in the language the page was written in: the Island's view writes it too
+        let fut = crate::locale::island_in(page.language, (island.render)(
             GetDeps { bindings: app.bindings(env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             // No path values: a form's path is fixed (no {param}: fixed_write_path). So the page shown here is meant to
@@ -7082,9 +7087,9 @@ async fn invalid_response(
             // form at /cart/add) would have Islands that find no value: this answer is not for that
             RouteParams::default(),
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
-            // No language: an Island that takes one is not on this page (InvalidPage refuses it when the code is built)
-            crate::locale::IslandLang::default(),
-        );
+            // The language the page was written in: the form's, for a handler that takes it (context::Form<Lang>)
+            page.language,
+        ));
         async move {
             let outcome = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
                 futures_util::future::Either::Left((res, _)) => {
@@ -7803,8 +7808,9 @@ pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a st
 
 #[cfg(feature = "locales")]
 /// Calls a page's `load` with its language set, and puts the language back when the call returns, before the future is
-/// awaited: the call takes the language into the page's context, and into its template's rendering. A path that is not
-/// a page in a language (what is not a page, which has none) calls it as it is.
+/// awaited: the call takes the language into the page's context, and into its template's rendering. The future is
+/// polled in the language as well ([`crate::locale::InLanguage`]), for the views the `load` renders itself. A path that
+/// is not a page in a language (what is not a page, which has none) calls it as it is.
 pub(crate) fn load_in_language<L: Locale>(app: &App, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
     let Some(crate::locale::Routed::Path(_, Some(locale))) = app.core.locales.map(|hooks| (hooks.route)(app, path, None)) else {
         return load(shared, params, member);
@@ -7816,7 +7822,9 @@ pub(crate) fn load_in_language<L: Locale>(app: &App, path: &str, load: &LoadFn<C
             loaded = Some(load(shared, params, member));
         }
     });
-    loaded.unwrap_or_else(|| Box::pin(async { Err(Error::RustError("the page's load was not called".into())) }))
+    let loaded = loaded.unwrap_or_else(|| Box::pin(async { Err(Error::RustError("the page's load was not called".into())) }));
+    // What the load renders itself (`Markup::of`) while it is awaited is in the page's language too
+    crate::locale::in_language(Some(locale), loaded)
 }
 
 /// The language of a URL of a page generated at build time, and the URL without it (`/ja/posts/a` is `/posts/a`,
