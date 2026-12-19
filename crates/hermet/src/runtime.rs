@@ -5429,8 +5429,18 @@ impl<L: SiteLocale> App<L> {
                 }
                 let canonical = origin.as_deref().map(|origin| format!("{origin}{path}"));
                 // The template writes {hermet:head} as it renders, and the written page is checked against the same head
-                let html = crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))))
-                    .map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
+                let render = || crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))));
+                // With a record of {hermet:lang-field} written where no language is known, as for a page above: the
+                // pages of a folder of Markdown are in no language
+                #[cfg(feature = "locales")]
+                let (html, field_refused) = crate::locale::watched(render);
+                #[cfg(not(feature = "locales"))]
+                let html = render();
+                let html = html.map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
+                #[cfg(feature = "locales")]
+                if field_refused {
+                    return Err(format!("{path}: a page of the Markdown of {} ({}): {}", folder.folder.shown(), page.entry().source(), crate::locale::FIELD_WITHOUT_LANGUAGE));
+                }
                 crate::with_head(head, || crate::prerender::write_html(out, generated, script.as_slice(), path, &html, canonical.as_deref()))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
@@ -8235,16 +8245,26 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
     }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
     let canonical = page.canonical_url(app.core.generated.public_origin, &path, &params);
+    // On a site built with languages, the load keeps a record of {hermet:lang-field} written where no language is known
+    // (a site that declares none, whose load renders a part with the field: the manifest sees the page's templates, not
+    // what the load renders), from the call that makes it to its end (crate::locale::Watched)
     #[cfg(feature = "locales")]
-    let loaded = match app.core.load_in {
+    let (loaded, field_refused) = crate::locale::watch(|| match app.core.load_in {
         None => (page.body.load)(app.shared(&env), params, member),
         Some(load_in) => load_in(app, &path, &page.body.load, app.shared(&env), params, member),
-    };
+    })
+    .await;
     #[cfg(not(feature = "locales"))]
-    let loaded = (page.body.load)(app.shared(&env), params, member);
-    match loaded.await {
+    let loaded = (page.body.load)(app.shared(&env), params, member).await;
+    match loaded {
         Ok(Some(html)) => {
             let html = html.0.into_html();
+            // A page whose form sends no language: 500, not stored, so it is not cached and is noticed at once
+            #[cfg(feature = "locales")]
+            if field_refused {
+                console_error!("{path}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
+                return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
+            }
             // Checks before returning (plan 8.1, 8.4). The closing tags are not returned (the Gate streams them after the Island fragments. D1), so the check runs on the cut HTML.
             // If placeholders (data-island) and registrations do not match, an Island stays stuck in its loading state. Unless {hermet:head} (hermet-patch, the site CSS,
             // Client Island JS) appears exactly once where it runs, Server Islands get stuck, Client Islands silently do nothing, and styles are lost.
@@ -10478,6 +10498,22 @@ mod tests {
             std::fs::write(dir.join("content/ja/about.md"), "# About\n").unwrap();
             let why = written("/").unwrap_err();
             assert!(why.starts_with("/ja/about/: a page of the Markdown of content (ja/about.md), and it is at /ja, the path of the language ja"), "{why}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A page of Markdown is in no language: one whose page function renders {hermet:lang-field} stops the build
+        #[cfg(feature = "markdown")]
+        #[test]
+        fn a_page_of_markdown_with_the_language_field_stops_the_build() {
+            let dir = out_dir("markdown-with-the-field");
+            std::fs::create_dir_all(dir.join("content")).unwrap();
+            std::fs::write(dir.join("content/index.md"), "# Docs\n").unwrap();
+            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |_: &crate::MarkdownPage| PlainPart { part: Markup::of(&LangField) }));
+            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            let why = crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join("out"), None)).unwrap_err();
+            assert!(why.starts_with("/docs/: a page of the Markdown of content (index.md): a template writes {hermet:lang-field} where no page's language is known"), "{why}");
+            assert!(!dir.join("out/docs/index.html").exists());
             let _ = std::fs::remove_dir_all(&dir);
         }
 

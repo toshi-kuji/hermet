@@ -348,6 +348,13 @@ impl<T> std::future::Future for Watched<'_, T> {
     }
 }
 
+/// What was recorded outside any work, taken: a render program writes its pages outside works
+/// ([`crate::prerender::write_prerendered`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn take_recorded() -> bool {
+    FIELD_REFUSED.with(|refused| refused.replace(false))
+}
+
 /// The work `make` returns, with its own record ([`Watched`]): what the call that makes it writes is in it too.
 pub(crate) fn watch<'a, T: 'a>(make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> Watched<'a, T> {
     let (work, refused) = watched(make);

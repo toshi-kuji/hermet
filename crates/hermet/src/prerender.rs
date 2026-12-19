@@ -70,7 +70,19 @@ pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, pa
         return Err(format!("{path}: this page is written with another Generated than the first page. Call hermet::built_modules once, before the first page, and write every page with what it returns"));
     }
     let canonical = public_origin(generated).map(|origin| format!("{origin}{path}"));
-    write_html(out, generated, &[], path, &page.to_html(), canonical.as_deref())
+    // A render program writes in no language: {hermet:lang-field} in the page, or in a part rendered before it (recorded
+    // outside any work, and taken here), stops static generation
+    #[cfg(feature = "locales")]
+    let html = {
+        let (html, refused) = crate::locale::watched(|| page.to_html());
+        if refused || crate::locale::take_recorded() {
+            return Err(format!("{path}: {} (in this page, or in a part rendered before it was written)", crate::locale::FIELD_WITHOUT_LANGUAGE));
+        }
+        html
+    };
+    #[cfg(not(feature = "locales"))]
+    let html = page.to_html();
+    write_html(out, generated, &[], path, &html, canonical.as_deref())
 }
 
 /// HTML the render program made at build time (Markdown it converted, for example), checked against the allowlist of
@@ -496,6 +508,44 @@ mod tests {
         fn __hermet_render(&self, out: &mut String) {
             out.push_str(self.0);
         }
+    }
+
+    /// A form that writes `{hermet:lang-field}`, as a render program writes it: in no language
+    #[cfg(feature = "locales")]
+    struct WithField;
+    #[cfg(feature = "locales")]
+    impl crate::Islands for WithField {}
+    #[cfg(feature = "locales")]
+    impl crate::EmbeddableTemplate for WithField {}
+    #[cfg(feature = "locales")]
+    impl crate::Template for WithField {
+        fn __hermet_render(&self, out: &mut String) {
+            out.push_str("<form method=\"post\">");
+            crate::locale::__lang_field(out);
+            out.push_str("</form>");
+        }
+    }
+
+    /// A render program writes in no language: the field in the page, or in a part rendered before it, stops static
+    /// generation, and the page is not written
+    #[cfg(feature = "locales")]
+    #[test]
+    fn a_page_a_render_program_writes_with_the_language_field_stops_it() {
+        let out = std::env::temp_dir().join(format!("hermet-write-prerendered-field-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+        let why = write_prerendered(&out, &generated, "/contact", &WithField).unwrap_err();
+        assert!(why.starts_with("/contact: a template writes {hermet:lang-field} where no page's language is known"), "{why}");
+        assert!(!out.join("contact.html").exists());
+        // A part rendered before the page is written (crate::Markup::of), then a page without the field
+        let part = crate::Markup::of(&WithField);
+        let why = write_prerendered(&out, &generated, "/part", &Doc("<html><head></head><body></body></html>")).unwrap_err();
+        assert!(why.contains("in this page, or in a part rendered before it was written"), "{why}");
+        drop(part);
+        // Taken once: the next page is written
+        write_prerendered(&out, &generated, "/next", &Doc("<html><head></head><body></body></html>")).unwrap();
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// Native rendering: file names, how the document is closed (the Renderer cuts, the Gate streams), and the _headers rules
