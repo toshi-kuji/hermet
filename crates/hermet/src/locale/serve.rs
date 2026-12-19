@@ -229,9 +229,8 @@ impl Drop for RestoreSite {
     }
 }
 
-/// Runs `f` with `default` as the site's default language, and puts back what was there (the render program, for the
-/// pages it writes).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+/// Runs `f` with `default` as the site's default language, and puts back what was there: the render program, for the
+/// pages it writes, and the Gate, for the call that makes a handler's work (`crate::runtime::in_site`).
 pub(crate) fn in_site<R>(default: PageLocale, f: impl FnOnce() -> R) -> R {
     let _restore = RestoreSite(SITE_DEFAULT.with(|site| site.replace(Some(default))));
     f()
@@ -258,8 +257,6 @@ pub(crate) fn site_default_is_empty() -> bool {
     SITE_DEFAULT.with(|site| site.get().is_none())
 }
 
-/// What a handler of the Gate returns (`crate::runtime::in_site`)
-pub(crate) type InSiteWork = std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<worker::Response, crate::Reject>>>>;
 
 /// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the default of the site whose work is
 /// running. A site that declares no languages has neither, and its template stops there with the reason. (A page of
@@ -338,11 +335,9 @@ pub struct LocaleHooks {
     pub(crate) kept_html_key: fn(&str) -> String,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) with_page: fn(PageLocale, &str, &mut dyn FnMut()),
-    /// The site's default language (the render program writes a generated page in it)
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// The site's default language: the render program writes a generated page in it, and a handler's work runs in it
+    /// (`crate::runtime::in_site`)
     pub(crate) default_locale: fn() -> PageLocale,
-    /// A handler's work (a form, an API), run in the site ([`InSite`])
-    pub(crate) in_site: fn(InSiteWork) -> InSiteWork,
     /// The tag of the language whose prefix is this first segment of a path, compared ignoring case
     pub(crate) prefix_of: fn(&str) -> Option<&'static str>,
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
@@ -362,7 +357,6 @@ impl<L: Locale> HooksOf<L> {
         kept_html_key: |html_key| format!("{html_key}-{}", fingerprint::<L>()),
         with_page,
         default_locale: || locale_of::<L>(default_index::<L>()),
-        in_site: |work| Box::pin(InSite { default: locale_of::<L>(default_index::<L>()), work }),
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),

@@ -7200,7 +7200,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    let answer = in_site(app, handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body));
+    let answer = in_site(app, || handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body));
     match answer.await {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
@@ -7942,7 +7942,7 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
         }
     }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    match in_site(app, handle(deps, session, Query(query))).await {
+    match in_site(app, || handle(deps, session, Query(query))).await {
         Ok(response) => Ok(response),
         Err(reject) => reject_response(path, reject),
     }
@@ -7953,17 +7953,20 @@ pub async fn renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env
     renderer_inner(app.borrow(), req, env, ctx).await
 }
 
-/// A handler's work (a form, an API), run in its site: on a site with languages, with the site's default language for
-/// a page it renders, which is no page in a language (`InvalidPage`); as it is on a site without
-/// ([`crate::locale::InSite`]).
+/// A handler's work (a form, an API), made and run in its site: on a site with languages, with the site's default
+/// language for a page it renders, which is no page in a language (`InvalidPage`); as it is on a site without
+/// ([`crate::locale::InSite`]). The call that makes the work is in it too: a closure may render a view before it
+/// returns its future.
 #[inline(always)]
-fn in_site(app: &App, work: Boxed<std::result::Result<Response, Reject>>) -> Boxed<std::result::Result<Response, Reject>> {
+fn in_site(app: &App, make: impl FnOnce() -> Boxed<std::result::Result<Response, Reject>>) -> Boxed<std::result::Result<Response, Reject>> {
     #[cfg(feature = "locales")]
     if let Some(hooks) = app.core.locales {
-        return (hooks.in_site)(work);
+        let default = (hooks.default_locale)();
+        let work = crate::locale::in_site(default, make);
+        return Box::pin(crate::locale::InSite { default, work });
     }
     let _ = app;
-    work
+    make()
 }
 
 #[cfg(feature = "locales")]
@@ -10921,9 +10924,19 @@ mod tests {
             // site's work runs; a poll puts back what was there
             let localized = __erase_app(app());
             let work: Boxed<std::result::Result<Response, Reject>> = Box::pin(async { Err(Reject::Invalid(InvalidPage::of(&Article { said: "a form's page".into() }))) });
-            let Some(Err(Reject::Invalid(page))) = crate::prerender::finished(in_site(&localized, work)) else { panic!("the handler answers its page") };
+            let Some(Err(Reject::Invalid(page))) = crate::prerender::finished(in_site(&localized, || work)) else { panic!("the handler answers its page") };
             assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>a form's page</body></html>");
             assert!(crate::locale::site_default_is_empty(), "nothing is left set after the poll");
+            // A handler that renders before it returns its future (a closure, not an async fn): that page is in the
+            // site's default language too, and nothing is left set once the future is made
+            let mut work = in_site(&localized, || -> Boxed<std::result::Result<Response, Reject>> {
+                let page = InvalidPage::of(&Article { said: "rendered at the call".into() });
+                Box::pin(async move { Err(Reject::Invalid(page)) })
+            });
+            assert!(crate::locale::site_default_is_empty(), "nothing is left set once the work is made");
+            let waker = std::task::Waker::noop();
+            let std::task::Poll::Ready(Err(Reject::Invalid(page))) = work.as_mut().poll(&mut std::task::Context::from_waker(waker)) else { panic!("the handler answers its page") };
+            assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>rendered at the call</body></html>");
             // A site with languages built and served on this thread, then a site without languages on the same thread:
             // the second has no language to write, and does not take the first one's
             let (page, params) = match localized.find_get("/articles/1") {
