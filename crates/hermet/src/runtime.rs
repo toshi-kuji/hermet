@@ -5452,14 +5452,27 @@ impl<L: SiteLocale> App<L> {
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
         // Only a route written exactly there is a second sitemap. A route with a {param} that also accepts the path
         // (/{slug}) is not: the generated file answers its own URL, as a file in public/ does (fixed_file_refusal)
-        if self.core.own_sitemap || listed.is_empty() {
-            return Ok(written);
-        }
+        let Some(origin) = origin.filter(|_| !self.core.own_sitemap && !listed.is_empty()) else { return Ok(written) };
         if let Some((kind, pattern)) = self.get_route_at("/sitemap.xml") {
             return Err(format!("/sitemap.xml: the site declares its public origin, so static generation writes sitemap.xml, and {kind} at {pattern} answers that URL. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
         }
-        crate::prerender::write_sitemap_file(out, &listed)?;
+        let files = crate::prerender::sitemap_files(&origin, &listed)?;
+        self.sitemap_parts_routed(&files)?;
+        crate::prerender::write_sitemap_files(out, &files)?;
         Ok(written)
+    }
+
+    /// With more URLs than one sitemap file holds, the files the index names (`sitemap-1.xml`, …) are generated files
+    /// too: `Err` for a route written exactly at the URL of one of `files`, as for `/sitemap.xml`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sitemap_parts_routed(&self, files: &[(String, String)]) -> std::result::Result<(), String> {
+        let last = files.last().map_or("", |(name, _)| name.as_str());
+        for (name, _) in files.iter().filter(|(name, _)| hermet_syntax::is_sitemap_part(name)) {
+            if let Some((kind, pattern)) = self.get_route_at(&format!("/{name}")) {
+                return Err(format!("/{name}: the site declares its public origin and has more URLs than one sitemap file holds, so static generation writes sitemap.xml as a sitemap index and the files it names, sitemap-1.xml to {last}, and {kind} at {pattern} answers /{name}. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
+            }
+        }
+        Ok(())
     }
 
     /// The URLs of a page generated at its own path (`.prerender()`): the path in each of the page's languages on a site

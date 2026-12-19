@@ -254,6 +254,8 @@ fn origin_from(passed: Option<String>, generated: &crate::Generated) -> Option<S
 /// Writes `sitemap.xml` to `out`, listing the generated pages at `paths` (`/guide/a/`, `/about`), when the site
 /// declares its public origin; without one nothing is written (a sitemap's URLs are absolute). For a render program
 /// that writes its pages one by one with [`write_prerendered`]; `App::write_prerendered` writes the sitemap itself.
+/// With more URLs than one sitemap file may hold (50,000, or 50 MB), `sitemap.xml` is a sitemap index naming
+/// `sitemap-1.xml`, `sitemap-2.xml`, …, which hold the URLs in the order given.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_sitemap(out: &std::path::Path, generated: &crate::Generated, paths: &[&str]) -> Result<(), String> {
     write_sitemap_dated(out, generated, &paths.iter().map(|path| PrerenderUrl::new(*path)).collect::<Vec<_>>())
@@ -276,23 +278,39 @@ pub fn write_sitemap_dated(out: &std::path::Path, generated: &crate::Generated, 
             listed.push((format!("{origin}{path}"), modified.clone()));
         }
     }
-    write_sitemap_file(out, &listed)
+    match origin {
+        Some(origin) => write_sitemap_files(out, &sitemap_files(&origin, &listed)?),
+        None => Ok(()),
+    }
 }
 
-/// `sitemap.xml` in `out` with these absolute URLs. Nothing is written for an empty list.
+/// The files of the sitemap ([`hermet_syntax::sitemap_files`]) for these absolute URLs, on the public origin `origin`.
+/// None for an empty list.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[(String, Option<String>)]) -> Result<(), String> {
+pub(crate) fn sitemap_files(origin: &str, urls: &[(String, Option<String>)]) -> Result<Vec<(String, String)>, String> {
     if urls.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    if urls.len() > hermet_syntax::SITEMAP_MAX_URLS {
-        return Err(format!("sitemap.xml would list {} URLs, and one sitemap file holds at most {}. Hermet does not write a sitemap index yet: leave pages out with Page::canonical, or write the sitemaps in the assemble step", urls.len(), hermet_syntax::SITEMAP_MAX_URLS));
+    hermet_syntax::sitemap_files(origin, urls)
+}
+
+/// Writes the files of the sitemap to `out`: none if any of them is already there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_sitemap_files(out: &std::path::Path, files: &[(String, String)]) -> Result<(), String> {
+    for (name, _) in files {
+        if !out.join(name).exists() {
+            continue;
+        }
+        if name == "sitemap.xml" {
+            return Err("sitemap.xml is already in the output folder (a page generated at /sitemap.xml?). With a public origin declared, static generation writes it".to_string());
+        }
+        return Err(format!("{name} is already in the output folder. With a public origin declared and more URLs than one sitemap file holds, static generation writes sitemap.xml as a sitemap index and the files it names, sitemap-1.xml to {}", files.last().map_or(name.as_str(), |(last, _)| last.as_str())));
     }
-    let file = out.join("sitemap.xml");
-    if file.exists() {
-        return Err("sitemap.xml is already in the output folder (a page generated at /sitemap.xml?). With a public origin declared, static generation writes it".to_string());
+    for (name, xml) in files {
+        let file = out.join(name);
+        std::fs::write(&file, xml).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     }
-    std::fs::write(&file, hermet_syntax::sitemap_xml_dated(urls)).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    Ok(())
 }
 
 /// [`write_prerendered`] for HTML that is already rendered (a page's `load`, called by `App::write_prerendered`).
@@ -824,6 +842,107 @@ mod tests {
         assert!(!before.join("sitemap.xml").exists());
         write_sitemap(&before, &WITH_ORIGIN, &["/a".into(), "/b"]).unwrap();
         assert_eq!(std::fs::read_to_string(before.join("sitemap.xml")).unwrap(), hermet_syntax::sitemap_xml(&["https://example.com/a".to_string(), "https://example.com/b".to_string()]));
+        assert!(!before.join("sitemap-1.xml").exists());
+    }
+
+    /// More URLs than one sitemap file holds (#383): sitemap.xml is a sitemap index naming sitemap-1.xml and
+    /// sitemap-2.xml, which hold every URL once, in the order given. Within the limit, sitemap.xml is the one file of
+    /// before. A file of the sitemap already in the output folder, or a route at its URL, stops it
+    #[test]
+    fn above_50000_urls_the_sitemap_is_an_index_of_numbered_files() {
+        const MAX: usize = hermet_syntax::SITEMAP_MAX_URLS;
+        let all: Vec<String> = (1..=MAX + 1).map(|i| format!("/p/{i}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let urls = |range: std::ops::Range<usize>| all[range].iter().map(|path| format!("https://example.com{path}")).collect::<Vec<_>>();
+        let read = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        let files_in = |dir: &std::path::Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".xml")).collect();
+            names.sort();
+            names
+        };
+        let index = hermet_syntax::sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]);
+        // Exactly 50,000: the one sitemap.xml of before, and no numbered file
+        let at = out_dir("sitemap-at-limit");
+        write_sitemap(&at, &WITH_ORIGIN, &all[..MAX]).unwrap();
+        assert_eq!(read(&at, "sitemap.xml"), hermet_syntax::sitemap_xml(&urls(0..MAX)));
+        assert_eq!(files_in(&at), ["sitemap.xml"]);
+        // One more: the index, and the files it names
+        let over = out_dir("sitemap-over");
+        write_sitemap(&over, &WITH_ORIGIN, &all).unwrap();
+        assert_eq!(read(&over, "sitemap.xml"), index);
+        assert_eq!(read(&over, "sitemap-1.xml"), hermet_syntax::sitemap_xml(&urls(0..MAX)));
+        assert_eq!(read(&over, "sitemap-2.xml"), hermet_syntax::sitemap_xml(&urls(MAX..MAX + 1)));
+        assert_eq!(files_in(&over), ["sitemap-1.xml", "sitemap-2.xml", "sitemap.xml"]);
+        // Without a public origin, nothing, as before
+        let plain = out_dir("sitemap-over-no-origin");
+        write_sitemap(&plain, &GENERATED, &all).unwrap();
+        assert!(files_in(&plain).is_empty());
+        // A numbered file already in the output folder: nothing is written. Within the limit, such a file is not the sitemap's
+        let taken = out_dir("sitemap-part-taken");
+        std::fs::write(taken.join("sitemap-2.xml"), "x").unwrap();
+        let why = write_sitemap(&taken, &WITH_ORIGIN, &all).unwrap_err();
+        assert!(why.starts_with("sitemap-2.xml is already in the output folder") && why.contains("sitemap-1.xml to sitemap-2.xml"), "{why}");
+        assert_eq!(files_in(&taken), ["sitemap-2.xml"]);
+        write_sitemap(&taken, &WITH_ORIGIN, &["/a"]).unwrap();
+        assert_eq!((read(&taken, "sitemap-2.xml"), read(&taken, "sitemap.xml")), ("x".to_string(), hermet_syntax::sitemap_xml(&["https://example.com/a".to_string()])));
+        // App::write_prerendered writes the same files (app_above_50000_urls_writes_the_sitemap_index, ignored for its
+        // time). A route written exactly at the URL of a numbered file would be replaced by it: stopped, as at
+        // /sitemap.xml. One with a {param} that accepts the URL is not
+        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+            Ok(None)
+        }
+        async fn any(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+            Ok(Some(Doc("<!doctype html><html><head></head><body>any</body></html>")))
+        }
+        let files = sitemap_files("https://example.com", &urls(0..MAX + 1).into_iter().map(|url| (url, None)).collect::<Vec<_>>()).unwrap();
+        let app = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).page(crate::Page::at("/{slug}", any).until_deploy());
+        assert_eq!(app().sitemap_parts_routed(&files), Ok(()));
+        let why = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600))).sitemap_parts_routed(&files).unwrap_err();
+        assert!(why.starts_with("/sitemap-2.xml: ") && why.contains("sitemap-1.xml to sitemap-2.xml") && why.contains("the public text at /sitemap-2.xml answers /sitemap-2.xml") && why.contains("App::own_sitemap()"), "{why}");
+        // Within the limit, sitemap-2.xml is not the sitemap's, and the route stays
+        let one = sitemap_files("https://example.com", &[("https://example.com/".to_string(), None)]).unwrap();
+        let routed = out_dir("sitemap-part-routed");
+        let site = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600)));
+        assert_eq!(site.sitemap_parts_routed(&one), Ok(()));
+        assert_eq!(site.write_prerendered(&routed), Ok(1));
+        assert_eq!(files_in(&routed), ["sitemap.xml"]);
+        for dir in [at, over, plain, taken, routed] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// App::write_prerendered with 50,001 generated pages writes the index and the files it names, and a route at the
+    /// URL of a numbered file stops it. Ignored: writing the pages takes minutes. Run it with
+    /// `cargo test -p hermet --lib -- --ignored app_above_50000_urls`
+    #[test]
+    #[ignore = "writes 50,001 pages twice: minutes"]
+    fn app_above_50000_urls_writes_the_sitemap_index() {
+        const MAX: usize = hermet_syntax::SITEMAP_MAX_URLS;
+        fn paths() -> Vec<String> {
+            (1..=MAX + 1).map(|i| format!("/p/{i}")).collect()
+        }
+        async fn page(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+            Ok(Some(Doc("<!doctype html><html><head></head><body>p</body></html>")))
+        }
+        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+            Ok(None)
+        }
+        let urls: Vec<String> = paths().iter().map(|path| format!("https://example.com{path}")).collect();
+        let read = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        let app = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/p/{n}", page).prerender_each(paths));
+        let out = out_dir("sitemap-over-app");
+        assert_eq!(app().write_prerendered(&out), Ok(MAX + 1));
+        assert_eq!(read(&out, "sitemap.xml"), hermet_syntax::sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]));
+        assert_eq!(read(&out, "sitemap-1.xml"), hermet_syntax::sitemap_xml(&urls[..MAX]));
+        assert_eq!(read(&out, "sitemap-2.xml"), hermet_syntax::sitemap_xml(&urls[MAX..]));
+        assert!(!out.join("sitemap-3.xml").exists());
+        let routed = out_dir("sitemap-over-app-route");
+        let why = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600))).write_prerendered(&routed).unwrap_err();
+        assert!(why.starts_with("/sitemap-2.xml: "), "{why}");
+        assert!(!routed.join("sitemap.xml").exists() && !routed.join("sitemap-1.xml").exists());
+        for dir in [out, routed] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// With a public origin: every generated page names its canonical URL (its own address, as it is served), and
