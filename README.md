@@ -2346,8 +2346,10 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   deps.purge(&Lang::purges(&article)).await?;
   ```
 
+  Hermet fills the cache on demand. If only `/ja/articles/1` is requested, only the Japanese copy is rendered and cached. Each entry’s TTL starts when it is cached. After a purge takes effect, the next request for that URL renders a fresh copy. `.keep_across_deploys(version)` preserves existing entries without creating missing ones. With `.prerender()`, the build writes HTML for each language the page supports, even before the first request.
+
   A page kept across deploys is purged the same way. When to purge is the site's: a consumer that writes ten translations of a page can purge once, after the ten. Checked on `hermet dev` in the test site `examples/languages-checks`.
-- **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration (the default language, a language added or taken out, their order, the form of the prefix, a tag or a direction) renders the kept pages again; a page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
+- **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration (the default language, a language added or taken out, their order, the form of the prefix, a tag or a direction) changes the key, so each kept page is rendered again on its next request. A page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
 - **Server Islands**: an Island whose render function takes `context::ServerIsland<Lang>` (or `context::ServerIslandWithQuery<Lang>`) reads the language of the page it is on with `ctx.locale()`: the language of the path, the default language on an `.unlocalized()` page. The Gate passes it to each Island of the request. An Island that takes no language (`context::ServerIsland`) is on any page, as before.
 
   ```rust
