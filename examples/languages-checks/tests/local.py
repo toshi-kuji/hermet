@@ -12,7 +12,8 @@
 #     its old text, though the English text changed too
 #  4. A page kept across deploys is purged the same way, in one language or in every language
 #  5. A page at its path only is one entry: its language paths are 404s that are never cached
-#  6. A queue's consumer writes and purges as the form does (hermet dev queue)
+#  6. A queue's consumer writes and purges as the form does (hermet dev queue), for a page and a page kept across
+#     deploys: in every language, and in Japanese alone
 import json, os, re, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
@@ -70,15 +71,26 @@ check(f"{plain}: still a HIT with its old text", cached(plain) == (200, "HIT", "
 check("plain: its one URL purged (303)", write(1, "plain", "plain two", "one") == "303")
 check(f"{plain}: MISS with the new text", cached(plain) == (200, "MISS", "plain two"), cached(plain))
 
-# 6. The queue's consumer, as the form: a Japanese text added to note 2, every language purged
-en, ja = "/en/checks/notes/2", "/ja/checks/notes/2"
-check("note 2: the English text is written (303)", write(2, "en", "two", "every") == "303")
-cached(en), cached(ja)
-check(f"{en} a HIT and {ja} a cached 404", cached(en)[1] == "HIT" and cached(ja)[:2] == (404, "HIT"))
-message = json.dumps({"id": "2", "lang": "ja", "text": "二", "purge": "every"})
-queued = subprocess.run([os.environ.get("HERMET", "hermet"), "dev", "queue", "TRANSLATED", message], cwd=SITE, capture_output=True)
-out = queued.stdout.decode("utf-8") + queued.stderr.decode("utf-8")
-check("hermet dev queue: the consumer finishes the message (exit 0)", queued.returncode == 0 and out.startswith("Done: TRANSLATED finished the message"), out.strip())
-check(f"{ja}: the cached 404 is gone: 200 MISS with the text", cached(ja) == (200, "MISS", "二"), cached(ja))
-check(f"{en}: purged too: MISS", cached(en) == (200, "MISS", "two"), cached(en))
+# 6. The queue's consumer, as the form, for a page and a page kept across deploys (notes 2 and 4): a Japanese text
+#    added, every language purged; then a Japanese text changed, Japanese purged alone
+def queue(id, lang, text, purge):
+    """hermet dev queue: the consumer writes a note's text and purges as the form does. Whether it finished the message."""
+    message = json.dumps({"id": str(id), "lang": lang, "text": text, "purge": purge})
+    queued = subprocess.run([os.environ.get("HERMET", "hermet"), "dev", "queue", "TRANSLATED", message], cwd=SITE, capture_output=True)
+    out = queued.stdout.decode("utf-8") + queued.stderr.decode("utf-8")
+    return queued.returncode == 0 and out.startswith("Done: TRANSLATED finished the message"), out.strip()
+
+for page, id in [("notes", 2), ("kept", 4)]:
+    en, ja = f"/en/checks/{page}/{id}", f"/ja/checks/{page}/{id}"
+    check(f"{page} {id}: the English text is written (303)", write(id, "en", "one", "every") == "303")
+    cached(en), cached(ja)
+    check(f"{en} a HIT and {ja} a cached 404", cached(en)[1] == "HIT" and cached(ja)[:2] == (404, "HIT"))
+    check("queue: the Japanese text is added, every language purged (exit 0)", *queue(id, "ja", "一", "every"))
+    check(f"{ja}: the cached 404 is gone: 200 MISS with the text", cached(ja) == (200, "MISS", "一"), cached(ja))
+    check(f"{en}: purged too: MISS", cached(en) == (200, "MISS", "one"), cached(en))
+    check(f"{ja} and {en}: HIT again", cached(ja)[1] == "HIT" and cached(en)[1] == "HIT")
+    check(f"{page} {id}: the English text changes, nothing purged (303)", write(id, "en", "two", "none") == "303")
+    check("queue: the Japanese text changes, Japanese purged alone (exit 0)", *queue(id, "ja", "二", "one"))
+    check(f"{ja}: MISS with its new text", cached(ja) == (200, "MISS", "二"), cached(ja))
+    check(f"{en}: still a HIT, with its old text (the purge of Japanese left it)", cached(en) == (200, "HIT", "one"), cached(en))
 finish()

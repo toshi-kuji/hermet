@@ -320,8 +320,9 @@ pub fn purge_body(items: &[Purge]) -> Option<String> {
 
 /// What a purge names as it is sent to Cloudflare: the tag (of a page, from its normalized path, or one the site
 /// declared) or the normalized prefix. Two purges with the same key purge the same pages: `/products/1` and
-/// `/products/1/`, or `/tags/憲法` and `/tags/%E6%86%B2%E6%B3%95`. `None` for one that cannot be requested.
-fn purge_key(item: &Purge) -> Option<(bool, String)> {
+/// `/products/1/`, or `/tags/憲法` and `/tags/%E6%86%B2%E6%B3%95`. `None` for one that cannot be requested. Made once
+/// for each target and kept in a set ([`distinct_purges`], the purge queue): a page's key hashes its normalized path.
+pub fn purge_key(item: &Purge) -> Option<(bool, String)> {
     if !item.valid() {
         return None;
     }
@@ -346,11 +347,6 @@ pub fn distinct_purges(items: &[Purge]) -> Vec<Purge> {
         })
         .cloned()
         .collect()
-}
-
-/// Whether two purges name the same pages ([`distinct_purges`]).
-pub fn same_purge(a: &Purge, b: &Purge) -> bool {
-    matches!((purge_key(a), purge_key(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// How many targets one purge can request (Cloudflare's limit: up to 100 tags and prefixes combined).
@@ -485,8 +481,8 @@ mod tests {
         assert_eq!(purge_batches(&distinct), vec![0..100, 100..150]);
         // A target that cannot be requested stays, so the request is still refused as a whole
         let bad = Purge::Tag(String::new());
-        assert_eq!(distinct_purges(&[bad.clone(), bad.clone(), page("/a")]), [bad.clone(), bad, page("/a")]);
-        assert!(same_purge(&page("/a"), &page("/a/")) && !same_purge(&page("/a"), &page("/b")) && !same_purge(&Purge::Tag(String::new()), &Purge::Tag(String::new())));
+        assert_eq!(distinct_purges(&[bad.clone(), bad.clone(), page("/a")]), [bad.clone(), bad.clone(), page("/a")]);
+        assert!(purge_key(&page("/a")) == purge_key(&page("/a/")) && purge_key(&page("/a")) != purge_key(&page("/b")) && purge_key(&bad).is_none());
     }
 
     #[test]

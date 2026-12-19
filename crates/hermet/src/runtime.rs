@@ -1661,16 +1661,22 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         let mut bad = Vec::new();
         let mut batch = crate::PurgeBatch::default();
         let mut taken = 0;
+        // What the rows taken purge, each key made once ([`crate::cache::purge_key`]) and looked up in a set. Comparing
+        // each row with the ones before made the keys of both again for each pair: up to 4,950 pairs for 100 rows
+        let mut seen = std::collections::HashSet::new();
         for r in &rows {
             match Purge::from_row(&r.kind, &r.value) {
-                // The same pages as a row before (the same URL, or another spelling of it): taken, and deleted with it
-                Some(p) if !items.iter().any(|item| crate::cache::same_purge(item, &p)) => {
-                    if !batch.try_add(&p) {
-                        break;
+                Some(p) => {
+                    let key = crate::cache::purge_key(&p);
+                    // The same pages as a row before (the same URL, or another spelling of it): taken, and deleted with it
+                    if !key.as_ref().is_some_and(|key| seen.contains(key)) {
+                        if !batch.try_add(&p) {
+                            break;
+                        }
+                        seen.extend(key);
+                        items.push(p);
                     }
-                    items.push(p);
                 }
-                Some(_) => {}
                 None => bad.push(r.id),
             }
             taken += 1;
