@@ -1040,7 +1040,7 @@ fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
 }
 
 /// [`new_site`], made in a folder that is there already, with `hermet new .` (Issue #419) and flags of `hermet new`
-/// (`--markdown`): the folder has the name of the site, and a `.git/` as after `git init`.
+/// (`--template docs`): the folder has the name of the site, and a `.git/` as after `git init`.
 fn new_site_here(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
@@ -1067,20 +1067,61 @@ fn new_site_with(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
     (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
 }
 
-/// `hermet new . --markdown` (Issues #348 and #419): the site builds as it is made, with nothing changed, and its pages are the two
+/// `hermet new` without a template (Issue #415): the site passes `hermet check --full` and builds with nothing changed.
+/// Its one page is rendered at build time, and is the only public file; the Worker holds the page's
+/// Content-Security-Policy and no Markdown.
+#[test]
+fn a_new_site_checks_and_builds_as_it_is_made() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site("asmade");
+    let site = base.join("asmade");
+    assert!(printed.starts_with("Created asmade (14 files).\n"), "{printed}");
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("No problems. Warnings: 0"), "{output}");
+    let (status, output) = run("hermet build", "build.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 1 page(s)") && output.contains("Manifest: complete"), "{output}");
+    // No warning about the site: none from the compiler, and none from Hermet's checks. A warning about a tool of
+    // the machine (`tool.…`: how worker-build was installed on a CI runner, for one) is not about the site.
+    let about_the_site: Vec<&str> = output.lines().filter(|line| line.contains("warning") && !line.starts_with("warning [tool.")).collect();
+    assert!(about_the_site.is_empty(), "{about_the_site:?}\n{output}");
+
+    // The page, and no other file
+    let public = site.join(".hermet/public");
+    let mut written = Vec::new();
+    list_files(&public, &public, &mut written);
+    written.sort();
+    assert_eq!(written, ["_headers", "index.html"]);
+    let page = fs::read_to_string(public.join("index.html")).unwrap();
+    assert!(page.contains("<title>asmade</title>") && page.contains("<h1>Hello, Hermet!</h1>") && page.contains("<a href=\"https://hermet.build/guide\">Read the guide</a>"), "{page}");
+    assert!(page.contains("<style>") && !page.contains("<script") && !page.contains("<link"), "{page}");
+    // No JS is made for a site without a Client Island, and the Worker's folder has no file of one
+    assert!(!site.join(".hermet/public/assets").exists() && site.join("build/index_bg.wasm").is_file());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// `hermet new . --template docs` (Issues #348, #415 and #419): the site builds as it is made, with nothing changed, and its pages are the two
 /// files of `content/`, the first at `/`, each with its title, the list of pages and the link to the other page. It has
 /// no `style.css`, no `layout.html`, and no page that is not from the folder.
 ///
 /// The second page says how to add a page and how to change the look and the HTML. What it shows is then done as it
 /// is written there: its three examples are written to the files it names, and the site builds with them.
 #[test]
-fn a_new_site_of_markdown_pages_builds_as_it_is_made() {
+fn the_docs_template_builds_as_it_is_made() {
     if !real_tools() {
         return;
     }
     // Made in the current folder (`hermet new .`, Issue #419), which a `git init` is in: the site is the one a new
     // folder gets (crates/hermet-cli/src/new.rs has the comparison), and it builds where it is
-    let (printed, base, repo) = new_site_here("pages", &["--markdown"]);
+    let (printed, base, repo) = new_site_here("pages", &["--template", "docs"]);
     let site = base.join("pages");
     assert!(printed.contains("Created the project pages in the current folder (10 files).") && printed.contains("content/about.md says how to add a page") && !printed.contains("cd "), "{printed}");
     assert!(site.join(".git/HEAD").is_file());
@@ -1202,7 +1243,7 @@ fn wait_for(child: &mut std::process::Child, port: u16, path: &str, accept: impl
     None
 }
 
-/// `hermet check --full` on a site with a problem the checks find (an ID selector in a component's CSS) and one only the
+/// `hermet check --full` on a site with a problem the checks find (an ID selector in the layout's CSS) and one only the
 /// compiler finds (a field the page's type does not have): one run names both (#161). Before, the compiler was not run
 /// when the checks found a problem. Then, with the mistakes taken back: `hermet build` builds the site as it is, not
 /// what the check left for compiling (the Worker carries the page's Content-Security-Policy). Last, a problem in another
@@ -1214,11 +1255,12 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     }
     let (_, base, repo) = new_site("both");
     let site = base.join("both");
-    let (home, footer) = (site.join("src/pages/home.html"), site.join("src/components/footer.html"));
-    let (home_text, footer_text) = (fs::read_to_string(&home).unwrap(), fs::read_to_string(&footer).unwrap());
-    assert!(home_text.contains("{message}") && footer_text.contains("</style>"), "{home_text}\n{footer_text}");
-    fs::write(&home, home_text.replace("{message}", "{mesage}")).unwrap();
-    fs::write(&footer, footer_text.replace("</style>", "#top { color: red; }\n</style>")).unwrap();
+    // (A new site has no <style> of a file's own: the layout gets one here, with the mistake in it)
+    let (home, layout) = (site.join("src/pages/home.html"), site.join("src/components/layout.html"));
+    let (home_text, layout_text) = (fs::read_to_string(&home).unwrap(), fs::read_to_string(&layout).unwrap());
+    assert!(home_text.contains("{name}") && layout_text.contains("</main>\n"), "{home_text}\n{layout_text}");
+    fs::write(&home, home_text.replace("{name}", "{nmae}")).unwrap();
+    fs::write(&layout, layout_text.replace("</main>\n", "</main>\n<style>\n#top { color: red; }\n</style>\n")).unwrap();
     let run = |script: &str, log: &str| {
         let log = base.join(log);
         // Without colours: the compiler's lines are compared as text (CI sets CARGO_TERM_COLOR=always)
@@ -1228,10 +1270,10 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
 
     let (status, output) = run("hermet check --full", "check.log");
     assert_eq!(status.code(), Some(1), "{output}");
-    let (listed, compiled) = (output.find("error [css.invalid]"), output.find("no field `mesage`"));
+    let (listed, compiled) = (output.find("error [css.invalid]"), output.find("no field `nmae`"));
     assert!(listed.is_some() && compiled.is_some() && listed < compiled, "{output}");
     // The mistake in the template's <style> is named by the macro as well, with the same file and line
-    assert!(output.contains("error: components/footer.html:"), "{output}");
+    assert!(output.contains("error: components/layout.html:"), "{output}");
     assert!(output.contains("Problems so far: 1.") && output.contains("and cargo build failed"), "{output}");
 
     // As JSON: the diagnostics of the checks, and cargo_check false (the compiler's output is on standard error)
@@ -1242,7 +1284,7 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     // A mistake the checks find that is in no template (a file static/ does not take), and code that compiles: the
     // compiler is run and finds nothing more. (A mistake inside a template is named by the macro too, as above.)
     fs::write(&home, &home_text).unwrap();
-    fs::write(&footer, &footer_text).unwrap();
+    fs::write(&layout, &layout_text).unwrap();
     fs::create_dir_all(site.join("static")).unwrap();
     fs::write(site.join("static/tool.exe"), "x").unwrap();
     let (status, output) = run("hermet check --full", "one.log");
@@ -1268,23 +1310,27 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
 
     // A problem in another mode only, and default has none: the check lists it and compiles default, and writes no
     // public file. The page the build above rendered is still there (the check is not a build, and takes none away)
-    let about = site.join(".hermet/public/about.html");
-    let about_text = fs::read_to_string(&about).unwrap_or_else(|e| panic!("the build rendered no /about: {e}\n{output}"));
+    let page = site.join(".hermet/public/index.html");
+    let page_text = fs::read_to_string(&page).unwrap_or_else(|e| panic!("the build rendered no /: {e}\n{output}"));
     assert!(config_text.contains("Site::new(default)\n"), "{config_text}");
     let dev = "\nfn dev(_: &Ctx) -> Result<Config, ConfigError> {\n    Ok(Config::new().build(Build::prerender()).worker(Worker::new(\"Not A Name\").compatibility_date(\"2026-11-13\")))\n}\n";
     fs::write(&config, format!("{}{dev}", config_text.replace("Site::new(default)\n", "Site::new(default).mode(\"dev\", dev)\n"))).unwrap();
     let (status, output) = run("hermet check --full", "mode.log");
     assert_eq!(status.code(), Some(1), "{output}");
     assert!(output.contains("error [deploy.name_invalid]") && output.contains("mode dev") && output.contains("cargo build found nothing more"), "{output}");
-    assert_eq!(fs::read_to_string(&about).ok().as_deref(), Some(about_text.as_str()), "{output}");
+    assert_eq!(fs::read_to_string(&page).ok().as_deref(), Some(page_text.as_str()), "{output}");
     let _ = fs::remove_dir_all(&base);
 }
 
 /// A new site runs by following the steps `hermet new` prints, as they are printed: the lines under "Run it locally" are
 /// taken from its output and run in a shell, and `/` answers 200 with the page of the generated site, served by
 /// `hermet dev` (workerd; downloaded to the cache folder on its first use, or the one `HERMET_WORKERD_BIN` names).
-/// `/about`, the page rendered at build time (an HTML file alone), is a file in `.hermet/public` and the same server
-/// sends it. (Only a port is added to the last one, so that the test does not depend on 8787 being free.)
+/// The page is the one of Issue #415: it greets, names the file to change, and links to the guide, in the layout with
+/// the site's CSS. It is rendered at build time: a file in `.hermet/public`, which the same server sends. (Only a port
+/// is added to the last step, so that the test does not depend on 8787 being free.)
+///
+/// Then the first change, as the page asks for it: `src/pages/home.html` is saved with another heading while
+/// `hermet dev` runs, and `/` answers with it.
 #[test]
 fn a_new_site_runs_by_following_the_printed_steps() {
     if !real_tools() {
@@ -1297,23 +1343,24 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     assert_eq!(steps.len(), 2, "{printed}");
     // The last step is hermet dev: it builds the mode default and serves it with workerd (no Node.js, no Wrangler)
     assert_eq!(steps[1], "hermet dev", "{printed}");
+    // The last line printed names the file of the first change
+    assert!(lines.last().is_some_and(|line| line.starts_with("The page is src/pages/home.html")), "{printed}");
 
     let log = base.join("steps.log");
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     // Everything but the last step runs to its end; the last one is the server
     let mut child = shell(&format!("{} && {} --port {port}", steps[0], steps[1]), &base, &repo, &log);
-    let page = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
-    // The second page, rendered at build time: the same server sends it, and it is a file the build wrote.
-    // (Both are waited for: a build after the first one takes the file away until it has written the new one.)
-    let text = "<p>This page was rendered when the site was built.</p>";
-    let about = page.as_ref().and_then(|_| wait_for(&mut child, port, "/about", |status, body| status.contains(" 200") && body.contains(text)));
+    let greeting = "<h1>Hello, Hermet!</h1>";
+    let page = wait_for(&mut child, port, "/", |status, body| status.contains(" 200") && body.contains(greeting));
     // The path `hermet build` asks the Renderer to check the manifest (#398) is not reachable from outside: the Gate has
     // no route there
-    let check = about.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1")).map(|(status, _)| status);
-    let file = base.join("first/.hermet/public/about.html");
+    let check = page.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1")).map(|(status, _)| status);
+    // The page is a file the build wrote. (It is waited for: a build after the first one takes the file away until
+    // it has written the new one.)
+    let file = base.join("first/.hermet/public/index.html");
     let started = std::time::Instant::now();
     let mut written = fs::read_to_string(&file).ok();
-    while about.is_some() && written.is_none() && started.elapsed() < std::time::Duration::from_secs(300) && child.try_wait().unwrap().is_none() {
+    while page.is_some() && written.is_none() && started.elapsed() < std::time::Duration::from_secs(300) && child.try_wait().unwrap().is_none() {
         std::thread::sleep(std::time::Duration::from_secs(1));
         written = fs::read_to_string(&file).ok();
     }
@@ -1321,21 +1368,36 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     // step with the site; a new site has none, and Cargo writes it). That is not a change to build: the watcher, which
     // looks every 400 ms, has had the time of several looks and has started no build
     std::thread::sleep(std::time::Duration::from_secs(3));
+    let before_the_change = fs::read_to_string(&log).unwrap_or_default();
+    let watching = before_the_change.contains("Watching") && !before_the_change.contains("Changed:");
+
+    // The first change: the heading, in the file the page names
+    let home = base.join("first/src/pages/home.html");
+    let home_text = fs::read_to_string(&home).unwrap();
+    assert!(home_text.contains("<h1>Hello, {name}!</h1>"), "{home_text}");
+    let changed = page.as_ref().and_then(|_| {
+        fs::write(&home, home_text.replace("<h1>Hello, {name}!</h1>", "<h1>{name} says hello</h1>")).unwrap();
+        wait_for(&mut child, port, "/", |status, body| status.contains(" 200") && body.contains("<h1>Hermet says hello</h1>"))
+    });
     stop(child);
     let output = fs::read_to_string(&log).unwrap_or_default();
-    assert!(base.join("first/Cargo.lock").is_file() && output.contains("Watching") && !output.contains("Changed:"), "{output}");
-    let body = page.unwrap_or_else(|| panic!("/ did not answer 200:\n{output}"));
-    // The page of the generated site: its name as the heading, and the text its Load returns
-    assert!(body.contains("<h1>first</h1>") && body.contains("Running on Hermet."), "{body}\n{output}");
-    // `/about`: the page's text in the shared layout (the footer is the layout's)
-    let sent = about.unwrap_or_else(|| panic!("/about did not answer 200 with the page:\n{output}"));
+    assert!(base.join("first/Cargo.lock").is_file() && watching, "{before_the_change}");
+    let body = page.unwrap_or_else(|| panic!("/ did not answer 200 with the greeting:\n{output}"));
+    // The page of the generated site, in the layout: the project's name is the title, and the site's CSS is in the head
+    assert!(body.contains("<title>first</title>") && body.contains("<main>\n<h1>Hello, Hermet!</h1>\n"), "{body}\n{output}");
+    assert!(body.contains("Edit <code>src/pages/home.html</code> to get started.") && body.contains("<a href=\"https://hermet.build/guide\">Read the guide</a>"), "{body}\n{output}");
+    assert!(body.contains("<style>") && body.contains("prefers-color-scheme:dark") && !body.contains("<script"), "{body}\n{output}");
+    // Nothing of the site of before: no second page
+    assert!(!body.contains("/about") && !body.contains("<footer") && !body.contains("<hermet-island"), "{body}");
     assert!(check.as_deref().is_some_and(|status| status.contains(" 404")), "{check:?}\n{output}");
-    assert!(sent.contains("<h1>About</h1>") && sent.contains("<footer"), "{sent}\n{output}");
-    let written = written.unwrap_or_else(|| panic!("no .hermet/public/about.html:\n{output}"));
-    assert!(written.contains(text), "{written}");
-    // The page is an HTML file alone, given to Page::at with hermet::html!: the build does not warn that the Worker keeps a
-    // generated page (it warns for one given as a PageBody)
+    let written = written.unwrap_or_else(|| panic!("no .hermet/public/index.html:\n{output}"));
+    assert!(written.contains(greeting), "{written}");
+    assert!(output.contains("rendered 1 page(s)"), "{output}");
+    // The page's load is given to Page::at as it is: the build does not warn that the Worker keeps a generated page
+    // (it warns for one given as a PageBody)
     assert!(!output.contains("warning: page"), "{output}");
+    // The change reached the page that is served
+    assert!(changed.is_some() && output.contains("Changed:"), "the page did not change after src/pages/home.html was saved:\n{output}");
     // The build inside hermet dev also wrote the file for Wrangler, for the Worker named after the project
     let config = fs::read_to_string(base.join("first/.hermet/wrangler/default.json")).unwrap();
     assert!(config.contains("\"name\":\"first\"") && config.contains("hermet build --mode default"), "{config}");

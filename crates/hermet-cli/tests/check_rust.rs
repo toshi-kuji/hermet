@@ -657,9 +657,8 @@ WRONG_KIND
 /// is: no layout, no component, no page rendered at build time, no JS and no CSS. The tests below add their own pages, layout and Islands to it.
 fn plain(dir: &Path) {
     fs::remove_dir_all(dir.join("src/components")).unwrap();
-    fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
     fs::remove_dir_all(dir.join("src/bin")).unwrap();
-    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
+    fs::remove_file(dir.join("src/global.css")).unwrap();
     // Each replacement must find its text: the helper follows what hermet new writes
     let edit = |file: &str, from: &str, to: &str| {
         let text = fs::read_to_string(dir.join(file)).unwrap();

@@ -113,17 +113,18 @@ hermet build                # builds the Worker (worker-build) without a Cloudfl
 hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
 ```
 
-This creates a small site (19 files) with no login and no database: two pages (one rendered on request, one at build time), and one small part of each kind that a site is made of (the shared layout, a plain component, a Client Island, a Server Island, a part of a page), so that where each goes is in the site from the start. Keep the ones your site needs and delete the rest. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
+This creates the smallest site that runs (14 files), with no login and no database: one page at `/` that says "Hello, Hermet!", in a shared layout with a little CSS. It is where a site of your own starts: the page names the file to change first, `src/pages/home.html`. It has none of the other parts a site can have (a second page, a component, a Client Island, a Server Island, a form, Markdown), no JavaScript, and no feature of the `hermet` crate turned on. Those are shown by the [templates](#templates-hermet-new---template) and the [samples](#samples), and each is added to this site as [Writing a site](#writing-a-site) says. `hermet build` writes the Worker to `build/`, the page to `.hermet/public/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
 
 | File | Contents |
 |---|---|
 | `Cargo.toml`, `build.rs` | `crate-type = ["cdylib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
 | `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`pub mod components;`, `pub mod manifest;`, `pub mod pages;`: public, because the render program uses the manifest) |
-| `src/manifest.rs` | The manifest, with two pages put into the layout with per-page titles (for example `.layout(layout("Home \| my-site"))`): `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender()`) and made of an HTML file alone (`hermet::html!`) |
+| `src/manifest.rs` | The manifest, with one page: `/`, put into the layout with its title (`.layout(layout("my-site"))`) and rendered at build time (`.prerender()`). Its comments say what to write for a page the Worker renders on request, and where the next page, form or API goes |
 | `src/bin/render.rs` | The render program: `hermet build` runs it to write the pages rendered at build time. It reads `src/lib.rs` as a module, and its last line is the program |
-| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), the about page (`about.html` alone: it shows no value, so it has no Rust file), and `mod.rs`, which lists the pages' Rust files |
-| `src/components/` | What pages share. `mod.rs` has the types and the function that puts a page into the layout; `layout.html` is the shared layout (the document); `footer.html` is a plain component with its CSS; `counter.html` is a Client Island (a `<script>`); `visit.rs` and `visit.html` are a Server Island, made for each request |
+| `src/pages/` | The page: Rust (`home.rs`: the type `HomeView`, with one field, and `load`, which makes it) and HTML (`home.html`, a fragment, with `{name}` where the field goes), and `mod.rs`, which lists the pages' Rust files |
+| `src/components/` | What pages share: `layout.html`, the shared layout (the document), and `mod.rs`, with the layout's type and the function that puts a page into it |
+| `src/global.css` | The CSS of the whole site: the look of the first page, in light and in dark |
 | `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
 | `AGENTS.md` | Notes for AI coding agents that work on the site: what `hermet agents` prints. Remove the file if you do not want it |
 
@@ -147,6 +148,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
 - `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command (to move the site to a later version, see [Moving a site to a newer version](#moving-a-site-to-a-newer-version-hermet-update)). Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release: the tag of its version may not exist yet, or may be an earlier Hermet than the files the command writes (between a change to the settings and the release that carries it, the `cloudflare.rs` it writes does not compile against that tag). Without the flag the new site would name that tag.
+- **The first change.** With `hermet dev` running, open `src/pages/home.html`, change the heading, and save. `hermet dev` names the file and builds again; reload the page to see the new text. The `{name}` in the heading is a field: its value, `"Hermet"`, is in `src/pages/home.rs`. The guide goes on from here: [Your first site](https://hermet.build/guide/first).
 - **In a folder that exists: `hermet new .`** The project is written in the current folder, which gives it its name, with the same files as in a new folder of that name. The steps the command prints then start with `hermet check`, without a `cd`.
 
   ```sh
@@ -166,30 +168,47 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
-#### A site of Markdown pages (`hermet new --markdown`)
+#### Templates (`hermet new --template`)
 
 ```sh
-hermet new my-docs --markdown
+hermet new my-docs --template docs   # a new folder my-docs, started from the template docs
+hermet new . --template docs         # the same in the current folder
+hermet new --help                    # the templates, with what each one has
+```
+
+A template is another set of files to start from, in place of the minimal site above. It is written once: nothing in the project records which template it came from, and afterwards it is a Hermet site like any other, changed, updated (`hermet update`) and deployed the same way. A feature a template does not have is added to it as to the minimal site.
+
+| Template | What the project has |
+|---|---|
+| `docs` | A documentation site of Markdown pages: the `.md` files of `content/`, served at `/`, in Hermet's standard layout. [Below](#the-docs-template-a-site-of-markdown-pages) |
+
+- A name that is not in the list stops the command before anything is written, and the message has the names there are.
+- A project starts from one template: `--template` given twice is refused.
+
+#### The `docs` template: a site of Markdown pages
+
+```sh
+hermet new my-docs --template docs
 cd my-docs
 hermet dev                  # the first page, at http://127.0.0.1:8787, is content/index.md
 ```
 
-With `--markdown`, the new site is a documentation site or a blog to write in Markdown: its pages are the `.md` files of the folder `content/`, served at `/`, in Hermet's standard layout with its standard CSS ([Pages from a folder of Markdown](#rendering-and-serving-html)). You write Markdown to start, and no Rust. `hermet check --full` and `hermet build` pass on the site as it is made.
+With `--template docs`, the new site is a documentation site to write in Markdown: its pages are the `.md` files of the folder `content/`, served at `/`, in Hermet's standard layout with its standard CSS ([Pages from a folder of Markdown](#rendering-and-serving-html)). You write Markdown to start, and no Rust. `hermet check --full` and `hermet build` pass on the site as it is made.
 
 | File | Contents |
 |---|---|
 | `content/index.md` | The first page of the site, at `/`, with the project's name as its title |
 | `content/about.md` | The second page, at `/about/`: how to add a page, and what to add to change the look (`content/style.css`), the HTML around the content (`content/layout.html`) and what a page is made of (a page function in Rust). The new site is its own first lesson |
 | `src/manifest.rs` | One line: `.markdown(hermet::markdown!("content").at("/"), hermet::markdown::page)` |
-| `src/lib.rs`, `src/bin/render.rs` | The Gate and Renderer entrypoints, and the render program, as in the site without the flag |
-| `Cargo.toml`, `build.rs`, `cloudflare.rs`, `.gitignore` | As in the site without the flag, with `features = ["markdown"]` on the `hermet` dependency |
+| `src/lib.rs`, `src/bin/render.rs` | The Gate and Renderer entrypoints, and the render program, as in the minimal site |
+| `Cargo.toml`, `build.rs`, `cloudflare.rs`, `.gitignore` | As in the minimal site, with `features = ["markdown"]` on the `hermet` dependency |
 | `AGENTS.md` | The notes for AI coding agents of every site, and after them what is true of this one: where its pages come from and where they are served |
 
 - **The folder holds Markdown alone** (10 files in the site, two of them in `content/`). There is no `style.css` and no `layout.html`: the pages have the standard look until you add one of the two files, and a newer Hermet can improve that look.
-- **The site has no page of its own**: no template, no component, no page function, and none of the parts the site without the flag has (`src/pages/`, `src/components/`). The navigation and the links to the pages before and after are made from the files.
+- **The site has no page of its own**: no template, no component, no page function, and none of the folders the minimal site has for them (`src/pages/`, `src/components/`). The navigation and the links to the pages before and after are made from the files.
 - **It is a Hermet site like any other.** A page the Worker renders, a form, an API or a login is added in `src/manifest.rs` later, as in [Writing a site](#writing-a-site).
-- **A site with pages the Worker renders and pages from Markdown** starts from `hermet new` without the flag, which has the render program already. Add three things to it: `features = ["markdown"]` on the `hermet` dependency in `Cargo.toml` (`hermet = { git = "…", tag = "…", features = ["markdown"] }`), a line in the manifest (`.markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)`, at a path no other page has), and the folder with a first file (`content/index.md`).
-- `hermet update` moves a site made with the flag as any other: the tag changes, and the feature stays.
+- **A site with pages of its own and pages from Markdown** starts from the minimal site (`hermet new` without `--template`), which has the render program already. Add three things to it: `features = ["markdown"]` on the `hermet` dependency in `Cargo.toml` (`hermet = { git = "…", tag = "…", features = ["markdown"] }`), a line in the manifest (`.markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)`, at a path no other page has), and the folder with a first file (`content/index.md`).
+- `hermet update` moves a site made from the template as any other: the tag changes, and the feature stays.
 
 #### The settings, and how they follow Cloudflare's `cloudflare.config.ts`
 
@@ -280,7 +299,7 @@ Hermet builds into a site only what the site uses. A feature that a site turns o
 
 | Feature | For | Default |
 |---|---|---|
-| `markdown` | Pages generated at build time from a folder of Markdown ([`App::markdown`](#a-site-of-markdown-pages-hermet-new---markdown)) | Off |
+| `markdown` | Pages generated at build time from a folder of Markdown ([`App::markdown`](#the-docs-template-a-site-of-markdown-pages)) | Off |
 | `locales` | Serving a site in its languages: the routing per language and the pages in each language ([Serving a site in its languages](#serving-a-site-in-its-languages)) | Off |
 
 Turn a feature on for the `hermet` dependency in the site's `Cargo.toml`, one or both:
@@ -807,8 +826,9 @@ A plain component (a badge, a card, one row of a list) is an HTML file, a Rust t
 <!-- src/components/badge.html (a new file) -->
 <span class="badge" data-kind="{kind}">{label}</span>
 
-<!-- src/pages/home.html: the line that showed the message -->
-<p>{badge} {message}</p>
+<!-- src/pages/home.html (the whole file) -->
+<h1>Hello, {name}!</h1>
+<p>{badge} My first component.</p>
 ```
 
 ```rust
@@ -824,32 +844,18 @@ hermet::template!(Badge, "components/badge.html");
 // src/pages/home.rs (the whole file: what the new site has, with the badge)
 use hermet::{context, Markup, Result};
 
-use crate::components::{visit, Badge, Counter};
+use crate::components::Badge;
 
 pub struct HomeView {
+    name: &'static str,
     badge: Markup,
-    message: &'static str,
-    steps: Markup,
-    counter: Markup,
 }
-hermet::template!(HomeView, "pages/home.html", islands { "visit": visit::render });
-
-struct Step {
-    text: &'static str,
-}
-hermet::template!(Step, "pages/home/step.html");
+hermet::template!(HomeView, "pages/home.html");
 
 pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
-    let steps = [
-        "Change this page: src/pages/home.rs and src/pages/home.html.",
-        "Add a page: src/manifest.rs.",
-        "Add a component: src/components/.",
-    ];
     Ok(Some(HomeView {
+        name: "Hermet",
         badge: Markup::of(&Badge { kind: "new", label: "New" }),
-        message: "Running on Hermet.",
-        steps: Markup::each(steps.map(|text| Step { text })),
-        counter: Markup::of(&Counter),
     }))
 }
 ```
@@ -1203,7 +1209,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   native = "my-site"                 # the site's own package name
   ```
 
-  - **Why the program reads `src/lib.rs`, and the library is a `cdylib` alone.** With `rlib` beside `cdylib`, Cargo does not apply `lto = true` to the crate, and the Worker's Wasm is larger: 842,816 bytes against 770,667 for the site `hermet new` makes, and 879,819 against 807,370 for this repository's website (after `hermet build`; 8 to 9%). So the render program does not use the site as a library. It reads `src/lib.rs` as a module of its own (`#[path = "../lib.rs"] mod site;`), natively only, and `use site::*;` puts the site's modules at the root of the program, where the site's files look for them (`crate::pages`, `crate::components`).
+  - **Why the program reads `src/lib.rs`, and the library is a `cdylib` alone.** With `rlib` beside `cdylib`, Cargo does not apply `lto = true` to the crate, and the Worker's Wasm is larger: 889,058 bytes against 803,920 for the site `hermet new` makes, and 895,997 against 815,935 for this repository's website (after `hermet build`; about 10%). So the render program does not use the site as a library. It reads `src/lib.rs` as a module of its own (`#[path = "../lib.rs"] mod site;`), natively only, and `use site::*;` puts the site's modules at the root of the program, where the site's files look for them (`crate::pages`, `crate::components`).
     - A module declared in `src/lib.rs` that another file names with `crate::…` is `pub mod` (or `pub(crate) mod`): `use site::*;` brings in nothing private, and the program stops compiling with `unresolved import`.
     - `test = false` on the `[[bin]]`: the program holds the site's code, so without it `cargo test` runs the site's unit tests twice, once in the library and once in the program.
     - In the program the site's items are not a library's: a `pub` item that nothing calls is reported as never used there. Remove it, or mark it `#[allow(dead_code)]` if a test is what uses it.
@@ -1270,7 +1276,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
       └── links.md
   ```
 
-  Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml. A site made by `hermet new` has that rest already, and `hermet new my-docs --markdown` makes a site with all of it, the feature and a folder of two pages ([A site of Markdown pages](#a-site-of-markdown-pages-hermet-new---markdown)).
+  Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml. A site made by `hermet new` has that rest already, and `hermet new my-docs --template docs` makes a site with all of it, the feature and a folder of two pages ([The `docs` template](#the-docs-template-a-site-of-markdown-pages)).
 
   - **The standard page** (`hermet::markdown::page`): the site writes no Rust and no template for its pages. Each page is put in the standard layout, a whole document with the title and the description in `<head>`, a navigation of the folder's pages (`{nav}`, below), the content in `<main class="md-content">`, and links to the pages before and after (`{pagination}`). With no file but `.md` files in the folder, the pages are complete.
     - **The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, code blocks and tables that scroll, footnotes and quotes. No JavaScript. Its selectors have no specificity (each is inside `:where()`), and it is in the first layer of the page (below).
@@ -3721,9 +3727,10 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 ```sh
 # hermet is installed as in "Prerequisites" above
-hermet new my-site                          # creates a small site (see "Create a minimal site" above)
+hermet new my-site                          # creates the smallest site that runs (see "Create a minimal site" above)
 hermet new .                                # the same site in the current folder, named after it; no file is written over
-hermet new my-docs --markdown               # creates a site of Markdown pages instead (content/*.md, no Rust to write)
+hermet new my-docs --template docs          # starts from a template instead: docs is a site of Markdown pages (content/*.md)
+hermet new --help                           # lists the templates
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
@@ -3803,15 +3810,15 @@ What `hermet update` does and does not do:
 Hermet is new, and an AI coding agent does not know it from its training: asked to add a page, it writes what it knows from other frameworks. The notes are a short text for an agent that works on a Hermet site: the rules that differ (a page is a template, a type and a `load`; routes are in the manifest; pages can also come from a folder of Markdown; what a page's `load` receives; what a Server Island and a Client Island are for; the configuration is `cloudflare.rs`), the commands, and when to read the whole guide (`https://hermet.build/llms-full.txt`).
 
 ```sh
-hermet new my-site              # writes the notes to my-site/AGENTS.md
-hermet new my-docs --markdown   # the notes, and after them what is true of that site
-hermet agents > AGENTS.md       # a site that has none
-hermet agents >> CLAUDE.md      # into a file the site keeps for another agent
+hermet new my-site                   # writes the notes to my-site/AGENTS.md
+hermet new my-docs --template docs   # the notes, and after them what is true of that site
+hermet agents > AGENTS.md            # a site that has none
+hermet agents >> CLAUDE.md           # into a file the site keeps for another agent
 ```
 
 - **`hermet new` writes them to `AGENTS.md`**, and `hermet agents` prints the same text on standard output. It writes no file and takes no argument: where the notes go, and under which file name, is yours to choose.
 - **Two lines stand around the notes.** The first names them and the version of the `hermet` that wrote them (`<!-- hermet agents, X.Y.Z -->`). The last marks where they end and carries the SHA-256 of the text between the two (`<!-- end of hermet agents, sha256 … -->`). Both are HTML comments, which Markdown does not show.
-- **Write text of your own outside the two lines.** `hermet update` replaces what is between them with the notes of its version and leaves the rest of the file as it is, line endings included. `hermet new --markdown` writes there itself: after the last line, a section `## This site` says that the pages are the Markdown files of `content/`, served at `/`.
+- **Write text of your own outside the two lines.** `hermet update` replaces what is between them with the notes of its version and leaves the rest of the file as it is, line endings included. `hermet new --template docs` writes there itself: after the last line, a section `## This site` says that the pages are the Markdown files of `content/`, served at `/`.
 - **Notes whose text you changed are kept.** When the text between the two lines no longer has the hash its last line names, `hermet update` names the file and the line, leaves the notes as they are, and goes on with the rest. It does the same for notes without their last line, and for notes of a newer `hermet`. To take the new notes there, remove the old ones and run `hermet agents >> <file>`.
 - **Where `hermet update` looks**: every file under the site folder (the folder it is run in, or `--dir`), to its depth, whatever its name. Not looked at: what a symbolic link leads to, the folders tools write (`.git`, `target`, `node_modules`, `.hermet`, `.wrangler` at any depth, and `build` directly in the site folder), files larger than 1 MiB, and files that are not UTF-8 text. Notes in a folder above the site folder (a repository that holds several sites, with one file for all of them) are not looked at: refresh those with `hermet agents`.
 - **A first line counts only as a line of its own**, at the start of the line and outside a fenced code block: a file that shows the line as an example is not changed.

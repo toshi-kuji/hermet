@@ -827,8 +827,8 @@ mod tests {
         assert!(decided.changes.is_empty() && decided.refused.is_empty() && decided.seen == 4);
     }
 
-    /// The site of `hermet new --markdown` has a feature on the `hermet` crate: the update moves its tag as any other,
-    /// and the feature stays.
+    /// The site of `hermet new --template docs` has a feature on the `hermet` crate: the update moves its tag as any
+    /// other, and the feature stays.
     #[test]
     fn a_site_of_markdown_pages_is_updated_and_keeps_its_feature() {
         let new = crate::new::cargo_toml_with("site", None, &["markdown"]).unwrap();
