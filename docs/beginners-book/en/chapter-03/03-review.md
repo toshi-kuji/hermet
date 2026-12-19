@@ -52,7 +52,7 @@ Always edit `src/pages/hours.html`. The next build (`hermet build` or `hermet de
 
 #### 7. Both commands catch it
 
-An unclosed HTML comment is validated without compiling Rust, so `hermet check` reports `html.comment` immediately. `hermet check --full` runs all `hermet check` rules before `cargo check`, so it catches the error as well. Use `hermet check --full` as the default verification command in this book.
+An unclosed HTML comment is validated without compiling Rust, so `hermet check` reports `html.comment` immediately. `hermet check --full` runs all `hermet check` rules before `cargo build`, so it catches the error as well. Use `hermet check --full` as the default verification command in this book.
 
 ### Key terms
 
@@ -70,8 +70,8 @@ An unclosed HTML comment is validated without compiling Rust, so `hermet check` 
 | 3-6 | Attribute | Setting added to an HTML tag |
 | 3-6 | href | Attribute on `<a>` specifying the destination URL or path |
 | 3-7 | Reference | Value prefixed with `&` pointing to data stored elsewhere |
-| 3-7 | hermet check | Checks config, HTML, and CSS without compiling site Rust code (`--full` also runs `cargo check`) |
-| 3-7 | cargo check | Compiles Rust code for verification without producing runnable output |
+| 3-7 | hermet check | Checks config, HTML, and CSS without compiling site Rust code (`--full` also runs `cargo build`) |
+| 3-7 | cargo build | Compiles the site for Wasm in debug mode when invoked by `hermet check --full` |
 | 3-7 | hermet build | Generates Worker files and prerendered HTML for deployment |
 
 ### On to the next chapter

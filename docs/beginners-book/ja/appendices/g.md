@@ -2,7 +2,7 @@
 
 手元の書店で本のデータを一行確かめるには、`hermet dev d1` を使います。同じ `d1` が入っていても、`hermet d1 migrate` は、Cloudflare側のデータベースを扱います。
 
-以下はHermet 0.12.0の一覧です。手元の版と使える指定は、次の二行で調べます。
+以下はHermet 0.13.0の一覧です。手元の版と使える指定は、次の二行で調べます。
 
 ```sh
 hermet --version
@@ -15,7 +15,7 @@ hermet --help
 |---|---|---|
 | 版を調べる | `hermet --version` または `hermet -V` | 手元のCLI |
 | 使える書き方を一覧で読む | `hermet --help` | 手元のCLI |
-| 新しいサイトを作る | `hermet new` | 新しく作るフォルダ |
+| 新しいサイトを作る | `hermet new` | 新しいフォルダ、または今いるフォルダ（`.`） |
 | AIに渡すHermetの説明を読む | `hermet agents` | ターミナルへの表示 |
 | 使用するHermetの版を見直す | `hermet update` | 手元の依存先とAI向けの説明 |
 | 設定や書き方を検査する | `hermet check` | 手元のサイト |
@@ -30,7 +30,7 @@ hermet --help
 | Workerにシークレットを設定する | `hermet secret put` | Cloudflare |
 | D1の変更予定を調べる、または変更する | `hermet d1 migrate` | Cloudflare |
 
-表は、コマンドの名前を探すためのものです。たとえば `hermet new` の後ろには、新しいサイトの名前が要ります。初めから順に全部実行する手順ではありません。とくに最後の三行は、公開先が決まっていないときに試しに打つものではありません。
+表は、コマンドの名前を探すためのものです。たとえば `hermet new` の後ろには、新しいフォルダ名か `.` を書きます。初めから順に全部実行する手順ではありません。とくに最後の三行は、公開先が決まっていないときに試しに打つものではありません。
 
 ### 作業場所とモードを選ぶ
 
@@ -56,6 +56,9 @@ hermet check --dir publication
 
 | 書き方 | 何が起きる？ |
 |---|---|
+| `hermet new --help` | 手元のCLIで使えるテンプレートと説明を表示する |
+| `hermet new .` | 今いるフォルダの名前で1ページのサイトを作る。出力先に同名のファイルがあれば、書き始める前に止まる |
+| `hermet new notes --template docs` | `notes/content/` のMarkdownからページを作る。生成後はほかのサイトと同じように編集できる |
 | `hermet new publication --hermet-path ./hermet` | `bookshop` の中で実行し、隣の `hermet` を参照する新しいサイトを作る。同じ名前のフォルダがすでにあると `already exists` と出て、何も作らずに止まる |
 | `hermet agents` | この版のCLIが新しいサイトの `AGENTS.md` に入れる案内を表示。既存のファイルは書き換えない |
 | `hermet update --plan` | このCLIの版に合わせるための変更予定を調べる。`--dry-run` も同じ。書き込まない |
@@ -70,7 +73,7 @@ hermet check --dir publication
 | 書き方 | 検査するもの |
 |---|---|
 | `hermet check` | `cloudflare.rs` の各モードを評価し、テンプレートなどサイト全体に対する検査は `default` で行う。サイトのRustコードのコンパイルまではしない |
-| `hermet check --full` | 上の検査に加え、`cargo check` でサイトのRustコードも調べる。テンプレートの空欄 `{mesage}` のようなつづり違いは、こちらでしか見つからない（3-7、付録J） |
+| `hermet check --full` | 上の検査に加え、`cargo build` でサイトのRustコードも調べる。テンプレートの空欄 `{mesage}` のようなつづり違いは、こちらでしか見つからない（3-7、付録J） |
 | `hermet check --deploy` | 公開に必要な設定の検査もする。公開先は変更しない |
 | `hermet check --mode local` | `local` を持つサイトで、このモードだけを選んで調べる。公開用の検査も含む |
 | `hermet check --full --mode local` | 選んだモードの検査にRustの検査も加える |
@@ -94,7 +97,7 @@ hermet check --mode default --format json
 |---|---|
 | `env` | 選んだモード。今の例では `"default"` |
 | `deploy` | 公開に必要な検査を含めたか。`true` でも公開したことを意味しない |
-| `cargo_check` | Rustの検査をしたか、その成否。今の例は `--full` を付けていないので `null` |
+| `cargo_check` | Wasm向けのデバッグビルドの成否。JSONのキーは `cargo_check`。今の例は `--full` を付けていないので `null` |
 | `errors`、`warnings` | エラーの数と警告の数。`ok` が `true` でも、警告が残ることがある |
 | `diagnostics` | 個々の指摘。`code` と `message` で種類と理由を確認する |
 

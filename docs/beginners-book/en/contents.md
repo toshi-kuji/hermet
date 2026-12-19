@@ -1,5 +1,7 @@
 # Getting Started with Web Development in Rust
 
+**Hermet v0.13.0** · In Section 2-7 you’ll first run the one-page site made by `hermet new`, then use the [bookstore practice files](../practice/src). Keep the `practice` folder with both editions of the book.
+
 ## Part 1 — Publish your first website
 
 ### Chapter 1 — What can you build with Hermet?
@@ -31,7 +33,7 @@
 
 MVP 01 — The world’s smallest website
 
-- [3-1 Find your way around the generated files](chapter-03/03-01.md)
+- [3-1 Find your way around the bookstore files](chapter-03/03-01.md)
 - [3-2 Change the first heading](chapter-03/03-02.md)
 - [3-3 Pass the store name from Rust](chapter-03/03-03.md)
 - [3-4 Fill in the blanks in a template](chapter-03/03-04.md)
@@ -553,3 +555,4 @@ Capstone 3 — An online dictionary
 - [Appendix J — Reading compiler errors](appendices/j.md)
 - [Appendix K — Builder, Gate, Renderer, and Patcher](appendices/k.md)
 - [Appendix L — Working with AI and hermet agents](appendices/l.md)
+- [Appendix M — A bookstore in two languages](appendices/m.md)

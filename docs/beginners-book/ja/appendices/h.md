@@ -2,7 +2,7 @@
 
 「表紙を読みたいのに、どのファイルに名前を書いたか思い出せない」。そんなときは、まず表紙のページを作ったプロジェクトで `cloudflare.rs` を開き、`COVERS` を探してください。この付録は、名前が見つかったあと、次に何と見比べたらよいかを引くためのものです。
 
-本書の固定版はHermet `b3ac635` です。表の中のメソッド名や短い指定は、対応する設定を探すための目印として使ってください。
+本書の固定版はHermet `v0.13.0` です。表の中のメソッド名や短い指定は、対応する設定を探すための目印として使ってください。
 
 ### ファイルを選ぶ
 
@@ -117,7 +117,7 @@ COVERS             R2        name は gallery-covers-local
 | 同じカウンターを名前で呼ぶとき | `.exports` の `exports::durable_object`、`.storage("sqlite")` | `#[durable_object]` のクラス名と、`get_by_name` で選ぶひとつの相手を区別する（30章） |
 | WebSocketで会話するとき | `.websockets(WebSockets::Enabled)` | `hermet::websocket_classes!` と `.websocket` の入り口（31章） |
 
-v0.12.0 の `triggers::queue` では、`.retry_delay(秒数)` で再試行までの待ち時間、`.max_concurrency(バッチ数)` でCloudflareが同時に処理するバッチ数の上限を指定できます。手元のシミュレーターでは再試行をすぐに行い、バッチは一つずつ処理します。
+`triggers::queue` では、`.retry_delay(秒数)` で再試行までの待ち時間、`.max_concurrency(バッチ数)` でCloudflareが同時に処理するバッチ数の上限を指定できます。手元のシミュレーターでは再試行をすぐに行い、バッチは一つずつ処理します。
 
 同じキューに送って、同じ書店で受け取るなら、`.env` と `.triggers` の両方の `.name` に同じ名前があるか見てください。印刷係が使った `bookshop-prints` はここに二度出てきました。受け取るだけの `bookshop-review` に、送り口のBindingは足しませんでした。
 

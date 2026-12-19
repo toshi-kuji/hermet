@@ -31,8 +31,8 @@ hermet agents
 The first line checks the version of the CLI you can run right now. The second displays the notes in English. In the version we use in this book, they begin with these two lines.
 
 ```text
-<!-- hermet agents, 0.12.0 -->
-# Notes for AI coding agents
+<!-- hermet agents, 0.13.0 -->
+# Working on a Hermet site
 ```
 
 The `hermet agents` command writes the notes to **standard output**, the destination a command uses for its normal results. With the two lines above, that’s your terminal. The command doesn’t start an AI tool, send code anywhere, or rewrite files.
@@ -43,9 +43,9 @@ Pick a heading that fits what you’re doing.
 
 | Heading in the notes | What it means for our bookstore |
 |---|---|
-| `How a site is written` | Which functions handle which pages, where to find the HTML, and where to put anything we can’t share |
-| `Commands` | What you can check locally and how to run the site |
-| `Before you write something these notes do not cover` | Which sources to read first when a feature is missing from the short notes |
+| `Where data and behavior belong` | Which data belongs to a visitor, and which HTML can be shared? |
+| `Writing a site` | Where do the Rust types, routes and templates go? |
+| `Commands and references` | How do I check the site, and where can I read more? |
 
 There’s one sentence here I’d especially like people with experience in other kinds of web development to read. It’s the one about how a page’s `load` can’t receive the individual visitor’s session.
 
@@ -53,7 +53,7 @@ Ask someone only to “put the name at the top right” and they might try to re
 
 #### Choose what to read next
 
-Under the third heading, `the whole guide` refers to `llms-full.txt`, the official introductory guide collected into one Markdown document. If your environment allows access to external material, the agent can read it as a whole. Remember that the published guide may cover a different version from the one your local bookstore uses.
+Under the third heading, `the guide` refers to `llms-full.txt`, the official introductory guide collected into one Markdown document. If your environment allows access to external material, the agent can read it as a whole. Remember that the published guide may cover a different version from the one your local bookstore uses.
 
 To investigate at the same commit as this book, look in your local `bookshop/hermet`. It contains the chapters the guide is built from. You can pick just one from `website/src/components/guide/chapters` to suit your question.
 
@@ -84,7 +84,7 @@ Figure L-1  Same filename, different locations depending on the site you’re wo
 
 The `arrivals` in the diagram is the arrivals board that received notices from the warehouse in Chapter 32. Remember how `src/arrival.rs` drops the final `s` from the folder name? The expected arrivals page in Chapter 23, `src/pages/arrivals.rs` in `dashboard`, has a similar name and belongs to a different site. Use the folder name to tell the agent which chapter you have in mind.
 
-For a site created with `hermet new`, open the existing `AGENTS.md` first. If you already see `# Notes for AI coding agents`, there’s no need to add the same notes again. That’s the case for `publication` in Figure L-1.
+For a site created with `hermet new`, open the existing `AGENTS.md` first. If you already see `# Working on a Hermet site`, there’s no need to add the same notes again. That’s the case for `publication` in Figure L-1.
 
 #### Create a file or add to one you have
 
@@ -102,13 +102,13 @@ Perhaps you’ve already put the bookstore’s guidelines in a file with another
 hermet agents >> CLAUDE.md
 ```
 
-Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.12.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
+Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.13.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
 
 Which files an agent reads automatically varies from tool to tool. If you’ve put `AGENTS.md` in place and you’re unsure whether the agent read it, include a line in your first request. “Read `bookshop/publication/AGENTS.md` and tell me which parts apply to this change.” If the agent can’t read files directly, give it just the excerpts it needs.
 
 ### Add your store’s own guidelines
 
-Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.12.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
+Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.13.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
 
 The text between those two HTML comments came from the CLI. The SHA-256 hash at the end lets the CLI check whether anyone has changed the text between the markers since then.
 

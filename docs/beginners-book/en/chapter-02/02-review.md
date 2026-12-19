@@ -55,7 +55,7 @@ Compiler installation and Wasm target installation are separate checks. Run `rus
 
 #### 3. Running `git rev-parse HEAD` inside `hermet`
 
-Move into `bookshop/hermet`, run `git rev-parse HEAD`, and compare the output against the 40-character commit ID in Section 2-5.
+Move into `bookshop/hermet`, run `git rev-parse HEAD`, and compare the output against the full commit ID you saved in Section 2-5.
 
 #### 4. Moving into the existing project
 
@@ -148,6 +148,6 @@ Passing `--port` resolves the error when a *different* program holds port `8787`
 
 ### On to the next chapter
 
-In Chapter 3, you will read the starter Rust and template files inside `hidamari`, trace where the initial `hidamari` heading comes from, and customize the pages for Hidamari Books.
+In Chapter 3, you will read the book’s Rust and template files inside `hidamari`, trace where the initial `hidamari` heading comes from, and customize the pages for Hidamari Books.
 
 Next up — Chapter 3 — Hello, Hermet!

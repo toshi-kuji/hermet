@@ -2,7 +2,7 @@
 
 To check one row of book data in the store running on your computer, use `hermet dev d1`. You’ll also see `d1` in `hermet d1 migrate`. That command works with the database on Cloudflare.
 
-This list covers Hermet 0.12.0. These two lines tell you which version you have and which options it supports.
+This list covers Hermet 0.13.0. These two lines tell you which version you have and which options it supports.
 
 ```sh
 hermet --version
@@ -15,7 +15,7 @@ hermet --help
 |---|---|---|
 | Check the version | `hermet --version` or `hermet -V` | Your local CLI |
 | See the available commands and options | `hermet --help` | Your local CLI |
-| Create a site | `hermet new` | A new folder |
+| Create a site | `hermet new` | A new folder or the current folder (`.`) |
 | Read the Hermet instructions for AI assistants | `hermet agents` | Output in the terminal |
 | Review the version of Hermet your site uses | `hermet update` | Local dependencies and instructions for AI assistants |
 | Check the settings and how you’ve written the site | `hermet check` | Your local site |
@@ -30,7 +30,7 @@ hermet --help
 | Set a secret on a Worker | `hermet secret put` | Cloudflare |
 | See pending D1 changes or apply them | `hermet d1 migrate` | Cloudflare |
 
-Use the table to find a command by name. Some commands need more information. For instance, `hermet new` needs the name of the site you’re creating. There’s no reason to run the whole list in order. In particular, leave the last three rows alone until you know exactly where you’re deploying.
+Use the table to find a command by name. Some commands need more information. For instance, `hermet new` takes a folder name or `.`. There’s no reason to run the whole list in order. In particular, leave the last three rows alone until you know exactly where you’re deploying.
 
 ### Choose a working folder and a mode
 
@@ -56,6 +56,9 @@ Naming a mode `local` won’t restrict a command to your computer. Look at the w
 
 | Command | What happens? |
 |---|---|
+| `hermet new --help` | List the templates available in your installed CLI. |
+| `hermet new .` | Create a one-page site in the current folder. The folder name becomes the project name. A conflicting output path stops creation before writing begins. |
+| `hermet new notes --template docs` | Make a documentation site from Markdown in `notes/content/`. You can edit the generated project like any other site. |
 | `hermet new publication --hermet-path ./hermet` | Run this inside `bookshop` to create a site that refers to the neighboring `hermet` folder. If a folder with the same name already exists, you see `already exists` and the command stops without creating anything. |
 | `hermet agents` | Displays the guidance this version of the CLI puts in a new site’s `AGENTS.md`. Leaves existing files alone. |
 | `hermet update --plan` | Shows what would change to bring the site in line with this CLI version. You can also use `--dry-run`. Nothing is written. |
@@ -70,7 +73,7 @@ The reference point for `hermet update` is the CLI you’re running. The CLI its
 | Command | What it checks |
 |---|---|
 | `hermet check` | Evaluates each mode in `cloudflare.rs` and uses `default` for site-wide checks such as templates. Stops short of compiling the site’s Rust code. |
-| `hermet check --full` | Adds `cargo check` for the site’s Rust code. Of these two checks, only this one will catch a misspelled template placeholder such as `{mesage}` (3-7, Appendix J). |
+| `hermet check --full` | Adds `cargo build` for the site’s Rust code. Of these two checks, only this one will catch a misspelled template placeholder such as `{mesage}` (3-7, Appendix J). |
 | `hermet check --deploy` | Includes the settings required for deployment. Makes no changes at the destination. |
 | `hermet check --mode local` | On a site with a `local` mode, selects that mode alone. Includes deployment checks. |
 | `hermet check --full --mode local` | Adds the Rust checks for the selected mode. |
@@ -94,7 +97,7 @@ hermet check --mode default --format json
 |---|---|
 | `env` | The selected mode, `"default"` here |
 | `deploy` | Whether deployment checks were included. Even `true` doesn’t mean you deployed. |
-| `cargo_check` | Whether the Rust check ran and how it went. This example omits `--full`, so the value is `null`. |
+| `cargo_check` | The result of the Wasm debug build. The JSON key is still `cargo_check`. This example omits `--full`, so the value is `null`. |
 | `errors`, `warnings` | Counts of errors and warnings. Even when `ok` is `true`, you may still have warnings. |
 | `diagnostics` | Individual findings. Look at `code` and `message` for the kind of issue and the reason. |
 

@@ -40,7 +40,7 @@ When reusing a value, distinguish between passing ownership to multiple fields (
 3. Adding new fields to `HomeView` alone did not make changes from `"Aki"` to `"AKI"` appear on screen. What additional edit was required?
 4. A recommended primer has the blurb “Start with `<p>`.” How should you write this in a Rust string so that the angle brackets appear literally in a paragraph placeholder?
 5. When borrowing `owner.name` to create a signature `String` and also moving `owner.name` into another field, why does moving first cause an error?
-6. The final line of `hermet check --full` prints `No problems in the configuration or templates, but cargo check failed`. Did the check pass?
+6. The final line of `hermet check --full` prints `No problems in the configuration or templates, but cargo build failed`. Did the check pass?
 
 ### Answers and explanations
 
@@ -66,7 +66,7 @@ Moving the original `String` before the last use of its borrow triggers `E0505`.
 
 #### 6 The Rust compiler check failed
 
-No. `No problems` applies only to Hermet’s configuration and template checks; `but cargo check failed` means the Rust compiler stopped on an error. Inspect the `error[...]` output above and fix it (a passing check ends with `No problems. Warnings: 0`).
+No. `No problems` applies only to Hermet’s configuration and template checks; `but cargo build failed` means the Rust compiler stopped on an error. Inspect the `error[...]` output above and fix it (a passing check ends with `No problems. Warnings: 0`).
 
 ### Key terms
 

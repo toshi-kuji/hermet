@@ -64,6 +64,17 @@
 
 本章で使用した主なコマンドは、ディレクトリ再帰コピーの `cp -R`（25-2）、最新順表示の `ls -t`（25-4）、定期処理の手動実行 `hermet dev cron`（25-7・25-8）です。
 
+### 第31章と第40章のために今の状態を保存する
+
+後の実習では、いまのログインサイトを使います。教材の `samples/chapter-25/signin` が手元にない場合は、サーバーを止めて `bookshop/signin` で次を実行します。指定したファイルだけをコピーし、手元のDB、メール、秘密情報は元の場所に残します。
+
+```sh
+mkdir -p ../samples/chapter-25/signin
+cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/signin/
+```
+
+**コピー先**の `Cargo.toml` で、3か所の `../hermet/crates/` を `../../../hermet/crates/` に変更します。コピー先に `.gitignore` を作り、`target/`、`build/`、`.hermet/`、`.dev.vars` を1行ずつ書きます。第26章は元の `bookshop/signin` で進めます。
+
 ### 次の章へ
 
 本章では `/login` から順に進んで `/account` へ到達しました。次章ではログアウト状態の `signin` プロジェクトを使い、未ログインのまま `/account` などの会員限定ページへ直接アクセスした場合の保護（認可とリダイレクト・ロール制御）を実装します。

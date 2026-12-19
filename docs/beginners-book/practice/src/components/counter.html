@@ -1,0 +1,17 @@
+<x-counter>
+<button type="button">Clicked <span>0</span> times</button>
+</x-counter>
+<script type="module">
+// Runs in the browser. The build serves this script as a file of its own, and the page loads it.
+// A custom element: the browser starts it for every <x-counter> in the page.
+customElements.define("x-counter", class extends HTMLElement {
+  connectedCallback() {
+    let count = 0;
+    const shown = this.querySelector("span");
+    this.querySelector("button").addEventListener("click", () => {
+      count += 1;
+      shown.textContent = String(count);
+    });
+  }
+});
+</script>
