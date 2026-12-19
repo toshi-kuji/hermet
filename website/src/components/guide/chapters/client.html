@@ -99,14 +99,14 @@ customElements.define("x-menu", class extends HTMLElement { /* … */ });
 cd my-list
 hermet dev        # the list at http://127.0.0.1:8787</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="The files of the todo template that differ from the site without a template"><table>
 <thead>
-<tr><th>File</th><th>Contents</th></tr>
+<tr><th scope="col">File</th><th scope="col">Contents</th></tr>
 </thead>
 <tbody>
-<tr><td><code>src/components/todo.html</code></td><td>The list, in one file: the element <code>&lt;x-todo&gt;</code> with a form, an empty list and the <code>&lt;template&gt;</code> of a task, its CSS and one <code>&lt;script type="module"&gt;</code> that defines the element</td></tr>
-<tr><td><code>src/components/mod.rs</code></td><td>The type of the component, <code>TodoList</code>, and its <code>hermet::template!</code> line</td></tr>
-<tr><td><code>src/pages/home.rs</code> and <code>src/pages/home.html</code></td><td>The page at <code>/</code>. It puts the component in with <code>Markup::of(&amp;TodoList &#123;})</code> and <code>&#123;todo}</code></td></tr>
+<tr><td data-label="File"><code>src/components/todo.html</code></td><td data-label="Contents">The list, in one file: the element <code>&lt;x-todo&gt;</code> with a form, an empty list and the <code>&lt;template&gt;</code> of a task, its CSS and one <code>&lt;script type="module"&gt;</code> that defines the element</td></tr>
+<tr><td data-label="File"><code>src/components/mod.rs</code></td><td data-label="Contents">The type of the component, <code>TodoList</code>, and its <code>hermet::template!</code> line</td></tr>
+<tr><td data-label="File"><code>src/pages/home.rs</code> and <code>src/pages/home.html</code></td><td data-label="Contents">The page at <code>/</code>. It puts the component in with <code>Markup::of(&amp;TodoList &#123;})</code> and <code>&#123;todo}</code></td></tr>
 </tbody>
 </table></div><p>The other files are those of the site without a template. Two small changes to try, both in <code>src/components/todo.html</code>:</p><ul>
 <li><strong>Change how a task that is done looks.</strong> Marking a task done is its checkbox, with no JavaScript. The CSS of the component strikes a checked task through with the rule <code>.todo :checked + .task</code>. Change that rule, for example to another color.</li>
 <li><strong>Change what adding a task does.</strong> The script copies the <code>&lt;template&gt;</code>, writes what was typed with <code>textContent</code> and puts the copy at the end of the list. Change <code>list.append(item)</code> to <code>list.prepend(item)</code>, and a new task goes to the top.</li>
-</ul><p>To keep the list after a reload, it has to be stored somewhere: in the browser's storage, from the same script, or in a database, through a form or an API of the site (see <a href="/guide/forms">Forms, APIs, and cache purge</a>). The template stores nothing.</p>
+</ul><p>The field and the button are <code>disabled</code> in the HTML, and the script enables them once it listens to the form. Without that, a form would send the task to the Worker in the URL (<code>/?task=…</code>) while the script is still loading, or with JavaScript turned off. Keep this when you change the form.</p><p>To keep the list after a reload, it has to be stored somewhere: in the browser's storage, from the same script, or in a database, through a form or an API of the site (see <a href="/guide/forms">Forms, APIs, and cache purge</a>). The template stores nothing.</p>

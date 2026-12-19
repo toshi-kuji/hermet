@@ -187,14 +187,14 @@ pub fn url(slug: &amp;str, lang: Lang) -&gt; Url {
 cd my-guide
 hermet dev        # the English pages at http://127.0.0.1:8787 and the Japanese ones at /ja/</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="The Markdown files and URLs of the i18n template"><table>
 <thead>
-<tr><th>File</th><th>URL</th></tr>
+<tr><th scope="col">File</th><th scope="col">URL</th></tr>
 </thead>
 <tbody>
-<tr><td><code>content/en/index.md</code></td><td><code>/</code></td></tr>
-<tr><td><code>content/ja/index.md</code></td><td><code>/ja/</code></td></tr>
-<tr><td><code>content/en/two-languages.md</code></td><td><code>/two-languages/</code></td></tr>
-<tr><td><code>content/ja/two-languages.md</code></td><td><code>/ja/two-languages/</code></td></tr>
-<tr><td><code>content/en/translate.md</code></td><td><code>/translate/</code>, in English only: <code>/ja/translate/</code> is a 404</td></tr>
+<tr><td data-label="File"><code>content/en/index.md</code></td><td data-label="URL"><code>/</code></td></tr>
+<tr><td data-label="File"><code>content/ja/index.md</code></td><td data-label="URL"><code>/ja/</code></td></tr>
+<tr><td data-label="File"><code>content/en/two-languages.md</code></td><td data-label="URL"><code>/two-languages/</code></td></tr>
+<tr><td data-label="File"><code>content/ja/two-languages.md</code></td><td data-label="URL"><code>/ja/two-languages/</code></td></tr>
+<tr><td data-label="File"><code>content/en/translate.md</code></td><td data-label="URL"><code>/translate/</code>, in English only: <code>/ja/translate/</code> is a 404</td></tr>
 </tbody>
 </table></div><p>The Rust and the HTML around the Markdown are these files:</p><ul>
 <li><strong><code>src/lang.rs</code></strong> has the enum and the words of the site's own HTML in each language: the name of each language, the names of the two lists for a screen reader, and <code>Next article</code> and <code>次の記事</code>. Each is a <code>match</code> that names both languages, as in <a href="#words">Words in each language</a>.</li>
@@ -207,18 +207,18 @@ hermet dev        # the English pages at http://127.0.0.1:8787 and the Japanese 
 <li><strong>Translate one more article.</strong> <code>hermet build</code> writes a warning for the article that is in English only:<x-code class="doc-code"><pre><code>warning: content/ja: not in ja, and a 404 at its URL in ja: translate.md (written in en). Give .require_all_languages() to the folder to stop the build on a page missing in a language</code></pre></x-code>Copy <code>content/en/translate.md</code> to <code>content/ja/translate.md</code> and write it in Japanese. At the next build the warning is gone, <code>/ja/translate/</code> is a page, the Japanese pages list it and the two pages link to each other.</li>
 </ul><p>English and Japanese are choices of this example. For other languages, change the declaration, the words and the folders, as <a href="#changing-the-declaration">below</a>. Hermet does not translate content: the text of each language is yours.</p><h2 id="one-article-three-ways">One article, three ways</h2><p>The same article, <code>two-languages.md</code>, on a site that declares no languages, on one that declares Japanese only and on one that declares English and Japanese. The third is the <code>i18n</code> template as it is made. Each has the folder at <code>/</code> and a page function of the site's own.</p><div class="doc-table" role="region" tabindex="0" aria-label="One article with no language declaration, with Japanese only, and with English and Japanese"><table>
 <thead>
-<tr><th></th><th>No language declaration</th><th>Japanese only</th><th>English and Japanese</th></tr>
+<tr><th scope="col">Item</th><th scope="col">No language declaration</th><th scope="col">Japanese only</th><th scope="col">English and Japanese</th></tr>
 </thead>
 <tbody>
-<tr><th>Features of <code>hermet</code></th><td><code>["markdown"]</code></td><td><code>["markdown", "locales"]</code></td><td><code>["markdown", "locales"]</code></td></tr>
-<tr><th>Declaration</th><td>None</td><td><code>enum Lang</code> with <code>Ja</code>, the default</td><td><code>enum Lang</code> with <code>En</code>, the default, and <code>Ja</code></td></tr>
-<tr><th>Manifest</th><td><code>App</code></td><td><code>App&lt;Lang&gt;</code> with <code>.locales()</code></td><td><code>App&lt;Lang&gt;</code> with <code>.locales()</code></td></tr>
-<tr><th>Source</th><td><code>content/two-languages.md</code></td><td><code>content/ja/two-languages.md</code></td><td><code>content/en/two-languages.md</code> and <code>content/ja/two-languages.md</code></td></tr>
-<tr><th>Public URL</th><td><code>/two-languages/</code></td><td><code>/two-languages/</code></td><td><code>/two-languages/</code> and <code>/ja/two-languages/</code></td></tr>
-<tr><th>Page function</th><td>Takes <code>&amp;MarkdownPage</code></td><td>Takes <code>&amp;MarkdownPage&lt;Lang&gt;</code></td><td>Takes <code>&amp;MarkdownPage&lt;Lang&gt;</code></td></tr>
-<tr><th><code>&lt;html lang&gt;</code></th><td>Text in the page's HTML: <code>lang="ja"</code></td><td><code>&#123;hermet:lang}</code>, which writes <code>ja</code></td><td><code>&#123;hermet:lang}</code>, which writes <code>en</code> or <code>ja</code></td></tr>
-<tr><th>Words around the article</th><td>Text in the page's HTML</td><td><code>src/lang.rs</code>: one arm in each <code>match</code></td><td><code>src/lang.rs</code>: an arm per language in each <code>match</code></td></tr>
-<tr><th>Link to another language</th><td>None</td><td>None: there is no other language</td><td>Where the article is in the other language</td></tr>
+<tr><td data-label="Item">Features of <code>hermet</code></td><td data-label="No language declaration"><code>["markdown"]</code></td><td data-label="Japanese only"><code>["markdown", "locales"]</code></td><td data-label="English and Japanese"><code>["markdown", "locales"]</code></td></tr>
+<tr><td data-label="Item">Declaration</td><td data-label="No language declaration">None</td><td data-label="Japanese only"><code>enum Lang</code> with <code>Ja</code>, the default</td><td data-label="English and Japanese"><code>enum Lang</code> with <code>En</code>, the default, and <code>Ja</code></td></tr>
+<tr><td data-label="Item">Manifest</td><td data-label="No language declaration"><code>App</code></td><td data-label="Japanese only"><code>App&lt;Lang&gt;</code> with <code>.locales()</code></td><td data-label="English and Japanese"><code>App&lt;Lang&gt;</code> with <code>.locales()</code></td></tr>
+<tr><td data-label="Item">Source</td><td data-label="No language declaration"><code>content/two-languages.md</code></td><td data-label="Japanese only"><code>content/ja/two-languages.md</code></td><td data-label="English and Japanese"><code>content/en/two-languages.md</code> and <code>content/ja/two-languages.md</code></td></tr>
+<tr><td data-label="Item">Public URL</td><td data-label="No language declaration"><code>/two-languages/</code></td><td data-label="Japanese only"><code>/two-languages/</code></td><td data-label="English and Japanese"><code>/two-languages/</code> and <code>/ja/two-languages/</code></td></tr>
+<tr><td data-label="Item">Page function</td><td data-label="No language declaration">Takes <code>&amp;MarkdownPage</code></td><td data-label="Japanese only">Takes <code>&amp;MarkdownPage&lt;Lang&gt;</code></td><td data-label="English and Japanese">Takes <code>&amp;MarkdownPage&lt;Lang&gt;</code></td></tr>
+<tr><td data-label="Item"><code>&lt;html lang&gt;</code></td><td data-label="No language declaration">Text in the page's HTML: <code>lang="ja"</code></td><td data-label="Japanese only"><code>&#123;hermet:lang}</code>, which writes <code>ja</code></td><td data-label="English and Japanese"><code>&#123;hermet:lang}</code>, which writes <code>en</code> or <code>ja</code></td></tr>
+<tr><td data-label="Item">Words around the article</td><td data-label="No language declaration">Text in the page's HTML</td><td data-label="Japanese only"><code>src/lang.rs</code>: one arm in each <code>match</code></td><td data-label="English and Japanese"><code>src/lang.rs</code>: an arm per language in each <code>match</code></td></tr>
+<tr><td data-label="Item">Link to another language</td><td data-label="No language declaration">None</td><td data-label="Japanese only">None: there is no other language</td><td data-label="English and Japanese">Where the article is in the other language</td></tr>
 </tbody>
 </table></div><p>A site in one language needs no declaration: write its language as text in the HTML. Declaring one language is for a site that will get a second one. Its words are in <code>src/lang.rs</code> and its files are in <code>content/ja/</code> already, so the second language adds to them and moves nothing.</p><h3 id="changing-the-declaration">Changing the declaration by hand</h3><p><code>hermet new</code> has no option for the languages. In a site made with <code>--template i18n</code>, change them in three places: the enum, the words and the folders of <code>content/</code>.</p><ul>
 <li><strong>To add a language</strong>, such as French: add <code>Fr</code> to the enum in <code>src/lang.rs</code>. The site stops compiling at each <code>match</code> that has no French words (<code>E0004</code>, <code>Lang::Fr</code> not covered) until you write them. Then write the pages in <code>content/fr/</code>, starting with <code>index.md</code>. They are at <code>/fr/…</code>. An article that is not in French yet is a 404 there, and the build names it in a warning.</li>
