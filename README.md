@@ -267,7 +267,7 @@ With `--template i18n`, the new site is in two languages ([Serving a site in its
 The rest is what every site has, with `features = ["markdown", "locales"]` on the `hermet` dependency and the CSS of the minimal site (`src/global.css`).
 
 - **Compare a page in its two languages**: `/two-languages/` and `/ja/two-languages/`. `<html lang>`, the names of the lists, the words of the links and the text differ, and each links to the other.
-- **To change a word**, change it in `src/lang.rs` (`"次の記事：{title}"`): every Japanese page follows, and the English pages keep theirs.
+- **To change a word**, change it in `src/lang.rs`: `"次の記事：{title}"` to `"次へ：{title}"`. After the rebuild, open `/ja/` to see `次へ` on the link to the next article. The English home page still says `Next article`.
 - **To translate the article**, copy `content/en/translate.md` to `content/ja/translate.md` and write it in Japanese. At the next build the warning is gone, `/ja/translate/` is a page, the Japanese pages list it, and the two pages link to each other. A link to the other language is written only where the page is in that language.
 - **English and Japanese are this example's choice.** For other languages, change the variants of `Lang`, give each `match` its words (a language without words does not compile), and name the folders of `content/` after the languages' tags. Hermet does not translate: the text of each language is yours.
 - The links are made at build time, and the Worker keeps nothing of them. The guide compares the same article on a site without languages, in Japanese only, and in both ([One article, three ways](https://hermet.build/guide/languages#one-article-three-ways)).
