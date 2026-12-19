@@ -21,6 +21,9 @@
 #     language of the site is a 400
 #  8. A page a form shows again whose second Island takes another language type than the form's: 500, and neither of
 #     its Islands is called, the first one included
+#  9. {hermet:lang-field} written where no language is known (a form without the language, an API): written as nothing.
+#     The page a form shows again with it is a 500; a redirect and an API's answer are left as they are; a Server Island
+#     that writes it fails and keeps its placeholder
 import json, os, re, subprocess, sys, urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
@@ -162,4 +165,15 @@ check("/checks/island-calls: no Island called yet", got("/checks/island-calls") 
 status, _, body = contact(("hermet-lang", "ja"), path="/checks/mixed")
 check("/checks/mixed: 500, the page is not shown", status == 500 and 'class="where"' not in body, (status, body))
 check("/checks/island-calls: neither Island was called, the first one included", got("/checks/island-calls") == (200, "0"), got("/checks/island-calls"))
+
+# 9. The field where no language is known
+status, _, body = contact(("show", "page"), path="/checks/no-language")
+check("a form without the language shows a page with the field: 500", status == 500 and "hermet-lang" not in body, (status, body))
+status, location, _ = contact(("show", "redirect"), path="/checks/no-language")
+check("a form without the language renders the field, then redirects: the 303 is left as it is", (status, location) == (303, "/en/checks/thanks"), (status, location))
+status, _, body = contact(("show", "island"), path="/checks/no-language")
+check("a page shown again whose Island writes the field: 422, the Island fails, and its placeholder is kept",
+      status == 422 and 'data-island="bare"' in body and 'class="where"' not in body and "hermet-lang" not in body, (status, body))
+status, body = got("/checks/no-language")
+check("an API that renders the field: 200 as it is, without the field", status == 200 and 'class=\\"part\\"' in body and "hermet-lang" not in body, (status, body))
 finish()

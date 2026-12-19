@@ -21,6 +21,15 @@
 //! (`other::Lang`). The Gate answers 500 before either Island runs: `GET /checks/island-calls` counts the calls of both
 //! Islands in the Gate's isolate, and stays at 0.
 //!
+//! `POST /checks/no-language` is a form without the language (`Form::at`), so its handler writes `{hermet:lang-field}`
+//! where no language is known (written as nothing, and logged), by what `show` asks:
+//! - `page`: a page again whose form has the field (`again`): 500, as the page would have a form that is refused;
+//! - `redirect`: a part with the field, then a redirect: the 303 is left as it is (the handler may have written
+//!   something);
+//! - `island`: a page again whose Server Island (`bare`) writes the field: the Island fails, and its placeholder is kept.
+//!
+//! `GET /checks/no-language` is an API that renders the part: its 200 is left as it is.
+//!
 //! `GET /checks/up` answers once the site is up (the probe of `scripts/with-hermet-dev.sh`), at its path only, as an API is.
 //!
 //! The form (`POST /checks/notes`) and the queue's consumer (`TRANSLATED`) write a text and purge the note's pages in
@@ -60,6 +69,8 @@ pub fn app() -> App<Lang> {
         .form(Form::with_context("/checks/contact", send))
         .form(Form::with_context("/checks/mixed", mixed))
         .api(hermet::Api::get("/checks/island-calls", island_calls))
+        .form(Form::at("/checks/no-language", no_language))
+        .api(hermet::Api::get("/checks/no-language", no_language_api))
         .consumer(TRANSLATED, translated)
         .api(hermet::Api::get("/checks/up", up))
 }
@@ -273,6 +284,36 @@ async fn mixed(ctx: context::Form<Lang>, _form: FormData) -> std::result::Result
 /// `GET /checks/island-calls`: how many times the Islands of `Mixed` were called
 async fn island_calls(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<u32, Reject> {
     Ok(ISLAND_CALLS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A page a form without the language shows again, whose form writes the field
+pub struct Again;
+hermet::template!(Again, "pages/again.html");
+
+/// A page a form without the language shows again, with an Island that takes no language and writes the field
+pub struct Bare;
+hermet::template!(Bare, "pages/bare.html", islands { "bare": bare_island });
+
+async fn bare_island(_ctx: context::ServerIsland) -> Result<Where> {
+    Ok(Where { tag: "none" })
+}
+
+/// `POST /checks/no-language`: a form's handler that does not take the language ([`Form::at`])
+async fn no_language(_deps: Deps, _session: Option<Session>, form: FormData) -> std::result::Result<Redirect, Reject> {
+    match form.get("show") {
+        Some("page") => Err(Reject::Invalid(hermet::InvalidPage::of(&Again))),
+        Some("redirect") => {
+            let _part = Markup::of(&Part);
+            Ok(Redirect::to(LocalUrl::new("/en/checks/thanks").ok_or(Reject::BadRequest)?))
+        }
+        Some("island") => Err(Reject::Invalid(hermet::InvalidPage::of(&Bare))),
+        _ => Err(Reject::BadRequest),
+    }
+}
+
+/// `GET /checks/no-language`: an API that renders the part, with the field where no language is known
+async fn no_language_api(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<String, Reject> {
+    Ok(hermet::Template::to_html(&Part))
 }
 
 #[cfg(target_arch = "wasm32")]

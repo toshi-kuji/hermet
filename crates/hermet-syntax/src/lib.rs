@@ -1363,6 +1363,14 @@ pub fn page_language(parts: &[Part]) -> u8 {
 pub const PAGE_LANGUAGE_WRITTEN: u8 = 1;
 /// [`page_language`]: `{hermet:lang}` or `{hermet:dir}` on `<html>`.
 pub const PAGE_LANGUAGE_PLACEHOLDER: u8 = 2;
+/// [`template_language`]: the template writes `{hermet:lang-field}`, which a site without languages has no language for.
+pub const PAGE_LANG_FIELD: u8 = 4;
+
+/// What a template writes of its page's language: [`page_language`] on `<html>`, and [`PAGE_LANG_FIELD`] for
+/// `{hermet:lang-field}` anywhere. The template macro gives it to the template's type.
+pub fn template_language(parts: &[Part]) -> u8 {
+    page_language(parts) | if parts.iter().any(|part| matches!(part, Part::LangField)) { PAGE_LANG_FIELD } else { 0 }
+}
 
 /// Reads a parsed template's elements with a stack (start and end tags; void elements, `/>`, and the end tags a browser
 /// implies for `p`, `li`, `dt`, `dd`, `option`, `tr`, `td`, `th`). Comments, the content of `<script>` and `<style>`, and
@@ -3815,6 +3823,15 @@ mod page_language_tests {
         refused("<form method=\"post\"><textarea>{hermet:lang-field}</textarea></form>", "");
         // In a comment or a <script>, it is text, as any other placeholder there
         assert!(parse_template("<!-- {hermet:lang-field} --><p>a</p>").is_ok());
+    }
+
+    #[test]
+    fn a_template_that_writes_the_language_field_says_so() {
+        let of = |src: &str| template_language(&parse_template(src).unwrap());
+        assert_eq!(of("<form method=\"post\">{hermet:lang-field}</form>"), PAGE_LANG_FIELD);
+        assert_eq!(of("<html lang=\"{hermet:lang}\"><head></head><body><form method=\"post\">{hermet:lang-field}</form></body></html>"), PAGE_LANGUAGE_PLACEHOLDER | PAGE_LANG_FIELD);
+        assert_eq!(of("<html lang=\"{hermet:lang}\"><head></head><body><form method=\"post\"></form></body></html>"), PAGE_LANGUAGE_PLACEHOLDER);
+        assert_eq!(of("<!-- {hermet:lang-field} --><p>a</p>"), 0, "text in a comment");
     }
 
     #[test]

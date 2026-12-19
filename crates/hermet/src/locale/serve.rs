@@ -273,17 +273,85 @@ fn written() -> PageLocale {
 /// Only in a language the work is written in: a page's template, a view its `load` or an Island renders, the page a
 /// form taking the language shows again. Not the site's default language: a template written where no language is known
 /// (a form's handler that does not take the language) would send the default language, and the visitor would get the
-/// answer in another language than the page. It stops there with the reason.
+/// answer in another language than the page.
+///
+/// Where no language is known, the field is written as nothing (its form is then refused, 400), the reason is logged,
+/// and the work that wrote it records it ([`Watched`]). It does not stop the Worker: what the record changes is decided
+/// where the work's answer is used (`crate::runtime`). The page a form shows again is answered 500, a Server Island
+/// fails and keeps its placeholder, and static generation stops. A redirect or an API's answer is left as it is: the
+/// handler may already have written something, and a 500 would have the visitor send it again.
 #[doc(hidden)]
 pub fn __lang_field(out: &mut String) {
     let Some(locale) = rendering() else {
-        panic!("a template writes {{hermet:lang-field}} where no page's language is known: a view written by a form's handler that does not take the language (context::Form<Lang>), or by code that is not a page's load or a Server Island. Render it from a page, an Island, or a handler that takes context::Form<Lang>")
+        field_without_language();
+        return;
     };
     out.push_str("<input type=\"hidden\" name=\"");
     out.push_str(hermet_syntax::LANG_FIELD);
     out.push_str("\" value=\"");
     crate::escape_attr(locale.tag, out);
     out.push_str("\">");
+}
+
+/// Why `{hermet:lang-field}` was written as nothing ([`__lang_field`]).
+pub(crate) const FIELD_WITHOUT_LANGUAGE: &str = "a template writes {hermet:lang-field} where no page's language is known, and it is written as nothing: a view written by a form's handler that does not take the language (Form::at), by an API, or by code that is not a page's load or a Server Island. Render it from a page, an Island, or a handler that takes context::Form<Lang>";
+
+std::thread_local! {
+    /// Whether the work being run wrote `{hermet:lang-field}` where no language was known. Each work keeps its own
+    /// ([`Watched`], [`watched`]): it is put in place when the work runs and taken back when it stops.
+    static FIELD_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline(never)]
+fn field_without_language() {
+    #[cfg(target_arch = "wasm32")]
+    worker::console_error!("{FIELD_WITHOUT_LANGUAGE}");
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{FIELD_WITHOUT_LANGUAGE}");
+    FIELD_REFUSED.with(|refused| refused.set(true));
+}
+
+/// Puts back the record of the work that was running, also when what ran panics.
+struct RestoreRefused(bool);
+
+impl Drop for RestoreRefused {
+    fn drop(&mut self) {
+        FIELD_REFUSED.with(|refused| refused.set(self.0));
+    }
+}
+
+/// Runs `f` with a record of its own, and gives it back with what `f` returns: whether `f` wrote `{hermet:lang-field}`
+/// where no language was known. What was recorded around it is put back as it was.
+pub(crate) fn watched<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let _restore = RestoreRefused(FIELD_REFUSED.with(|refused| refused.replace(false)));
+    let value = f();
+    (value, FIELD_REFUSED.with(|refused| refused.get()))
+}
+
+/// A work that keeps its own record of `{hermet:lang-field}` written where no language was known, from the call that
+/// made it ([`watch`]) to its end: put in place on each poll and taken back when the poll returns, so what one work
+/// wrote before an await is still there after it, and another request's work polled in between neither sees it nor adds
+/// to it. A work run inside it keeps its own as well. Its output is the work's, and whether it wrote the field so.
+pub(crate) struct Watched<'a, T> {
+    work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+    refused: bool,
+}
+
+impl<T> std::future::Future for Watched<'_, T> {
+    type Output = (T, bool);
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<(T, bool)> {
+        let this = self.get_mut();
+        let _restore = RestoreRefused(FIELD_REFUSED.with(|refused| refused.replace(this.refused)));
+        let poll = this.work.as_mut().poll(cx);
+        this.refused = FIELD_REFUSED.with(|refused| refused.get());
+        poll.map(|value| (value, this.refused))
+    }
+}
+
+/// The work `make` returns, with its own record ([`Watched`]): what the call that makes it writes is in it too.
+pub(crate) fn watch<'a, T: 'a>(make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> Watched<'a, T> {
+    let (work, refused) = watched(make);
+    Watched { work, refused }
 }
 
 /// The value of `{hermet:lang}`: the tag of the language of the page being written. Called by templates.
@@ -987,14 +1055,15 @@ mod tests {
 
     #[test]
     fn the_language_field_is_written_only_in_a_known_language() {
-        assert!(std::panic::catch_unwind(field).is_err(), "no language: it stops, and does not send the default one");
+        // No language: written as nothing, and recorded; it does not send the default one, nor stop the Worker
+        assert_eq!(watched(field), (String::new(), true));
         // The site's default language, which {hermet:lang} falls back to, is not taken by the field
         let default = locale_of::<L>(0);
         in_site(default, || {
             assert_eq!(__page_lang(), "en");
-            assert!(std::panic::catch_unwind(field).is_err());
+            assert_eq!(watched(field), (String::new(), true));
         });
-        render_in(Some(locale_of::<L>(1)), || assert_eq!(field(), r#"<input type="hidden" name="hermet-lang" value="ja">"#));
+        assert_eq!(watched(|| render_in(Some(locale_of::<L>(1)), field)), (r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string(), false));
         // Static generation calls the load and polls it inside with_page: the language is set there
         with_page(locale_of::<L>(2), "/pt-br/about", &mut || assert_eq!(now(), Some("pt-BR")));
         assert!(rendering_is_empty());
@@ -1023,4 +1092,105 @@ mod tests {
         });
         assert_eq!(page_locale(), None);
     }
+
+    /// What is recorded now, outside any work's own record
+    fn recorded() -> bool {
+        FIELD_REFUSED.with(|refused| refused.get())
+    }
+
+    /// A work that writes the field without a language before an await (`before`) and after it (`after`)
+    fn writing(before: bool, after: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+        Box::pin(async move {
+            if before {
+                field();
+            }
+            Once(false).await;
+            if after {
+                field();
+            }
+        })
+    }
+
+    fn poll_watched<T>(work: &mut Watched<'_, T>) -> std::task::Poll<(T, bool)> {
+        std::future::Future::poll(std::pin::Pin::new(work), &mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[test]
+    fn a_works_record_of_the_field_is_kept_across_its_awaits_and_apart_from_other_works() {
+        // Written when the work is made, before an await, after it, or not at all; polled in turn
+        let mut at_call = watch(|| {
+            field();
+            writing(false, false)
+        });
+        assert!(!recorded(), "taken with the work once it is made");
+        let mut before = watch(|| writing(true, false));
+        let mut after = watch(|| writing(false, true));
+        let mut none = watch(|| writing(false, false));
+        for work in [&mut at_call, &mut before, &mut after, &mut none] {
+            assert!(poll_watched(work).is_pending());
+            assert!(!recorded(), "nothing is left for the next work");
+        }
+        // Found after the await, in the work that wrote it, and in no other
+        assert_eq!(poll_watched(&mut none), std::task::Poll::Ready(((), false)));
+        assert_eq!(poll_watched(&mut after), std::task::Poll::Ready(((), true)));
+        assert_eq!(poll_watched(&mut before), std::task::Poll::Ready(((), true)), "written before the await, found after it");
+        assert_eq!(poll_watched(&mut at_call), std::task::Poll::Ready(((), true)), "written when it was made, found at its end");
+        assert!(!recorded());
+    }
+
+    #[test]
+    fn a_work_inside_another_keeps_its_own_record() {
+        // The outer work wrote before the inner one ran, and the inner one writes: each keeps its own
+        let mut outer = watch(|| {
+            Box::pin(async {
+                field();
+                let inner = watch(|| writing(false, true)).await;
+                (inner.1, recorded())
+            })
+        });
+        assert!(poll_watched(&mut outer).is_pending());
+        assert_eq!(poll_watched(&mut outer), std::task::Poll::Ready(((true, true), true)), "the outer one's record is still there after the inner one");
+        // An outer work that writes nothing is not marked by an inner one that does
+        let mut clean = watch(|| Box::pin(async { watch(|| writing(true, false)).await.1 }));
+        assert!(poll_watched(&mut clean).is_pending());
+        assert_eq!(poll_watched(&mut clean), std::task::Poll::Ready((true, false)));
+        // The same without futures
+        assert_eq!(watched(|| watched(field).1), (true, false));
+        assert!(!recorded());
+    }
+
+    #[test]
+    fn a_record_is_not_left_behind_when_a_work_is_dropped_or_panics() {
+        // Dropped after it wrote, before its end (a timeout, a request that went away)
+        let mut dropped = watch(|| writing(true, false));
+        assert!(poll_watched(&mut dropped).is_pending());
+        drop(dropped);
+        assert!(!recorded());
+        assert_eq!(watched(|| ()), ((), false), "the next work starts with nothing");
+        // A poll that panics after it wrote
+        let mut panics = watch(|| {
+            Box::pin(async {
+                field();
+                panic!("the work panics");
+            })
+        });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_watched(&mut panics))).is_err());
+        assert!(!recorded());
+        assert!(std::panic::catch_unwind(|| watched(|| {
+            field();
+            panic!("the call panics");
+        }))
+        .is_err());
+        assert!(!recorded());
+        // Written outside any work (a queue's consumer, a cron): logged only. A work run after it does not take it, and
+        // what was there is put back after the work's poll
+        field();
+        assert!(recorded());
+        let mut later = watch(|| writing(false, false));
+        assert!(poll_watched(&mut later).is_pending());
+        assert!(recorded(), "put back as it was");
+        assert_eq!(poll_watched(&mut later), std::task::Poll::Ready(((), false)));
+        FIELD_REFUSED.with(|refused| refused.set(false));
+    }
+
 }

@@ -7,7 +7,7 @@
 //!
 //! No syn or quote. The input is just "type name, string", so the standard proc_macro is enough.
 
-use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, page_language, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
+use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, template_language, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 mod cldr_direction;
@@ -480,7 +480,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let problem = block_problem.or(nested).or_else(|| island_problem(rel, &found, wired.as_ref()));
     let names: Vec<&str> = found.iter().map(|(n, _)| *n).collect();
     let document = is_document(&html);
-    let islands_impl = islands_impl(ty, &names, !document, page_language(&parts), if problem.is_none() { wired.as_ref().map(|(entries, _)| entries.as_slice()) } else { None });
+    let islands_impl = islands_impl(ty, &names, !document, template_language(&parts), if problem.is_none() { wired.as_ref().map(|(entries, _)| entries.as_slice()) } else { None });
     // The page's own HTML (PageMarkup) goes only in a layout document, outside its placeholders (2026-11-27): each field
     // interpolated inside a placeholder must be something else, and so must every field of a fragment (a fragment can be
     // embedded anywhere, a placeholder included). A no-op call per field, checked by its type (hermet::PlaceholderContent)
@@ -562,8 +562,9 @@ fn island_problem(rel: &str, found: &[(&str, usize)], wired: Option<&(Vec<Wired>
 fn islands_impl(ty: &str, found: &[&str], fragment: bool, language: u8, wired: Option<&[Wired]>) -> TokenStream {
     let names: String = found.iter().map(|n| format!("{n:?},")).collect();
     let mut items: TokenStream = format!("const PLACEHOLDER_NAMES: &'static [&'static str] = &[{names}];").parse().unwrap();
-    // What the template writes of its page's language on <html> (hermet_syntax::page_language), which `App::page`
-    // compares with the site's languages. Left to its default, 0, for a template that writes none
+    // What the template writes of its page's language (hermet_syntax::template_language): on <html>, and
+    // {hermet:lang-field} anywhere, which `App::page` compares with the site's languages. Left to its default, 0, for a
+    // template that writes none
     if language != 0 {
         items.extend(format!("const PAGE_LANGUAGE: u8 = {language};").parse::<TokenStream>().unwrap());
     }

@@ -3074,7 +3074,7 @@ impl IslandWiring for OnInvalidPage {
 /// the page it shows (#302, part 6). Stops the build of the code (`cargo build`, `hermet check --full`, `hermet
 /// build`), when the function that makes the `InvalidPage` is built; `cargo check` does not build it.
 #[cfg(feature = "locales")]
-const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout: the page a form shows for input that was not accepted does not run such an Island yet. Show a template whose Islands take no language";
+const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout, which have no language to give it. Show the page from a handler that takes the language (Form::with_context, ctx.invalid_page or ctx.invalid_page_in_layout), or a template whose Islands take no language";
 
 /// What `islands { "name": render }` accepts as `render`: a function that takes `context::ServerIsland`, or the three
 /// arguments of before (`GetDeps, Option<Session>, RouteParams`), and returns `Result<View>`. `Form` tells the two
@@ -5092,12 +5092,15 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
 }
 
 /// On a complete manifest without languages: stops at startup when a page's template writes `{hermet:lang}` or
-/// `{hermet:dir}`, which have no language to write.
+/// `{hermet:dir}`, which have no language to write, or `{hermet:lang-field}`, which has no language to send.
 #[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_language_without_languages(pages: &[Page]) {
     if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0) {
         panic!("page {} writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages", page.pattern.source());
+    }
+    if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANG_FIELD != 0) {
+        panic!("page {} writes {{hermet:lang-field}}, and the site declares no languages (App::locales): a form of a site without languages sends no language. Take the field out of the template, or declare the site's languages", page.pattern.source());
     }
 }
 
@@ -5356,7 +5359,7 @@ impl<L: SiteLocale> App<L> {
                 }
                 let shared = Shared { env: None, names: self.core.shared.clone() };
                 // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
-                let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let render = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // On a site with languages, the page is written in the URL's language, as the Renderer would
                     // render it at that URL: its load reads the language and the URL, and its template writes them
                     #[cfg(feature = "locales")]
@@ -5372,6 +5375,12 @@ impl<L: SiteLocale> App<L> {
                     }
                     crate::prerender::finished((page.body.load)(shared, params, None))
                 }));
+                // With a record of {hermet:lang-field} written where no language is known (a site without languages
+                // whose load renders a part with the field): the page would have a form that sends no language
+                #[cfg(feature = "locales")]
+                let (load, field_refused) = crate::locale::watched(render);
+                #[cfg(not(feature = "locales"))]
+                let load = render();
                 let html = match load {
                     Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
                     Ok(None) => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
@@ -5379,6 +5388,10 @@ impl<L: SiteLocale> App<L> {
                     Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
+                #[cfg(feature = "locales")]
+                if field_refused {
+                    return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
+                }
                 crate::prerender::write_html(out, self.core.generated, &[], &path, &html, canonical.as_deref())?;
                 #[cfg(feature = "locales")]
                 if let (true, Some(language)) = (self.in_record(page), language) {
@@ -7200,11 +7213,27 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    let answer = in_site(app, || handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body));
-    match answer.await {
+    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body);
+    // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
+    // is known, from the call that makes it to its end (crate::locale::Watched)
+    #[cfg(feature = "locales")]
+    let (answer, field_refused) = crate::locale::watch(|| in_site(app, make)).await;
+    #[cfg(not(feature = "locales"))]
+    let answer = in_site(app, make).await;
+    match answer {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
-        Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await,
+        Err(Reject::Invalid(page)) if is_form => {
+            // The page shown again has a form that sends no language, or a part of it does: a 500 rather than a page
+            // whose form is refused. A redirect or an API's answer is left as it is (the handler may have written
+            // something already), with the reason in the log as it was written
+            #[cfg(feature = "locales")]
+            if field_refused {
+                console_error!("POST {path}: the page shown for input that was not accepted: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
+                return plain(500, "Internal Server Error");
+            }
+            invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await
+        }
         Err(reject) => reject_response(path, reject),
     }
 }
@@ -10641,6 +10670,61 @@ mod tests {
         fn field_of(tag: &str) -> String {
             format!("<input type=\"hidden\" name=\"hermet-lang\" value=\"{tag}\">")
         }
+        /// A document whose template writes `{hermet:lang-field}`, and no language on `<html>`
+        struct FormAlone;
+        impl crate::Islands for FormAlone {
+            const PAGE_LANGUAGE: u8 = hermet_syntax::PAGE_LANG_FIELD;
+        }
+        impl crate::DocumentTemplate for FormAlone {}
+        impl crate::Template for FormAlone {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<html><head></head><body><form method=\"post\">");
+                crate::locale::__lang_field(out);
+                out.push_str("</form></body></html>");
+            }
+        }
+        async fn form_alone(_ctx: context::BundledPage) -> crate::Result<FormAlone> {
+            Ok(FormAlone)
+        }
+        /// A document that writes no language, with a part rendered before it
+        struct PlainPart {
+            part: Markup,
+        }
+        impl crate::Islands for PlainPart {}
+        impl crate::DocumentTemplate for PlainPart {}
+        impl crate::Template for PlainPart {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<html><head></head><body>");
+                crate::TextValue::write_text(&self.part, out);
+                out.push_str("</body></html>");
+            }
+        }
+        async fn plain_part(_ctx: context::BundledPage) -> crate::Result<PlainPart> {
+            Ok(PlainPart { part: Markup::of(&LangField) })
+        }
+
+        #[test]
+        fn a_site_without_languages_refuses_a_page_that_writes_the_field_and_a_generated_page_with_one() {
+            // The page's template: refused when the manifest is complete, as {hermet:lang} is
+            let refused = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/contact", form_alone).until_deploy()));
+            });
+            assert!(refused.contains("page /contact writes {hermet:lang-field}, and the site declares no languages"), "{refused}");
+            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/contact", form_alone).until_deploy()).locales::<Lang>());
+            // A part its load renders is not seen by the manifest: static generation stops at that page, and writes nothing
+            let out = out_dir("misplaced");
+            let generated = __erase_app(App::new(&GENERATED).page(Page::at("/contact", plain_part).prerender()));
+            let Err(why) = generated.write_prerendered_with(&out, None) else { panic!("static generation stops") };
+            assert!(why.starts_with("/contact: the page at /contact: a template writes {hermet:lang-field} where no page's language is known"), "{why}");
+            assert!(!out.join("contact.html").exists());
+            let _ = std::fs::remove_dir_all(out);
+            // The same page on a site with languages is written in each language
+            let out = out_dir("placed");
+            let generated = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", plain_part).prerender()));
+            assert_eq!(generated.write_prerendered_with(&out, None), Ok(3));
+            assert!(read(&out, "ja/contact.html").contains(&field_of("ja")));
+            let _ = std::fs::remove_dir_all(out);
+        }
 
         #[test]
         fn what_a_load_renders_itself_is_in_the_pages_language() {
@@ -10741,20 +10825,29 @@ mod tests {
             // Both Gate paths make an Island's work with island_in: a page's Islands, and those of a page a form shows
             let ja = crate::locale::locale_index(Lang::Ja);
             let field = || Markup::of(&LangField).into_html();
-            let mut work = crate::locale::island_in(Some(ja), || -> std::pin::Pin<Box<dyn Future<Output = (String, String)>>> {
-                let before = field();
-                Box::pin(async move {
-                    YieldOnce(false).await;
-                    (before, field())
+            let island = |lang| {
+                crate::locale::island_in(lang, move || -> Boxed<Result<Option<String>>> {
+                    let before = field();
+                    Box::pin(async move {
+                        YieldOnce(false).await;
+                        Ok(Some(format!("{before}|{}", field())))
+                    })
                 })
-            });
-            assert!(crate::locale::rendering_is_empty());
+            };
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
-            assert!(work.as_mut().poll(&mut cx).is_pending());
-            let std::task::Poll::Ready(written) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
-            assert_eq!(written, (field_of("ja"), field_of("ja")));
+            let mut work = island(Some(ja));
             assert!(crate::locale::rendering_is_empty());
+            assert!(work.as_mut().poll(&mut cx).is_pending());
+            let std::task::Poll::Ready(Ok(Some(written))) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
+            assert_eq!(written, format!("{}|{}", field_of("ja"), field_of("ja")));
+            assert!(crate::locale::rendering_is_empty());
+            // In no language (a page a form without the language shows again): the field is written as nothing, and the
+            // Island fails, as one that returns an error does (logged; its placeholder is kept)
+            let mut work = island(None);
+            assert!(work.as_mut().poll(&mut cx).is_pending());
+            let std::task::Poll::Ready(Err(e)) = work.as_mut().poll(&mut cx) else { panic!("the Island fails") };
+            assert!(e.to_string().contains("{hermet:lang-field}"), "{e}");
         }
 
         #[test]

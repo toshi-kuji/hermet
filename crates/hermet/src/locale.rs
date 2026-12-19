@@ -335,11 +335,26 @@ pub type IslandLang = Option<PageLocale>;
 pub type IslandLang = ();
 
 /// A Server Island's work, made and polled in the language of its page ([`made_in_language`]): the views it renders
-/// write it.
+/// write it. An Island that writes `{hermet:lang-field}` where no language is known ([`Watched`]) fails, as one that
+/// returns an error does: it is logged, and its placeholder is kept.
 #[cfg(feature = "locales")]
 #[inline(always)]
-pub(crate) fn island_in<'a, T: 'a>(lang: IslandLang, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
-    made_in_language(lang, make)
+pub(crate) fn island_in<'a>(
+    lang: IslandLang,
+    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
+    island_answer(watch(|| made_in_language(lang, make)))
+}
+
+/// What a Server Island answers once it is done ([`island_in`]).
+#[cfg(feature = "locales")]
+fn island_answer<'a>(work: Watched<'a, worker::Result<Option<String>>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
+    Box::pin(async move {
+        match work.await {
+            (_, true) => Err(worker::Error::RustError(FIELD_WITHOUT_LANGUAGE.into())),
+            (answer, false) => answer,
+        }
+    })
 }
 
 /// The language of the templates being written, for the Islands of a page a form shows again ([`crate::InvalidPage`]).
