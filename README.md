@@ -184,7 +184,6 @@ A template is another set of files to start from, in place of the minimal site a
 
 - A name that is not in the list stops the command before anything is written, and the message has the names there are.
 - A project starts from one template: `--template` given twice is refused.
-- **`hermet new --markdown` is `hermet new --template docs` now.** The flag was on the `main` branch after the release 0.12.0, and in no release. Given now, the command stops, writes nothing, and prints the command to run in its place for the same folder (`hermet new my-docs --template docs`). The site that command makes is the one `--markdown` made.
 
 #### The `docs` template: a site of Markdown pages
 

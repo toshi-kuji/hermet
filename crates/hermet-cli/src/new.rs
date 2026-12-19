@@ -127,27 +127,17 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(help());
     }
-    let (mut project, mut hermet_path, mut template, mut markdown) = (None, None, None, false);
+    let (mut project, mut hermet_path, mut template) = (None, None, None);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
         match arg {
             "--hermet-path" => hermet_path = Some(args.value("--hermet-path")?.to_string()),
             "--template" if template.is_some() => return Err("new: --template is given twice: a project starts from one template".to_string()),
             "--template" => template = Some(args.value("--template").map_err(|e| format!("{e}. {}", templates_listed()))?),
-            "--markdown" => markdown = true,
             a if a.starts_with("--") => return Err(format!("new: unknown argument: {a}")),
             a if project.is_none() => project = Some(a),
             a => return Err(format!("new: unexpected argument: {a}")),
         }
-    }
-    // The flag of before `--template` (on main after hermet 0.12.0, in no release): told with the command that
-    // makes the same site, and nothing is made
-    if markdown {
-        let path = hermet_path.as_deref().map_or(String::new(), |path| format!(" --hermet-path {path}"));
-        return Err(format!(
-            "new: --markdown is now --template docs, and nothing was written. Run: hermet new {} --template docs{path}",
-            project.unwrap_or("<project>")
-        ));
     }
     // A name that is no template stops here, before a path is looked at
     let template = match template {
@@ -353,7 +343,7 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
     ])
 }
 
-/// The files of the template `docs` (the site `hermet new --markdown` made, Issue #348), by their paths in it.
+/// The files of the template `docs` (Issues #348 and #415), by their paths in it.
 ///
 /// The site has the pages of one folder, `content/`, served at `/` with Hermet's standard page
 /// (`hermet::markdown::page`), and no other page: no template, no component and no page function of its own. What
@@ -1034,23 +1024,6 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// `--markdown`, the flag of before `--template`, is `--template docs` now: the command stops with the command to run in its place,
-    /// for the same folder and with the same `--hermet-path`, and makes no folder and no file.
-    #[test]
-    fn the_markdown_flag_of_before_is_told_with_the_command_that_replaces_it() {
-        let base = temp("markdown-flag");
-        let told = |run: &str| format!("new: --markdown is now --template docs, and nothing was written. Run: {run}");
-        assert_eq!(create(&base, &args(&["my-docs", "--markdown"])).unwrap_err(), told("hermet new my-docs --template docs"));
-        assert_eq!(create(&base, &args(&["--markdown", "sites/my-docs"])).unwrap_err(), told("hermet new sites/my-docs --template docs"));
-        assert_eq!(create(&base, &args(&[".", "--markdown"])).unwrap_err(), told("hermet new . --template docs"));
-        assert_eq!(create(&base, &args(&["my-docs", "--markdown", "--hermet-path", "../hermet"])).unwrap_err(), told("hermet new my-docs --template docs --hermet-path ../hermet"));
-        assert_eq!(create(&base, &args(&["--markdown"])).unwrap_err(), told("hermet new <project> --template docs"));
-        // With --template too, the flag is still what is told: it is not read as a second way to say the same
-        assert_eq!(create(&base, &args(&["my-docs", "--markdown", "--template", "docs"])).unwrap_err(), told("hermet new my-docs --template docs"));
-        assert!(entries(&base).is_empty(), "{:?}", entries(&base));
-        fs::remove_dir_all(&base).unwrap();
-    }
-
     /// `hermet new --help` lists every template with what it has, and writes nothing, whatever else is given. The
     /// usage of the whole CLI (printed with an error) has the same lines.
     #[test]
@@ -1066,8 +1039,7 @@ mod tests {
         assert_eq!(help.iter().filter(|line| line.starts_with("  ") && !line.starts_with("  hermet new ")).count(), TEMPLATES.len(), "{help:?}");
         assert!(help.iter().any(|line| line.contains("Hello, Hermet!")) && help.iter().any(|line| line.contains("hermet new .")));
         assert_eq!(create(&base, &args(&["my-site", "-h"])).unwrap(), help);
-        assert_eq!(create(&base, &args(&["my-site", "--markdown", "--help"])).unwrap(), help);
-        assert!(crate::USAGE.contains("hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]") && !crate::USAGE.contains("[--markdown]"));
+        assert!(crate::USAGE.contains("hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]"));
         assert!(entries(&base).is_empty());
         fs::remove_dir_all(&base).unwrap();
     }

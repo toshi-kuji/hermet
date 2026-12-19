@@ -492,8 +492,8 @@ fn hermet_new_makes_one_page_that_says_hello() {
 }
 
 /// `--template` (Issue #415): `docs` is the site of Markdown pages, also in the current folder. A name that is no
-/// template, and the `--markdown` of before `--template`, stop the command with exit code 2 before a folder is made: the first
-/// with the names there are, the second with the command to run in its place. `hermet new --help` lists the templates.
+/// template stops the command with exit code 2 before a folder is made, with the names there are. `hermet new --help`
+/// lists the templates.
 #[test]
 fn hermet_new_takes_a_template_by_name() {
     let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-template", std::process::id()));
@@ -511,7 +511,7 @@ fn hermet_new_takes_a_template_by_name() {
     let (code, help, err) = hermet(&["new", "--help"], &dir);
     assert!(code == Some(0) && err.is_empty(), "{err}");
     assert!(help.starts_with("Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]\n"), "{help}");
-    assert!(help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!") && !help.contains("--markdown"), "{help}");
+    assert!(help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!"), "{help}");
     assert_eq!(hermet(&["new", "my-site", "-h"], &dir).1, help);
     // The usage printed with an error lists them too
     let (code, _, usage) = hermet(&["new"], &dir);
@@ -522,16 +522,9 @@ fn hermet_new_takes_a_template_by_name() {
     assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: docs (hermet new --help says what each one is)\n"), "{err}");
     let (code, _, err) = hermet(&["new", "my-site", "--template"], &dir);
     assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: docs "), "{err}");
-
-    // The flag of before: the command to run in its place, for the same folder
-    let (code, out, err) = hermet(&["new", "my-docs", "--markdown"], &dir);
-    assert!(code == Some(2) && out.is_empty(), "{out}");
-    assert!(err.starts_with("hermet: new: --markdown is now --template docs, and nothing was written. Run: hermet new my-docs --template docs\n"), "{err}");
-    let (code, _, err) = hermet(&["new", ".", "--markdown", "--hermet-path", repo], &dir);
-    assert!(code == Some(2) && err.starts_with(&format!("hermet: new: --markdown is now --template docs, and nothing was written. Run: hermet new . --template docs --hermet-path {repo}\n")), "{err}");
     assert!(empty(&dir));
 
-    // docs, by the command the message gave: the site of Markdown pages, which checks as it is
+    // docs: the site of Markdown pages, which checks as it is
     let (code, out, err) = hermet(&["new", "my-docs", "--template", "docs", "--hermet-path", repo], &dir);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.starts_with("Created my-docs (10 files).\n") && out.lines().last().unwrap().contains("content/about.md"), "{out}");
