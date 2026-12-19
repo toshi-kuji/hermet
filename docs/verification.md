@@ -102,19 +102,49 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 
 Static generation writes one rule per page, so a site hits this limit at around 100 pages. So, only when there are more than 100 rules, the rules of pages in the same parent folder that add the same headers are merged into one rule `/parent-folder/:p/` (since 2026-11-23). `:p` matches exactly one segment that contains no `/`. With 100 rules or fewer, nothing is merged (the served responses do not change at all).
 
+If the combined count still exceeds 100, Hermet tries a second pass. A rule such as `/docs/v1/:folder/:page/` can replace the individual rules and first-pass rules at that depth. The prefix can be arbitrarily deep. Only the last two segments vary. Each additional variable would broaden the set of matches and require separate verification. A broad `*` would also match redirects and other assets.
+
+The second pass starts from the same eligible pages. Each pass tries all independent replacements together and compares the responses for every URL and host scope against the original, including header values and order. If any response differs, Hermet splits the batch in two and retries each half with all earlier successes in place. A replacement that fails on its own is skipped.
+
+A different policy anywhere in a group prevents that replacement. Earlier merges and independent groups are preserved. Only if both passes leave too many rules does Hermet try sharing the Service Worker version and repeat the passes as needed. A site that used to need a shared version can now retain individual versions, changing both `_headers` and `/sw.js`.
+
 ### Conditions for merging
 
 - Merged rules are those for pages ending in `/` (`<URL>index.html`) that match exactly the page URL and add only the 4 headers Hermet adds to pages (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control`).
+- Each pass skips a proposed rule if a header value contains any placeholder used by that rule. Static Assets substitutes the matched segment even inside a longer word. For example, `:prod` contains `:p`, so it prevents a merge into `/parent/:p/`. It can still be used with `/prefix/:folder/:page/`.
 - Rules with other headers (such as a `Permissions-Policy` added by middleware) or removing lines (`!`), and pages that other rules match, are not merged. The order in which Cloudflare applies rules is not fixed, so overlaps can change the order of values.
 - The response headers of every URL that Static Assets answers are compared before and after merging, including values and order; if even one differs, that group keeps its individual rules. The compared URLs are every file, redirects to pages (`/x/a`, `/x/a/index.html`, `/x/a//`, `/x//a/`, and so on), and the sources of `_redirects`. URLs without a static file are answered by the Worker and get no `_headers` (verified in production).
 - If `_redirects` has a source with a wildcard (`*`), a `:name`, or a host, nothing is merged (because it cannot be known which URLs are redirected).
 - Fixed-URL redirect sources are normalized the same way as Wrangler and added to the compared URLs: a `/` is added, everything from `?` and `#` on is dropped, and `.` and `..` are collapsed (`/g/x/../old/` becomes `/g/old/`). Encodings such as `%2F` are not decoded (delivery matches `/g/old%2F/` against rules as a single-segment URL). A group whose merge would also add headers to that redirect is not merged.
 - On sites whose `[assets] not_found_handling` is anything other than `none` (Static Assets also answers URLs without a static file), nothing is merged.
-- If there are still more than 100 rules, generation stops and reports the number of rules and the limit (nothing is applied). For each folder with two or more page rules that were left as they were, it also says what stood in the way (`fold_page_rules_why`): the pages whose headers differ from the folder's largest group and the header names, a page with a header outside the set above or a removal line, a page with more than one rule or without a rule, a page from `name.html` (its URL has no trailing `/`, and the merged rule would match the redirect to it), the rule that also matches a page, a source in `_redirects` in the folder, or that folding would change a response. Headers are compared as written, so a page with the same headers in another order is reported as differing in the order of the header lines. Where merging is off because of `assets.not_found_handling`, one sentence names that setting. A pattern or a host in a `_redirects` source stops all merging, and is reported alone with the source as written.
+- If there are still more than 100 rules, generation stops and reports the number of rules and the limit (nothing is applied). For each folder with two or more page rules that were left as they were, it also says what stood in the way (`fold_page_rules_for_build`): the pages whose headers differ from the folder's largest group and the header names, a page with a header outside the set above or a removal line, a page with more than one rule or without a rule, a page from `name.html` (its URL has no trailing `/`, and the merged rule would match the redirect to it), the rule that also matches a page, a source in `_redirects` in the folder, or that folding would change a response. Headers are compared as written, so a page with the same headers in another order is reported as differing in the order of the header lines. Where merging is off because of `assets.not_found_handling`, one sentence names that setting. A pattern or a host in a `_redirects` source stops all merging, and is reported alone with the source as written.
 
 ### The one thing that changes when rules are merged
 
 A URL that points to a page with a different `%` spelling (`/x/%61/`) gets a 307 from Static Assets to the correct URL (`/x/a/`). That 307 also gets the 4 page headers (it is a redirect response with no body).
+
+### Time to fold independent groups of pages
+
+Each group below has two sibling folders with one page each. All pages have the same four headers. The table gives the median of five calls to `fold_page_rules_for_build` on the same machine with Rust 1.100.1 and the workspace release profile. It excludes fixture setup and the rest of the build.
+
+| Pages | Groups | One comparison per group (`d40a9cd`) | Batched comparisons |
+| ---: | ---: | ---: | ---: |
+| 200 | 100 | 170.38 ms | 6.19 ms |
+| 400 | 200 | 1.04 s | 18.86 ms |
+| 800 | 400 | 6.58 s | 65.43 ms |
+
+Each group produces one rule. The last two cases still exceed the 100-rule limit. The benchmark measures the work before the builder decides whether to retry or report the excess.
+
+Run `cargo test --release -p hermet-syntax --test fold_scaling -- --ignored --nocapture`. To compare with `d40a9cd`, copy the same `crates/hermet-syntax/tests/fold_scaling.rs` into that checkout. The test also times folders with two pages each to exercise the first pass.
+
+### Local verification of two named segments
+
+With Wrangler 4.172.1 and a local Worker fallback, a bilingual book fixture with 718 HTML pages went from 118 combined rules after the first pass to 38 after the second. All 694 book URLs returned 200 with the expected page headers.
+
+- For each book URL, five spellings redirected to the canonical URL with a 307 and no page headers (3,470 responses). These were the path without its final slash, the path with a double slash at the end or between the last two segments, and the paths ending in `index.html` or `index`.
+- A separate check covered `/book/chapter-01/01-01/` and `/ja/book/chapter-01/01-01/`. Encoding the first character of the chapter, the section or both (for example, `/book/%63hapter-01/%301-01/`) gave six 307s to the canonical URLs. Each carried the same four page headers as the corresponding 200. The five spellings above still redirected without those headers.
+
+**Before releasing v0.13.0 (Phase 3)**, repeat the checks for the two-segment rules on a production Cloudflare Worker. The 200 responses, the five redirect spellings and the percent-encoded redirects are still unverified in production for these rules.
 
 ### Verified in production
 
