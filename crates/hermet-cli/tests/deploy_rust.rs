@@ -760,6 +760,11 @@ fn wrangler_modules() -> Option<PathBuf> {
 
 /// One GET to a local server: the status line and the body. `None` if nothing answers.
 fn http_get(port: u16, path: &str) -> Option<(String, String)> {
+    http_get_with_head(port, path).map(|(status, _, body)| (status, body))
+}
+
+/// [`http_get`], with the head of the answer too (the status line and the headers, lowercase).
+fn http_get_with_head(port: u16, path: &str) -> Option<(String, String, String)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok()?;
     write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
@@ -767,7 +772,7 @@ fn http_get(port: u16, path: &str) -> Option<(String, String)> {
     stream.read_to_end(&mut raw).ok()?;
     let text = String::from_utf8_lossy(&raw).to_string();
     let (head, body) = text.split_once("\r\n\r\n")?;
-    Some((head.lines().next()?.to_string(), body.to_string()))
+    Some((head.lines().next()?.to_string(), head.to_ascii_lowercase(), body.to_string()))
 }
 
 /// The file the build writes for Wrangler works as it is: `wrangler dev --config .hermet/wrangler/dev.json`, run in the
@@ -1512,6 +1517,72 @@ pub async fn with_island(_ctx: hermet::context::BundledPage) -> hermet::Result<W
 /// The public files `hermet dev` serves are a copy of the build it started with: a page of static generation still
 /// answers after its file is gone from `.hermet/public`, as it is while the next build runs (static generation takes
 /// the pages of the build before away first).
+/// A site built with the feature `locales` that declares no languages, whose page's `load` renders a part with
+/// `{hermet:lang-field}`: the manifest sees the page's own templates and not the part, and the field has no language to
+/// write. The Renderer answers 500 with `no-store`, each time, so the page is not cached with a form that would be refused
+/// (#302). The other pages of the site are as they were.
+#[test]
+fn a_page_with_the_language_field_and_no_language_is_a_500_that_is_not_cached() {
+    if !real_tools() {
+        return;
+    }
+    let (_, base, repo) = new_site("fieldless");
+    let site = base.join("fieldless");
+    let cargo = site.join("Cargo.toml");
+    let cargo_text = fs::read_to_string(&cargo).unwrap();
+    let dep = cargo_text.lines().find(|l| l.starts_with("hermet = { path = ")).unwrap_or_else(|| panic!("{cargo_text}"));
+    fs::write(&cargo, cargo_text.replace(dep, &dep.replace(" }", ", features = [\"locales\"] }"))).unwrap();
+    fs::write(site.join("src/pages/mod.rs"), "pub mod field;\npub mod home;\n").unwrap();
+    fs::write(
+        site.join("src/pages/field.rs"),
+        r#"use hermet::{context, Markup, Result};
+
+pub struct FieldView {
+    form: Markup,
+}
+hermet::template!(FieldView, "pages/field.html");
+
+struct FieldForm;
+hermet::template!(FieldForm, "pages/field/form.html");
+
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<FieldView>> {
+    Ok(Some(FieldView { form: Markup::of(&FieldForm) }))
+}
+"#,
+    )
+    .unwrap();
+    fs::write(site.join("src/pages/field.html"), "<h1>Field</h1>\n{form}\n").unwrap();
+    fs::create_dir_all(site.join("src/pages/field")).unwrap();
+    fs::write(site.join("src/pages/field/form.html"), "<form method=\"post\" action=\"/\">{hermet:lang-field}<button>Send</button></form>\n").unwrap();
+    let manifest = site.join("src/manifest.rs");
+    let manifest_text = fs::read_to_string(&manifest).unwrap();
+    let start = "    App::new(hermet::generated!())\n";
+    assert!(manifest_text.contains(start), "{manifest_text}");
+    fs::write(&manifest, manifest_text.replacen(start, &format!("{start}        .page(Page::at(\"/field\", crate::pages::field::load).layout(layout(\"Field\")).until_deploy())\n"), 1)).unwrap();
+
+    let log = base.join("dev.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = shell(&format!("hermet dev --no-watch --port {port}"), &site, &repo, &log);
+    let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
+    let first = http_get_with_head(port, "/field");
+    let second = http_get_with_head(port, "/field");
+    let home_again = http_get(port, "/");
+    stop(child);
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    assert!(home.is_some(), "/ did not answer 200:\n{output}");
+    for (n, answer) in [("first", first), ("second", second)] {
+        let (status, head, body) = answer.unwrap_or_else(|| panic!("/field: no {n} answer:\n{output}"));
+        assert!(status.contains(" 500"), "/field, {n}: {status}\n{head}\n{body}\n{output}");
+        assert!(head.contains("\r\nx-hermet-renderer-cache-control: no-store"), "/field, {n}: the Renderer's answer is not stored\n{head}");
+        assert!(!head.contains("\r\nx-hermet-renderer-cache: hit"), "/field, {n}: not a copy from the cache\n{head}");
+        assert!(!body.contains("<form") && !body.contains("hermet-lang"), "/field, {n}: no form that would be refused\n{body}");
+    }
+    assert!(output.contains("/field: a template writes {hermet:lang-field} where no page's language is known"), "the reason is in the log:\n{output}");
+    let (status, _) = home_again.unwrap_or_else(|| panic!("/: no answer after /field:\n{output}"));
+    assert!(status.contains(" 200"), "the other pages are as they were: {status}\n{output}");
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn hermet_dev_serves_the_public_files_of_the_build_it_started_with() {
     if !real_tools() {

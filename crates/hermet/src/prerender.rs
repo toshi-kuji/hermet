@@ -75,7 +75,9 @@ pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, pa
     #[cfg(feature = "locales")]
     let html = {
         let (html, refused) = crate::locale::watched(|| page.to_html());
-        if refused || crate::locale::take_recorded() {
+        // Taken whatever the page wrote, so that it is not left for the next page
+        let rendered_before = crate::locale::take_recorded();
+        if refused || rendered_before {
             return Err(format!("{path}: {} (in this page, or in a part rendered before it was written)", crate::locale::FIELD_WITHOUT_LANGUAGE));
         }
         html
@@ -545,6 +547,11 @@ mod tests {
         drop(part);
         // Taken once: the next page is written
         write_prerendered(&out, &generated, "/next", &Doc("<html><head></head><body></body></html>")).unwrap();
+        // A part before the page, and the page itself, both with the field: one refusal, and nothing left for the next
+        let part = crate::Markup::of(&WithField);
+        assert!(write_prerendered(&out, &generated, "/both", &WithField).is_err());
+        drop(part);
+        write_prerendered(&out, &generated, "/after-both", &Doc("<html><head></head><body></body></html>")).unwrap();
         let _ = std::fs::remove_dir_all(&out);
     }
 
