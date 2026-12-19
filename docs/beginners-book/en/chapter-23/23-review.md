@@ -93,7 +93,7 @@ All data in Part 5 is shared data—every visitor sees the same content, which a
 | 23-6 | `shared_kv` (`CronDeps`) | Method retrieving a registered shared KV binding with write access |
 | 23-7 | `map_err` | Method transforming an error value only when a `Result` is `Err` |
 
-### Next chapter
+### On to the next chapter
 
 Everything built so far is shared identically across all visitors. Displaying personalized content such as “Hello, Tanaka” requires linking multiple requests from the same visitor. In the next chapter, we examine how cookies and sessions work.
 

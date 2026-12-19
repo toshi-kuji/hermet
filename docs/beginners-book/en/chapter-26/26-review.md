@@ -27,7 +27,7 @@ When access is denied, check the short screen message and HTTP status code (`302
 
 1. The `members` row is still intact. Any request without a valid session—after sign-out, session expiration, or from a different browser profile—is treated as a guest.
 2. Because `next=/club` was passed when starting sign-in. Since `/login` is a cached `.until_deploy()` shell, `x-next-field` in the browser read `/club` from the URL query string into a hidden input and submitted it to be stored in `hermet_logins.next`.
-3. No—only `src/pages/account.html` needs editing, and `who` stays unchanged (in production, `.until_deploy()` rebuilds the shared shell on the next deploy). Note that if you later move the time into D1 so Aki can edit it from an admin page, `.until_deploy()` loaders cannot read a database, so you would switch cache strategy as covered in Chapter 10.
+3. No—only `src/pages/account.html` needs editing, and `who` stays unchanged (in production, `.until_deploy()` rebuilds the shared shell on the next deploy). If you later move the time into D1 so Aki can edit it from an admin page, `.until_deploy()` loaders cannot read a database, so you would switch cache strategy as covered in Chapter 10.
 4. Whether the request carried a valid authenticated session. Unauthenticated guests received `401` (or `302` with `.guest_redirect`), while authenticated users whose role was not in `.only_for([STAFF])` received `403`. Removing `.guest_redirect` changed only the guest response.
 5. At the Gate in front of the form’s `POST` endpoint (`Form::at("/visit", members::visit).only_for([MEMBER])`). Seeing an old button in the browser never bypasses the `POST` authorization check.
 
