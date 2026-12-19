@@ -424,6 +424,16 @@ jobs:
           hermet build --mode local-checks
           printf 'CHECKS_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
           sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks python3 tests/local.py 8812 local-checks
+      # The cache and the purges of a page in languages (Issue #302, part 5), in the test site examples/languages-checks
+      # on hermet dev: one entry per language, a purge of one language leaves the other's copy with its old text, a 404
+      # cached before a translation goes with the purge of every language (Lang::purges), a page kept across deploys
+      # is purged the same way, a page at its path only is one entry, and a queue's consumer purges as a form does
+      - name: Languages - the cache and the purges of a page in each language (tests/local.py)
+        working-directory: examples/languages-checks
+        run: |
+          cargo test --locked -p hermet-languages-checks
+          hermet build
+          sh ../../scripts/with-hermet-dev.sh 8813 /checks/up default python3 tests/local.py 8813
 
   browser:
     name: Samples in Chromium, on hermet dev (Client Islands' loading, footnotes, the Service Worker, search, login)

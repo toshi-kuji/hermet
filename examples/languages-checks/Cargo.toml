@@ -1,0 +1,20 @@
+[package]
+name = "hermet-languages-checks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/local.py: the cache and the purges of a page in languages, from a form and from a queue's consumer (Issue #302). Not a sample"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet", features = ["locales"] }
+worker = { workspace = true }
+# The message of the queue
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

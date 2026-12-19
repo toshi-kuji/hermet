@@ -208,12 +208,24 @@ impl Locale for EmptyPrefix {
     }
 }
 
+/// The purges of a page in every language are the `Purge::Page` of each of its URLs (Issue #302, part 5)
+#[test]
+fn the_purges_of_a_page_in_every_language() {
+    let article = Lang::path("/articles/1").unwrap();
+    let pages: Vec<hermet::Purge> = Lang::urls(&article).into_iter().map(hermet::Purge::Page).collect();
+    assert_eq!(Lang::purges(&article), pages);
+    assert_eq!(Lang::purges(&article).len(), Lang::ALL.len());
+    assert_eq!(Prefixed::purges(&Prefixed::path("/").unwrap()), [hermet::Purge::Page(hermet::Url::local("/en").unwrap()), hermet::Purge::Page(hermet::Url::local("/fr").unwrap())]);
+}
+
 #[test]
 fn a_hand_written_language_makes_urls_of_the_site() {
     let docs = ByHand::path("/docs/index").unwrap();
     for url in ByHand::urls(&docs) {
         assert_eq!(hermet::Url::local(url.as_str()), Some(url.clone()));
     }
+    // The purges come with the trait
+    assert_eq!(<ByHand as hermet::Locale>::purges(&docs).len(), <ByHand as hermet::Locale>::ALL.len());
     assert_eq!(ByHand::Ja.url(&docs).as_str(), "/ja/docs/index");
     assert!(ByHand::path("/%6A%61/docs").is_err());
 }

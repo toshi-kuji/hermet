@@ -1510,8 +1510,10 @@ impl Deps {
             return Err(Reject::BadRequest);
         }
         // Purging everything takes one request
-        let everything = [Purge::Everything];
-        let items = if items.contains(&Purge::Everything) { &everything[..] } else { items };
+        // Each target once, before the split: the same URL in two batches would be sent twice (Issue #302: a page purged
+        // in each language and in one of them, or a URL written with and without its / at the end)
+        let items = if items.contains(&Purge::Everything) { vec![Purge::Everything] } else { crate::cache::distinct_purges(items) };
+        let items = &items[..];
         // One request can carry up to 100 targets, and the body up to the Renderer's limit. Split by both
         // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Renderer refused with 413. 2026-11-18)
         let mut outcome = PurgeOutcome::Done;
@@ -1655,23 +1657,9 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         }
         // From the front, take only what fits in one purge (up to 100, body up to the Renderer's limit). Mark only the rows taken as done.
         // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Renderer's limit and it stopped at the same first row every time (2026-11-18)
-        let mut items: Vec<Purge> = Vec::new();
-        let mut bad = Vec::new();
-        let mut batch = crate::PurgeBatch::default();
-        let mut taken = 0;
-        for r in &rows {
-            match Purge::from_row(&r.kind, &r.value) {
-                Some(p) if !items.contains(&p) => {
-                    if !batch.try_add(&p) {
-                        break;
-                    }
-                    items.push(p);
-                }
-                Some(_) => {}
-                None => bad.push(r.id),
-            }
-            taken += 1;
-        }
+        // A row naming the same pages as a row before it (the same URL, or another spelling of it) is taken, and deleted with it
+        let crate::cache::QueueTake { items, taken, unreadable } = crate::cache::take_from_queue(rows.iter().map(|r| Purge::from_row(&r.kind, &r.value)));
+        let bad: Vec<i64> = unreadable.iter().map(|&i| rows[i].id).collect();
         let rows = &rows[..taken];
         if !bad.is_empty() {
             console_warn!("queue: discarding unreadable rows: {bad:?}");
@@ -10484,6 +10472,16 @@ mod tests {
             assert_eq!(with.core.html_key.len(), 32 + 1 + 16);
             // A build without the key keeps no page across deploys, with languages or without
             assert_eq!(App::new(&GENERATED).locales::<Lang>().core.html_key, "");
+            // The key of a kept page, the same on both sides of a deploy that keeps the declaration and another on both
+            // sides of one that changes it (each change: locale/serve.rs, the_fingerprint_is_what_the_declaration_decides)
+            let kept = |app: App| {
+                let page = app.core.pages.iter().find(|page| page.kept.is_some()).expect("the page is kept");
+                page.kept_key(html_key(&app)).expect("the build has its key")
+            };
+            let page = || Page::at("/articles/{id}", article).cache(Cache::Ttl(3600)).keep_across_deploys(1);
+            let lang = || __erase_app(App::new(&KEYED).locales::<Lang>().page(page()));
+            assert_eq!(kept(lang()), kept(lang()));
+            assert_ne!(kept(lang()), kept(__erase_app(App::new(&KEYED).locales::<Prefixed>().page(Page::at("/articles/{id}", post).cache(Cache::Ttl(3600)).keep_across_deploys(1)))));
         }
 
         fn stopped(build: impl FnOnce() + std::panic::UnwindSafe) -> String {

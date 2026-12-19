@@ -344,6 +344,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
          pub fn url(self, path: &::hermet::PagePath<Self>) -> ::hermet::Url {{ <Self as ::hermet::Locale>::url(self, path) }}\n\
          /// The URL of the page in every language of the site, in the order of [`Self::ALL`].\n\
          pub fn urls(path: &::hermet::PagePath<Self>) -> ::std::vec::Vec<::hermet::Url> {{ <Self as ::hermet::Locale>::urls(path) }}\n\
+         /// The purges of the page in every language of the site, for `deps.purge` (a translation added or removed).\n\
+         pub fn purges(path: &::hermet::PagePath<Self>) -> ::std::vec::Vec<::hermet::Purge> {{ <Self as ::hermet::Locale>::purges(path) }}\n\
          }}"
     ))
 }
