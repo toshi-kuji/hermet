@@ -1,0 +1,74 @@
+//! Routes for checks only, in the build of mode local-checks (`tests/local.py`): an API, a webhook and a WebSocket
+//! route. A site that turns its languages on keeps their URLs: none of them gets a language.
+
+use hermet::{
+    App, ClosedConnection, Connection, GetDeps, Query, Reject, Result, Room, RoomDeps, RouteParams, Session, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::lang::Lang;
+
+/// The secret of the webhook's signatures (`.dev.vars` locally)
+pub const SECRET: &str = "CHECKS_WEBHOOK_SECRET";
+
+/// The room's route: a message each way is a `String`, and the room says what it heard.
+pub const ECHO: WebSocketRoute<String, String, Line> = WebSocketRoute::new("echo");
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Line {
+    Hello { room: String },
+    Heard { text: String },
+}
+
+pub fn routes(app: App<Lang>) -> App<Lang> {
+    app.api(hermet::Api::get("/checks/api", api))
+        .webhook(Webhook::at("/checks/webhook", Verify::stripe(SECRET), webhook))
+        .websocket(hermet::websocket_route!(ECHO, "/checks/rooms/{room}/ws", choose).opened(opened).message(message).closed(closed).from_handler(from_handler))
+}
+
+#[derive(Serialize)]
+pub struct Answer {
+    route: &'static str,
+    q: Option<String>,
+}
+
+async fn api(_deps: GetDeps, _session: Option<Session>, query: Query) -> std::result::Result<Answer, Reject> {
+    Ok(Answer { route: "api", q: query.get("q").map(str::to_string) })
+}
+
+#[derive(Deserialize)]
+struct Event {
+    id: String,
+}
+
+async fn webhook(_deps: WebhookDeps, body: WebhookBody) -> std::result::Result<(), Reject> {
+    let event: Event = body.json()?;
+    if event.id.is_empty() {
+        return Err(Reject::BadRequest);
+    }
+    Ok(())
+}
+
+async fn choose(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
+    Ok(Room::named(params.require("room")?))
+}
+
+async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {
+    let _ = room;
+    connection.reply(&Line::Hello { room: "echo".to_string() }).await?;
+    Ok(())
+}
+
+async fn message(_room: RoomDeps<Line>, connection: Connection<Line>, text: String) -> Result<()> {
+    connection.reply(&Line::Heard { text }).await?;
+    Ok(())
+}
+
+async fn closed(_room: RoomDeps<Line>, _connection: ClosedConnection) -> Result<()> {
+    Ok(())
+}
+
+async fn from_handler(_room: RoomDeps<Line>, _text: String) -> Result<()> {
+    Ok(())
+}

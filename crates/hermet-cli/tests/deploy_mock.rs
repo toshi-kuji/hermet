@@ -33,6 +33,10 @@
 //! mode writes (`Worker::websockets`) declares Hermet's two classes and their bindings in the upload, or declares
 //! them deleted; a mode that says nothing on a Worker that has the classes is refused, with what to write; and a
 //! site whose code does not write the classes stops after the build.
+//!
+//! The record of languages (`the_record_of_languages_against_a_mock_api`, examples/languages): the record goes up as a
+//! data module beside the module that reads it, which the main module imports, and `--no-build` refuses either file
+//! changed since the build, before anything is sent.
 #![cfg(unix)]
 
 use std::{
@@ -1940,4 +1944,61 @@ fn session_keys_against_a_mock_api() {
     assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_2".to_string(), "HERMET_SESSION_KEY_3".to_string(), "HERMET_SESSION_KEY_4".to_string()]));
     assert!(hidden(&first_out) && hidden(&second_out));
     let _ = fs::remove_dir_all(&base);
+}
+
+/// The record of languages (#302, the sample examples/languages: every language has a prefix, and pages of lists are
+/// generated in languages): it goes up with the Worker as a data module the main module imports, and `--no-build`
+/// refuses a record changed since the build, before anything is sent.
+#[test]
+fn the_record_of_languages_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    let site = site("languages", "languages", "");
+    let put = "PUT /workers/scripts/hermet-languages";
+    let upload = |mock: &Mock| mock.find(put).into_iter().find(|r| r.route() == put).unwrap();
+    // The part of a module in the upload: its headers, up to the blank line before its bytes
+    let part = |body: &str, name: &str| -> String {
+        let at = body.find(&format!("name=\"{name}\"; filename=\"{name}\"")).unwrap_or_else(|| panic!("no part {name}"));
+        body[at..at + body[at..].find("\r\n\r\n").unwrap()].to_string()
+    };
+
+    // 1. Built and deployed: the record, the module that reads it, and the import the main module starts with
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("the languages of 3 URL(s) of lists are in the Worker (hermet-langs.bin)"), "{out}");
+    let record = fs::read(site.join("build/hermet-langs.bin")).unwrap();
+    assert!(record.starts_with(b"HMLR"));
+    let sent = upload(&mock);
+    let body = sent.text();
+    assert!(part(&body, "hermet-langs.bin").ends_with("Content-Type: application/octet-stream"), "{}", part(&body, "hermet-langs.bin"));
+    assert!(part(&body, "hermet-langs.js").ends_with("Content-Type: application/javascript+module"));
+    assert!(sent.body.windows(record.len()).any(|w| w == record), "the record's bytes are sent as they are");
+    assert!(body.contains("import \"./hermet-langs.js\";\n"), "the main module imports the module that reads the record");
+    assert!(metadata(&sent).contains("\"main_module\":\"index.js\""), "{}", metadata(&sent));
+
+    // 2. --no-build sends the same files
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert!(upload(&mock).body.windows(record.len()).any(|w| w == record));
+
+    // 3. A record or a module that reads it changed since the build: --no-build stops, and the API is never called
+    for (name, change) in [("hermet-langs.bin", b'/'), ("hermet-langs.js", b' ')] {
+        let file = site.join("build").join(name);
+        let kept = fs::read(&file).unwrap();
+        let mut changed = kept.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= change;
+        fs::write(&file, &changed).unwrap();
+        let mock = Mock::start(false);
+        let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+        assert!(!ok && out.contains(&format!("{name} is not the one that was built")) && out.contains("No Cloudflare API was called"), "{out}");
+        assert_eq!(mock.routes(), Vec::<String>::new(), "{name} changed: the API is never called");
+        fs::write(&file, kept).unwrap();
+    }
+
+    let _ = fs::remove_dir_all(&site);
 }

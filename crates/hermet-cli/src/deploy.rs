@@ -1365,11 +1365,14 @@ pub(crate) fn collect_modules(main: &Path) -> Result<BTreeMap<String, Module>, S
         let mime = match file.extension().and_then(|e| e.to_str()) {
             Some("js" | "mjs") => "application/javascript+module",
             Some("wasm") => "application/wasm",
+            // A data module, which an import gives as an ArrayBuffer: the record of the languages the URLs of lists were
+            // written in (#302)
+            Some("bin") => "application/octet-stream",
             _ => return Err(format!("unsupported module type: {name}")),
         };
         // Each file is read exactly once: its imports are found in, its record hash is taken of, and the upload sends these bytes
         let bytes = fs::read(&file).map_err(|e| format!("cannot read {name}: {e}"))?;
-        if mime != "application/wasm" {
+        if mime == "application/javascript+module" {
             let text = std::str::from_utf8(&bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
             for spec in import_specifiers(text).into_iter().filter(|s| s.starts_with('.')) {
                 let next = file.parent().unwrap_or(&base).join(&spec);

@@ -99,6 +99,11 @@ impl PageLangs {
     pub(crate) fn has(self, index: usize) -> bool {
         index < 64 && self.0[index / 32] & (1 << (index % 32)) != 0
     }
+
+    /// The languages in both
+    fn and(self, other: PageLangs) -> PageLangs {
+        PageLangs([self.0[0] & other.0[0], self.0[1] & other.0[1]])
+    }
 }
 
 /// The language a page is rendered in, as the Renderer and the templates need it.
@@ -233,6 +238,9 @@ pub fn __page_dir() -> &'static str {
 /// a page (a file, public text), or nothing.
 pub(crate) enum Found {
     Page(PageLangs),
+    /// A page generated from a list, on a site with a prefix on every language: its path without a language is
+    /// redirected only to a language its URL was written in ([`written_in`])
+    Listed(PageLangs),
     Other,
     Nothing,
 }
@@ -245,6 +253,9 @@ pub(crate) enum Routed<'a> {
     NotFound,
     /// The page in one of its languages: a path without a language on a site with a prefix on every language
     Redirect(String),
+    /// The record of the languages the URLs of a list were written in is missing or broken: an error, and not a page
+    /// with no translation
+    Broken(String),
 }
 
 /// What a site with languages adds to the Gate and the Renderer. `App::locales` puts it in the manifest; a manifest
@@ -270,6 +281,9 @@ pub struct LocaleHooks {
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
     pub(crate) prefix_at: fn(usize) -> Option<&'static str>,
     pub(crate) count: fn() -> usize,
+    /// The language at this index of `Locale::ALL` (the render program writes a page in the language of its URL)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) locale_at: fn(usize) -> PageLocale,
 }
 
 pub(crate) struct HooksOf<L>(PhantomData<L>);
@@ -285,6 +299,8 @@ impl<L: Locale> HooksOf<L> {
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
+        #[cfg(not(target_arch = "wasm32"))]
+        locale_at: locale_of::<L>,
     };
 }
 
@@ -305,14 +321,15 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
     if let Some(index) = L::ALL.iter().position(|l| l.prefix().is_some_and(|p| p.as_str() == first)) {
         let rest = if end == path.len() { "/" } else { &path[end..] };
         return match found(rest) {
-            Found::Page(langs) if langs.has(index) => Routed::Path(rest, Some(locale_of::<L>(index))),
+            Found::Page(langs) | Found::Listed(langs) if langs.has(index) => Routed::Path(rest, Some(locale_of::<L>(index))),
             _ => Routed::NotFound,
         };
     }
     match found(path) {
+        Found::Listed(langs) if L::DEFAULT.prefix().is_some() => listed::<L>(path, langs, accept),
         // One page at its path: written in the default language ({hermet:lang})
         Found::Page(PageLangs::UNLOCALIZED) => Routed::Path(path, Some(locale_of::<L>(default_index::<L>()))),
-        Found::Page(langs) => {
+        Found::Page(langs) | Found::Listed(langs) => {
             if L::DEFAULT.prefix().is_some() {
                 match choose::<L>(accept, langs) {
                     Some(index) => Routed::Redirect(url_in::<L>(index, path)),
@@ -329,6 +346,105 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
         }
         Found::Other | Found::Nothing => Routed::Path(path, None),
     }
+}
+
+/// Where a path without a language of a page generated from a list goes: the URL in one of the languages it was
+/// written in, chosen by `Accept-Language` among those, or a 404 when it was written in none.
+///
+/// A list can write a URL in two spellings, without a `/` at its end and with one (as a folder: `/ja/posts/a/`), and
+/// each language in either (`/en/posts/a` and `/ja/posts/a/`). The Gate has already sent a path with a `/` at its end
+/// to the path without it (`crate::page_path`), so both spellings are looked up, the language is chosen among the
+/// languages of both, and the redirect is to the URL that was written in that language: the spelling without a `/`
+/// at its end when the list wrote both.
+fn listed<'a, L: Locale>(path: &'a str, langs: PageLangs, accept: Option<&str>) -> Routed<'a> {
+    // `/` itself is the top page, written at `/en` (the empty path) or `/en/`
+    let spellings: [String; 2] = match path {
+        "/" => [String::new(), "/".to_string()],
+        _ => [path.to_string(), format!("{path}/")],
+    };
+    let mut written = [0_u64; 2];
+    for (spelling, mask) in spellings.iter().zip(&mut written) {
+        match written_in::<L>(spelling) {
+            Err(why) => return Routed::Broken(why),
+            Ok(found) => *mask = found.unwrap_or(0),
+        }
+    }
+    let Some(index) = choose::<L>(accept, langs.and(PageLangs::only(written[0] | written[1]))) else { return Routed::NotFound };
+    let spelling = match written[0] >> index & 1 {
+        1 => &spellings[0],
+        _ => &spellings[1],
+    };
+    Routed::Redirect(format!("/{}{spelling}", L::ALL[index].prefix().map_or("", |p| p.0)))
+}
+
+/// The languages the URL of a list at `path` (without its language) was written in, as bits of `Locale::ALL`, or
+/// `None` when it was written in none. An error when the Worker's record is missing, broken, or of another number of
+/// languages: the lookup compares the number in the record's header with the site's before it searches, so a record
+/// of other languages is an error for a path it has and for one it does not have (a 404 would be an answer). The
+/// width of the mask and its bits are checked again here, on what the lookup gives.
+fn written_in<L: Locale>(path: &str) -> Result<Option<u64>, String> {
+    let languages = L::ALL.len();
+    let Some(mask) = record_lookup(path, languages)? else { return Ok(None) };
+    let width = hermet_syntax::langs_record::mask_bytes(languages);
+    let mut bits = [0u8; 8];
+    if mask.len() != width {
+        return Err(format!("the record of languages has masks of {} bytes, and the site has {languages} languages: build the Worker again with hermet build", mask.len()));
+    }
+    bits[..width].copy_from_slice(&mask);
+    let bits = u64::from_le_bytes(bits);
+    if bits == 0 || (languages < 64 && bits >> languages != 0) {
+        return Err(format!("the record of languages gives {path} languages the site does not have: build the Worker again with hermet build"));
+    }
+    Ok(Some(bits))
+}
+
+/// The mask the Worker's record has for `path`: read by the module static generation puts beside the main module
+/// (`hermet-langs.js`), in this isolate. No request is made. The module refuses a record written for another number
+/// of languages than `languages`, the site's.
+#[cfg(target_arch = "wasm32")]
+fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
+    use worker::js_sys::{Function, Reflect, Uint8Array};
+    use worker::wasm_bindgen::{JsCast, JsValue};
+    let find = Reflect::get(&worker::js_sys::global(), &JsValue::from_str("__hermetLangsOf")).map_err(|_| "the global object cannot be read".to_string())?;
+    let Some(find) = find.dyn_ref::<Function>() else {
+        return Err(format!("the Worker has no record of the languages its generated pages were written in ({}): build and deploy it with hermet build", hermet_syntax::langs_record::JS_MODULE));
+    };
+    let found = find.call2(&JsValue::NULL, &JsValue::from_str(path), &JsValue::from(languages as u32)).map_err(|e| {
+        let why = e.dyn_ref::<worker::js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| "it failed".to_string());
+        format!("the record of languages cannot be read: {why}")
+    })?;
+    if found.is_null() {
+        return Ok(None);
+    }
+    found.dyn_into::<Uint8Array>().map(|mask| Some(mask.to_vec())).map_err(|_| "the record of languages gave no mask".to_string())
+}
+
+std::thread_local! {
+    /// Natively, the record the Gate's tests read in place of the Worker's module (none: the Worker has no record)
+    #[cfg(not(target_arch = "wasm32"))]
+    static RECORD: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Natively, the record of the tests ([`RECORD`]), checked as `hermet-langs.js` checks it.
+#[cfg(not(target_arch = "wasm32"))]
+fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
+    RECORD.with(|record| {
+        let record = record.borrow();
+        let Some(bytes) = record.as_deref() else {
+            return Err(format!("the Worker has no record of the languages its generated pages were written in ({}): build and deploy it with hermet build", hermet_syntax::langs_record::JS_MODULE));
+        };
+        let read = hermet_syntax::langs_record::read(bytes)?;
+        if read.languages() != languages {
+            return Err(format!("the record of languages cannot be read: it was written for {} languages, and the site has {languages}. Build the Worker again with hermet build", read.languages()));
+        }
+        Ok(read.lookup(path).map(|mask| mask.to_le_bytes()[..hermet_syntax::langs_record::mask_bytes(read.languages())].to_vec()))
+    })
+}
+
+/// Natively: the record the Gate reads, in place of the Worker's module, for the tests on this thread.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn set_record(bytes: Option<Vec<u8>>) {
+    RECORD.with(|record| *record.borrow_mut() = bytes);
 }
 
 fn url_in<L: Locale>(index: usize, path: &str) -> String {
@@ -512,6 +628,97 @@ mod tests {
         assert_eq!(at::<All>("/status", Some("ja")), page::<All>("/status", 0));
         assert_eq!(at::<All>("/en/status", None), Routed::NotFound);
         assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Path("/feed.xml", None));
+    }
+
+    /// A site's pages generated from a list (`/posts/{slug}`, `/{page}` for `/`): the Gate finds the page, and the
+    /// record says which languages each URL was written in
+    fn listed_site(path: &str) -> Found {
+        match path {
+            "/" => Found::Listed(PageLangs::EVERY),
+            _ if path.strip_prefix("/posts/").is_some_and(|slug| !slug.is_empty() && !slug.contains('/')) => Found::Listed(PageLangs::EVERY),
+            "/only-ja" => Found::Listed(PageLangs::only(1 << 1)),
+            _ => Found::Nothing,
+        }
+    }
+
+    fn listed_at<'a, T: Locale>(path: &'a str, accept: Option<&str>) -> Routed<'a> {
+        route::<T>(path, &listed_site, accept)
+    }
+
+    fn record(languages: usize, entries: &[(&str, u64)]) -> Vec<u8> {
+        hermet_syntax::langs_record::write(languages, &entries.iter().map(|(p, m)| (p.to_string(), *m)).collect()).unwrap()
+    }
+
+    #[test]
+    fn a_page_of_a_list_is_redirected_among_the_languages_its_url_was_written_in() {
+        set_record(Some(record(2, &[("/posts/a", 0b11), ("/posts/b", 0b01), ("/posts/c/", 0b10), ("", 0b11), ("/only-ja", 0b11)])));
+        // Written in both: the visitor's language
+        assert_eq!(listed_at::<All>("/posts/a", Some("ja")), Routed::Redirect("/ja/posts/a".into()));
+        assert_eq!(listed_at::<All>("/posts/a", None), Routed::Redirect("/en/posts/a".into()));
+        // Written in English only: English, whatever the visitor asks for
+        assert_eq!(listed_at::<All>("/posts/b", Some("ja")), Routed::Redirect("/en/posts/b".into()));
+        // Written in no language: a 404, with no redirect
+        assert_eq!(listed_at::<All>("/posts/x", Some("ja")), Routed::NotFound);
+        assert_eq!(listed_at::<All>("/posts/x", None), Routed::NotFound);
+        // Written as a folder: to the URL that was written
+        assert_eq!(listed_at::<All>("/posts/c", Some("en")), Routed::Redirect("/ja/posts/c/".into()));
+        // The top page, written at /en and /ja
+        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
+        // The record does not add a language the page is not in
+        assert_eq!(listed_at::<All>("/only-ja", Some("en")), Routed::Redirect("/ja/only-ja".into()));
+        // The path of a language is routed as before: the Gate answers 404 for a URL that was not generated
+        assert_eq!(listed_at::<All>("/ja/posts/b", None), page::<All>("/posts/b", 1));
+        assert_eq!(listed_at::<All>("/ja/nothing/here", None), Routed::NotFound);
+        // The top page written as a folder, at /en/ only
+        set_record(Some(record(2, &[("/", 0b01)])));
+        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/en/".into()));
+        set_record(None);
+    }
+
+    #[test]
+    fn a_url_written_in_one_spelling_in_one_language_and_in_the_other_in_another_is_found_in_both() {
+        // /en/posts/a and /ja/posts/a/: the language is chosen among both, and the redirect is to the URL written in it
+        set_record(Some(record(2, &[("/posts/a", 0b01), ("/posts/a/", 0b10), ("", 0b10), ("/", 0b01), ("/posts/both", 0b11), ("/posts/both/", 0b10)])));
+        assert_eq!(listed_at::<All>("/posts/a", Some("ja")), Routed::Redirect("/ja/posts/a/".into()));
+        assert_eq!(listed_at::<All>("/posts/a", Some("en")), Routed::Redirect("/en/posts/a".into()));
+        assert_eq!(listed_at::<All>("/posts/a", Some("fr")), Routed::Redirect("/en/posts/a".into()));
+        // The top page: /ja and /en/
+        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
+        assert_eq!(listed_at::<All>("/", Some("en")), Routed::Redirect("/en/".into()));
+        // Written in both spellings in one language: the one without a / at its end
+        assert_eq!(listed_at::<All>("/posts/both", Some("ja")), Routed::Redirect("/ja/posts/both".into()));
+        set_record(None);
+    }
+
+    #[test]
+    fn a_missing_or_broken_record_is_an_error_and_not_a_page_with_no_translation() {
+        set_record(None);
+        assert!(matches!(listed_at::<All>("/posts/a", Some("ja")), Routed::Broken(why) if why.contains("has no record")));
+        let mut broken = record(2, &[("/posts/a", 0b11)]);
+        broken[4] = 9;
+        set_record(Some(broken));
+        assert!(matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("is broken") && why.contains("version is 9")));
+        // A record of other languages than the site's (2): an error for a path it has and for one it does not have,
+        // whatever the width of its masks and whatever bits they have
+        for (languages, mask) in [(3, 0b001), (3, 0b100), (9, 0b1), (1, 0b1)] {
+            set_record(Some(record(languages, &[("/posts/a", mask)])));
+            for path in ["/posts/a", "/posts/zzz"] {
+                let said = format!("it was written for {languages} languages, and the site has 2");
+                assert!(matches!(listed_at::<All>(path, None), Routed::Broken(why) if why.contains(&said)), "{languages} {mask:#b} {path}");
+            }
+        }
+        // What does not read the record is not stopped by it: the path of a language, and a page that is not listed
+        set_record(None);
+        assert_eq!(listed_at::<All>("/ja/posts/a", None), page::<All>("/posts/a", 1));
+        assert_eq!(at::<All>("/about", Some("ja")), Routed::Redirect("/ja/about".into()));
+    }
+
+    #[test]
+    fn without_a_prefix_on_the_default_language_no_record_is_read() {
+        set_record(None);
+        // The default language's URL is the path itself: Static Assets answers it, or the Gate answers 404
+        assert_eq!(listed_at::<L>("/posts/b", Some("ja")), page::<L>("/posts/b", 0));
+        assert_eq!(listed_at::<L>("/ja/posts/b", None), page::<L>("/posts/b", 1));
     }
 
     /// Languages whose tags share a primary subtag: `enum Zh { En, #[locale(tag = "zh-Hans")] ZhHans,

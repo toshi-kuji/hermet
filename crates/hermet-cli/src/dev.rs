@@ -242,6 +242,8 @@ pub(crate) fn module_line(name: &str) -> Result<String, String> {
         "wasm"
     } else if name.ends_with(".js") || name.ends_with(".mjs") {
         "esModule"
+    } else if name.ends_with(".bin") {
+        "data"
     } else {
         return Err(format!("unsupported module type: {name}"));
     };
@@ -1871,7 +1873,9 @@ mod tests {
         assert!(sends.contains("queue.js") && sends.contains("(name = \"JOBS\", queue = (name = \"queues\"") && sends.contains("(name = \"CONSUMERS\", json = \"{}\")"), "{sends}");
         assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
         assert!(!text.contains("d1-") && !text.contains("kv-"));
-        assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap_err().contains("data.bin"));
+        // A .bin is a data module (the record of languages); a file of another type is not a module
+        assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap().contains("(name = \"worker/data.bin\", data = embed \"worker/data.bin\")"));
+        assert!(config(&Plan { modules: vec!["data.txt".to_string()], ..plan() }).unwrap_err().contains("data.txt"));
     }
 
     fn resolved(build: &str, extra: &str, assets: &str) -> target::Resolved {

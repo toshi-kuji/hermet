@@ -1,0 +1,85 @@
+<!-- Getting started: A site in more than one language (/guide/languages). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>A site in more than one language writes each page once, at its path without a language, and Hermet serves it at the path of each language: <code>/ja/posts/a</code> is the page in Japanese. The languages are a Rust enum, so a language the site does not have, or a URL of another site's languages, does not compile. The sample <code>examples/languages</code> is a site in English and Japanese, built the way this chapter describes.</p><h2 id="turning-languages-on">Turning languages on</h2><p>Turn on the feature <code>locales</code> of the <code>hermet</code> dependency in <code>Cargo.toml</code>. A site without it has none of the code of this chapter in its Worker.</p><x-code class="doc-code" data-file><span class="doc-file">Cargo.toml</span><pre><code>hermet = { git = "…", tag = "…", features = ["locales"] }   # with Markdown: ["markdown", "locales"]</code></pre></x-code><p>Declare the languages as an enum. The derive checks each language when the site is compiled.</p><x-code class="doc-code" data-file><span class="doc-file">src/lang.rs</span><pre><code>#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+#[locale(prefix = "all")]      // /en/… and /ja/…; leave it out for /… and /ja/…
+pub enum Lang {
+    #[locale(default)]
+    En,                        // the tag "en", from the name
+    Ja,
+    #[locale(tag = "pt-BR")]   // a tag of more than one part is written
+    PtBr,
+}</code></pre></x-code><ul>
+<li><strong>The tag</strong> is the value of <code>&lt;html lang&gt;</code>: the variant's name when it is a language of two or three letters (<code>En</code> is <code>en</code>), else what <code>tag = "…"</code> says, in the form of BCP 47 (the standard for language tags).</li>
+<li><strong>The prefix</strong> is the first segment of the language's URLs: the tag in lowercase (<code>/pt-br/…</code>). The default language has none (<code>/about</code>) unless the enum says <code>#[locale(prefix = "all")]</code> (<code>/en/about</code>).</li>
+<li><strong>The direction</strong> (<code>dir</code> on <code>&lt;html&gt;</code>) comes from the data of Unicode CLDR: Arabic is right to left. <code>dir = "rtl"</code> on a variant says it for a language CLDR does not list.</li>
+<li>No default language, two of them, two languages with one tag, or a tag of a wrong form (<code>pt_BR</code>) does not compile.</li>
+</ul><h2 id="the-manifest">Declaring them in the manifest</h2><p>The manifest's return type names the languages, and <code>.locales()</code> turns them on.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>pub fn app() -&gt; App&lt;Lang&gt; {
+    App::new(hermet::generated!())
+        .locales()
+        .page(Page::at("/articles/&#123;id}", pages::article::load).cache(Cache::Ttl(300)))                       // in every language
+        .page(Page::at("/campaign", pages::campaign::load).cache(Cache::Ttl(300)).only_in([Lang::Ja]))   // in Japanese only
+        .page(Page::at("/legal", pages::legal::load).cache(Cache::Ttl(300)).unlocalized())               // at /legal only
+}</code></pre></x-code><ul>
+<li><strong>A page</strong> is in every language of the site, at the path of each.</li>
+<li><strong><code>.only_in([Lang::Ja])</code></strong>, written after the cache, puts the page in those languages only. Its path in another language is a 404.</li>
+<li><strong><code>.unlocalized()</code></strong> is one page at its path only, in the default language: <code>/legal</code>, and no <code>/ja/legal</code>.</li>
+<li><strong>Forms, APIs, webhooks and WebSocket routes</strong> have one path and no language. They stay at the path they are declared at.</li>
+</ul><h2 id="urls">Which URL answers what</h2><p>On the site above with <code>#[locale(prefix = "all")]</code>:</p><div class="doc-table" role="region" tabindex="0" aria-label="The answers of a site with a prefix on every language"><table>
+<thead>
+<tr>
+<th scope="col">Request</th>
+<th scope="col">Answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="Request"><code>/ja/articles/1</code>, <code>/en/articles/1</code></td>
+<td data-label="Answer">The page, in that language</td>
+</tr>
+<tr>
+<td data-label="Request"><code>/articles/1</code></td>
+<td data-label="Answer">302 to the page in the visitor's language, chosen from <code>Accept-Language</code> among the page's languages; when none of them matches, the default language, or the page's first language when it is not in the default one</td>
+</tr>
+<tr>
+<td data-label="Request"><code>/campaign</code></td>
+<td data-label="Answer">302 to <code>/ja/campaign</code>, for every visitor: the page is in Japanese only</td>
+</tr>
+<tr>
+<td data-label="Request"><code>/en/campaign</code>, <code>/ja/legal</code>, <code>/en/legal</code></td>
+<td data-label="Answer">404: the page is not in that language</td>
+</tr>
+<tr>
+<td data-label="Request"><code>/ja/</code></td>
+<td data-label="Answer">308 to <code>/ja</code>, the top page in Japanese</td>
+</tr>
+<tr>
+<td data-label="Request"><code>/nothing</code></td>
+<td data-label="Answer">404, with no redirect</td>
+</tr>
+</tbody>
+</table></div><p>The redirect is per visitor, so it is sent with <code>Cache-Control: private, no-store</code> and <code>Vary: Accept-Language</code>. On a site whose default language has no prefix, <code>/articles/1</code> is the page in the default language, and nothing is redirected.</p><h2 id="in-a-page">The language in a page</h2><p>A <code>load</code> that reads the language takes the site's type. Links to other pages are made with <code>Lang::url</code>, from a path without a language.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.rs</span><pre><code>pub async fn load(ctx: context::Page&lt;Lang&gt;) -&gt; Result&lt;Option&lt;Article&gt;&gt; {
+    let lang = ctx.locale();                       // Lang::Ja at /ja/articles/1
+    let here = ctx.url();                          // /ja/articles/1
+    let list = lang.url(&amp;Lang::path("/articles")?);  // /ja/articles
+    // …
+}</code></pre></x-code><ul>
+<li><code>Lang::path("/articles")</code> checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (<code>/ja/../about</code>). <code>Lang::urls(&amp;path)</code> gives the URL in each language, for <code>hreflang</code> links.</li>
+<li>Each copy of a page is cached apart: <code>/ja/articles/1</code> and <code>/en/articles/1</code> are two entries.</li>
+<li>A template writes <code>&lt;html lang="&#123;hermet:lang}" dir="&#123;hermet:dir}"&gt;</code>, and each copy gets its language's tag and direction. A page in languages whose template writes <code>lang="en"</code> as text is refused when the server starts, since every copy would say English.</li>
+</ul><h2 id="server-islands">Server Islands</h2><p>A Server Island whose function takes <code>context::ServerIsland&lt;Lang&gt;</code> reads the language of the page it is on.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/cart.rs</span><pre><code>pub async fn render(ctx: context::ServerIsland&lt;Lang&gt;) -&gt; Result&lt;CartView&gt; {
+    let label = match ctx.locale() { Lang::Ja =&gt; "カート", _ =&gt; "Cart" };
+    // …
+}</code></pre></x-code><p>On an <code>.unlocalized()</code> page it gets the default language. An Island of another language type, or one that takes a language on a site without languages, stops <code>hermet build</code>.</p><h2 id="generated-pages">Pages generated at build time</h2><p>A page in languages can be generated at build time (<a href="/guide/static">Static files and static generation</a>). Each URL is written in its language, as the page would be rendered there.</p><ul>
+<li><strong><code>.prerender()</code></strong> writes the page at its path in each of its languages: <code>/en</code> and <code>/ja</code> for the top page.</li>
+<li><strong><code>.prerender_each(paths)</code></strong> writes the URLs of the list, and the list writes each URL in its language. A page of the list need not be in every language: a post written in Japanese only is listed at <code>/ja/posts/c</code> alone, and <code>/en/posts/c</code> is a 404, with no page of another language in its place.</li>
+</ul><x-code class="doc-code" data-file><span class="doc-file">src/posts.rs (examples/languages)</span><pre><code>// .page(Page::at("/posts/&#123;slug}", pages::post::load).prerender_each(posts::urls))
+pub fn urls() -&gt; Vec&lt;String&gt; {
+    POSTS.iter().flat_map(|post| post.texts.iter().map(|(lang, _, _)| url(post.slug, *lang).as_str().to_string())).collect()
+}
+
+pub fn url(slug: &amp;str, lang: Lang) -&gt; Url {
+    lang.url(&amp;Lang::path(&amp;format!("/posts/&#123;slug}")).expect("a path without a language"))
+}</code></pre></x-code><p>On a site with a prefix on every language, <code>/posts/c</code> is redirected to a language the list wrote that post in, chosen from <code>Accept-Language</code> among those, and is a 404 when the list wrote it in none. The list runs at build time only, so static generation puts the languages of each URL of the lists into the Worker, as a file of its own (<code>hermet-langs.bin</code>, beside the main module). <code>hermet build</code> writes it, and <code>hermet deploy --no-build</code> refuses it when it changed since the build. A site whose default language has no prefix gets no such file: there, <code>/posts/c</code> is the default language's URL, generated or not.</p><p>A URL of a language the page is not in (<code>.only_in(…)</code>) stops the build, and so does, on a site with a prefix on every language, a URL of the list that names no language. A URL of an <code>.unlocalized()</code> page, or a page of a folder of Markdown, at a language's path (<code>/ja/about</code>) stops it too: that page is in no language, and its file would be served before the pages in that language there.</p><h2 id="mistakes">What stops the build or the server</h2><ul>
+<li><strong>When the code is built</strong> (<code>cargo build</code>, <code>hermet check --full</code>, <code>hermet build</code>): a <code>load</code> of another language type than the manifest's, <code>.only_in([])</code>, <code>.unlocalized()</code> together with <code>.only_in(…)</code>, and <code>&#123;hermet:lang}</code> or <code>&#123;hermet:dir}</code> anywhere but the whole value of <code>lang</code> or <code>dir</code> on <code>&lt;html&gt;</code>.</li>
+<li><strong>When the server starts</strong> (and so in <code>hermet build</code>, which starts the Worker once; <code>cargo build</code> and <code>hermet check --full</code> pass these): a Server Island of another language type than the manifest's, a route at a language's path (<code>/ja/…</code>), a file in <code>public/</code> at the path of a page in a language, a page in languages whose template writes its language as text, and more than 64 languages.</li>
+<li><strong>In static generation</strong>: the URLs of a list above, a page in no language at a language's path, and, when the site gets the record, a file of the site's build named <code>hermet-langs.bin</code> or <code>hermet-langs.js</code> beside the main module (Hermet leaves such a file as it is on a site without the record).</li>
+</ul><p>The page a form shows again with the input it did not accept (<code>InvalidPage</code>) is in the site's default language for now. The full rules are in "Serving a site in its languages" in the README.</p>
