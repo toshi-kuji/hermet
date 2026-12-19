@@ -2404,6 +2404,7 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   ```
 
   - The URL of a page is its path in its language's folder, at `.at(…)`, with the language's prefix: `ja/setup.md` is `/ja/docs/setup/`.
+  - **A translation is the file at the same path in each language's folder**: `en/setup.md` and `ja/setup.md`, or `en/setup/index.md` and `ja/setup/index.md`. `en/setup.md` and `ja/setup/index.md` would be one page (`/docs/setup/`) from two paths, and they stop the build, with both files named.
   - Each page is written in its language: the standard layout's `<html lang dir>`, `{hermet:lang}` and `{hermet:dir}`, and `{hermet:lang-field}` in the template of a page function of the site's own. A `layout.html` writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`; on a site without languages the two stop the build, as in a template.
   - The list of pages (`pages()`), the pages before and after (`previous()`, `next()`), `{nav}` and `{pagination}` are those of the page's language. The words Hermet writes in `{nav}` and `{pagination}` (`Pages`, `Previous`, `Next`) stay English.
   - A page function of the site's own takes `&MarkdownPage<Lang>`. `page.locale()` is the page's language, and `page.url_in(Lang::Ja)` is the URL of the same file in another language (`Some("/ja/docs/setup/")`), or `None` when that language has no such file: for a link to the page in another language. It is worked out at build time, and the Worker keeps nothing of it.

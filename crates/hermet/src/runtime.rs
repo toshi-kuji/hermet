@@ -11376,6 +11376,15 @@ mod tests {
             let why = site("content").write_prerendered_with(&dir.join("out-about"), None).unwrap_err();
             assert!(why.starts_with("/ja/docs/about/: a page of the Markdown of content (ja/about.md), and the page at /docs/about answers it"), "{why}");
             std::fs::remove_file(dir.join("content/ja/about.md")).unwrap();
+            // A translation written as a folder in each language (setup/index.md): one page in both languages
+            for file in ["en/setup/index.md", "ja/setup/index.md"] {
+                std::fs::create_dir_all(dir.join("nested").join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join("nested").join(file), "# Setup\n").unwrap();
+            }
+            let nested = dir.join("out-nested");
+            assert_eq!(site("nested").write_prerendered_with(&nested, Some(&nested.join("record.bin"))), Ok(4));
+            let entries = hermet_syntax::langs_record::read(&std::fs::read(nested.join("record.bin")).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(entries, [("/docs/setup/".to_string(), 0b11)]);
             // A folder without a page still has its record: a path under it is then a 404
             let empty = dir.join("out-empty");
             assert_eq!(site("empty").write_prerendered_with(&empty, Some(&empty.join("record.bin"))), Ok(2));

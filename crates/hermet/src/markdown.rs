@@ -524,6 +524,35 @@ mod read {
             }
         }
 
+        // On a site with languages, the URL of each file in each language that has it (by index in `Locale::ALL`), in
+        // the order of the files: for the pages missing in a language and for MarkdownPage::url_in. Drafts are in none
+        let count = languages.map_or(0, |languages| languages.len());
+        let mut in_languages: BTreeMap<&str, Vec<Option<String>>> = BTreeMap::new();
+        // A translation is the file at the same path in each language's folder. Two paths whose pages have one URL
+        // without a language (en/setup.md and ja/setup/index.md) are refused: the redirect of that URL would take either
+        let mut by_path: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        let mut split = false;
+        for group in &groups {
+            let Some(language) = group.language else { continue };
+            for source in group.sources.iter().filter(|s| !s.draft) {
+                in_languages.entry(source.rel.as_str()).or_insert_with(|| vec![None; count])[language.index] = Some(source.url.clone());
+                match by_path.get(source.path.as_str()) {
+                    // (two files of one language for one URL are told below, with the folder of that language)
+                    Some((tag, rel)) if *rel != source.rel && *tag != language.tag => {
+                        split = true;
+                        problems.push(format!(
+                            "{0}/{tag}/{rel} and {0}/{1}/{2} are the page {3} in two languages, from two paths: a translation is the file at the same path in each language's folder. Name both {rel}, or both {2}",
+                            folder.written, language.tag, source.rel, source.path
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        by_path.insert(&source.path, (language.tag, &source.rel));
+                    }
+                }
+            }
+        }
+
         // The pages of every language by URL, for a link by its path: its heading is checked in whichever language
         let urls: BTreeMap<&str, &Vec<String>> = groups.iter().flat_map(|g| g.sources.iter()).filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect();
         let draft_urls: BTreeMap<&str, &str> = groups.iter().flat_map(|g| g.sources.iter()).filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect();
@@ -567,16 +596,15 @@ mod read {
             converted.push(pages);
         }
         // A page of one language that another has not: a 404 in that language, listed, or a stop when the folder asks
-        // for every page in every language
-        if languages.is_some() {
-            let has = |group: &Group, rel: &str| group.sources.iter().any(|s| !s.draft && s.rel == rel);
-            let every: BTreeSet<&str> = groups.iter().flat_map(|g| g.sources.iter()).filter(|s| !s.draft).map(|s| s.rel.as_str()).collect();
+        // for every page in every language. Not told beside two paths for one page, which name the files to rename
+        if let (Some(languages), false) = (languages, split) {
             for group in &groups {
-                let tag = group.language.map_or("", |l| l.tag);
-                let missing: Vec<(&str, String)> = every
+                let Some(language) = group.language else { continue };
+                let tag = language.tag;
+                let missing: Vec<(&str, String)> = in_languages
                     .iter()
-                    .filter(|rel| !has(group, rel))
-                    .map(|rel| (*rel, groups.iter().filter(|g| has(g, rel)).map(|g| g.language.map_or("", |l| l.tag)).collect::<Vec<_>>().join(", ")))
+                    .filter(|(_, urls)| urls[language.index].is_none())
+                    .map(|(rel, urls)| (*rel, languages.iter().filter(|l| urls[l.index].is_some()).map(|l| l.tag).collect::<Vec<_>>().join(", ")))
                     .collect();
                 if missing.is_empty() {
                 } else if folder.all_languages {
@@ -591,16 +619,6 @@ mod read {
             return Err(format!("{} problem(s) in the Markdown of {}:\n  {}", problems.len(), folder.written, problems.join("\n  ")));
         }
 
-        // The URL of each file in each language, for MarkdownPage::url_in
-        let count = languages.map_or(0, |languages| languages.len());
-        let mut in_languages: BTreeMap<&str, Vec<Option<String>>> = BTreeMap::new();
-        for (group, pages) in groups.iter().zip(&converted) {
-            if let Some(language) = group.language {
-                for (source, _) in pages {
-                    in_languages.entry(source.rel.as_str()).or_insert_with(|| vec![None; count])[language.index] = Some(source.url.clone());
-                }
-            }
-        }
         let mut pages = Vec::new();
         for (group, mut converted) in groups.iter().zip(converted) {
             // The folder's order: by order, then the pages without one; each by URL, so a folder's own page (index.md)
@@ -2781,6 +2799,44 @@ mod tests {
         let plain = folder_of(&dir, "plain", &[("index.md", "# A\n")]).require_all_languages();
         let warnings = super::read(&plain, true, None).unwrap().warnings;
         assert_eq!(warnings, ["warning: plain: .require_all_languages() does nothing on a site without languages (App::locales): take it out"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A translation is the file at the same path in each language's folder: `setup.md` in both, or `setup/index.md` in
+    /// both. Two paths for one page (`en/setup.md`, `ja/setup/index.md`) stop the build, missing pages or not
+    #[test]
+    fn a_translation_is_the_file_at_the_same_path() {
+        let dir = temp("same-path");
+        let two = &LANGUAGES[..2];
+        for (name, en, ja) in [("files", "setup.md", "setup.md"), ("folders", "setup/index.md", "setup/index.md")] {
+            let folder = folder_of(&dir, name, &[(&format!("en/{en}"), "# Setup\n"), (&format!("ja/{ja}"), "# 準備\n")]).at("/docs/");
+            for strict in [false, true] {
+                let folder = if strict { folder.require_all_languages() } else { folder };
+                let read = super::read(&folder, false, Some(two)).unwrap_or_else(|why| panic!("{name} {strict}: {why}"));
+                assert!(read.warnings.is_empty(), "{name}: {:?}", read.warnings);
+                let urls = [Some("/docs/setup/".to_string()), Some("/ja/docs/setup/".to_string())];
+                assert!(read.pages.iter().all(|page| *page.urls == urls), "{name}: {:?}", read.pages);
+            }
+        }
+        let split = folder_of(&dir, "split", &[("en/setup.md", "# Setup\n"), ("ja/setup/index.md", "# 準備\n"), ("en/other.md", "# Other\n")]).at("/docs/");
+        for strict in [false, true] {
+            let folder = if strict { split.require_all_languages() } else { split };
+            let why = super::read(&folder, false, Some(two)).err().unwrap();
+            assert_eq!(
+                why,
+                "1 problem(s) in the Markdown of split:\n  split/en/setup.md and split/ja/setup/index.md are the page /docs/setup/ in two languages, from two paths: a translation is the file at the same path in each language's folder. Name both setup.md, or both setup/index.md"
+            );
+        }
+        // Two files of one language for one page: told once, as on a site without languages
+        let twice = folder_of(&dir, "twice", &[("en/a.md", "# A\n"), ("en/a/index.md", "# A\n"), ("ja/a.md", "# A\n")]).at("/docs/");
+        let why = super::read(&twice, false, Some(two)).err().unwrap();
+        assert_eq!(why, "1 problem(s) in the Markdown of twice:\n  twice/en/a.md and twice/en/a/index.md are both the page /docs/a/: rename one");
+        // A language without a folder: each page is missing in it, and in it alone
+        let complete = folder_of(&dir, "complete", &[("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# 文書\n"), ("ja/setup.md", "# 準備\n"), ("ja/draft.md", "+++\ndraft = true\n+++\n")]);
+        let read = super::read(&complete, false, Some(&LANGUAGES)).unwrap();
+        assert_eq!(read.warnings, ["warning: complete/ar: not in ar, and a 404 at its URL in ar: index.md (written in en, ja), setup.md (written in en, ja). Give .require_all_languages() to the folder to stop the build on a page missing in a language"]);
+        let why = super::read(&complete.require_all_languages(), false, Some(&LANGUAGES)).err().unwrap();
+        assert!(why.starts_with("2 problem(s) in the Markdown of complete:\n  complete/ar/index.md: missing (written in en, ja)") && why.contains("\n  complete/ar/setup.md: missing (written in en, ja)"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
