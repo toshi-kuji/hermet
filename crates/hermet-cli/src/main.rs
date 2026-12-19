@@ -1,6 +1,6 @@
 //! `hermet`: the Hermet CLI (Hermet CLI design doc).
 //!
-//! - `hermet new <project>`: generates a minimal project
+//! - `hermet new <project> [--template <name>]`: generates a project, the smallest site that runs or a template
 //! - `hermet check [--deploy] [--mode <name>] [--format json] [--full]`: checks a site without compiling the site
 //! - `hermet build [--mode <name>]`: builds one mode without a token, checks the manifest of the Worker it built, and
 //!   writes the build record
@@ -49,13 +49,14 @@ const USAGE: &str = "Usage:
   hermet --version   (or -V)
       Print the version of hermet, then the workerd and the worker-build pinned in it (the versions it is tested
       with and downloads; not read from the executables that run, which HERMET_WORKERD_BIN or the build command can change)
-  hermet new <project> [--markdown] [--hermet-path <path to the Hermet repository>]
-      Create a minimal Hermet project in the new folder <project>, with the notes for AI coding agents in AGENTS.md
+  hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]
+      Create a Hermet project in the new folder <project>: the smallest site that runs (one page at / that says
+      Hello, Hermet!, with its layout and CSS), with the notes for AI coding agents in AGENTS.md
       <project> can be . for the current folder (mkdir my-site && cd my-site && git init && hermet new .): the
       project is then named after that folder. What the folder holds (.git/, files of yours) is left as it is, and no
       file is written over: when a path the project writes is taken, the command names it and writes nothing
-      --markdown: a site of Markdown pages instead. Its pages are the .md files of content/, served at /, in Hermet's
-      standard layout; it has no page, template or component of its own, and no Rust is written to start
+      --template <name>: other files to start from, written once (hermet new --help prints this list alone):
+        docs  a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout
   hermet agents
       Print the notes for AI coding agents that work on a Hermet site: the rules that differ from other frameworks,
       the commands, and where the whole guide is. hermet new writes the same text to AGENTS.md. Writes no file: send

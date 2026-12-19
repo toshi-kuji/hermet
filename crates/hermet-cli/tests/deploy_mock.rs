@@ -633,9 +633,8 @@ fn deploy_in(dir: &Path, env: Option<&str>, extra: &[&str], vars: &[(&str, &str)
 /// rendered at build time, and so no JS and no HTML to serve (no public files). The tests below start from it.
 fn plain(dir: &Path) {
     fs::remove_dir_all(dir.join("src/components")).unwrap();
-    fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
     fs::remove_dir_all(dir.join("src/bin")).unwrap();
-    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
+    fs::remove_file(dir.join("src/global.css")).unwrap();
     // Each replacement must find its text: the helper follows what hermet new writes
     let edit = |file: &str, from: &str, to: &str| {
         let text = fs::read_to_string(dir.join(file)).unwrap();

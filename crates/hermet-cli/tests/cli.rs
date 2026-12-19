@@ -399,7 +399,7 @@ fn hermet_new_dot_makes_the_project_in_the_current_folder() {
     let repo = repo.to_str().unwrap();
     let (code, out, err) = hermet(&["new", ".", "--hermet-path", repo], &site);
     assert_eq!(code, Some(0), "{err}");
-    assert!(out.starts_with("Created the project my-site in the current folder (19 files).\n") && out.contains("\n  hermet dev\n") && !out.contains("cd "), "{out}");
+    assert!(out.starts_with("Created the project my-site in the current folder (14 files).\n") && out.contains("\n  hermet dev\n") && !out.contains("cd "), "{out}");
     assert!(fs::read_to_string(site.join("cloudflare.rs")).unwrap().contains("Worker::new(\"my-site\")"));
     assert!(fs::read_to_string(site.join("Cargo.toml")).unwrap().contains("name = \"my-site\"\n"));
     assert_eq!(fs::read_to_string(site.join(".git/HEAD")).unwrap(), "ref: refs/heads/main\n");
@@ -407,7 +407,7 @@ fn hermet_new_dot_makes_the_project_in_the_current_folder() {
     fs::create_dir_all(dir.join("named")).unwrap();
     let (code, _, err) = hermet(&["new", "my-site", "--hermet-path", repo], &dir.join("named"));
     assert_eq!(code, Some(0), "{err}");
-    for file in ["Cargo.toml", "cloudflare.rs", "AGENTS.md", "src/lib.rs", "src/manifest.rs", "src/pages/home.html", "src/pages/about.html"] {
+    for file in ["Cargo.toml", "cloudflare.rs", "AGENTS.md", "src/lib.rs", "src/manifest.rs", "src/global.css", "src/pages/home.html"] {
         assert_eq!(fs::read_to_string(site.join(file)).unwrap(), fs::read_to_string(dir.join("named/my-site").join(file)).unwrap(), "{file}");
     }
     // The project checks where it is
@@ -418,7 +418,7 @@ fn hermet_new_dot_makes_the_project_in_the_current_folder() {
     fs::write(site.join("src/pages/home.html"), "<h1>Mine</h1>\n").unwrap();
     let (code, out, err) = hermet(&["new", "."], &site);
     assert!(code == Some(2) && out.is_empty(), "{out}{err}");
-    assert!(err.contains("hermet new only makes new files, and 19 of the paths it writes are taken in ") && err.contains("\n  src/pages/home.html: exists, and would be overwritten\n") && err.contains("Nothing was written."), "{err}");
+    assert!(err.contains("hermet new only makes new files, and 14 of the paths it writes are taken in ") && err.contains("\n  src/pages/home.html: exists, and would be overwritten\n") && err.contains("Nothing was written."), "{err}");
     assert_eq!(fs::read_to_string(site.join("src/pages/home.html")).unwrap(), "<h1>Mine</h1>\n");
 
     // A folder whose name cannot name a project
@@ -427,6 +427,127 @@ fn hermet_new_dot_makes_the_project_in_the_current_folder() {
     let (code, _, err) = hermet(&["new", "."], &bad);
     assert!(code == Some(2) && err.contains("the project name (My Site) must start with a lowercase letter") && err.contains("rename the folder, or make the project in a new one (hermet new my-site)"), "{err}");
     assert!(fs::read_dir(&bad).unwrap().next().is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `hermet new` without `--template` (Issue #415), as a person runs it: the project is one page at `/`. The page greets,
+/// names the file to change, which is a file of the project, and links to the guide. The pages and components the
+/// site of before had (the second page, the counter, the visit island, the footer) are not written. The project passes
+/// `hermet check` as it is, and after the first change the page asks for.
+#[test]
+fn hermet_new_makes_one_page_that_says_hello() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-hello", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let (code, out, err) = hermet(&["new", "my-site", "--hermet-path", repo.to_str().unwrap()], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("Created my-site (14 files).\n") && out.contains("\n  cd my-site\n  hermet dev\n"), "{out}");
+    let site = dir.join("my-site");
+    let read = |file: &str| fs::read_to_string(site.join(file)).unwrap();
+
+    // The page: the greeting, the file to change, the guide
+    let home = read("src/pages/home.html");
+    assert!(home.contains("<h1>Hello, {name}!</h1>") && read("src/pages/home.rs").contains("name: \"Hermet\""), "{home}");
+    assert!(home.contains("<a href=\"https://hermet.build/guide\">Read the guide</a>"), "{home}");
+    let named: Vec<&str> = home.split("<code>").skip(1).map(|rest| rest.split("</code>").next().unwrap()).collect();
+    assert_eq!(named, ["src/pages/home.html", "src/pages/home.rs"]);
+    assert!(named.iter().all(|file| site.join(file).is_file()));
+    // The last line printed names the same files
+    assert!(out.lines().last().unwrap().starts_with("The page is src/pages/home.html, with its values in src/pages/home.rs"), "{out}");
+
+    // What is in src/: the page, the layout, the site's CSS, and the Rust that holds them together
+    let mut under_src = Vec::new();
+    let mut folders = vec![site.join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            } else {
+                under_src.push(entry.path().strip_prefix(&site).unwrap().to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+    under_src.sort();
+    assert_eq!(under_src, ["src/bin/render.rs", "src/components/layout.html", "src/components/mod.rs", "src/global.css", "src/lib.rs", "src/manifest.rs", "src/pages/home.html", "src/pages/home.rs", "src/pages/mod.rs"]);
+    // The site of before is not there: no second page, no counter, no visit island, no footer, no Markdown
+    for gone in ["src/pages/about.html", "src/pages/home", "src/components/counter.html", "src/components/visit.rs", "src/components/visit.html", "src/components/footer.html", "content", "static"] {
+        assert!(!site.join(gone).exists(), "{gone}");
+    }
+    let manifest = read("src/manifest.rs");
+    assert!(manifest.contains(".page(Page::at(\"/\", home::load).layout(layout(\"my-site\")).prerender())") && manifest.matches(".page(Page::at(").count() == 1 && !manifest.contains(".island("), "{manifest}");
+    assert!(!read("Cargo.toml").contains("features"));
+
+    // It checks as it is, and after the first change
+    let (code, out, err) = hermet(&["check"], &site);
+    assert!(code == Some(0) && out.contains("No problems. Warnings: 0"), "{out}{err}");
+    fs::write(site.join("src/pages/home.html"), home.replace("<h1>Hello, {name}!</h1>", "<h1>Hello from {name}</h1>\n<p>My first change.</p>")).unwrap();
+    let (code, out, err) = hermet(&["check"], &site);
+    assert!(code == Some(0) && out.contains("No problems"), "{out}{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `--template` (Issue #415): `docs` is the site of Markdown pages, also in the current folder. A name that is no
+/// template, and the `--markdown` of before `--template`, stop the command with exit code 2 before a folder is made: the first
+/// with the names there are, the second with the command to run in its place. `hermet new --help` lists the templates.
+#[test]
+fn hermet_new_takes_a_template_by_name() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-template", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let empty = |at: &Path| fs::read_dir(at).unwrap().next().is_none();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let repo = repo.to_str().unwrap();
+
+    // The help: on standard output, exit code 0, with each template and what it has, and nothing made
+    let (code, help, err) = hermet(&["new", "--help"], &dir);
+    assert!(code == Some(0) && err.is_empty(), "{err}");
+    assert!(help.starts_with("Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]\n"), "{help}");
+    assert!(help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!") && !help.contains("--markdown"), "{help}");
+    assert_eq!(hermet(&["new", "my-site", "-h"], &dir).1, help);
+    // The usage printed with an error lists them too
+    let (code, _, usage) = hermet(&["new"], &dir);
+    assert!(code == Some(2) && usage.contains("hermet new <project> [--template <name>]") && usage.contains("\n        docs  a documentation site of Markdown pages: "), "{usage}");
+
+    // A name that is no template
+    let (code, out, err) = hermet(&["new", "my-site", "--template", "shop"], &dir);
+    assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: docs (hermet new --help says what each one is)\n"), "{err}");
+    let (code, _, err) = hermet(&["new", "my-site", "--template"], &dir);
+    assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: docs "), "{err}");
+
+    // The flag of before: the command to run in its place, for the same folder
+    let (code, out, err) = hermet(&["new", "my-docs", "--markdown"], &dir);
+    assert!(code == Some(2) && out.is_empty(), "{out}");
+    assert!(err.starts_with("hermet: new: --markdown is now --template docs, and nothing was written. Run: hermet new my-docs --template docs\n"), "{err}");
+    let (code, _, err) = hermet(&["new", ".", "--markdown", "--hermet-path", repo], &dir);
+    assert!(code == Some(2) && err.starts_with(&format!("hermet: new: --markdown is now --template docs, and nothing was written. Run: hermet new . --template docs --hermet-path {repo}\n")), "{err}");
+    assert!(empty(&dir));
+
+    // docs, by the command the message gave: the site of Markdown pages, which checks as it is
+    let (code, out, err) = hermet(&["new", "my-docs", "--template", "docs", "--hermet-path", repo], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("Created my-docs (10 files).\n") && out.lines().last().unwrap().contains("content/about.md"), "{out}");
+    let site = dir.join("my-docs");
+    assert!(site.join("content/index.md").is_file() && site.join("content/about.md").is_file() && !site.join("src/pages").exists() && !site.join("src/components").exists());
+    assert!(fs::read_to_string(site.join("Cargo.toml")).unwrap().contains("features = [\"markdown\"]"));
+    let (code, out, err) = hermet(&["check"], &site);
+    assert!(code == Some(0) && out.contains("No problems"), "{out}{err}");
+    // In the current folder, the same files
+    let here = dir.join("here/my-docs");
+    fs::create_dir_all(&here).unwrap();
+    let (code, out, err) = hermet(&["new", ".", "--template", "docs", "--hermet-path", repo], &here);
+    assert!(code == Some(0) && out.starts_with("Created the project my-docs in the current folder (10 files).\n"), "{out}{err}");
+    for file in ["Cargo.toml", "AGENTS.md", "src/manifest.rs", "content/index.md", "content/about.md"] {
+        assert_eq!(fs::read_to_string(here.join(file)).unwrap(), fs::read_to_string(site.join(file)).unwrap(), "{file}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -454,7 +575,7 @@ fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
 
     // hermet new: the same text in AGENTS.md, and the output says so
     let (code, out, err) = hermet(&["new", "site"], &dir);
-    assert!(code == Some(0) && out.contains("(19 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
+    assert!(code == Some(0) && out.contains("(14 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
     let site = dir.join("site");
     assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), notes);
     let (code, out, err) = hermet(&["update"], &site);

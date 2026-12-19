@@ -668,21 +668,29 @@ jobs:
       # a count, and with different periods count apart
       - name: hermet dev's Rate Limiting stand-in (crates/hermet-cli/tests/ratelimit/run.sh)
         run: bash crates/hermet-cli/tests/ratelimit/run.sh
-      # The site `hermet new` writes, run by the steps it prints: `/` (rendered on request) and `/about` (rendered at build
-      # time) answer on hermet dev, and about.html is among the public files. One test of deploy_rust.rs, by name (the
-      # others of that file are not run here)
-      - name: A new site runs by the steps hermet new prints, with both of its pages (crates/hermet-cli/tests/deploy_rust.rs)
+      # The site `hermet new` writes without a template (Issue #415), run by the steps it prints: `/` answers on hermet dev
+      # with the page that greets, names the file to change and links to the guide, and the page is among the public
+      # files (it is rendered at build time). Then the file the page names is changed, and `/` answers with the change.
+      # One test of deploy_rust.rs, by name (the others of that file are not run here)
+      - name: A new site runs by the steps hermet new prints, and shows its first change (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_runs_by_following_the_printed_steps --nocapture
-      # The site `hermet new . --markdown` writes (Issues #348 and #419; made in the current folder, which has a .git/):
-      # `hermet check --full` and `hermet build` pass on it with nothing changed, and its two pages are there, the first
-      # at `/`, each with its title, the list of pages and the link to the other. Then what its second page says to do is done as written there (a page, a style.css and a
-      # layout.html from its examples), and the site builds again. One test of deploy_rust.rs, by name
-      - name: A new site of Markdown pages builds as hermet new --markdown makes it (crates/hermet-cli/tests/deploy_rust.rs)
+      # The same site, in a folder of its own, with nothing changed: `hermet check --full` and `hermet build` pass, and
+      # the one page is the only public file. One test of deploy_rust.rs, by name
+      - name: A new site checks and builds as hermet new makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_of_markdown_pages_builds_as_it_is_made --nocapture
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_checks_and_builds_as_it_is_made --nocapture
+      # The site `hermet new . --template docs` writes (Issues #348, #415 and #419; made in the current folder, which has
+      # a .git/): `hermet check --full` and `hermet build` pass on it with nothing changed, and its two pages are there,
+      # the first at `/`, each with its title, the list of pages and the link to the other. Then what its second page says
+      # to do is done as written there (a page, a style.css and a layout.html from its examples), and the site builds
+      # again. One test of deploy_rust.rs, by name
+      - name: The docs template builds as hermet new --template docs makes it (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_docs_template_builds_as_it_is_made --nocapture
       # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
       # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
       # of deploy_rust.rs, by name
