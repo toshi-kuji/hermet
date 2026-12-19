@@ -2744,20 +2744,43 @@ type LoginUrls = std::rc::Rc<std::cell::OnceCell<LoginTargets>>;
 struct LoginTargets {
     /// The index of the site's default language: a flow without a language is in it
     default: usize,
-    code: Vec<crate::LocalUrl>,
-    then: Vec<crate::LocalUrl>,
+    code: InLanguages,
+    then: InLanguages,
+    /// Reads the record of the languages a list's URLs were written in (`LocaleHooks::listed_url`)
+    listed: fn(&str, PageLangs, usize) -> Option<String>,
+}
+
+/// A page a login flow sends the browser to, in the site's languages ([`in_languages`]).
+#[cfg(feature = "locales")]
+enum InLanguages {
+    /// Its URL in each language, in the order of `Locale::ALL`
+    Each(Vec<crate::LocalUrl>),
+    /// A page generated from a list, on a site with a prefix on every language: the languages its URL was written in
+    /// are in the Worker's record, read when the browser is sent there. `path` without its query and fragment
+    /// (`rest`), and the URL as it was written, for when the record gives none
+    Listed { path: String, rest: String, langs: PageLangs, written: crate::LocalUrl },
 }
 
 #[cfg(feature = "locales")]
 impl LoginTargets {
     /// The code page in the language at `index` (`None`: a flow without a language, the default language's)
-    fn code_at(&self, index: Option<usize>) -> &crate::LocalUrl {
-        &self.code[index.unwrap_or(self.default)]
+    fn code_at(&self, index: Option<usize>) -> crate::LocalUrl {
+        self.code.at(index.unwrap_or(self.default), self.listed)
     }
 
     /// The page of `then` in the language at `index`, as [`LoginTargets::code_at`]
-    fn then_at(&self, index: Option<usize>) -> &crate::LocalUrl {
-        &self.then[index.unwrap_or(self.default)]
+    fn then_at(&self, index: Option<usize>) -> crate::LocalUrl {
+        self.then.at(index.unwrap_or(self.default), self.listed)
+    }
+}
+
+#[cfg(feature = "locales")]
+impl InLanguages {
+    fn at(&self, index: usize, listed: fn(&str, PageLangs, usize) -> Option<String>) -> crate::LocalUrl {
+        match self {
+            InLanguages::Each(urls) => urls[index].clone(),
+            InLanguages::Listed { path, rest, langs, written } => listed(path, *langs, index).and_then(|url| crate::LocalUrl::new(&format!("{url}{rest}"))).unwrap_or_else(|| written.clone()),
+        }
     }
 }
 
@@ -2768,7 +2791,7 @@ impl<L: SiteLocale> LoginFlow<L> {
     fn code_to(&self, index: Option<usize>) -> crate::LocalUrl {
         #[cfg(feature = "locales")]
         if let Some(urls) = self.urls.get() {
-            return urls.code_at(index).clone();
+            return urls.code_at(index);
         }
         self.code_path.clone()
     }
@@ -2778,7 +2801,7 @@ impl<L: SiteLocale> LoginFlow<L> {
     fn then_to(&self, index: Option<usize>) -> crate::LocalUrl {
         #[cfg(feature = "locales")]
         if let Some(urls) = self.urls.get() {
-            return urls.then_at(index).clone();
+            return urls.then_at(index);
         }
         self.then.clone()
     }
@@ -5488,7 +5511,7 @@ impl App {
 #[cfg(feature = "locales")]
 fn login_in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks) {
     let refuse_prefix = |what: &str, path: &str| {
-        let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+        let first = without_query(path).0.trim_start_matches('/').split('/').next().unwrap_or("");
         if let Some(tag) = (hooks.prefix_of)(first) {
             panic!("{what}: {path} starts with the prefix of the language {tag}. On a site with languages, write the path without a language (/{}): the visitor is sent to the page in their language", path.trim_start_matches('/').split_once('/').map_or("", |(_, rest)| rest));
         }
@@ -5499,28 +5522,55 @@ fn login_in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::Locale
     let default = usize::from((hooks.default_locale)().index);
     for (urls, code, then) in &app.core.login_urls {
         refuse_prefix("EmailLogin::then", then);
-        let at = |path: &str, index: usize| crate::LocalUrl::new(&url_in_page_language(app, hooks, path, index)).expect("a path of the site with a language's prefix");
-        let count = (hooks.count)();
-        let targets = LoginTargets { default, code: (0..count).map(|index| at(code, index)).collect(), then: (0..count).map(|index| at(then, index)).collect() };
+        let targets = LoginTargets { default, code: in_languages(app, hooks, code), then: in_languages(app, hooks, then), listed: hooks.listed_url };
         // Made once per manifest: a flow is in one manifest
         let _ = urls.set(targets);
     }
 }
 
-/// The URL of the page at `path` (a path without a language) in the language at `index`: in that language when the page
-/// is in it, else in the site's default language, else in the first language the page is in (`.only_in(…)`). A page
-/// marked `.unlocalized()`, and a path that is no page, stay as they are.
+/// The URL of the page at `written` (a URL without a language, with its query and fragment) in the language at `index`:
+/// in that language when the page is in it, else in the site's default language, else in the first language the page
+/// is in (`.only_in(…)`). The page is found by the path alone, and the query and the fragment are kept.
+///
+/// A page generated from a list (`.prerender_each`) is in the languages its URL was written in. On a site with a
+/// prefix on every language, the Worker has their record, read here ([`crate::locale::LocaleHooks::listed_url`]): the
+/// same choice among them. On a site whose default language has no prefix there is no record, and the URL stays as
+/// written, the default language's. A page marked `.unlocalized()`, a path that is no page, and a URL the record has in
+/// no language (or a record that cannot be read: the Gate answers there as it does for any visit) stay as written too.
 #[cfg(feature = "locales")]
-fn url_in_page_language<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, path: &str, index: usize) -> String {
+fn url_in_page_language<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, written: &str, index: usize) -> String {
+    let (path, rest) = without_query(written);
     let Some((page, _)) = app.find(path) else {
-        return path.to_string();
+        return written.to_string();
     };
-    if page.langs == PageLangs::UNLOCALIZED {
-        return path.to_string();
+    if page.langs == PageLangs::UNLOCALIZED || (app.listed(page) && !app.in_record(page)) {
+        return written.to_string();
+    }
+    if app.in_record(page) {
+        return (hooks.listed_url)(path, page.langs, index).map_or_else(|| written.to_string(), |url| format!("{url}{rest}"));
     }
     let default = usize::from((hooks.default_locale)().index);
     let chosen = [index, default].into_iter().chain(0..(hooks.count)()).find(|i| page.langs.has(*i)).unwrap_or(default);
-    url_in_language(hooks, chosen, path)
+    format!("{}{rest}", url_in_language(hooks, chosen, path))
+}
+
+/// The page at `written` in each of the site's languages, for a login flow ([`url_in_page_language`]). A page whose
+/// languages are in the Worker's record is looked up when the browser is sent there, as the Gate looks up a visit: the
+/// manifest is also made where there is no record (the check of the manifest when the Worker is built).
+#[cfg(feature = "locales")]
+fn in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, written: &str) -> InLanguages {
+    let url = |text: &str| crate::LocalUrl::new(text).expect("a URL of the site with a language's prefix");
+    let (path, rest) = without_query(written);
+    match app.find(path) {
+        Some((page, _)) if app.in_record(page) => InLanguages::Listed { path: path.to_string(), rest: rest.to_string(), langs: page.langs, written: url(written) },
+        _ => InLanguages::Each((0..(hooks.count)()).map(|index| url(&url_in_page_language(app, hooks, written, index))).collect()),
+    }
+}
+
+/// A URL of the site as its path and what follows it (`?…` and `#…`, or nothing)
+#[cfg(feature = "locales")]
+fn without_query(url: &str) -> (&str, &str) {
+    url.split_at(url.find(['?', '#']).unwrap_or(url.len()))
 }
 
 /// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
@@ -5837,11 +5887,17 @@ impl<L: SiteLocale> App<L> {
     /// to a language its URL was written in.
     #[cfg(feature = "locales")]
     fn in_record(&self, page: &Page) -> bool {
+        self.listed(page) && self.core.locales.is_some_and(|hooks| (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some())
+    }
+
+    /// Whether this page is generated from a list in languages: each of its URLs is in the languages the list wrote it in
+    #[cfg(feature = "locales")]
+    fn listed(&self, page: &Page) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let listed = matches!(page.prerender, Some(Prerender::Each(_) | Prerender::EachDated(_)));
         #[cfg(target_arch = "wasm32")]
         let listed = matches!(page.prerender, Some(Prerender::Each(_)));
-        listed && page.langs != PageLangs::UNLOCALIZED && self.core.locales.is_some_and(|hooks| (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some())
+        listed && page.langs != PageLangs::UNLOCALIZED
     }
 
     /// Writes the record of the languages each URL of a list was written in to `file` (#302), when the site has pages
@@ -10612,9 +10668,15 @@ mod tests {
                 .member(no_member)
                 .then("/account")
         }
-        fn targets(app: &App, flow: usize) -> (Vec<&str>, Vec<&str>, usize) {
+        /// The code page and the page of `then` of a flow in each of the site's languages, and the default language's index
+        fn targets(app: &App, flow: usize) -> (Vec<String>, Vec<String>, usize) {
             let urls = app.core.login_urls[flow].0.get().expect("made when the manifest is complete");
-            (urls.code.iter().map(|u| u.as_str()).collect(), urls.then.iter().map(|u| u.as_str()).collect(), urls.default)
+            let count = (app.core.locales.expect("languages").count)();
+            let each = |at: &dyn Fn(Option<usize>) -> crate::LocalUrl| (0..count).map(|index| at(Some(index)).as_str().to_string()).collect();
+            (each(&|index| urls.code_at(index)), each(&|index| urls.then_at(index)), urls.default)
+        }
+        fn texts(list: &[&str]) -> Vec<String> {
+            list.iter().map(|text| text.to_string()).collect()
         }
 
         #[test]
@@ -10636,29 +10698,57 @@ mod tests {
         fn a_login_flow_sends_the_browser_to_its_pages_in_the_forms_language() {
             // In the site's languages: the code page and the page of `then` in each language, in the order of Lang::ALL
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().guest_redirect("/login").email_login(login_in_languages()).page(Page::at("/account", article).until_deploy()));
-            assert_eq!(targets(&app, 0), (vec!["/login/code", "/ja/login/code", "/ar/login/code"], vec!["/account", "/ja/account", "/ar/account"], 0));
+            assert_eq!(targets(&app, 0), (texts(&["/login/code", "/ja/login/code", "/ar/login/code"]), texts(&["/account", "/ja/account", "/ar/account"]), 0));
             // The form's language (its index), and none: the default language's
             let urls = app.core.login_urls[0].0.get().expect("made");
-            let at = |index| (urls.code_at(index).as_str(), urls.then_at(index).as_str());
-            assert_eq!((at(Some(1)), at(Some(2)), at(None)), (("/ja/login/code", "/ja/account"), ("/ar/login/code", "/ar/account"), ("/login/code", "/account")));
+            let at = |index| (urls.code_at(index).as_str().to_string(), urls.then_at(index).as_str().to_string());
+            assert_eq!([at(Some(1)), at(Some(2)), at(None)].map(|(code, then)| format!("{code} {then}")), ["/ja/login/code /ja/account", "/ar/login/code /ar/account", "/login/code /account"]);
             // Without with_locale: the default language's pages, the same in each (a site with a prefix on every language too)
             let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language()).page(Page::at("/account", campaign).until_deploy()));
-            assert_eq!(targets(&app, 0), (vec!["/en/login/code", "/ja/login/code"], vec!["/en/account", "/ja/account"], 0));
+            assert_eq!(targets(&app, 0), (texts(&["/en/login/code", "/ja/login/code"]), texts(&["/en/account", "/ja/account"]), 0));
             let urls = app.core.login_urls[0].0.get().expect("made");
-            assert_eq!((urls.code_at(None).as_str(), urls.then_at(None).as_str()), ("/en/login/code", "/en/account"));
+            assert_eq!((urls.code_at(None).as_str().to_string(), urls.then_at(None).as_str().to_string()), ("/en/login/code".to_string(), "/en/account".to_string()));
             // A page of `then` marked .unlocalized() on a site with a prefix on every language: at its path, with no prefix
             let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/status")).page(Page::at("/status", status).until_deploy().unlocalized()));
-            assert_eq!(targets(&app, 0).1, vec!["/status", "/status"]);
+            assert_eq!(targets(&app, 0).1, texts(&["/status", "/status"]));
             // A page of `then` added before the flow, marked .unlocalized(), or in some languages, and a path that is no page
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/status", fixed).until_deploy().unlocalized()).email_login(login_in_languages().then("/status")));
-            assert_eq!(targets(&app, 0).1, vec!["/status", "/status", "/status"]);
+            assert_eq!(targets(&app, 0).1, texts(&["/status", "/status", "/status"]));
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/campaign")).page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja])));
-            assert_eq!(targets(&app, 0).1, vec!["/ja/campaign", "/ja/campaign", "/ja/campaign"]);
+            assert_eq!(targets(&app, 0).1, texts(&["/ja/campaign", "/ja/campaign", "/ja/campaign"]));
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/nowhere")));
-            assert_eq!(targets(&app, 0).1, vec!["/nowhere", "/nowhere", "/nowhere"]);
+            assert_eq!(targets(&app, 0).1, texts(&["/nowhere", "/nowhere", "/nowhere"]));
+                    // `then` with a query and a fragment: the page is found by its path, and they are kept (#416)
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/account?tab=settings#top")).page(Page::at("/account", article).until_deploy()));
+            assert_eq!(targets(&app, 0).1, texts(&["/account?tab=settings#top", "/ja/account?tab=settings#top", "/ar/account?tab=settings#top"]));
+            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/account?tab=settings")).page(Page::at("/account", campaign).until_deploy()));
+            assert_eq!(targets(&app, 0).1, texts(&["/en/account?tab=settings", "/ja/account?tab=settings"]));
         }
 
         #[test]
+        fn a_page_of_then_generated_from_a_list_is_in_a_language_its_url_was_written_in() {
+            // A site with a prefix on every language: the record of the languages each URL of the list was written in
+            let listed = |then: &'static str| {
+                __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then(then)).page(Page::at("/posts/{slug}", campaign).prerender_each(|| vec!["/en/posts/a".into(), "/en/posts/b".into(), "/ja/posts/b/".into()])))
+            };
+            let record = hermet_syntax::langs_record::write(2, &[("/posts/a".to_string(), 0b01), ("/posts/b".to_string(), 0b01), ("/posts/b/".to_string(), 0b10)].into_iter().collect()).unwrap();
+            // The manifest is made without the record, which is read when the browser is sent there
+            crate::locale::set_record(None);
+            let (only_english, both) = (listed("/posts/a?from=login"), listed("/posts/b"));
+            crate::locale::set_record(Some(record));
+            // In English only: the English page from a Japanese form. In both: the form's language, as the list wrote it
+            assert_eq!(targets(&only_english, 0).1, texts(&["/en/posts/a?from=login", "/en/posts/a?from=login"]));
+            assert_eq!(targets(&both, 0).1, texts(&["/en/posts/b", "/ja/posts/b/"]));
+            // In no language, and a record that cannot be read: as written, where the Gate answers as for any visit
+            assert_eq!(targets(&listed("/posts/z"), 0).1, texts(&["/posts/z", "/posts/z"]));
+            crate::locale::set_record(None);
+            assert_eq!(targets(&listed("/posts/a"), 0).1, texts(&["/posts/a", "/posts/a"]));
+            // A site whose default language has no prefix has no record: as written, the default language's URL
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/articles/1")).page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/articles/1".into()])));
+            assert_eq!(targets(&app, 0).1, texts(&["/articles/1", "/articles/1", "/articles/1"]));
+        }
+
+#[test]
         fn a_guest_is_sent_to_the_login_page_in_the_language_of_the_page_they_opened() {
             let app = __erase_app(app().guest_redirect("/login").email_login(login_in_languages()));
             let to = |path: &str, next: &str| app.guest_location(path, next).map(|to| to.map_err(|_| "loop"));

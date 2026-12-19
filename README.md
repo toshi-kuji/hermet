@@ -2391,6 +2391,29 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   - A site whose default language has no prefix gets no such file: the path without a language is the default language's URL, which Static Assets answers when it was generated, and the Gate answers 404 when it was not. A site without languages, and one with no list of pages in languages, get none either.
   - The two names are Hermet's in the folder of the main module. A build takes out or replaces only the files Hermet wrote there (a record that begins with `HMLR` and can be read in its form, and a module whose first line names hermet build); a file of one of those names that the site's build wrote is left as it is, and so is the main module's import of it. On a site that gets the record, such a file stops the build, with its path: rename it in the site's build.
 
+- **Words in each language**: Hermet has no file of translations. The words a page shows in each language are the site's Rust: a `match` on the language. For a few words, write it where they are used and give the result to the template; when they are used in more places, move it into a method of the language type:
+
+  ```rust
+  // In a load: few words, where they are used. The template writes <a href="{next_url}">{next_label}</a>
+  let next_label = match ctx.locale() {
+      Lang::En => "Next article",
+      Lang::Ja => "次の記事",
+  };
+
+  // Used in more places: a method of the language type
+  impl Lang {
+      pub fn next_article(self) -> &'static str {
+          match self {
+              Lang::En => "Next article",
+              Lang::Ja => "次の記事",
+          }
+      }
+  }
+  let next_label = ctx.locale().next_article();
+  ```
+
+  - Write no `_ =>` arm. Then a language added to the type (`Lang::Fr`) is a compile error (`E0004`, non-exhaustive patterns) at each `match` with no words for it, until they are written; with a `_` arm the site compiles and shows another language's words. The compiler checks that every language has its words, not that they are a good translation.
+  - The language is the same value in a page, a Server Island, a form's handler (`context::Form<Lang>`) and the functions of a login (`context::Login<Lang>`, below). Hermet's reasons for a field of a form are put in the site's words with `FormState::worded` (below).
 - **Forms in the language of their page**: a form keeps one path (`/contact`), and the page it was sent from tells the handler its language. The template writes `{hermet:lang-field}` in the form, and the handler, registered with `Form::with_context`, takes `context::Form<Lang>`:
 
   ```html
@@ -2478,6 +2501,8 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
 
   - `ctx.locale()` gives the language; `ctx.invalid_page(&view)` and `ctx.invalid_page_in_layout(view, layout)` write the page shown again in it (`{hermet:lang}`, `{hermet:dir}`, `{hermet:lang-field}`), as a form's `context::Form<Lang>` does. `member` is as before: who an address is does not depend on the language.
   - A page in some languages only (`.only_in(…)`): the code page and the page of `then` are in the form's language when the page is in it, else in the default language, else in the first language the page is in. A `then` that is a page marked `.unlocalized()`, or a path that is no page of the manifest, stays as it is written.
+  - A `then` with a query or a fragment (`/account?tab=settings`): the page is found by its path, and the query and the fragment are kept (`/ja/account?tab=settings`).
+  - A page of `then` generated from a list (`.prerender_each`) is in the languages the list wrote its URL in. On a site with a prefix on every language, the browser is sent to it in the form's language when the list wrote it, else in the default language, else in the first, from the record the redirect of a path without a language reads (above), when the browser is sent there. When the list wrote it in none, or the record cannot be read, the URL stays as written, and the Gate answers there as for any visit (a 404, or the error of the record). A site whose default language has no prefix has no record: the URL stays as written, the default language's, whatever the form's language.
   - The field is checked as on any form with a language (above): missing, empty, sent twice, or not a language of the site is 400, before an email is sent, a code is counted or a code is used. The Origin and the limits given with `.limit(…)` come first, as on a site without languages.
   - The path given to `App::guest_redirect` and the one given to `then` are written without a language: one that starts with a language's prefix (`/ja/login`) stops the Worker when the manifest is built, and the message gives the path to write. On a site with a prefix on every language, it is still `/login`, and the default language's page is `/en/login`.
   - The login link of an Island (`ctx.login_url()`) is in the language of its page, and there is none on the login page, in any language.

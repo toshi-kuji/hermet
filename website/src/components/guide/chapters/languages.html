@@ -65,6 +65,25 @@ pub enum Lang {
 <li><code>Lang::path("/articles")</code> checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (<code>/ja/../about</code>). <code>Lang::urls(&amp;path)</code> gives the URL in each language, for <code>hreflang</code> links.</li>
 <li>Each copy of a page is cached apart: <code>/ja/articles/1</code> and <code>/en/articles/1</code> are two entries.</li>
 <li>A template writes <code>&lt;html lang="&#123;hermet:lang}" dir="&#123;hermet:dir}"&gt;</code>, and each copy gets its language's tag and direction. A page in languages whose template writes <code>lang="en"</code> as text is refused when the server starts, since every copy would say English.</li>
+</ul><h2 id="words">Words in each language</h2><p>Hermet has no file of translations. The words a page shows in each language are the site's Rust: a <code>match</code> on the language.</p><p>For a few words, write the <code>match</code> where they are used, and give the result to the template.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.rs</span><pre><code>pub async fn load(ctx: context::Page&lt;Lang&gt;) -&gt; Result&lt;Option&lt;ArticleView&gt;&gt; &#123;
+    let next_label = match ctx.locale() &#123;
+        Lang::En =&gt; "Next article",
+        Lang::Ja =&gt; "次の記事",
+    };
+    Ok(Some(ArticleView &#123; next_label: next_label.to_string(), /* … */ }))
+}</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.html</span><pre><code>&lt;a href="&#123;next_url}"&gt;&#123;next_label}&lt;/a&gt;</code></pre></x-code><p>When the words are used in more places, or there are more of them, move the <code>match</code> into a method of the language type, and call it wherever the language is known.</p><x-code class="doc-code" data-file><span class="doc-file">src/lang.rs</span><pre><code>impl Lang &#123;
+    pub fn next_article(self) -&gt; &amp;'static str &#123;
+        match self &#123;
+            Lang::En =&gt; "Next article",
+            Lang::Ja =&gt; "次の記事",
+        }
+    }
+}
+
+// In a page, a Server Island, a form, or the email of a login
+let next_label = ctx.locale().next_article();</code></pre></x-code><ul>
+<li><strong>Write no <code>_ =&gt;</code> arm.</strong> Then a language added to the type (<code>Lang::Fr</code>) is a compile error (<code>E0004</code>, non-exhaustive patterns) at each <code>match</code> that has no words for it, until they are written. With a <code>_</code> arm the site compiles, and shows another language's words in French. The compiler checks that every language has its words, not that they are a good translation.</li>
+<li>The language is the same value everywhere: <code>ctx.locale()</code> in a page, a Server Island, a form's handler and the functions of a login (below). The reasons Hermet gives for a field of a form are put in the site's words with <code>FormState::worded</code> (below).</li>
 </ul><h2 id="cache-and-purges">Cache and purges</h2><p>Hermet caches each language's copy of a page rendered on request on its own, when its URL is first requested. The first request for <code>/ja/articles/1</code> renders and caches the Japanese page. The English and Brazilian Portuguese entries stay empty until someone requests those URLs.</p>
 <p>The example above sets a five-minute TTL for all languages. Each entry's five minutes start when it enters the cache. Start with an empty cache. All requests below reach the same cache within a minute, with no evictions. The purge row shows the state after the purge takes effect.</p>
 <div class="doc-table" role="region" tabindex="0" aria-label="Cache entries for article 1 by language"><table>
@@ -226,6 +245,8 @@ pub fn message(ctx: context::Login&lt;Lang&gt;, code: &amp;LoginCode) -&gt; Logi
 </tbody></table></div><ul>
 <li><strong><code>ctx</code></strong>: <code>ctx.locale()</code> gives the language, and <code>ctx.invalid_page(&amp;view)</code> and <code>ctx.invalid_page_in_layout(view, layout)</code> write the page shown again in it, as for a form. <code>member</code> is as before.</li>
 <li><strong>A page in some languages only</strong> (<code>.only_in(…)</code>): the code page and the page of <code>then</code> are in the form's language when the page is in it, else in the default language, else in the first language the page is in. A <code>then</code> that is an <code>.unlocalized()</code> page, or no page of the manifest, stays as it is written.</li>
+<li><strong>A <code>then</code> with a query or a fragment</strong> (<code>/account?tab=settings</code>): the page is found by its path, and the query and the fragment are kept (<code>/ja/account?tab=settings</code>).</li>
+<li><strong>A page of <code>then</code> generated from a list</strong> (<code>.prerender_each</code>) is sent to in a language the list wrote its URL in: on a site with a prefix on every language, the form's language when the list wrote it, else the default language, else the first, from the record the redirect of a path without a language reads. When the list wrote it in none, it stays as written, and the Gate answers there as for any visit. A site whose default language has no prefix has no record, and the URL stays as written: the default language's.</li>
 <li><strong>The field</strong> is checked as on any form with a language: a 400 before an email is sent, a code is counted or a code is used.</li>
 <li><strong>Paths without a language</strong>: the path given to <code>App::guest_redirect</code> and the one given to <code>then</code>. On a site with a prefix on every language, it is still <code>/login</code>.</li>
 <li><strong>The login link of an Island</strong> (<code>ctx.login_url()</code>) is in the language of its page, and there is none on the login page, in any language.</li>

@@ -418,6 +418,10 @@ pub struct LocaleHooks {
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
     pub(crate) prefix_at: fn(usize) -> Option<&'static str>,
     pub(crate) count: fn() -> usize,
+    /// The URL of a page generated from a list, at this path without a language, in the language at this index when it
+    /// was written in it, else in the default language, else in its first (the choice of [`listed`], with that
+    /// language for `Accept-Language`). `None` when it was written in none, or the Worker's record cannot be read
+    pub(crate) listed_url: fn(&str, PageLangs, usize) -> Option<String>,
     /// The language at this index of `Locale::ALL` (the render program writes a page in the language of its URL)
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) locale_at: fn(usize) -> PageLocale,
@@ -435,6 +439,10 @@ impl<L: Locale> HooksOf<L> {
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
+        listed_url: |path, langs, index| match listed::<L>(path, langs, L::ALL.get(index).map(|l| l.tag())) {
+            Routed::Redirect(url) => Some(url),
+            _ => None,
+        },
         #[cfg(not(target_arch = "wasm32"))]
         locale_at: locale_of::<L>,
     };
