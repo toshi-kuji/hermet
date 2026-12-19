@@ -47,12 +47,13 @@ const walk = (dir) => {
 walk(publicDir);
 htmlFiles.sort();
 
-check("found all 24 prerendered HTML pages", htmlFiles.length === 24, htmlFiles.length);
+const bookPages = htmlFiles.filter(f => /^(ja\/)?book\//.test(path.relative(publicDir, f).replace(/\\/g, "/")));
+check("found all 24 main site pages", htmlFiles.length - bookPages.length === 24);
 
 const routeFor = (file) => {
   const rel = path.relative(publicDir, file).replace(/\\/g, "/");
   if (rel === "index.html") return "/";
-  return "/" + rel.replace(/\.html$/, "");
+  return "/" + rel.replace(/\/index\.html$/, "/").replace(/\.html$/, "");
 };
 
 const expectedCounts = new Map([
