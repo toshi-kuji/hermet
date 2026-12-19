@@ -14,7 +14,17 @@
 #  5. A page at its path only is one entry: its language paths are 404s that are never cached
 #  6. A queue's consumer writes and purges as the form does (hermet dev queue), for a page and a page kept across
 #     deploys: in every language, and in Japanese alone
-import json, os, re, subprocess, sys
+#  7. A form that takes the language (Form::with_context, Issue #302 part 6): each page writes the field
+#     {hermet:lang-field} in its language, in its form, in a part its load renders and in a Server Island; a name that is
+#     accepted goes to the thanks page in the form's language; one that is not shows the page again (422) in that
+#     language, with the reasons in it, and its Island in it; a field that is missing, empty, sent twice or not a
+#     language of the site is a 400
+#  8. A page a form shows again whose second Island takes another language type than the form's: 500, and neither of
+#     its Islands is called, the first one included
+#  9. {hermet:lang-field} written where no language is known (a form without the language, an API): written as nothing.
+#     The page a form shows again with it is a 500; a redirect and an API's answer are left as they are; a Server Island
+#     that writes it fails and keeps its placeholder
+import json, os, re, subprocess, sys, urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
 from ws import check, curl, finish
@@ -96,4 +106,74 @@ for page, id in [("notes", 2), ("kept", 4)]:
     check("queue: the English text is written again, every language purged (exit 0)", *queue(id, "en", "three", "every"))
     check(f"{en}: MISS with its new text", cached(en) == (200, "MISS", "three"), cached(en))
     check(f"{ja}: MISS too, with its text", cached(ja) == (200, "MISS", "二"), cached(ja))
+
+# 7. The form in the language of its page
+def field(tag):
+    return f'<input type="hidden" name="hermet-lang" value="{tag}">'
+
+def got(path):
+    """The status and the body of a GET."""
+    out = curl("-w", "__S__%{http_code}", B + path)
+    body, status = out.rsplit("__S__", 1)
+    return int(status), body
+
+def contact(*fields, path="/checks/contact"):
+    """A form, the contact form by default, with the pairs as sent (a name can be sent twice): the status, the Location,
+    and the body."""
+    args = ["-D", "-", "-w", "__S__%{http_code}", "-X", "POST", "-H", "origin: " + B, "-H", "content-type: application/x-www-form-urlencoded", "--data", "&".join(
+        f"{k}={urllib.parse.quote_plus(v)}" if v is not None else k for k, v in fields)]
+    out = curl(*args, B + path)
+    text, status = out.rsplit("__S__", 1)
+    head, _, body = text.partition("\r\n\r\n")
+    location = re.search(r"(?mi)^location: (.*?)\r?$", head)
+    return int(status), location.group(1) if location else None, body
+
+def in_language(body, tag, other):
+    """The page is written in `tag`: <html lang>, the field in the form, the part and the Island, and the Island's language."""
+    return (f'<html lang="{tag}"' in body and body.count(field(tag)) == 3 and field(other) not in body
+            and f'<p class="where">{tag}</p>' in body)
+
+for tag, other in [("en", "ja"), ("ja", "en")]:
+    status, body = got(f"/{tag}/checks/contact")
+    check(f"/{tag}/checks/contact: the field in {tag} in the form, the part and the Island", status == 200 and in_language(body, tag, other), body)
+status, location, _ = contact(("hermet-lang", "ja"), ("name", "Aki"))
+check("ja, accepted: 303 to the Japanese thanks page", (status, location) == (303, "/ja/checks/thanks"), (status, location))
+check("/ja/checks/thanks: in Japanese", "送信しました" in got("/ja/checks/thanks")[1])
+status, location, _ = contact(("name", "Aki"), ("hermet-lang", "en"))
+check("en, accepted: 303 to the English thanks page", (status, location) == (303, "/en/checks/thanks"), (status, location))
+status, _, body = contact(("hermet-lang", "ja"), ("name", ""))
+check("ja, no name: 422 in Japanese, with the Japanese reason", status == 422 and in_language(body, "ja", "en") and "お名前を入力してください。" in body, (status, body))
+status, _, body = contact(("hermet-lang", "ja"), ("name", "あ" * 21))
+check("ja, a name too long: 422 with the Japanese reason and what was sent", status == 422 and "20文字以内で入力してください。" in body and "あ" * 21 in body, (status, body))
+status, _, body = contact(("hermet-lang", "en"), ("name", ""))
+check("en, no name: 422 in English, with Hermet's English reason", status == 422 and in_language(body, "en", "ja") and "This field is required." in body, (status, body))
+for fields, why in [
+    ([("name", "Aki")], "missing"),
+    ([("hermet-lang", ""), ("name", "Aki")], "empty"),
+    ([("hermet-lang", None), ("name", "Aki")], "empty, without ="),
+    ([("hermet-lang", "ja"), ("hermet-lang", "ja"), ("name", "Aki")], "twice"),
+    ([("hermet-lang", "ja"), ("name", "Aki"), ("hermet-lang", "en")], "twice, two languages"),
+    ([("hermet-lang", "fr"), ("name", "Aki")], "not a language of the site"),
+    ([("hermet-lang", "JA"), ("name", "Aki")], "not as Hermet writes it"),
+    ([("hermet-lang", "/ja"), ("name", "Aki")], "a URL's prefix"),
+]:
+    status, location, _ = contact(*fields)
+    check(f"the field {why}: 400, and the handler is not called", (status, location) == (400, None), (status, location))
+
+# 8. An Island of another language type on a page a form shows again
+check("/checks/island-calls: no Island called yet", got("/checks/island-calls") == (200, "0"), got("/checks/island-calls"))
+status, _, body = contact(("hermet-lang", "ja"), path="/checks/mixed")
+check("/checks/mixed: 500, the page is not shown", status == 500 and 'class="where"' not in body, (status, body))
+check("/checks/island-calls: neither Island was called, the first one included", got("/checks/island-calls") == (200, "0"), got("/checks/island-calls"))
+
+# 9. The field where no language is known
+status, _, body = contact(("show", "page"), path="/checks/no-language")
+check("a form without the language shows a page with the field: 500", status == 500 and "hermet-lang" not in body, (status, body))
+status, location, _ = contact(("show", "redirect"), path="/checks/no-language")
+check("a form without the language renders the field, then redirects: the 303 is left as it is", (status, location) == (303, "/en/checks/thanks"), (status, location))
+status, _, body = contact(("show", "island"), path="/checks/no-language")
+check("a page shown again whose Island writes the field: 422, the Island fails, and its placeholder is kept",
+      status == 422 and 'data-island="bare"' in body and 'class="where"' not in body and "hermet-lang" not in body, (status, body))
+status, body = got("/checks/no-language")
+check("an API that renders the field: 200 as it is, without the field", status == 200 and 'class=\\"part\\"' in body and "hermet-lang" not in body, (status, body))
 finish()

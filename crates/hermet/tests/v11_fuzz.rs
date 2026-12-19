@@ -64,6 +64,7 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
             Part::Head => out.push_str("<script src=\"/assets/hermet-patch.js\"></script>"),
             Part::PageLang => out.push_str("ja"),
             Part::PageDir => out.push_str("ltr"),
+            Part::LangField => out.push_str("<input type=\"hidden\" name=\"hermet-lang\" value=\"ja\">"),
             Part::Text(_) => {
                 escape_text(&value(field), &mut out);
                 field += 1;

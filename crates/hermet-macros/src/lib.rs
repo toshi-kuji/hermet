@@ -7,7 +7,7 @@
 //!
 //! No syn or quote. The input is just "type name, string", so the standard proc_macro is enough.
 
-use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, page_language, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
+use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, template_language, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 mod cldr_direction;
@@ -427,8 +427,12 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let (parts, offsets) = parse_template_with_offsets(&html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?;
     // {hermet:lang} and {hermet:dir} write the language of a page of a site with languages: the Cargo feature `locales`
     #[cfg(not(feature = "locales"))]
-    if let Some((part, at)) = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find(|(part, _)| matches!(part, Part::PageLang | Part::PageDir)) {
-        let name = if matches!(part, Part::PageLang) { "lang" } else { "dir" };
+    if let Some((part, at)) = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find(|(part, _)| matches!(part, Part::PageLang | Part::PageDir | Part::LangField)) {
+        let name = match part {
+            Part::PageLang => "lang",
+            Part::PageDir => "dir",
+            _ => "lang-field",
+        };
         return Err(format!(
             "{rel}:{}: {{hermet:{name}}} requires the `locales` feature of hermet.\nEnable it on the hermet dependency in Cargo.toml:\nfeatures = [\"locales\"]",
             line(html[..*at].matches('\n').count() + 1)
@@ -451,7 +455,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
         // The line is the one of the placeholder the parser found: the same text may be in a comment before it
         let field = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find_map(|(part, at)| match part {
             Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
-            Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir => None,
+            Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => None,
         });
         if let Some((f, l)) = field {
             return Err(format!(
@@ -476,7 +480,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let problem = block_problem.or(nested).or_else(|| island_problem(rel, &found, wired.as_ref()));
     let names: Vec<&str> = found.iter().map(|(n, _)| *n).collect();
     let document = is_document(&html);
-    let islands_impl = islands_impl(ty, &names, !document, page_language(&parts), if problem.is_none() { wired.as_ref().map(|(entries, _)| entries.as_slice()) } else { None });
+    let islands_impl = islands_impl(ty, &names, !document, template_language(&parts), if problem.is_none() { wired.as_ref().map(|(entries, _)| entries.as_slice()) } else { None });
     // The page's own HTML (PageMarkup) goes only in a layout document, outside its placeholders (2026-11-27): each field
     // interpolated inside a placeholder must be something else, and so must every field of a fragment (a fragment can be
     // embedded anywhere, a placeholder included). A no-op call per field, checked by its type (hermet::PlaceholderContent)
@@ -506,6 +510,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
             // The language of the page being rendered: what the Renderer set for it (a site with languages)
             Part::PageLang => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_lang(), out);".to_string(),
             Part::PageDir => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_dir(), out);".to_string(),
+            Part::LangField => "::hermet::locale::__lang_field(out);".to_string(),
         });
     }
     // A whole document (<head>…</head> then <body>) is also a DocumentTemplate: the view a page may return as it is. A
@@ -557,8 +562,9 @@ fn island_problem(rel: &str, found: &[(&str, usize)], wired: Option<&(Vec<Wired>
 fn islands_impl(ty: &str, found: &[&str], fragment: bool, language: u8, wired: Option<&[Wired]>) -> TokenStream {
     let names: String = found.iter().map(|n| format!("{n:?},")).collect();
     let mut items: TokenStream = format!("const PLACEHOLDER_NAMES: &'static [&'static str] = &[{names}];").parse().unwrap();
-    // What the template writes of its page's language on <html> (hermet_syntax::page_language), which `App::page`
-    // compares with the site's languages. Left to its default, 0, for a template that writes none
+    // What the template writes of its page's language (hermet_syntax::template_language): on <html>, and
+    // {hermet:lang-field} anywhere, which `App::page` compares with the site's languages. Left to its default, 0, for a
+    // template that writes none
     if language != 0 {
         items.extend(format!("const PAGE_LANGUAGE: u8 = {language};").parse::<TokenStream>().unwrap());
     }

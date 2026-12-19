@@ -323,15 +323,53 @@ impl std::fmt::Display for PagePathRefused {
 
 impl std::error::Error for PagePathRefused {}
 
-/// The language the Gate passes to the Server Islands of a page: its index in [`Locale::ALL`] (the default language's
-/// on a page marked `.unlocalized()`). Nothing without the feature `locales`, whose sites have no language to pass.
+/// The language the Gate passes to the Server Islands of a page: the page's (the default language on a page marked
+/// `.unlocalized()`), `None` where there is none. Nothing without the feature `locales`, whose sites have no language
+/// to pass.
 #[cfg(feature = "locales")]
 #[doc(hidden)]
-pub type IslandLang = u8;
+pub type IslandLang = Option<PageLocale>;
 /// The language the Gate passes to the Server Islands of a page: nothing without the feature `locales`.
 #[cfg(not(feature = "locales"))]
 #[doc(hidden)]
 pub type IslandLang = ();
+
+/// A Server Island's work, made and polled in the language of its page ([`made_in_language`]): the views it renders
+/// write it. An Island that writes `{hermet:lang-field}` where no language is known ([`Watched`]) fails, as one that
+/// returns an error does: it is logged, and its placeholder is kept.
+#[cfg(feature = "locales")]
+#[inline(always)]
+pub(crate) fn island_in<'a>(
+    lang: IslandLang,
+    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
+    island_answer(watch(|| made_in_language(lang, make)))
+}
+
+/// What a Server Island answers once it is done ([`island_in`]).
+#[cfg(feature = "locales")]
+fn island_answer<'a>(work: Watched<'a, worker::Result<Option<String>>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
+    Box::pin(async move {
+        match work.await {
+            (_, true) => Err(worker::Error::RustError(FIELD_WITHOUT_LANGUAGE.into())),
+            (answer, false) => answer,
+        }
+    })
+}
+
+/// The language of the templates being written, for the Islands of a page a form shows again ([`crate::InvalidPage`]).
+#[cfg(feature = "locales")]
+#[inline(always)]
+pub(crate) fn rendering_lang() -> IslandLang {
+    rendering()
+}
+
+/// Without the feature `locales`, an Island's work is as it is.
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+pub(crate) fn island_in<'a, T: 'a>((): IslandLang, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    make()
+}
 
 /// The language type of a site that declares none: what the context types take when no language is written
 /// (`context::Page` is `context::Page<NoLocale>`). A site does not write it.

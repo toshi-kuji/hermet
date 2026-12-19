@@ -61,8 +61,8 @@ impl<L: Locale> SiteLocale for L {
     type Current = L;
     const LOCALIZED: bool = true;
     fn current(lang: IslandLang) -> L {
-        // The Gate passes an index of the site's languages, and the manifest refuses an Island of another type
-        L::ALL.get(usize::from(lang)).copied().unwrap_or(L::DEFAULT)
+        // The Gate passes a language of the site's, and the manifest refuses an Island of another type
+        lang.and_then(|lang| L::ALL.get(usize::from(lang.index)).copied()).unwrap_or(L::DEFAULT)
     }
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
@@ -107,8 +107,9 @@ impl PageLangs {
 }
 
 /// The language a page is rendered in, as the Renderer and the templates need it.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PageLocale {
+pub struct PageLocale {
     pub(crate) index: u8,
     pub(crate) tag: &'static str,
     pub(crate) dir: &'static str,
@@ -140,6 +141,9 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
         }
     }
     let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path)))));
+    // What the call writes before it returns its future (static generation polls it here, at once) is in the page's
+    // language; what it writes later, the Renderer's future writes in it ([`InLanguage`])
+    let _rendering = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
     f();
 }
 
@@ -154,14 +158,58 @@ pub(crate) fn page_locale() -> Option<PageLocale> {
 /// and the outer one goes on in the outer language.
 pub(crate) fn render_in<R>(locale: Option<PageLocale>, f: impl FnOnce() -> R) -> R {
     let Some(locale) = locale else { return f() };
-    struct Restore(Option<PageLocale>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            RENDERING.with(|rendering| rendering.set(self.0));
-        }
-    }
-    let _restore = Restore(RENDERING.with(|rendering| rendering.replace(Some(locale))));
+    let _restore = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
     f()
+}
+
+/// Puts back the language of the templates being written that was there before, also when what ran panics.
+struct RestoreRendering(Option<PageLocale>);
+
+impl Drop for RestoreRendering {
+    fn drop(&mut self) {
+        RENDERING.with(|rendering| rendering.set(self.0));
+    }
+}
+
+/// A future whose templates are written in a language: a page's `load`, a Server Island, a form's handler that takes
+/// the language. The language is set on each poll and put back when the poll returns (also when it panics), so another
+/// request's work polled in between, on the same thread, writes in its own language, and nothing is left set when the
+/// future is dropped before it finishes.
+///
+/// It is what `{hermet:lang}`, `{hermet:dir}` and `{hermet:lang-field}` read in a view rendered by the work itself
+/// (`Markup::of`, an Island's view, the page a form shows again). Nothing else reads it: a site's own code gets the
+/// language from its context (`ctx.locale()`).
+pub(crate) struct InLanguage<'a, T> {
+    locale: PageLocale,
+    work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+}
+
+impl<T> std::future::Future for InLanguage<'_, T> {
+    type Output = T;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        let _restore = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(self.locale))));
+        self.work.as_mut().poll(cx)
+    }
+}
+
+/// The work `make` returns, run in `locale`: the call that makes it, and each poll of it ([`InLanguage`]). A handler or
+/// an Island may render a view before it returns its future (a closure that renders, then returns `async move { … }`),
+/// and that view is in the language too. As it is for none.
+pub(crate) fn made_in_language<'a, T: 'a>(locale: Option<PageLocale>, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    in_language(locale, render_in(locale, make))
+}
+
+/// `work` run in `locale` ([`InLanguage`]), or as it is for none.
+pub(crate) fn in_language<'a, T: 'a>(locale: Option<PageLocale>, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    match locale {
+        Some(locale) => Box::pin(InLanguage { locale, work }),
+        None => work,
+    }
+}
+
+/// The language of the templates being written, if any: what a form shows again is in it ([`crate::InvalidPage`]).
+pub(crate) fn rendering() -> Option<PageLocale> {
+    RENDERING.with(|rendering| rendering.get())
 }
 
 std::thread_local! {
@@ -181,9 +229,8 @@ impl Drop for RestoreSite {
     }
 }
 
-/// Runs `f` with `default` as the site's default language, and puts back what was there (the render program, for the
-/// pages it writes).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+/// Runs `f` with `default` as the site's default language, and puts back what was there: the render program, for the
+/// pages it writes, and the Gate, for the call that makes a handler's work (`crate::runtime::in_site`).
 pub(crate) fn in_site<R>(default: PageLocale, f: impl FnOnce() -> R) -> R {
     let _restore = RestoreSite(SITE_DEFAULT.with(|site| site.replace(Some(default))));
     f()
@@ -210,8 +257,6 @@ pub(crate) fn site_default_is_empty() -> bool {
     SITE_DEFAULT.with(|site| site.get().is_none())
 }
 
-/// What a handler of the Gate returns (`crate::runtime::in_site`)
-pub(crate) type InSiteWork = std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<worker::Response, crate::Reject>>>>;
 
 /// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the default of the site whose work is
 /// running. A site that declares no languages has neither, and its template stops there with the reason. (A page of
@@ -220,6 +265,100 @@ fn written() -> PageLocale {
     RENDERING.with(|rendering| rendering.get()).or_else(|| SITE_DEFAULT.with(|default| default.get())).unwrap_or_else(|| {
         panic!("a template writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages")
     })
+}
+
+/// `{hermet:lang-field}`: the hidden field that sends the language of the page with its form (`hermet-lang`), which a
+/// form's handler that takes the language reads (`context::Form<Lang>`). Called by templates.
+///
+/// Only in a language the work is written in: a page's template, a view its `load` or an Island renders, the page a
+/// form taking the language shows again. Not the site's default language: a template written where no language is known
+/// (a form's handler that does not take the language) would send the default language, and the visitor would get the
+/// answer in another language than the page.
+///
+/// Where no language is known, the field is written as nothing (its form is then refused, 400), the reason is logged,
+/// and the work that wrote it records it ([`Watched`]). It does not stop the Worker: what the record changes is decided
+/// where the work's answer is used (`crate::runtime`). The page a form shows again is answered 500, a Server Island
+/// fails and keeps its placeholder, and static generation stops. A redirect or an API's answer is left as it is: the
+/// handler may already have written something, and a 500 would have the visitor send it again.
+#[doc(hidden)]
+pub fn __lang_field(out: &mut String) {
+    let Some(locale) = rendering() else {
+        field_without_language();
+        return;
+    };
+    out.push_str("<input type=\"hidden\" name=\"");
+    out.push_str(hermet_syntax::LANG_FIELD);
+    out.push_str("\" value=\"");
+    crate::escape_attr(locale.tag, out);
+    out.push_str("\">");
+}
+
+/// Why `{hermet:lang-field}` was written as nothing ([`__lang_field`]).
+pub(crate) const FIELD_WITHOUT_LANGUAGE: &str = "a template writes {hermet:lang-field} where no page's language is known, and it is written as nothing: a view written by a form's handler that does not take the language (Form::at), by an API, or by code that is not a page's load or a Server Island. Render it from a page, an Island, or a handler that takes context::Form<Lang>";
+
+std::thread_local! {
+    /// Whether the work being run wrote `{hermet:lang-field}` where no language was known. Each work keeps its own
+    /// ([`Watched`], [`watched`]): it is put in place when the work runs and taken back when it stops.
+    static FIELD_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline(never)]
+fn field_without_language() {
+    #[cfg(target_arch = "wasm32")]
+    worker::console_error!("{FIELD_WITHOUT_LANGUAGE}");
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{FIELD_WITHOUT_LANGUAGE}");
+    FIELD_REFUSED.with(|refused| refused.set(true));
+}
+
+/// Puts back the record of the work that was running, also when what ran panics.
+struct RestoreRefused(bool);
+
+impl Drop for RestoreRefused {
+    fn drop(&mut self) {
+        FIELD_REFUSED.with(|refused| refused.set(self.0));
+    }
+}
+
+/// Runs `f` with a record of its own, and gives it back with what `f` returns: whether `f` wrote `{hermet:lang-field}`
+/// where no language was known. What was recorded around it is put back as it was.
+pub(crate) fn watched<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let _restore = RestoreRefused(FIELD_REFUSED.with(|refused| refused.replace(false)));
+    let value = f();
+    (value, FIELD_REFUSED.with(|refused| refused.get()))
+}
+
+/// A work that keeps its own record of `{hermet:lang-field}` written where no language was known, from the call that
+/// made it ([`watch`]) to its end: put in place on each poll and taken back when the poll returns, so what one work
+/// wrote before an await is still there after it, and another request's work polled in between neither sees it nor adds
+/// to it. A work run inside it keeps its own as well. Its output is the work's, and whether it wrote the field so.
+pub(crate) struct Watched<'a, T> {
+    work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+    refused: bool,
+}
+
+impl<T> std::future::Future for Watched<'_, T> {
+    type Output = (T, bool);
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<(T, bool)> {
+        let this = self.get_mut();
+        let _restore = RestoreRefused(FIELD_REFUSED.with(|refused| refused.replace(this.refused)));
+        let poll = this.work.as_mut().poll(cx);
+        this.refused = FIELD_REFUSED.with(|refused| refused.get());
+        poll.map(|value| (value, this.refused))
+    }
+}
+
+/// What was recorded outside any work, taken: a render program writes its pages outside works
+/// ([`crate::prerender::write_prerendered`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn take_recorded() -> bool {
+    FIELD_REFUSED.with(|refused| refused.replace(false))
+}
+
+/// The work `make` returns, with its own record ([`Watched`]): what the call that makes it writes is in it too.
+pub(crate) fn watch<'a, T: 'a>(make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> Watched<'a, T> {
+    let (work, refused) = watched(make);
+    Watched { work, refused }
 }
 
 /// The value of `{hermet:lang}`: the tag of the language of the page being written. Called by templates.
@@ -271,11 +410,9 @@ pub struct LocaleHooks {
     pub(crate) kept_html_key: fn(&str) -> String,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) with_page: fn(PageLocale, &str, &mut dyn FnMut()),
-    /// The site's default language (the render program writes a generated page in it)
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// The site's default language: the render program writes a generated page in it, and a handler's work runs in it
+    /// (`crate::runtime::in_site`)
     pub(crate) default_locale: fn() -> PageLocale,
-    /// A handler's work (a form, an API), run in the site ([`InSite`])
-    pub(crate) in_site: fn(InSiteWork) -> InSiteWork,
     /// The tag of the language whose prefix is this first segment of a path, compared ignoring case
     pub(crate) prefix_of: fn(&str) -> Option<&'static str>,
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
@@ -295,7 +432,6 @@ impl<L: Locale> HooksOf<L> {
         kept_html_key: |html_key| format!("{html_key}-{}", fingerprint::<L>()),
         with_page,
         default_locale: || locale_of::<L>(default_index::<L>()),
-        in_site: |work| Box::pin(InSite { default: locale_of::<L>(default_index::<L>()), work }),
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
@@ -304,7 +440,12 @@ impl<L: Locale> HooksOf<L> {
     };
 }
 
-fn locale_of<L: Locale>(index: usize) -> PageLocale {
+/// A language of the site as the templates write it.
+pub(crate) fn locale_index<L: Locale>(locale: L) -> PageLocale {
+    locale_of::<L>(L::ALL.iter().position(|l| *l == locale).unwrap_or(0))
+}
+
+pub(crate) fn locale_of<L: Locale>(index: usize) -> PageLocale {
     let l = L::ALL[index];
     PageLocale { index: index as u8, tag: l.tag(), dir: l.dir().as_str() }
 }
@@ -832,6 +973,109 @@ mod tests {
         assert_eq!(prefix_of::<L>("en"), None);
     }
 
+    /// The language the templates would be written in now
+    fn now() -> Option<&'static str> {
+        rendering().map(|locale| locale.tag)
+    }
+
+    /// Waits once: pending on the first poll, ready on the second
+    struct Once(bool);
+    impl std::future::Future for Once {
+        type Output = ();
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if std::mem::replace(&mut self.0, true) {
+                std::task::Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+    }
+
+    fn poll<T>(work: &mut std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>) -> std::task::Poll<T> {
+        work.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    /// The field `{hermet:lang-field}` writes now
+    fn field() -> String {
+        let mut out = String::new();
+        __lang_field(&mut out);
+        out
+    }
+
+    #[test]
+    fn two_works_polled_in_turn_each_write_in_their_own_language() {
+        let work = || async {
+            let before = (now(), field());
+            Once(false).await;
+            (before, (now(), field()))
+        };
+        let mut ja = in_language(Some(locale_of::<L>(1)), Box::pin(work()));
+        let mut pt = in_language(Some(locale_of::<L>(2)), Box::pin(work()));
+        assert!(poll(&mut ja).is_pending());
+        assert!(rendering_is_empty(), "nothing is left set between two polls");
+        assert!(poll(&mut pt).is_pending());
+        assert!(rendering_is_empty());
+        let std::task::Poll::Ready(pt) = poll(&mut pt) else { panic!("pt is ready") };
+        let std::task::Poll::Ready(ja) = poll(&mut ja) else { panic!("ja is ready") };
+        let ja_field = r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string();
+        let pt_field = r#"<input type="hidden" name="hermet-lang" value="pt-BR">"#.to_string();
+        assert_eq!(ja, ((Some("ja"), ja_field.clone()), (Some("ja"), ja_field)), "the language is kept across an await");
+        assert_eq!(pt, ((Some("pt-BR"), pt_field.clone()), (Some("pt-BR"), pt_field)));
+        assert!(rendering_is_empty());
+    }
+
+    #[test]
+    fn a_work_in_another_language_inside_one_puts_the_outer_language_back() {
+        let mut outer = in_language(
+            Some(locale_of::<L>(1)),
+            Box::pin(async {
+                let inner = in_language(Some(locale_of::<L>(2)), Box::pin(async {
+                    Once(false).await;
+                    now()
+                }))
+                .await;
+                (inner, now())
+            }),
+        );
+        assert!(poll(&mut outer).is_pending());
+        assert_eq!(poll(&mut outer), std::task::Poll::Ready((Some("pt-BR"), Some("ja"))));
+        // None leaves the language as it is: a page's work with none, inside another's
+        let mut none = in_language(Some(locale_of::<L>(1)), Box::pin(async { in_language(None, Box::pin(async { now() })).await }));
+        assert_eq!(poll(&mut none), std::task::Poll::Ready(Some("ja")));
+        assert!(rendering_is_empty());
+    }
+
+    #[test]
+    fn nothing_is_left_set_when_a_work_is_dropped_or_panics() {
+        let mut dropped = in_language(Some(locale_of::<L>(1)), Box::pin(Once(false)));
+        assert!(poll(&mut dropped).is_pending());
+        drop(dropped);
+        assert!(rendering_is_empty(), "a work dropped before it finishes (a timeout) leaves nothing");
+        let panicked = std::panic::catch_unwind(|| {
+            let mut work = in_language(Some(locale_of::<L>(1)), Box::pin(async { panic!("a load that panics") }));
+            let _ = poll::<()>(&mut work);
+        });
+        assert!(panicked.is_err());
+        assert!(rendering_is_empty(), "put back when the work panics");
+    }
+
+    #[test]
+    fn the_language_field_is_written_only_in_a_known_language() {
+        // No language: written as nothing, and recorded; it does not send the default one, nor stop the Worker
+        assert_eq!(watched(field), (String::new(), true));
+        // The site's default language, which {hermet:lang} falls back to, is not taken by the field
+        let default = locale_of::<L>(0);
+        in_site(default, || {
+            assert_eq!(__page_lang(), "en");
+            assert_eq!(watched(field), (String::new(), true));
+        });
+        assert_eq!(watched(|| render_in(Some(locale_of::<L>(1)), field)), (r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string(), false));
+        // Static generation calls the load and polls it inside with_page: the language is set there
+        with_page(locale_of::<L>(2), "/pt-br/about", &mut || assert_eq!(now(), Some("pt-BR")));
+        assert!(rendering_is_empty());
+    }
+
     #[test]
     fn the_language_being_rendered_is_put_back() {
         let ja = locale_of::<L>(1);
@@ -855,4 +1099,105 @@ mod tests {
         });
         assert_eq!(page_locale(), None);
     }
+
+    /// What is recorded now, outside any work's own record
+    fn recorded() -> bool {
+        FIELD_REFUSED.with(|refused| refused.get())
+    }
+
+    /// A work that writes the field without a language before an await (`before`) and after it (`after`)
+    fn writing(before: bool, after: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+        Box::pin(async move {
+            if before {
+                field();
+            }
+            Once(false).await;
+            if after {
+                field();
+            }
+        })
+    }
+
+    fn poll_watched<T>(work: &mut Watched<'_, T>) -> std::task::Poll<(T, bool)> {
+        std::future::Future::poll(std::pin::Pin::new(work), &mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[test]
+    fn a_works_record_of_the_field_is_kept_across_its_awaits_and_apart_from_other_works() {
+        // Written when the work is made, before an await, after it, or not at all; polled in turn
+        let mut at_call = watch(|| {
+            field();
+            writing(false, false)
+        });
+        assert!(!recorded(), "taken with the work once it is made");
+        let mut before = watch(|| writing(true, false));
+        let mut after = watch(|| writing(false, true));
+        let mut none = watch(|| writing(false, false));
+        for work in [&mut at_call, &mut before, &mut after, &mut none] {
+            assert!(poll_watched(work).is_pending());
+            assert!(!recorded(), "nothing is left for the next work");
+        }
+        // Found after the await, in the work that wrote it, and in no other
+        assert_eq!(poll_watched(&mut none), std::task::Poll::Ready(((), false)));
+        assert_eq!(poll_watched(&mut after), std::task::Poll::Ready(((), true)));
+        assert_eq!(poll_watched(&mut before), std::task::Poll::Ready(((), true)), "written before the await, found after it");
+        assert_eq!(poll_watched(&mut at_call), std::task::Poll::Ready(((), true)), "written when it was made, found at its end");
+        assert!(!recorded());
+    }
+
+    #[test]
+    fn a_work_inside_another_keeps_its_own_record() {
+        // The outer work wrote before the inner one ran, and the inner one writes: each keeps its own
+        let mut outer = watch(|| {
+            Box::pin(async {
+                field();
+                let inner = watch(|| writing(false, true)).await;
+                (inner.1, recorded())
+            })
+        });
+        assert!(poll_watched(&mut outer).is_pending());
+        assert_eq!(poll_watched(&mut outer), std::task::Poll::Ready(((true, true), true)), "the outer one's record is still there after the inner one");
+        // An outer work that writes nothing is not marked by an inner one that does
+        let mut clean = watch(|| Box::pin(async { watch(|| writing(true, false)).await.1 }));
+        assert!(poll_watched(&mut clean).is_pending());
+        assert_eq!(poll_watched(&mut clean), std::task::Poll::Ready((true, false)));
+        // The same without futures
+        assert_eq!(watched(|| watched(field).1), (true, false));
+        assert!(!recorded());
+    }
+
+    #[test]
+    fn a_record_is_not_left_behind_when_a_work_is_dropped_or_panics() {
+        // Dropped after it wrote, before its end (a timeout, a request that went away)
+        let mut dropped = watch(|| writing(true, false));
+        assert!(poll_watched(&mut dropped).is_pending());
+        drop(dropped);
+        assert!(!recorded());
+        assert_eq!(watched(|| ()), ((), false), "the next work starts with nothing");
+        // A poll that panics after it wrote
+        let mut panics = watch(|| {
+            Box::pin(async {
+                field();
+                panic!("the work panics");
+            })
+        });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_watched(&mut panics))).is_err());
+        assert!(!recorded());
+        assert!(std::panic::catch_unwind(|| watched(|| {
+            field();
+            panic!("the call panics");
+        }))
+        .is_err());
+        assert!(!recorded());
+        // Written outside any work (a queue's consumer, a cron): logged only. A work run after it does not take it, and
+        // what was there is put back after the work's poll
+        field();
+        assert!(recorded());
+        let mut later = watch(|| writing(false, false));
+        assert!(poll_watched(&mut later).is_pending());
+        assert!(recorded(), "put back as it was");
+        assert_eq!(poll_watched(&mut later), std::task::Poll::Ready(((), false)));
+        FIELD_REFUSED.with(|refused| refused.set(false));
+    }
+
 }

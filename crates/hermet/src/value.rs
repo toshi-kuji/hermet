@@ -64,7 +64,8 @@ pub trait Islands {
     /// The placeholders (`data-island`) in this template, outside `<template>`, in order.
     const PLACEHOLDER_NAMES: &'static [&'static str] = &[];
     /// What the template writes of its page's language on `<html>`: 1 for a `lang` or `dir` written as text, 2 for
-    /// `{hermet:lang}` or `{hermet:dir}` (`hermet_syntax::page_language`).
+    /// `{hermet:lang}` or `{hermet:dir}` (`hermet_syntax::page_language`); and 4 for `{hermet:lang-field}` anywhere
+    /// (`hermet_syntax::PAGE_LANG_FIELD`).
     const PAGE_LANGUAGE: u8 = 0;
     /// Registers the Islands of the `islands { … }` block.
     fn wire<K: crate::IslandWiring>(_islands: &mut crate::IslandRegistry<K>) {}

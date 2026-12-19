@@ -427,8 +427,10 @@ jobs:
       # The cache and the purges of a page in languages (Issue #302, part 5), in the test site examples/languages-checks
       # on hermet dev: one entry per language, a purge of one language leaves the other's copy with its old text, a 404
       # cached before a translation goes with the purge of every language (Lang::purges), a page kept across deploys
-      # is purged the same way, a page at its path only is one entry, and a queue's consumer purges as a form does
-      - name: Languages - the cache and the purges of a page in each language (tests/local.py)
+      # is purged the same way, a page at its path only is one entry, and a queue's consumer purges as a form does.
+      # A form in the language of its page (part 6): the field {hermet:lang-field} in each language, the redirect and the
+      # page shown again (422) in the form's language with the reasons in it, and the 400s of the field
+      - name: Languages - the cache and the purges of a page in each language, and a form in its page's language (tests/local.py)
         working-directory: examples/languages-checks
         run: |
           cargo test --locked -p hermet-languages-checks
@@ -693,6 +695,13 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_build_runs_the_built_worker_once_to_check_its_manifest --nocapture
+      # A site built with the feature locales that declares no languages, whose page's load renders a part with
+      # {hermet:lang-field} (Issue #302): on hermet dev, the page is a 500 that the Renderer does not let be stored, on
+      # each request, and the other pages answer as before. One test of deploy_rust.rs, by name
+      - name: A page with the language field on a site without languages is a 500 that is not cached (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_page_with_the_language_field_and_no_language_is_a_500_that_is_not_cached --nocapture
 
   deploy_mock:
     name: hermet deploy against a mock of Cloudflare's API (nothing is sent to a real account)
