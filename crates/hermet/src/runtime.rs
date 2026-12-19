@@ -5045,6 +5045,15 @@ pub(crate) struct AppCore {
     /// `then` (`App::email_login`)
     #[cfg(feature = "locales")]
     login_urls: Vec<(LoginUrls, String, String)>,
+    /// On a site with languages, the preparation of the login pages per language ([`login_in_languages`]), run when the
+    /// manifest is complete. Set by `App::guest_redirect` and `App::email_login`: the code is in the Worker only when
+    /// the site calls one of them, not on every site with languages
+    #[cfg(feature = "locales")]
+    prepare_login: Option<fn(&App, &crate::locale::LocaleHooks)>,
+    /// On a site with languages, the login page in the language of the page at a path ([`App::login_page_for`]). Set
+    /// by `App::guest_redirect`, as `prepare_login`
+    #[cfg(feature = "locales")]
+    make_login: Option<fn(&App, &crate::locale::LocaleHooks, &str, &Url) -> Option<Url>>,
     /// The databases of the login flows, each once: the scheduled run removes their requests that are over
     login_dbs: Vec<crate::D1>,
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
@@ -5078,7 +5087,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -5464,10 +5473,11 @@ impl App {
     #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
     fn login_page_for(&self, path: &str) -> Option<Url> {
         let login = self.core.login.as_ref()?;
+        // Through the function `App::guest_redirect` set: this common path has no reference to the login URLs per
+        // language, which a site without a login page then does not have
         #[cfg(feature = "locales")]
-        if let Some(hooks) = self.core.locales {
-            let index = island_lang(self, path).map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
-            return Url::local(&url_in_page_language(self, hooks, login.as_str(), index));
+        if let (Some(hooks), Some(make)) = (self.core.locales, self.core.make_login) {
+            return make(self, hooks, path, login);
         }
         Some(login.clone())
     }
@@ -5509,7 +5519,7 @@ impl App {
 /// On a site with languages: the login page (`App::guest_redirect`) and the page of each login flow's `then` are paths
 /// without a language, and each flow knows its code page and its page of `then` in each language. Stops otherwise.
 #[cfg(feature = "locales")]
-fn login_in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks) {
+fn login_in_languages(app: &App, hooks: &crate::locale::LocaleHooks) {
     let refuse_prefix = |what: &str, path: &str| {
         let first = without_query(path).0.trim_start_matches('/').split('/').next().unwrap_or("");
         if let Some(tag) = (hooks.prefix_of)(first) {
@@ -5540,7 +5550,7 @@ fn login_in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::Locale
 /// a URL the record has in no language (or a record that cannot be read: the Gate answers there as it does for any
 /// visit) stay as written.
 #[cfg(feature = "locales")]
-fn url_in_page_language<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, written: &str, index: usize) -> String {
+fn url_in_page_language(app: &App, hooks: &crate::locale::LocaleHooks, written: &str, index: usize) -> String {
     let (path, rest) = without_query(written);
     let Some((page, _)) = app.find(route_of(path)) else {
         return written.to_string();
@@ -5560,7 +5570,7 @@ fn url_in_page_language<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::Loca
 /// from a list is looked up in the Worker's record when the browser is sent there, as the Gate looks up a visit: the
 /// manifest is also made where there is no record (the check of the manifest when the Worker is built).
 #[cfg(feature = "locales")]
-fn in_languages<L: SiteLocale>(app: &App<L>, hooks: &crate::locale::LocaleHooks, written: &str) -> InLanguages {
+fn in_languages(app: &App, hooks: &crate::locale::LocaleHooks, written: &str) -> InLanguages {
     let url = |text: &str| crate::LocalUrl::new(text).expect("a URL of the site with a language's prefix");
     let (path, rest) = without_query(written);
     match app.find(route_of(path)) {
@@ -5597,12 +5607,15 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
         refuse_language_without_languages(&app.core.pages);
     }
     #[cfg(feature = "locales")]
-    if let Some(hooks) = L::hooks() {
-        login_in_languages(&app, hooks);
-    }
-    #[cfg(feature = "locales")]
     refuse_islands_of_other_languages(&app.core.pages, L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())));
-    App { core: app.core, _locale: std::marker::PhantomData }
+    let app = App { core: app.core, _locale: std::marker::PhantomData };
+    // Through the function `App::guest_redirect` or `App::email_login` set, once the manifest is complete (a page can
+    // be added after the login flow): a site that calls neither has none of this code
+    #[cfg(feature = "locales")]
+    if let (Some(prepare), Some(hooks)) = (app.core.prepare_login, L::hooks()) {
+        prepare(&app, hooks);
+    }
+    app
 }
 
 impl<L: SiteLocale> App<L> {
@@ -6251,6 +6264,14 @@ impl<L: SiteLocale> App<L> {
     pub fn guest_redirect(mut self, path: &str) -> Self {
         assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
         self.core.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
+        #[cfg(feature = "locales")]
+        {
+            self.core.prepare_login = Some(login_in_languages);
+            self.core.make_login = Some(|app, hooks, path, login| {
+                let index = island_lang(app, path).map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
+                Url::local(&url_in_page_language(app, hooks, login.as_str(), index))
+            });
+        }
         self
     }
 
@@ -6325,7 +6346,10 @@ impl<L: SiteLocale> App<L> {
             urls: Default::default(),
         });
         #[cfg(feature = "locales")]
-        self.core.login_urls.push((run.urls.clone(), run.code_path.as_str().to_string(), run.then.as_str().to_string()));
+        {
+            self.core.login_urls.push((run.urls.clone(), run.code_path.as_str().to_string(), run.then.as_str().to_string()));
+            self.core.prepare_login = Some(login_in_languages);
+        }
         let (asks, checks) = (run.clone(), run);
         let mut ask = Lc::login_form(&ask_path, move |deps, locale, form| login_ask(asks.clone(), deps, locale, form));
         let mut check = Lc::login_form(&code_path, move |deps, locale, form| login_check(checks.clone(), deps, locale, form));
@@ -10741,11 +10765,45 @@ mod tests {
             assert_eq!(targets(&app, 0).1, texts(&["/ja/campaign", "/ja/campaign", "/ja/campaign"]));
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/nowhere")));
             assert_eq!(targets(&app, 0).1, texts(&["/nowhere", "/nowhere", "/nowhere"]));
-                    // `then` with a query and a fragment: the page is found by its path, and they are kept (#416)
+            // `then` with a query and a fragment: the page is found by its path, and they are kept (#416)
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/account?tab=settings#top")).page(Page::at("/account", article).until_deploy()));
             assert_eq!(targets(&app, 0).1, texts(&["/account?tab=settings#top", "/ja/account?tab=settings#top", "/ar/account?tab=settings#top"]));
             let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/account?tab=settings")).page(Page::at("/account", campaign).until_deploy()));
             assert_eq!(targets(&app, 0).1, texts(&["/en/account?tab=settings", "/ja/account?tab=settings"]));
+        }
+
+        /// The login code for languages is set by `App::guest_redirect` and `App::email_login`: a site with languages that
+        /// calls neither does not have it in its Worker (#416). Each one alone, both in either order, and a flow without
+        /// `with_locale`, work as before
+        #[test]
+        fn only_a_site_with_a_login_page_or_flow_has_the_login_code_for_languages() {
+            let guest = |app: &App, path: &str| app.guest_location(path, path).map(|to| to.map_err(|_| "loop"));
+            let login_page = || app().page(Page::at("/login", article).until_deploy());
+            // Neither: nothing to prepare, and a guest gets 401
+            let neither = __erase_app(app());
+            assert!(neither.core.prepare_login.is_none() && neither.core.make_login.is_none());
+            assert_eq!(guest(&neither, "/ja/articles/1"), None);
+            // The login page alone: in the language of the page the guest opened
+            let page_only = __erase_app(login_page().guest_redirect("/login"));
+            assert!(page_only.core.prepare_login.is_some() && page_only.core.make_login.is_some());
+            assert_eq!(guest(&page_only, "/ja/articles/1"), Some(Ok("/ja/login?next=/ja/articles/1".to_string())));
+            // A flow alone: its pages in each language, and no login page
+            let flow_only = __erase_app(app().email_login(login_in_languages().then("/articles/1")));
+            assert!(flow_only.core.prepare_login.is_some() && flow_only.core.make_login.is_none());
+            assert_eq!(targets(&flow_only, 0).1, texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"]));
+            assert_eq!(guest(&flow_only, "/ja/articles/1"), None);
+            // Both, in either order, and a flow without with_locale
+            let both = [
+                __erase_app(app().guest_redirect("/login").email_login(login_in_languages().then("/articles/1"))),
+                __erase_app(app().email_login(login_in_languages().then("/articles/1")).guest_redirect("/login")),
+            ];
+            for app in &both {
+                assert_eq!(targets(app, 0).1, texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"]));
+                assert_eq!(guest(app, "/ar/articles/1"), Some(Ok("/ar/login?next=/ar/articles/1".to_string())));
+            }
+            let without = __erase_app(app().email_login(login_without_language().then("/articles/1")).guest_redirect("/login"));
+            assert_eq!(without.core.login_urls[0].0.get().expect("made").then_at(None).as_str(), "/articles/1");
+            assert_eq!(guest(&without, "/ja/articles/1"), Some(Ok("/ja/login?next=/ja/articles/1".to_string())));
         }
 
         #[test]
@@ -10771,15 +10829,15 @@ mod tests {
             let unprefixed = |then: &'static str| {
                 __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then(then)).page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/1".into(), "/articles/2".into(), "/ja/articles/2".into()])))
             };
-            let (only_japanese, two, folder) = (unprefixed("/articles/1"), unprefixed("/articles/2?from=login"), unprefixed("/articles/1/"));
+            let (only_japanese, two, folder) = (unprefixed("/articles/1#top"), unprefixed("/articles/2?from=login"), unprefixed("/articles/1/"));
             crate::locale::set_record(Some(hermet_syntax::langs_record::write(3, &[("/articles/1".to_string(), 0b010), ("/articles/2".to_string(), 0b011)].into_iter().collect()).unwrap()));
-            assert_eq!(targets(&only_japanese, 0).1, texts(&["/ja/articles/1", "/ja/articles/1", "/ja/articles/1"]));
+            assert_eq!(targets(&only_japanese, 0).1, texts(&["/ja/articles/1#top", "/ja/articles/1#top", "/ja/articles/1#top"]));
             assert_eq!(targets(&two, 0).1, texts(&["/articles/2?from=login", "/ja/articles/2?from=login", "/articles/2?from=login"]));
             // `then` written as a folder: the same page
             assert_eq!(targets(&folder, 0).1, texts(&["/ja/articles/1", "/ja/articles/1", "/ja/articles/1"]));
             // No record: as written
             crate::locale::set_record(None);
-            assert_eq!(targets(&only_japanese, 0).1, texts(&["/articles/1", "/articles/1", "/articles/1"]));
+            assert_eq!(targets(&only_japanese, 0).1, texts(&["/articles/1#top", "/articles/1#top", "/articles/1#top"]));
         }
 
 #[test]
