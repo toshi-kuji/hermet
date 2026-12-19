@@ -120,7 +120,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 /// The project goes in a new folder named after it (`hermet new my-site`), or in `here` itself (`hermet new .`,
 /// Issue #419), which then gives the project its name. Where it goes and which files it has are decided apart: the
 /// same files are written either way, by the same steps. Every path is looked at before the first file is written
-/// ([`in_the_way`]), and a file is only ever made new: the command overwrites nothing and merges nothing.
+/// ([`in_the_way`]), and a file is only ever made new: the command overwrites nothing and merges nothing. A new
+/// folder is made by the command itself ([`new_folder`]), so it holds nothing that the command did not write.
 fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     let (mut project, mut hermet_path, mut markdown) = (None, None, false);
     let mut args = Args::new(args);
@@ -164,13 +165,18 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
             if found.len() == 1 { "it" } else { "them" },
         ));
     }
+    // A new folder is made by this command and by nothing else: one that came to be there since the look above is
+    // not written into
+    if !current {
+        new_folder(&dir).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{project} already exists (it was made while hermet new ran). Nothing was written in it"),
+            _ => format!("cannot make the folder {project}: {e}"),
+        })?;
+    }
     for (index, (file, body)) in files.iter().enumerate() {
         let to = dir.join(file);
-        write_new(&to, body).map_err(|e| {
-            // Between the look above and this file, something else made it: what is written stays, and is named
-            let written = files[..index].iter().map(|(file, _)| *file).collect::<Vec<_>>().join(", ");
-            format!("cannot write {}: {e}{}", to.display(), if index == 0 { String::new() } else { format!(". Written before it, and still there: {written}") })
-        })?;
+        let written: Vec<&str> = files[..index].iter().map(|(file, _)| *file).collect();
+        write_new(&to, body).map_err(|failed| not_written(&to.display().to_string(), &failed, &written))?;
     }
     let mut printed = vec![if current { format!("Created the project {name} in the current folder ({} files).", files.len()) } else { format!("Created {project} ({} files).", files.len()) }];
     printed.extend(next_steps((!current).then_some(project), markdown));
@@ -218,13 +224,46 @@ fn in_the_way<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<Strin
     found
 }
 
-/// Writes a file that is not there yet, with the folders above it. A file that is there is an error, never overwritten.
-fn write_new(to: &Path, body: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(parent) = to.parent() {
+/// Makes the folder of a new project, with the folders above it. The folder itself is made by this call or not at
+/// all: one that is there, also one made since it was looked for, is an error, and nothing is put in it.
+fn new_folder(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::OpenOptions::new().write(true).create_new(true).open(to)?.write_all(body.as_bytes())
+    fs::create_dir(dir)
+}
+
+/// Why a file of the project was not written.
+#[derive(Debug)]
+enum Failed {
+    /// The file was not made: it is there already (made since the paths were looked at), or cannot be made
+    Make(std::io::Error),
+    /// The file was made, and writing its text stopped (a full disk): it is there, with a part of its text or none
+    Write(std::io::Error),
+}
+
+/// Writes a file that is not there yet, with the folders above it. A file that is there is an error, never overwritten.
+fn write_new(to: &Path, body: &str) -> Result<(), Failed> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(Failed::Make)?;
+    }
+    let file = fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(Failed::Make)?;
+    put(file, body)
+}
+
+/// Writes the text of a file that was just made. From here on, a failure leaves the file there.
+fn put(mut file: impl std::io::Write, body: &str) -> Result<(), Failed> {
+    file.write_all(body.as_bytes()).map_err(Failed::Write)
+}
+
+/// The message when a file of the project could not be written, after the paths were found free: what stopped it,
+/// and what the command leaves behind, which is the owner's to remove. A file whose writing stopped is there too.
+fn not_written(to: &str, failed: &Failed, written: &[&str]) -> String {
+    let before = if written.is_empty() { String::new() } else { format!(" Written before it, and still there: {}.", written.join(", ")) };
+    match failed {
+        Failed::Make(e) => format!("cannot make {to}: {e}.{before}"),
+        Failed::Write(e) => format!("cannot write {to}: {e}. The file was made, and is there with a part of its text or none: remove it before you run the command again.{before}"),
+    }
 }
 
 /// The files of a new site, by their paths in it. `AGENTS.md` holds the notes for AI coding agents (crate::agents),
@@ -1078,8 +1117,54 @@ mod tests {
         let file = base.join("a/b/file.txt");
         write_new(&file, "first\n").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
-        assert_eq!(write_new(&file, "second\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        let failed = write_new(&file, "second\n").unwrap_err();
+        assert!(matches!(&failed, Failed::Make(e) if e.kind() == std::io::ErrorKind::AlreadyExists), "{failed:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// When a file cannot be written after the paths were found free, the message says what is left behind: the files
+    /// written before it, and the file itself when its writing stopped part of the way (a full disk).
+    #[test]
+    fn a_file_that_is_not_written_is_told_with_what_is_left_behind() {
+        let full = || std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device");
+        assert_eq!(
+            not_written("my-site/src/lib.rs", &Failed::Write(full()), &["Cargo.toml", "build.rs"]),
+            "cannot write my-site/src/lib.rs: no space left on device. The file was made, and is there with a part of its text or none: remove it before you run the command again. Written before it, and still there: Cargo.toml, build.rs."
+        );
+        assert_eq!(not_written("my-site/Cargo.toml", &Failed::Write(full()), &[]), "cannot write my-site/Cargo.toml: no space left on device. The file was made, and is there with a part of its text or none: remove it before you run the command again.");
+        // Writing that stops is told as such: the file was made before it
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(matches!(put(Full, "text"), Err(Failed::Write(_))));
+        assert!(put(Vec::new(), "text").is_ok());
+        // A file that was not made is not said to be there
+        let taken = || std::io::Error::new(std::io::ErrorKind::AlreadyExists, "File exists");
+        assert_eq!(not_written("src/lib.rs", &Failed::Make(taken()), &["Cargo.toml"]), "cannot make src/lib.rs: File exists. Written before it, and still there: Cargo.toml.");
+        assert_eq!(not_written("Cargo.toml", &Failed::Make(taken()), &[]), "cannot make Cargo.toml: File exists.");
+    }
+
+    /// The folder of a new project is made by the command or not at all: one that is there when it is made (it came
+    /// to be there after it was looked for) is an error, and nothing is put in it. The folders above it are made.
+    #[test]
+    fn the_folder_of_a_new_project_is_made_by_the_command_alone() {
+        let base = temp("new-folder");
+        let dir = base.join("a/b/my-site");
+        new_folder(&dir).unwrap();
+        assert!(dir.is_dir());
+        fs::write(dir.join("theirs.txt"), "theirs\n").unwrap();
+        assert_eq!(new_folder(&dir).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(tree(&dir), [("theirs.txt".to_string(), "theirs\n".to_string())]);
+        // In a folder that is not there yet, as `hermet new a/b/my-site` names it
+        let printed = create(&base, &args(&["c/d/my-site"])).unwrap();
+        assert!(printed[0].starts_with("Created c/d/my-site (") && base.join("c/d/my-site/Cargo.toml").is_file());
         fs::remove_dir_all(&base).unwrap();
     }
 
