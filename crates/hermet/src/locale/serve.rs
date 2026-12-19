@@ -786,6 +786,48 @@ mod tests {
         assert_eq!(fingerprint::<L>(), fingerprint::<L>());
         assert_ne!(fingerprint::<L>(), fingerprint::<All>());
         assert_eq!(fingerprint::<L>().len(), 16);
+        // Each thing the declaration decides, changed alone, changes the fingerprint, and so the key of every page kept
+        // across deploys (Issue #302, part 5): a deploy that changes it does not serve what the deploy before kept
+        macro_rules! declared {
+            ($name:ident, default $default:literal, [$($i:literal => ($tag:literal, $prefix:expr, $dir:ident)),*]) => {
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                struct $name(usize);
+                impl Locale for $name {
+                    const ALL: &'static [Self] = &[$($name($i)),*];
+                    const DEFAULT: Self = $name($default);
+                    fn tag(self) -> &'static str {
+                        match self.0 { $($i => $tag,)* _ => unreachable!() }
+                    }
+                    fn prefix(self) -> Option<Prefix> {
+                        match self.0 { $($i => { let prefix: Option<&'static str> = $prefix; prefix.map(Prefix::new) })* _ => unreachable!() }
+                    }
+                    fn dir(self) -> Dir {
+                        match self.0 { $($i => Dir::$dir,)* _ => unreachable!() }
+                    }
+                }
+            };
+        }
+        declared!(Before, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Ltr)]);
+        declared!(Same, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Ltr)]);
+        declared!(OtherDefault, default 1, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Ltr)]);
+        declared!(OneMore, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Ltr), 2 => ("fr", Some("fr"), Ltr)]);
+        declared!(OneLess, default 0, [0 => ("en", Some("en"), Ltr)]);
+        declared!(OtherOrder, default 1, [0 => ("ja", Some("ja"), Ltr), 1 => ("en", Some("en"), Ltr)]);
+        declared!(NoPrefixOnTheDefault, default 0, [0 => ("en", None, Ltr), 1 => ("ja", Some("ja"), Ltr)]);
+        declared!(OtherTag, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja-JP", Some("ja"), Ltr)]);
+        declared!(OtherDirection, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Rtl)]);
+        assert_eq!(fingerprint::<Before>(), fingerprint::<Same>(), "the same declaration in another type keeps the pages");
+        for (changed, after) in [
+            ("the default language", fingerprint::<OtherDefault>()),
+            ("a language added", fingerprint::<OneMore>()),
+            ("a language taken out", fingerprint::<OneLess>()),
+            ("the order of the languages", fingerprint::<OtherOrder>()),
+            ("the form of the prefix", fingerprint::<NoPrefixOnTheDefault>()),
+            ("a tag", fingerprint::<OtherTag>()),
+            ("a direction", fingerprint::<OtherDirection>()),
+        ] {
+            assert_ne!(fingerprint::<Before>(), after, "{changed}");
+        }
         assert_eq!(prefix_of::<L>("PT-BR"), Some("pt-BR"));
         assert_eq!(prefix_of::<L>("en"), None);
     }

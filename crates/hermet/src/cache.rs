@@ -318,6 +318,41 @@ pub fn purge_body(items: &[Purge]) -> Option<String> {
     Some(format!("{{{}}}", parts.join(",")))
 }
 
+/// What a purge names as it is sent to Cloudflare: the tag (of a page, from its normalized path, or one the site
+/// declared) or the normalized prefix. Two purges with the same key purge the same pages: `/products/1` and
+/// `/products/1/`, or `/tags/憲法` and `/tags/%E6%86%B2%E6%B3%95`. `None` for one that cannot be requested.
+fn purge_key(item: &Purge) -> Option<(bool, String)> {
+    if !item.valid() {
+        return None;
+    }
+    Some(match item {
+        Purge::Page(url) => (false, path_tag(url.as_str())),
+        Purge::Tag(tag) => (false, tag_key(tag)),
+        Purge::Prefix(prefix) => (true, normalized_prefix(prefix)?),
+        Purge::Everything => (true, String::new()),
+    })
+}
+
+/// `items` with each target once, the first of the ones that name the same pages ([`purge_key`]), in their order. Done
+/// before they are split into calls ([`purge_batches`]), so that a URL named twice is not sent twice, in one call or in
+/// two. A target that cannot be requested is kept as it is, so that the check of the whole request still refuses it.
+pub fn distinct_purges(items: &[Purge]) -> Vec<Purge> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter(|item| match purge_key(item) {
+            Some(key) => seen.insert(key),
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether two purges name the same pages ([`distinct_purges`]).
+pub fn same_purge(a: &Purge, b: &Purge) -> bool {
+    matches!((purge_key(a), purge_key(b)), (Some(a), Some(b)) if a == b)
+}
+
 /// How many targets one purge can request (Cloudflare's limit: up to 100 tags and prefixes combined).
 pub const PURGE_ITEMS_PER_CALL: usize = 100;
 
@@ -430,6 +465,29 @@ mod tests {
         assert_eq!(normalized_prefix("/products/").as_deref(), Some("/products/"));
     }
 
+
+    #[test]
+    /// Each target is sent once, by what it names (Issue #302, part 5): before the split into calls, so a URL named twice
+    /// is not sent twice even when the two would be in different calls
+    fn a_target_named_twice_is_sent_once() {
+        let page = |path: &str| Purge::Page(crate::Url::local(path).unwrap());
+        let items = [page("/ja/articles/1"), page("/articles/1"), page("/ja/articles/1/"), page("/ja/articles/1#top"), Purge::Tag("news".into()), Purge::Tag("news".into()), Purge::Prefix("/docs".into()), Purge::Prefix("/%64ocs".into()), page("/articles/1")];
+        assert_eq!(distinct_purges(&items), [page("/ja/articles/1"), page("/articles/1"), Purge::Tag("news".into()), Purge::Prefix("/docs".into())]);
+        // A page written with its characters and with their %xx is one tag
+        assert_eq!(distinct_purges(&[page("/tags/憲法"), page("/tags/%E6%86%B2%E6%B3%95")]).len(), 1);
+        // A tag a site declares is never the tag of a page (path: is reserved): both are sent
+        let tag = Purge::Tag(path_tag("/a"));
+        assert_eq!(distinct_purges(&[page("/a"), tag.clone()]), [page("/a"), tag]);
+        // 150 targets, each twice, the second time after the first 100: one call of 100 and one of 50, not three calls
+        let many: Vec<Purge> = (0..150).chain(0..150).map(|n| page(&format!("/p/{n}"))).collect();
+        let distinct = distinct_purges(&many);
+        assert_eq!(distinct.len(), 150);
+        assert_eq!(purge_batches(&distinct), vec![0..100, 100..150]);
+        // A target that cannot be requested stays, so the request is still refused as a whole
+        let bad = Purge::Tag(String::new());
+        assert_eq!(distinct_purges(&[bad.clone(), bad.clone(), page("/a")]), [bad.clone(), bad, page("/a")]);
+        assert!(same_purge(&page("/a"), &page("/a/")) && !same_purge(&page("/a"), &page("/b")) && !same_purge(&Purge::Tag(String::new()), &Purge::Tag(String::new())));
+    }
 
     #[test]
     fn purge_batches_fit_count_and_body() {

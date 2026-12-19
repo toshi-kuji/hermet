@@ -202,6 +202,15 @@ pub trait Locale: Copy + Eq + 'static {
     fn urls(path: &PagePath<Self>) -> Vec<Url> {
         Self::ALL.iter().map(|l| l.url(path)).collect()
     }
+
+    /// The purges of the page in every language of the site: a [`Purge::Page`](crate::Purge::Page) for each URL of
+    /// [`Locale::urls`], for `deps.purge`. For a change that the page shows in every language, such as a translation
+    /// added or removed (the links between the languages are in each). A change of one translation purges that language
+    /// alone: `Purge::Page(Lang::Ja.url(&path))`. A 404 cached at a URL of a language the page was not in yet is purged
+    /// with it.
+    fn purges(path: &PagePath<Self>) -> Vec<crate::Purge> {
+        Self::urls(path).into_iter().map(crate::Purge::Page).collect()
+    }
 }
 
 /// The first segment of a language's URLs (`ja`, `pt-br`): one or more of `a`–`z`, `0`–`9` and `-`. The derive makes

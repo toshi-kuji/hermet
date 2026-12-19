@@ -1510,8 +1510,10 @@ impl Deps {
             return Err(Reject::BadRequest);
         }
         // Purging everything takes one request
-        let everything = [Purge::Everything];
-        let items = if items.contains(&Purge::Everything) { &everything[..] } else { items };
+        // Each target once, before the split: the same URL in two batches would be sent twice (Issue #302: a page purged
+        // in each language and in one of them, or a URL written with and without its / at the end)
+        let items = if items.contains(&Purge::Everything) { vec![Purge::Everything] } else { crate::cache::distinct_purges(items) };
+        let items = &items[..];
         // One request can carry up to 100 targets, and the body up to the Renderer's limit. Split by both
         // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Renderer refused with 413. 2026-11-18)
         let mut outcome = PurgeOutcome::Done;
@@ -1661,7 +1663,8 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         let mut taken = 0;
         for r in &rows {
             match Purge::from_row(&r.kind, &r.value) {
-                Some(p) if !items.contains(&p) => {
+                // The same pages as a row before (the same URL, or another spelling of it): taken, and deleted with it
+                Some(p) if !items.iter().any(|item| crate::cache::same_purge(item, &p)) => {
                     if !batch.try_add(&p) {
                         break;
                     }
@@ -10484,6 +10487,16 @@ mod tests {
             assert_eq!(with.core.html_key.len(), 32 + 1 + 16);
             // A build without the key keeps no page across deploys, with languages or without
             assert_eq!(App::new(&GENERATED).locales::<Lang>().core.html_key, "");
+            // The key of a kept page, the same on both sides of a deploy that keeps the declaration and another on both
+            // sides of one that changes it (each change: locale/serve.rs, the_fingerprint_is_what_the_declaration_decides)
+            let kept = |app: App| {
+                let page = app.core.pages.iter().find(|page| page.kept.is_some()).expect("the page is kept");
+                page.kept_key(html_key(&app)).expect("the build has its key")
+            };
+            let page = || Page::at("/articles/{id}", article).cache(Cache::Ttl(3600)).keep_across_deploys(1);
+            let lang = || __erase_app(App::new(&KEYED).locales::<Lang>().page(page()));
+            assert_eq!(kept(lang()), kept(lang()));
+            assert_ne!(kept(lang()), kept(__erase_app(App::new(&KEYED).locales::<Prefixed>().page(Page::at("/articles/{id}", post).cache(Cache::Ttl(3600)).keep_across_deploys(1)))));
         }
 
         fn stopped(build: impl FnOnce() + std::panic::UnwindSafe) -> String {
