@@ -102,6 +102,10 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 
 Static generation writes one rule per page, so a site hits this limit at around 100 pages. So, only when there are more than 100 rules, the rules of pages in the same parent folder that add the same headers are merged into one rule `/parent-folder/:p/` (since 2026-11-23). `:p` matches exactly one segment that contains no `/`. With 100 rules or fewer, nothing is merged (the served responses do not change at all).
 
+If the combined count still exceeds 100, Hermet tries a second pass. A rule such as `/docs/v1/:folder/:page/` can replace the individual rules and first-pass rules at that depth. The prefix can be arbitrarily deep. Only the last two segments vary. Each additional variable would broaden the set of matches and require separate verification. A broad `*` would also match redirects and other assets.
+
+The second pass starts from the same eligible pages and compares each proposed replacement against the original responses. A different policy anywhere in a group prevents that replacement. Earlier merges and independent groups are preserved. Only if both passes leave too many rules does Hermet try sharing the Service Worker version and repeat the passes as needed. A site that used to need a shared version can now retain individual versions, changing both `_headers` and `/sw.js`.
+
 ### Conditions for merging
 
 - Merged rules are those for pages ending in `/` (`<URL>index.html`) that match exactly the page URL and add only the 4 headers Hermet adds to pages (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control`).
@@ -110,11 +114,15 @@ Static generation writes one rule per page, so a site hits this limit at around 
 - If `_redirects` has a source with a wildcard (`*`), a `:name`, or a host, nothing is merged (because it cannot be known which URLs are redirected).
 - Fixed-URL redirect sources are normalized the same way as Wrangler and added to the compared URLs: a `/` is added, everything from `?` and `#` on is dropped, and `.` and `..` are collapsed (`/g/x/../old/` becomes `/g/old/`). Encodings such as `%2F` are not decoded (delivery matches `/g/old%2F/` against rules as a single-segment URL). A group whose merge would also add headers to that redirect is not merged.
 - On sites whose `[assets] not_found_handling` is anything other than `none` (Static Assets also answers URLs without a static file), nothing is merged.
-- If there are still more than 100 rules, generation stops and reports the number of rules and the limit (nothing is applied). For each folder with two or more page rules that were left as they were, it also says what stood in the way (`fold_page_rules_why`): the pages whose headers differ from the folder's largest group and the header names, a page with a header outside the set above or a removal line, a page with more than one rule or without a rule, a page from `name.html` (its URL has no trailing `/`, and the merged rule would match the redirect to it), the rule that also matches a page, a source in `_redirects` in the folder, or that folding would change a response. Headers are compared as written, so a page with the same headers in another order is reported as differing in the order of the header lines. Where merging is off because of `assets.not_found_handling`, one sentence names that setting. A pattern or a host in a `_redirects` source stops all merging, and is reported alone with the source as written.
+- If there are still more than 100 rules, generation stops and reports the number of rules and the limit (nothing is applied). For each folder with two or more page rules that were left as they were, it also says what stood in the way (`fold_page_rules_for_build`): the pages whose headers differ from the folder's largest group and the header names, a page with a header outside the set above or a removal line, a page with more than one rule or without a rule, a page from `name.html` (its URL has no trailing `/`, and the merged rule would match the redirect to it), the rule that also matches a page, a source in `_redirects` in the folder, or that folding would change a response. Headers are compared as written, so a page with the same headers in another order is reported as differing in the order of the header lines. Where merging is off because of `assets.not_found_handling`, one sentence names that setting. A pattern or a host in a `_redirects` source stops all merging, and is reported alone with the source as written.
 
 ### The one thing that changes when rules are merged
 
 A URL that points to a page with a different `%` spelling (`/x/%61/`) gets a 307 from Static Assets to the correct URL (`/x/a/`). That 307 also gets the 4 page headers (it is a redirect response with no body).
+
+### Local verification of two named segments
+
+With Wrangler 4.172.1 and a local Worker fallback, a bilingual book fixture with 718 HTML pages went from 118 combined rules after the first pass to 38 after the second. All 694 book URLs returned 200 with the expected page headers. The five redirect spellings per URL returned 307 to the canonical path without the page headers (3,470 responses). Production verification of the two-segment rules is still pending.
 
 ### Verified in production
 
