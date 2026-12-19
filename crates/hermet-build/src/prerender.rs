@@ -355,8 +355,8 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 /// second. A record that cannot be read stops the build. Without a record, takes out what an earlier build put there.
 /// The number of paths in the record when the Worker has it.
 ///
-/// A file of those names that Hermet did not write (the record begins with `HMLR`, the module with
-/// [`JS_MARK`](hermet_syntax::langs_record::JS_MARK)) is the site's: it is never taken out or replaced. Without a record
+/// A file of those names that Hermet did not write (a record begins with `HMLR` and can be read in its form, the module
+/// begins with [`JS_MARK`](hermet_syntax::langs_record::JS_MARK)) is the site's: it is never taken out or replaced. Without a record
 /// it stays as the site's build wrote it, and so does the main module's import of it; with one, it stops the build.
 fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &Path) -> Result<Option<usize>, String> {
     use hermet_syntax::langs_record::{DATA_MODULE, IMPORT_LINE, JS_MARK, JS_MODULE, MAGIC};
@@ -365,20 +365,17 @@ fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &
     let dir = main.parent().ok_or_else(|| format!("{} has no folder", main.display()))?;
     let js = fs::read_to_string(&main).map_err(|e| format!("cannot read {}: {e}", main.display()))?;
     // Each name: absent (None), Hermet's (Some(true)) or the site's (Some(false))
-    let whose = |name: &str, mark: &[u8]| -> Result<Option<bool>, String> {
+    let whose = |name: &str, hermets: &dyn Fn(&[u8]) -> bool| -> Result<Option<bool>, String> {
         let path = dir.join(name);
-        match fs::File::open(&path) {
-            Ok(file) => {
-                let mut start = Vec::with_capacity(mark.len());
-                std::io::Read::read_to_end(&mut std::io::Read::take(file, mark.len() as u64), &mut start).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                Ok(Some(start == mark))
-            }
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Some(hermets(&bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("cannot read {}: {e}", path.display())),
         }
     };
-    let data = whose(DATA_MODULE, MAGIC)?;
-    let reader = whose(JS_MODULE, JS_MARK.as_bytes())?;
+    // A record: its first bytes, and the whole of it in the form (four bytes alone can be a file of the site's)
+    let data = whose(DATA_MODULE, &|bytes| bytes.starts_with(MAGIC) && hermet_syntax::langs_record::read(bytes).is_ok())?;
+    let reader = whose(JS_MODULE, &|bytes| bytes.starts_with(JS_MARK.as_bytes()))?;
     let bytes = match fs::read(record) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1520,7 +1517,10 @@ mod tests {
         let record = site.join("record");
         let resolved = resolved_dev();
         let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect()).unwrap();
-        for (name, theirs) in [(JS_MODULE, &b"export const languages = [];\n"[..]), (DATA_MODULE, &b"the site's data\n"[..])] {
+        // A file of the site's that begins as a record does, and is not one
+        let mut like_a_record = bytes.clone();
+        like_a_record.push(0);
+        for (name, theirs) in [(JS_MODULE, &b"export const languages = [];\n"[..]), (DATA_MODULE, &b"the site's data\n"[..]), (DATA_MODULE, &b"HMLR, the site's data\n"[..]), (DATA_MODULE, &like_a_record[..])] {
             // The site's main module imports its module
             let built = format!("{}export default {{ fetch() {{}} }};\n", if name == JS_MODULE { IMPORT_LINE } else { "" });
             let other = site.join("build").join(if name == JS_MODULE { DATA_MODULE } else { JS_MODULE });

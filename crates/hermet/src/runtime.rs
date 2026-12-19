@@ -10214,6 +10214,19 @@ mod tests {
             assert_eq!(why, "/ja/about: the page at /{section}/about lists this URL in .prerender_each(…), and it is at /ja, the path of the language ja, though it is in no language: the generated file would be served before the pages in ja at that path. Take the URL out of the list, or change one of the paths");
             // Another first segment is written, at its path
             assert_eq!(written(site(|| vec!["/docs/about".into()])), Ok(1));
+            // A URL written as a folder, and the folder of the language itself
+            let why = written(site(|| vec!["/ja/about/".into()])).unwrap_err();
+            assert!(why.starts_with("/ja/about/: the page at /{section}/about lists this URL in .prerender_each(…), and it is at /ja, the path of the language ja"), "{why}");
+            let why = written(App::new(&GENERATED).locales().page(Page::at("/{section}", campaign).prerender_each(|| vec!["/ja/".into()]).unlocalized())).unwrap_err();
+            assert!(why.starts_with("/ja/: the page at /{section} lists this URL") && why.contains("the path of the language ja"), "{why}");
+            assert_eq!(written(site(|| vec!["/docs/about/".into()])), Ok(1));
+            // A list with dates, as a list without
+            let dated = |urls: crate::PrerenderDatedFn| App::new(&GENERATED).locales().page(Page::at("/{section}/about", campaign).prerender_each_dated(urls).unlocalized());
+            let why = written(dated(|| vec![crate::PrerenderUrl::new("/ja/about").modified("2026-12-01")])).unwrap_err();
+            assert_eq!(why, "/ja/about: the page at /{section}/about lists this URL in .prerender_each_dated(…), and it is at /ja, the path of the language ja, though it is in no language: the generated file would be served before the pages in ja at that path. Take the URL out of the list, or change one of the paths");
+            let why = written(dated(|| vec![crate::PrerenderUrl::new("/ja/about/")])).unwrap_err();
+            assert!(why.starts_with("/ja/about/: the page at /{section}/about lists this URL in .prerender_each_dated(…), and it is at /ja"), "{why}");
+            assert_eq!(written(dated(|| vec![crate::PrerenderUrl::new("/docs/about/").modified("2026-12-01")])), Ok(1));
             // With a prefix on every language, the default language's prefix too
             let out = out_dir("unlocalized-at-en");
             let why = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/{section}/about", status).prerender_each(|| vec!["/en/about".into()]).unlocalized()))
@@ -10234,10 +10247,18 @@ mod tests {
             std::fs::create_dir_all(dir.join("content/ja")).unwrap();
             std::fs::write(dir.join("content/index.md"), "# Docs\n").unwrap();
             let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
-            let written = |at: &'static str| __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |_: &crate::MarkdownPage| Fixed)).write_prerendered_with(&dir.join(format!("out{}", at.len())), None);
+            // As the render program writes them (crate::prerender::render_main): in the site's default language, which
+            // {hermet:lang} writes on a page of Markdown
+            let written = |at: &'static str| {
+                let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |page: &crate::MarkdownPage| Article { said: page.title().to_string() }));
+                let hooks = app.core.locales.expect("a site with languages has its hooks");
+                crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join(format!("out{}", at.len())), None))
+            };
             let why = written("/ja/").unwrap_err();
             assert!(why.starts_with("/ja/: a page of the Markdown of content (index.md), and it is at /ja, the path of the language ja"), "{why}");
             assert_eq!(written("/docs/"), Ok(1));
+            let page = std::fs::read_to_string(dir.join("out6/docs/index.html")).unwrap();
+            assert!(page.starts_with("<html lang=\"en\" dir=\"ltr\">") && page.contains("Docs"), "{page}");
             // A file in a folder named as a language, at the top of the site
             std::fs::write(dir.join("content/ja/about.md"), "# About\n").unwrap();
             let why = written("/").unwrap_err();
