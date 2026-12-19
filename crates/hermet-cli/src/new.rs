@@ -1070,6 +1070,19 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A file is only ever made new: one that came to be there after the paths were looked at is an error, and keeps
+    /// what it holds.
+    #[test]
+    fn a_file_is_made_new_or_not_at_all() {
+        let base = temp("create-new");
+        let file = base.join("a/b/file.txt");
+        write_new(&file, "first\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        assert_eq!(write_new(&file, "second\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     /// A symbolic link at a path the project writes, or above one, stops the command: a file would be written where
     /// the link leads, outside the folder. Nothing is written there or in the folder.
     #[cfg(unix)]
