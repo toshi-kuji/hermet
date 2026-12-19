@@ -5159,7 +5159,14 @@ impl<L: SiteLocale> App<L> {
                         }
                         (Some((hooks.locale_at)(index)), without)
                     }
-                    Some(hooks) => (Some((hooks.default_locale)()), path.as_str()),
+                    // In no language: a URL at a language's path would be answered by Static Assets before that
+                    // language's page. The declaration of the route was checked, a value of a {param} was not
+                    Some(hooks) => {
+                        if let Some(why) = generated_at_language_path(hooks, &path) {
+                            return Err(format!("{path}: the page at {at} {named}, and {why}. {to_do}"));
+                        }
+                        (Some((hooks.default_locale)()), path.as_str())
+                    }
                     None => (None, path.as_str()),
                 };
                 #[cfg(not(feature = "locales"))]
@@ -5234,6 +5241,10 @@ impl<L: SiteLocale> App<L> {
             for page in &read.pages {
                 let path = page.url();
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
+                #[cfg(feature = "locales")]
+                if let Some(why) = self.core.locales.and_then(|hooks| generated_at_language_path(hooks, path)) {
+                    return Err(format!("{path}: a page of the Markdown of {} ({}), and {why}. Rename the folder or the file", folder.folder.shown(), page.entry().source()));
+                }
                 if let Some((kind, pattern)) = self.get_owner(route, None) {
                     return Err(format!("{path}: a page of the Markdown of {} ({}), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Rename the file, or change one of the paths", folder.folder.shown(), page.entry().source()));
                 }
@@ -7837,6 +7848,16 @@ fn language_of_url<'a>(hooks: &crate::locale::LocaleHooks, url: &'a str) -> std:
     }
 }
 
+/// On a site with languages: why a URL generated for what is in no language (a page marked `.unlocalized()`, a page
+/// of a folder of Markdown) cannot be written, when its first segment is a language's prefix (`/ja/about`, `/ja`).
+/// Static Assets answers a generated file before the Worker, so it would hide the pages of that language at that path.
+#[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+fn generated_at_language_path(hooks: &crate::locale::LocaleHooks, url: &str) -> Option<String> {
+    let first = url.trim_start_matches('/').split('/').next().unwrap_or("");
+    let tag = (hooks.prefix_of)(first)?;
+    Some(format!("it is at /{first}, the path of the language {tag}, though it is in no language: the generated file would be served before the pages in {tag} at that path"))
+}
+
 /// The URL of `path` (a path without a language) in the language at `index`: `/about` is `/ja/about`, and `/` is `/ja`.
 #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
 fn url_in_language(hooks: &crate::locale::LocaleHooks, index: usize, path: &str) -> String {
@@ -10174,6 +10195,54 @@ mod tests {
             // A URL whose path without the language is no URL of the page
             let why = stopped_with(App::new(&GENERATED).locales().page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/article/1".into()])));
             assert!(why.starts_with("/ja/article/1: the page at /articles/{id} lists this URL") && why.contains("does not match the page's path"), "{why}");
+        }
+
+        /// A page marked .unlocalized() is in no language, so a URL of its list at a language's path would hide that
+        /// language's page there (Static Assets answers first). The route's declaration passes: only a value of its
+        /// {param} is at the language's path
+        #[test]
+        fn a_url_of_a_page_in_no_language_at_a_language_path_stops_the_build() {
+            let written = |app: App<Lang>| {
+                let out = out_dir("unlocalized-at-a-language");
+                let result = __erase_app(app).write_prerendered_with(&out, None);
+                let _ = std::fs::remove_dir_all(&out);
+                result
+            };
+            let page = |urls: fn() -> Vec<String>| Page::at("/{section}/about", campaign).prerender_each(urls).unlocalized();
+            let site = |urls| App::new(&GENERATED).locales().page(Page::at("/about", article).cache(Cache::None)).page(page(urls));
+            let why = written(site(|| vec!["/ja/about".into()])).unwrap_err();
+            assert_eq!(why, "/ja/about: the page at /{section}/about lists this URL in .prerender_each(…), and it is at /ja, the path of the language ja, though it is in no language: the generated file would be served before the pages in ja at that path. Take the URL out of the list, or change one of the paths");
+            // Another first segment is written, at its path
+            assert_eq!(written(site(|| vec!["/docs/about".into()])), Ok(1));
+            // With a prefix on every language, the default language's prefix too
+            let out = out_dir("unlocalized-at-en");
+            let why = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/{section}/about", status).prerender_each(|| vec!["/en/about".into()]).unlocalized()))
+                .write_prerendered_with(&out, None)
+                .unwrap_err();
+            let _ = std::fs::remove_dir_all(&out);
+            assert!(why.starts_with("/en/about: the page at /{section}/about") && why.contains("the path of the language en"), "{why}");
+            // A page at its path only, at the top of a language
+            let why = written(App::new(&GENERATED).locales().page(Page::at("/{section}", campaign).prerender_each(|| vec!["/ja".into()]).unlocalized())).unwrap_err();
+            assert!(why.starts_with("/ja: the page at /{section}") && why.contains("the path of the language ja"), "{why}");
+        }
+
+        /// The pages of a folder of Markdown are in no language either: one at a language's path stops the build
+        #[cfg(feature = "markdown")]
+        #[test]
+        fn a_page_of_markdown_at_a_language_path_stops_the_build() {
+            let dir = out_dir("markdown-at-a-language");
+            std::fs::create_dir_all(dir.join("content/ja")).unwrap();
+            std::fs::write(dir.join("content/index.md"), "# Docs\n").unwrap();
+            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
+            let written = |at: &'static str| __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |_: &crate::MarkdownPage| Fixed)).write_prerendered_with(&dir.join(format!("out{}", at.len())), None);
+            let why = written("/ja/").unwrap_err();
+            assert!(why.starts_with("/ja/: a page of the Markdown of content (index.md), and it is at /ja, the path of the language ja"), "{why}");
+            assert_eq!(written("/docs/"), Ok(1));
+            // A file in a folder named as a language, at the top of the site
+            std::fs::write(dir.join("content/ja/about.md"), "# About\n").unwrap();
+            let why = written("/").unwrap_err();
+            assert!(why.starts_with("/ja/about/: a page of the Markdown of content (ja/about.md), and it is at /ja, the path of the language ja"), "{why}");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         async fn post(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
