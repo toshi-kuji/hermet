@@ -47,7 +47,7 @@ const walk = (dir) => {
 walk(publicDir);
 htmlFiles.sort();
 
-check("found all 23 prerendered HTML pages", htmlFiles.length === 23, htmlFiles.length);
+check("found all 24 prerendered HTML pages", htmlFiles.length === 24, htmlFiles.length);
 
 const routeFor = (file) => {
   const rel = path.relative(publicDir, file).replace(/\\/g, "/");
