@@ -495,6 +495,17 @@ jobs:
         run: |
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.cjs http://127.0.0.1:8809
+      # The site `hermet new . --template todo` writes (Issue #415), made here in a folder of its own and built with
+      # nothing changed, in Chromium against hermet dev, under the policy its page is served with: a task that is typed
+      # is added to the list as text, a task is marked done by its checkbox and struck through by the component's CSS,
+      # and reloading the page clears the list, as the page says. The page raises no error
+      - name: The todo template - adding a task and marking it done, in Chromium (crates/hermet-cli/tests/todo/browser.cjs)
+        run: |
+          mkdir -p "$RUNNER_TEMP/my-list" && cd "$RUNNER_TEMP/my-list"
+          hermet new . --template todo --hermet-path "$GITHUB_WORKSPACE"
+          cp "$GITHUB_WORKSPACE/Cargo.lock" .
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh "$GITHUB_WORKSPACE/scripts/with-hermet-dev.sh" 8815 / default node "$GITHUB_WORKSPACE/crates/hermet-cli/tests/todo/browser.cjs" http://127.0.0.1:8815
       # Structured data (Markup::json_ld; Issue #145) in three pages of examples/prerender-worker, in Chromium against
       # hermet dev: a block in the <head> of a generated page, one in a page whose load exists only at build time, and
       # two in a page the Worker renders. JSON.parse of each gives the value the page wrote (one has "</script>" in a
@@ -699,6 +710,25 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_blog_template_builds_as_it_is_made --nocapture
+      # The site `hermet new . --template i18n` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
+      # pass on it with nothing changed. The English pages are at /… and the Japanese ones at /ja/…, each with its
+      # `lang` and `dir`, the names of its lists and the words of its links in its language, links to the pages before
+      # and after with none past an end, and a link to the other language only where the page is in it. The article in
+      # English only is no page in Japanese, and the build warns about it. Then a Japanese word is changed and the
+      # article is translated, and the site builds again with both. One test of deploy_rust.rs, by name
+      - name: The i18n template builds as hermet new --template i18n makes it (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_i18n_template_builds_as_it_is_made --nocapture
+      # The site `hermet new . --template todo` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
+      # pass on it with nothing changed, and its page holds the list of tasks (a Client Island), with the component's
+      # CSS and its JavaScript as a public file the page loads by hash. Then the look of a task that is done is
+      # changed, and the site builds again. What the list does in a browser is checked in the job with Chromium.
+      # One test of deploy_rust.rs, by name
+      - name: The todo template builds as hermet new --template todo makes it (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_todo_template_builds_as_it_is_made --nocapture
       # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
       # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
       # of deploy_rust.rs, by name
