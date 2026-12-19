@@ -243,11 +243,11 @@ pub fn message(ctx: context::Login&lt;Lang&gt;, code: &amp;LoginCode) -&gt; Logi
 </tr>
 </thead>
 <tbody>
-<tr><td>A guest sent to the login page from a page with <code>only_for</code></td><td>The page they opened: <code>/ja/account</code> sends them to <code>/ja/login?next=/ja/account</code>. From an <code>.unlocalized()</code> page, the default language's</td></tr>
-<tr><td>A guest who sends a form with <code>only_for</code></td><td>The page the form was sent from, by the path of its Referer (the body is not read before <code>only_for</code>). Without one, the default language's</td></tr>
-<tr><td>The page shown again for what is not an address, the email, and the code page</td><td>The first form's field</td></tr>
-<tr><td>The page shown again for a wrong or gone code</td><td>The second form's field</td></tr>
-<tr><td>The page after the login</td><td><code>next</code> as it was sent. Without <code>next</code>, the page of <code>then</code> in the second form's language</td></tr>
+<tr><td data-label="What">A guest sent to the login page from a page with <code>only_for</code></td><td data-label="In the language of">The page they opened: <code>/ja/account</code> sends them to <code>/ja/login?next=/ja/account</code>. From an <code>.unlocalized()</code> page, the default language's</td></tr>
+<tr><td data-label="What">A guest who sends a form with <code>only_for</code></td><td data-label="In the language of">The page the form was sent from, by the path of its Referer (the body is not read before <code>only_for</code>). Without one, the default language's</td></tr>
+<tr><td data-label="What">The page shown again for what is not an address, the email, and the code page</td><td data-label="In the language of">The first form's field</td></tr>
+<tr><td data-label="What">The page shown again for a wrong or gone code</td><td data-label="In the language of">The second form's field</td></tr>
+<tr><td data-label="What">The page after the login</td><td data-label="In the language of"><code>next</code> as it was sent. Without <code>next</code>, the page of <code>then</code> in the second form's language</td></tr>
 </tbody></table></div><ul>
 <li><strong><code>ctx</code></strong>: <code>ctx.locale()</code> gives the language, and <code>ctx.invalid_page(&amp;view)</code> and <code>ctx.invalid_page_in_layout(view, layout)</code> write the page shown again in it, as for a form. <code>member</code> is as before.</li>
 <li><strong>A page in some languages only</strong> (<code>.only_in(…)</code>): the code page and the page of <code>then</code> are in the form's language when the page is in it, else in the default language, else in the first language the page is in. A <code>then</code> that is an <code>.unlocalized()</code> page, or no page of the manifest, stays as it is written.</li>
@@ -271,7 +271,7 @@ pub fn message(ctx: context::Login&lt;Lang&gt;, code: &amp;LoginCode) -&gt; Logi
 </tr>
 </thead>
 <tbody>
-<tr><td>A form's handler and the site's type</td><td>When the code is compiled</td></tr>
-<tr><td>A page's Server Island and the site's type</td><td><code>hermet build</code></td></tr>
-<tr><td>A Server Island of the page a form shows again and the form's type</td><td>At run time, before any Island of that page runs</td></tr>
+<tr><td data-label="What does not match">A form's handler and the site's type</td><td data-label="Caught">When the code is compiled</td></tr>
+<tr><td data-label="What does not match">A page's Server Island and the site's type</td><td data-label="Caught"><code>hermet build</code></td></tr>
+<tr><td data-label="What does not match">A Server Island of the page a form shows again and the form's type</td><td data-label="Caught">At run time, before any Island of that page runs</td></tr>
 </tbody></table></div><p>The full rules are in "Serving a site in its languages" in the README.</p>

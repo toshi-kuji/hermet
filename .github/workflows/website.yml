@@ -3,7 +3,8 @@
 #   0. plan: a run that publishes looks for the build of this commit that the push to main made (see "What a run
 #      builds" below). No checkout, no token of Cloudflare
 #   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the pages,
-#      natively; no token, no API calls) -> the outputs are saved
+#      natively; no token, no API calls) -> the tests of the site's own code (cargo test) and of the built site in
+#      Chromium -> the outputs are saved
 #   2. deploy: the outputs of a build are uploaded with hermet deploy --no-build (the API token is passed to this job
 #      only)
 # Uses none of Node.js, npm, or Wrangler.
@@ -141,6 +142,11 @@ jobs:
         working-directory: website
       - run: hermet build
         working-directory: website
+      # The tests in the site's own Rust (website/src): the guide's chapters have a target for each heading and a
+      # data-label on every table cell (website/README.md), and llms.txt and llms-full.txt hold every chapter
+      - name: cargo test (the site's own tests)
+        working-directory: website
+        run: cargo test --locked --lib
       # Node.js runs the regression test scripts only
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
