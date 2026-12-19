@@ -2346,8 +2346,18 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   deps.purge(&Lang::purges(&article)).await?;
   ```
 
+  Hermet fills the cache on demand. If only `/ja/articles/1` is requested, only the Japanese copy is rendered and cached. Each entry's TTL starts when it is cached. After a purge takes effect, the next request for that URL renders a fresh copy. `.keep_across_deploys(version)` preserves existing entries without creating missing ones.
+
+  A page generated at build time is not in this cache, and a purge (`Lang::purges` included) does not change it: Static Assets serves the HTML the build wrote, and a new build and deploy updates it.
+
+  | The page | When its HTML is made | How it is updated |
+  |---|---|---|
+  | Rendered on request (`.cache(…)`) | On the first request for each language's URL | Its TTL ends, or a purge |
+  | `.prerender()` | At build time, in each of the page's languages | A new build and deploy |
+  | `.prerender_each(paths)` | At build time, the URLs of the list only, each in the language the list wrote it in | A new build and deploy |
+
   A page kept across deploys is purged the same way. When to purge is the site's: a consumer that writes ten translations of a page can purge once, after the ten. Checked on `hermet dev` in the test site `examples/languages-checks`.
-- **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration (the default language, a language added or taken out, their order, the form of the prefix, a tag or a direction) renders the kept pages again; a page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
+- **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration (the default language, a language added or taken out, their order, the form of the prefix, a tag or a direction) changes the key, so each kept page is rendered again on its next request. A page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
 - **Server Islands**: an Island whose render function takes `context::ServerIsland<Lang>` (or `context::ServerIslandWithQuery<Lang>`) reads the language of the page it is on with `ctx.locale()`: the language of the path, the default language on an `.unlocalized()` page. The Gate passes it to each Island of the request. An Island that takes no language (`context::ServerIsland`) is on any page, as before.
 
   ```rust
