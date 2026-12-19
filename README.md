@@ -289,7 +289,8 @@ With `--template todo`, the new site is the minimal site with a list of tasks on
 Three files of the minimal site differ: `src/components/mod.rs` has the type of the component (`TodoList`, with no field), and `src/pages/home.rs` and `src/pages/home.html` put it into the page (`Markup::of(&TodoList {})`, `{todo}`).
 
 - **Adding a task** copies the `<template>` and writes what was typed with `textContent`, as text. The script builds no HTML from a string.
-- **Marking a task done** is its checkbox, and the CSS of the component strikes a checked task through: `.todo :checked + .task`. To change how a task that is done looks, change that rule.
+- **Nothing is sent before the script runs.** The field and the button are `disabled` in the HTML, and the script enables them once it listens to the form. A form without that would send the task to the Worker in the URL (`/?task=…`) while the script is still loading, or with JavaScript turned off.
+- **Marking a task done** is its checkbox, and the CSS of the component strikes a checked task through: `.todo :checked + .task`. To change how a task that is done looks, change that rule. A long task without a space is wrapped (`overflow-wrap: anywhere`).
 - **To change what the list does** (remove a task, count the ones left), change the `<script>` of the same file. `hermet build` writes it to a public file that the page loads by hash.
 - **To keep the list**, it has to be stored somewhere: the browser's storage, from the same script, or a database, through a form or an API of the site ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). The template stores nothing.
 

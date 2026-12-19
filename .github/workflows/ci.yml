@@ -498,7 +498,9 @@ jobs:
       # The site `hermet new . --template todo` writes (Issue #415), made here in a folder of its own and built with
       # nothing changed, in Chromium against hermet dev, under the policy its page is served with: a task that is typed
       # is added to the list as text, a task is marked done by its checkbox and struck through by the component's CSS,
-      # and reloading the page clears the list, as the page says. The page raises no error
+      # and reloading the page clears the list, as the page says. The page raises no error. A long task without a space
+      # leaves the page as wide as a narrow screen. Before the component's script has run (held back, refused, or with
+      # JavaScript turned off) the field and the button are disabled, and no request carries a task in its URL
       - name: The todo template - adding a task and marking it done, in Chromium (crates/hermet-cli/tests/todo/browser.cjs)
         run: |
           mkdir -p "$RUNNER_TEMP/my-list" && cd "$RUNNER_TEMP/my-list"

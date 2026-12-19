@@ -1410,8 +1410,8 @@ hermet::template!(TodoList, "components/todo.html");
 /// file. Adding a task copies the `<template>`; a task is marked done by its checkbox, and the CSS strikes it through.
 const TODO_HTML: &str = r#"<x-todo class="todo">
   <form>
-    <label>New task <input name="task" required maxlength="80" autocomplete="off"></label>
-    <button>Add</button>
+    <label>New task <input name="task" required maxlength="80" autocomplete="off" disabled></label>
+    <button disabled>Add</button>
   </form>
   <ul aria-label="Tasks"></ul>
   <template>
@@ -1424,6 +1424,8 @@ const TODO_HTML: &str = r#"<x-todo class="todo">
   .todo ul { padding: 0; list-style: none; }
   /* A task that is done: its checkbox is checked */
   .todo :checked + .task { text-decoration: line-through; opacity: 0.6; }
+  /* A long task without a space is wrapped, not wider than the page */
+  .todo .task { overflow-wrap: anywhere; }
 </style>
 <script type="module">
 // The list is kept in the page and nowhere else: a reload starts again from the HTML above, with no task.
@@ -1442,6 +1444,9 @@ customElements.define("x-todo", class extends HTMLElement {
       list.append(item);
       form.reset();
     });
+    // The field and the button are disabled in the HTML: a form that this script does not listen to yet would send the
+    // task to the Worker, in the URL. Now that it listens, enable them
+    for (const control of form.elements) control.disabled = false;
     // Mark a task done: the checkbox does it, and the CSS above strikes the task through. No JavaScript is needed
   }
 });
@@ -1665,13 +1670,18 @@ mod tests {
 
         // The component: its element, a form to add a task, the list, and the <template> a task is copied from
         let todo = text("src/components/todo.html");
-        assert!(todo.starts_with("<x-todo class=\"todo\">\n") && todo.contains("<input name=\"task\" required") && todo.contains("<button>Add</button>") && todo.contains("<ul aria-label=\"Tasks\"></ul>"), "{todo}");
+        assert!(todo.starts_with("<x-todo class=\"todo\">\n") && todo.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && todo.contains("<button disabled>Add</button>") && todo.contains("<ul aria-label=\"Tasks\"></ul>"), "{todo}");
         assert!(todo.contains("<template>\n    <li><label><input type=\"checkbox\"> <span class=\"task\"></span></label></li>\n  </template>"), "{todo}");
         // One script, which defines the element, copies the <template> and writes the task as text
         assert_eq!(todo.matches("<script").count(), 1, "{todo}");
         assert!(todo.contains("<script type=\"module\">") && todo.contains("customElements.define(\"x-todo\"") && todo.contains("template.content.firstElementChild.cloneNode(true)") && todo.contains(".textContent = text") && !todo.contains("innerHTML"), "{todo}");
         // A task that is done is the CSS of the component
         assert!(todo.contains(".todo :checked + .task { text-decoration: line-through;"), "{todo}");
+        assert!(todo.contains(".todo .task { overflow-wrap: anywhere; }"), "{todo}");
+        // Nothing is sent before the script listens: the form's controls are disabled in the HTML, and the script
+        // enables them after it has added its listener
+        let (listens, enables) = (todo.find("form.addEventListener(\"submit\"").unwrap(), todo.find("for (const control of form.elements) control.disabled = false;").unwrap());
+        assert!(listens < enables, "{todo}");
         // Nothing is stored or sent
         for absent in ["localStorage", "sessionStorage", "fetch(", "method=\"post\"", "action="] {
             assert!(!todo.contains(absent), "{absent}");

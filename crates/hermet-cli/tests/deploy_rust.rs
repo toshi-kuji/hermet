@@ -1302,7 +1302,7 @@ fn the_todo_template_builds_as_it_is_made() {
     assert!(home.contains("<title>tasks</title>") && home.contains("<h1>Tasks</h1>") && home.contains("reloading the page clears it."), "{home}");
     // The element as the page was rendered: a form, an empty list, and the <template> of a task, whose class is the
     // one the CSS of the component names
-    assert!(home.contains("<x-todo class=\"todo_") && home.contains("<input name=\"task\" required") && home.contains("<button>Add</button>") && home.contains("<ul aria-label=\"Tasks\"></ul>") && home.contains("<input type=\"checkbox\"> <span class=\"task_"), "{home}");
+    assert!(home.contains("<x-todo class=\"todo_") && home.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && home.contains("<button disabled>Add</button>") && home.contains("<ul aria-label=\"Tasks\"></ul>") && home.contains("<input type=\"checkbox\"> <span class=\"task_"), "{home}");
     assert!(home.contains(" :checked + .task_") && home.contains("{text-decoration:line-through;opacity:0.6}"), "{home}");
     // The page loads the file, and its policy allows that script by hash and no other
     assert_eq!(home.matches("<script").count(), 1, "{home}");
