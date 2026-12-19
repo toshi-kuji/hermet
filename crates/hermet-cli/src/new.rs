@@ -1,4 +1,5 @@
-//! `hermet new <project>`: generates a minimal Hermet project.
+//! `hermet new <project>`: generates a minimal Hermet project, in a new folder of that name, or in the current folder
+//! with `hermet new .` (Issue #419), which then names the project ([`create`]). No file that exists is written over.
 //!
 //! With `--markdown` (Issue #348), the project is a site of Markdown pages instead: one folder of Markdown (`content/`)
 //! served at `/` with Hermet's standard page, two files in it, and no page, component or template of the site's own
@@ -107,6 +108,20 @@ const CLOUDFLARE_RS: &str = include_str!("../templates/cloudflare.rs");
 const TEMPLATE_NAME: &str = "hermet-new-project";
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    let here = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
+    for line in create(&here, args)? {
+        println!("{line}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `hermet new`, run in the folder `here`: writes the project, and returns what to print.
+///
+/// The project goes in a new folder named after it (`hermet new my-site`), or in `here` itself (`hermet new .`,
+/// Issue #419), which then gives the project its name. Where it goes and which files it has are decided apart: the
+/// same files are written either way, by the same steps. Every path is looked at before the first file is written
+/// ([`in_the_way`]), and a file is only ever made new: the command overwrites nothing and merges nothing.
+fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     let (mut project, mut hermet_path, mut markdown) = (None, None, false);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
@@ -119,22 +134,97 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     let project = project.ok_or("missing project name")?;
-    let dir = Path::new(project);
-    let name = dir.file_name().and_then(|n| n.to_str()).ok_or("cannot read the project name")?;
-    check_name(name)?;
-    if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
-    }
+    // `.` (and `./`): the current folder itself. Any other path is a folder to make, as before
+    let current = !project.is_empty() && Path::new(project).components().all(|part| part == std::path::Component::CurDir);
+    let dir = if current { here.to_path_buf() } else { here.join(project) };
+    let name = if current {
+        let name = dir.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+            format!("`hermet new .` names the project after the current folder, and {} has no name it can read. Make the project in a new folder instead: hermet new my-site", dir.display())
+        })?;
+        check_name(name).map_err(|e| format!("{e}. `hermet new .` names the project after the current folder: rename the folder, or make the project in a new one (hermet new my-site)"))?;
+        name
+    } else {
+        let name = Path::new(project).file_name().and_then(|n| n.to_str()).ok_or("cannot read the project name")?;
+        check_name(name)?;
+        // (a link that leads nowhere is there too)
+        if fs::symlink_metadata(&dir).is_ok() {
+            return Err(format!("{project} already exists. To make the project in a folder that exists, run `hermet new .` in it"));
+        }
+        name
+    };
     let files = if markdown { markdown_files(name, hermet_path.as_deref())? } else { files(name, hermet_path.as_deref())? };
-    for (file, body) in &files {
+    let found = in_the_way(&dir, files.iter().map(|(file, _)| *file));
+    if !found.is_empty() {
+        return Err(format!(
+            "hermet new only makes new files, and {} of the paths it writes {} taken in {}:\n  {}\nNothing was written. Move {} away, or make the project in a new folder (hermet new my-site)",
+            found.len(),
+            if found.len() == 1 { "is" } else { "are" },
+            dir.display(),
+            found.join("\n  "),
+            if found.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    for (index, (file, body)) in files.iter().enumerate() {
         let to = dir.join(file);
-        fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, body)).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+        write_new(&to, body).map_err(|e| {
+            // Between the look above and this file, something else made it: what is written stays, and is named
+            let written = files[..index].iter().map(|(file, _)| *file).collect::<Vec<_>>().join(", ");
+            format!("cannot write {}: {e}{}", to.display(), if index == 0 { String::new() } else { format!(". Written before it, and still there: {written}") })
+        })?;
     }
-    println!("Created {} ({} files).", dir.display(), files.len());
-    for line in next_steps(&dir.display().to_string(), markdown) {
-        println!("{line}");
+    let mut printed = vec![if current { format!("Created the project {name} in the current folder ({} files).", files.len()) } else { format!("Created {project} ({} files).", files.len()) }];
+    printed.extend(next_steps((!current).then_some(project), markdown));
+    Ok(printed)
+}
+
+/// What stops the files of a project from being written under `dir` as new files, one line for each path: a file that
+/// is there already (it would be overwritten), a file where a folder of the project goes, and a symbolic link at a
+/// file's path or above it (the write would go where the link leads). Empty when every file can be made new. What
+/// else is in the folder (`.git/`, a README) is not looked at, and is left as it is.
+fn in_the_way<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut tell = |line: String| {
+        if !found.contains(&line) {
+            found.push(line);
+        }
+    };
+    for file in files {
+        let parts: Vec<&str> = file.split('/').collect();
+        let mut at = dir.to_path_buf();
+        for (depth, part) in parts.iter().enumerate() {
+            at.push(part);
+            let shown = parts[..=depth].join("/");
+            let last = depth + 1 == parts.len();
+            match fs::symlink_metadata(&at) {
+                // Nothing there: the file, or the folder and what is under it, is made new
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    tell(format!("{shown}: cannot be read: {e}"));
+                    break;
+                }
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    tell(format!("{shown}: a symbolic link{}", if last { "" } else { ", and the files under it would be written where it leads" }));
+                    break;
+                }
+                Ok(meta) if last => tell(format!("{shown}: {}", if meta.is_dir() { "a folder, where the project has a file" } else { "exists, and would be overwritten" })),
+                Ok(meta) if !meta.is_dir() => {
+                    tell(format!("{shown}: a file, where the project has a folder"));
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
     }
-    Ok(ExitCode::SUCCESS)
+    found
+}
+
+/// Writes a file that is not there yet, with the folders above it. A file that is there is an error, never overwritten.
+fn write_new(to: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::OpenOptions::new().write(true).create_new(true).open(to)?.write_all(body.as_bytes())
 }
 
 /// The files of a new site, by their paths in it. `AGENTS.md` holds the notes for AI coding agents (crate::agents),
@@ -188,8 +278,8 @@ pub(crate) fn markdown_files(name: &str, hermet_path: Option<&str>) -> Result<Ve
 
 /// What to do next, as printed. `hermet dev` builds the one mode `default` and serves it with workerd (the test
 /// follows the lines under "Run it locally" as they are and fetches `/`). For a site of Markdown pages, one more line
-/// says where the pages are.
-fn next_steps(dir: &str, markdown: bool) -> Vec<String> {
+/// says where the pages are. `dir` is the folder that was made, or `None` when the project is in the current one.
+fn next_steps(dir: Option<&str>, markdown: bool) -> Vec<String> {
     let mut steps = next_steps_of(dir);
     if markdown {
         steps.push("The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.".to_string());
@@ -197,19 +287,24 @@ fn next_steps(dir: &str, markdown: bool) -> Vec<String> {
     steps
 }
 
-fn next_steps_of(dir: &str) -> Vec<String> {
-    vec![
-        "Check it (no Rust compilation, no API calls):".to_string(),
-        format!("  cd {dir}"),
-        "  hermet check".to_string(),
-        "Run it locally (the first run takes a few minutes: it installs worker-build, downloads workerd, about 45 MB, to the cache folder, and compiles the site for the Worker and for this machine):".to_string(),
-        format!("  cd {dir}"),
-        "  hermet dev".to_string(),
-        "Deploy it (needs CLOUDFLARE_API_TOKEN; the account comes from CLOUDFLARE_ACCOUNT_ID or cloudflare.rs):".to_string(),
-        "  hermet deploy".to_string(),
-        "The Worker's name and what it connects to are in cloudflare.rs.".to_string(),
-        "AGENTS.md has notes for AI coding agents that work on the site (hermet agents prints them again).".to_string(),
+fn next_steps_of(dir: Option<&str>) -> Vec<String> {
+    // In the project's folder already (`hermet new .`), there is nowhere to go first
+    let enter = || dir.map(|dir| format!("  cd {dir}"));
+    [
+        Some("Check it (no Rust compilation, no API calls):".to_string()),
+        enter(),
+        Some("  hermet check".to_string()),
+        Some("Run it locally (the first run takes a few minutes: it installs worker-build, downloads workerd, about 45 MB, to the cache folder, and compiles the site for the Worker and for this machine):".to_string()),
+        enter(),
+        Some("  hermet dev".to_string()),
+        Some("Deploy it (needs CLOUDFLARE_API_TOKEN; the account comes from CLOUDFLARE_ACCOUNT_ID or cloudflare.rs):".to_string()),
+        Some("  hermet deploy".to_string()),
+        Some("The Worker's name and what it connects to are in cloudflare.rs.".to_string()),
+        Some("AGENTS.md has notes for AI coding agents that work on the site (hermet agents prints them again).".to_string()),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Project names are limited to what works both as a Worker name and a Rust package name: lowercase letters, digits, `-`.
@@ -740,7 +835,7 @@ mod tests {
         assert!(matches!(target::build_command(&after.table), Ok(target::Build::Prerender)));
         // Only `default` is defined: the steps printed name default's file
         assert_eq!(template::site().mode_names().unwrap(), ["default"]);
-        assert!(next_steps("x", false).contains(&"  hermet dev".to_string()));
+        assert!(next_steps(Some("x"), false).contains(&"  hermet dev".to_string()));
     }
 
     /// The project's name takes the place of the template's Worker name, and nothing of the template's name is left.
@@ -796,7 +891,7 @@ mod tests {
         assert!(agents.starts_with(&notes) && agents[notes.len()..].starts_with("\n## This site\n"), "{agents}");
         assert!(agents[notes.len()..].contains("`content/`") && agents[notes.len()..].contains("served at `/`"));
         assert_eq!(crate::agents::find(agents).len(), 1);
-        assert!(next_steps("my-docs", true).last().unwrap().contains("content/about.md") && next_steps("my-docs", true)[..10] == next_steps("my-docs", false)[..]);
+        assert!(next_steps(Some("my-docs"), true).last().unwrap().contains("content/about.md") && next_steps(Some("my-docs"), true)[..10] == next_steps(Some("my-docs"), false)[..]);
     }
 
     /// Without the flag, `hermet new` writes what it wrote before the flag was there: the same files, no folder of
@@ -818,7 +913,187 @@ mod tests {
         // (The notes for agents say that a site can have a folder of Markdown: that is true of every site)
         assert!(!written.iter().any(|(name, text)| name.starts_with("content/") || (*name != "AGENTS.md" && text.contains("markdown"))));
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
-        assert_eq!(next_steps("my-site", false).len(), 10);
+        assert_eq!(next_steps(Some("my-site"), false).len(), 10);
+    }
+
+    /// A folder for one test, empty.
+    fn temp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hermet-new-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// Every file under `dir` with its text, by its path from `dir` with `/`, sorted. Folders are not listed: an empty
+    /// one is told by `entries`.
+    fn tree(dir: &Path) -> Vec<(String, String)> {
+        fn walk(dir: &Path, under: &str, out: &mut Vec<(String, String)>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let name = format!("{under}{}", entry.file_name().to_string_lossy());
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), &format!("{name}/"), out);
+                } else {
+                    out.push((name, fs::read_to_string(entry.path()).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, "", &mut out);
+        out.sort();
+        out
+    }
+
+    /// The names at the top of `dir`, sorted.
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        names
+    }
+
+    /// `hermet new .` (Issue #419): the project is written in the current folder, named after it, and is file for file
+    /// the project `hermet new <that name>` writes. What the folder holds already (`.git/`, a file of the owner's)
+    /// stays as it is. The steps printed do not send the owner into a folder they are in.
+    #[test]
+    fn the_current_folder_gets_the_project_a_new_folder_of_its_name_gets() {
+        let base = temp("here");
+        for (kind, flags) in [("plain", &[][..]), ("markdown", &["--markdown"][..])] {
+            // A new folder, as before
+            let named = base.join(kind).join("named");
+            fs::create_dir_all(&named).unwrap();
+            let printed = create(&named, &args(&[&["my-site"], flags].concat())).unwrap();
+            assert_eq!(printed[0], format!("Created my-site ({} files).", tree(&named.join("my-site")).len()));
+            assert_eq!(printed.iter().filter(|line| *line == "  cd my-site").count(), 2, "{printed:?}");
+
+            // The current folder, which a `git init` and a file of the owner's are in
+            let here = base.join(kind).join("here").join("my-site");
+            fs::create_dir_all(here.join(".git")).unwrap();
+            fs::write(here.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(here.join("NOTES.txt"), "mine\n").unwrap();
+            let printed = create(&here, &args(&[&["."], flags].concat())).unwrap();
+            let mut written = tree(&here);
+            let kept: Vec<(String, String)> = written.iter().filter(|(name, _)| name == ".git/HEAD" || name == "NOTES.txt").cloned().collect();
+            assert_eq!(kept, [(".git/HEAD".to_string(), "ref: refs/heads/main\n".to_string()), ("NOTES.txt".to_string(), "mine\n".to_string())]);
+            written.retain(|(name, _)| name != ".git/HEAD" && name != "NOTES.txt");
+            assert_eq!(written, tree(&named.join("my-site")), "{kind}");
+            assert!(written.iter().any(|(name, text)| name == "cloudflare.rs" && text.contains("Worker::new(\"my-site\")")));
+            assert_eq!(printed[0], format!("Created the project my-site in the current folder ({} files).", written.len()));
+            // The same steps, without the two lines that enter the folder
+            let steps = |printed: &[String]| printed[1..].iter().filter(|line| !line.starts_with("  cd ")).cloned().collect::<Vec<_>>();
+            assert!(!printed.iter().any(|line| line.contains("cd ")) && steps(&printed) == steps(&create(&base.join(kind), &args(&[&["my-site"], flags].concat())).unwrap()), "{printed:?}");
+            assert!(printed.contains(&"  hermet check".to_string()) && printed.contains(&"  hermet dev".to_string()));
+        }
+        // `./` is the current folder too
+        let slash = base.join("slash").join("my-site");
+        fs::create_dir_all(&slash).unwrap();
+        create(&slash, &args(&["./"])).unwrap();
+        assert_eq!(tree(&slash), tree(&base.join("plain/named/my-site")));
+        // A folder that exists is not written into by its name: the message names the form that does
+        let e = create(&base.join("plain/named"), &args(&["my-site"])).unwrap_err();
+        assert_eq!(e, "my-site already exists. To make the project in a folder that exists, run `hermet new .` in it");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The current folder's name is the project's name, and is checked as a name given by hand is: a folder whose name
+    /// cannot be one is told with what to do, and nothing is written in it.
+    #[test]
+    fn a_current_folder_whose_name_cannot_name_the_project_is_refused() {
+        let base = temp("here-name");
+        for (folder, why) in [("My Site", "the project name (My Site) must start with a lowercase letter"), ("match", "the project name (match) is a word of the Rust language"), ("worker", "the project name (worker) is the name of a crate the site uses")] {
+            let here = base.join(folder);
+            fs::create_dir_all(&here).unwrap();
+            let e = create(&here, &args(&["."])).unwrap_err();
+            assert!(e.starts_with(why) && e.ends_with("`hermet new .` names the project after the current folder: rename the folder, or make the project in a new one (hermet new my-site)"), "{e}");
+            assert!(entries(&here).is_empty(), "{:?}", entries(&here));
+        }
+        // A folder without a name (the root of the file system)
+        let root = base.ancestors().last().unwrap();
+        let e = create(root, &args(&["."])).unwrap_err();
+        assert!(e.starts_with("`hermet new .` names the project after the current folder, and ") && e.ends_with("hermet new my-site"), "{e}");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Every path is looked at before the first file is written: a file of the project that is there already, also the
+    /// last one of the list, stops the command with nothing written, and so does a file where a folder goes and a
+    /// folder where a file goes. A second `hermet new .` in the same folder changes nothing.
+    #[test]
+    fn a_path_that_is_taken_stops_the_command_before_it_writes() {
+        let base = temp("taken");
+        let last = files("x", None).unwrap().last().unwrap().0;
+        assert_eq!(last, "src/pages/about.html");
+
+        // The last file of the list
+        let here = base.join("late");
+        fs::create_dir_all(here.join("src/pages")).unwrap();
+        fs::create_dir_all(here.join(".git")).unwrap();
+        fs::write(here.join(last), "mine\n").unwrap();
+        let e = create(&here, &args(&["."])).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "hermet new only makes new files, and 1 of the paths it writes is taken in {}:\n  src/pages/about.html: exists, and would be overwritten\nNothing was written. Move it away, or make the project in a new folder (hermet new my-site)",
+                here.display()
+            )
+        );
+        assert_eq!(tree(&here), [("src/pages/about.html".to_string(), "mine\n".to_string())]);
+        assert_eq!(entries(&here), [".git", "src"]);
+        assert_eq!(entries(&here.join("src")), ["pages"]);
+
+        // A file where the project has a folder (told once, not for each file under it), and a folder where it has a file
+        let here = base.join("kinds");
+        fs::create_dir_all(here.join("Cargo.toml")).unwrap();
+        fs::write(here.join("src"), "mine\n").unwrap();
+        fs::write(here.join(".gitignore"), "/mine\n").unwrap();
+        let e = create(&here, &args(&["."])).unwrap_err();
+        assert!(e.starts_with("hermet new only makes new files, and 3 of the paths it writes are taken in "), "{e}");
+        assert!(e.contains(":\n  Cargo.toml: a folder, where the project has a file\n  .gitignore: exists, and would be overwritten\n  src: a file, where the project has a folder\nNothing was written. Move them away, "), "{e}");
+        assert_eq!(entries(&here), [".gitignore", "Cargo.toml", "src"]);
+        assert_eq!(fs::read_to_string(here.join(".gitignore")).unwrap(), "/mine\n");
+
+        // The command a second time: every file is there, with what its owner wrote since
+        let here = base.join("twice");
+        fs::create_dir_all(&here).unwrap();
+        create(&here, &args(&["."])).unwrap();
+        fs::write(here.join("src/pages/home.html"), "<h1>Mine</h1>\n").unwrap();
+        let before = tree(&here);
+        let e = create(&here, &args(&["."])).unwrap_err();
+        assert!(e.starts_with(&format!("hermet new only makes new files, and {} of the paths it writes are taken in ", before.len())), "{e}");
+        assert!(e.contains("\n  src/pages/home.html: exists, and would be overwritten\n"), "{e}");
+        assert_eq!(tree(&here), before);
+        // With another set of files (--markdown), the files of both that are there are named, and nothing is added
+        let e = create(&here, &args(&[".", "--markdown"])).unwrap_err();
+        assert!(e.contains("\n  src/manifest.rs: exists, and would be overwritten\n") && !e.contains("content/"), "{e}");
+        assert_eq!(tree(&here), before);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A symbolic link at a path the project writes, or above one, stops the command: a file would be written where
+    /// the link leads, outside the folder. Nothing is written there or in the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_in_the_way_stops_the_command() {
+        let base = temp("links");
+        let (here, outside) = (base.join("site"), base.join("outside"));
+        fs::create_dir_all(&here).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("file"), "theirs\n").unwrap();
+        // A folder of the project that leads elsewhere, a file that leads to a file, and a file that leads nowhere
+        std::os::unix::fs::symlink(&outside, here.join("src")).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), here.join("build.rs")).unwrap();
+        std::os::unix::fs::symlink(outside.join("none"), here.join("AGENTS.md")).unwrap();
+        let e = create(&here, &args(&["."])).unwrap_err();
+        assert!(e.starts_with("hermet new only makes new files, and 3 of the paths it writes are taken in "), "{e}");
+        assert!(e.contains(":\n  build.rs: a symbolic link\n  AGENTS.md: a symbolic link\n  src: a symbolic link, and the files under it would be written where it leads\nNothing was written."), "{e}");
+        assert_eq!(entries(&here), ["AGENTS.md", "build.rs", "src"]);
+        assert_eq!(tree(&outside), [("file".to_string(), "theirs\n".to_string())]);
+        // A name that is a link is taken, for a new folder too: also one that leads nowhere
+        std::os::unix::fs::symlink(base.join("none"), base.join("dangling")).unwrap();
+        assert!(create(&base, &args(&["dangling"])).unwrap_err().starts_with("dangling already exists"));
+        assert!(!base.join("none").exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -1039,7 +1039,22 @@ fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
     new_site_with(name, &[])
 }
 
-/// [`new_site`], with flags of `hermet new` (`--markdown`).
+/// [`new_site`], made in a folder that is there already, with `hermet new .` (Issue #419) and flags of `hermet new`
+/// (`--markdown`): the folder has the name of the site, and a `.git/` as after `git init`.
+fn new_site_here(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let site = base.join(name);
+    fs::create_dir_all(site.join(".git")).unwrap();
+    fs::write(site.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "."]).args(flags).arg("--hermet-path").arg(&repo).current_dir(&site).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
+    (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
+}
+
+/// [`new_site`], in a new folder.
 fn new_site_with(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
@@ -1052,7 +1067,7 @@ fn new_site_with(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
     (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
 }
 
-/// `hermet new --markdown` (Issue #348): the site builds as it is made, with nothing changed, and its pages are the two
+/// `hermet new . --markdown` (Issues #348 and #419): the site builds as it is made, with nothing changed, and its pages are the two
 /// files of `content/`, the first at `/`, each with its title, the list of pages and the link to the other page. It has
 /// no `style.css`, no `layout.html`, and no page that is not from the folder.
 ///
@@ -1063,9 +1078,12 @@ fn a_new_site_of_markdown_pages_builds_as_it_is_made() {
     if !real_tools() {
         return;
     }
-    let (printed, base, repo) = new_site_with("pages", &["--markdown"]);
+    // Made in the current folder (`hermet new .`, Issue #419), which a `git init` is in: the site is the one a new
+    // folder gets (crates/hermet-cli/src/new.rs has the comparison), and it builds where it is
+    let (printed, base, repo) = new_site_here("pages", &["--markdown"]);
     let site = base.join("pages");
-    assert!(printed.contains("Created pages (10 files).") && printed.contains("content/about.md says how to add a page"), "{printed}");
+    assert!(printed.contains("Created the project pages in the current folder (10 files).") && printed.contains("content/about.md says how to add a page") && !printed.contains("cd "), "{printed}");
+    assert!(site.join(".git/HEAD").is_file());
     assert!(!site.join("content/style.css").exists() && !site.join("content/layout.html").exists() && !site.join("src/pages").exists() && !site.join("src/components").exists());
     let run = |script: &str, log: &str| {
         let log = base.join(log);

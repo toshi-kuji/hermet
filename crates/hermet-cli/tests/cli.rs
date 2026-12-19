@@ -381,6 +381,55 @@ fn test_api_base_must_be_a_local_address_with_a_port() {
     }
 }
 
+/// `hermet new .` (Issue #419), as a person runs it: in a folder with a `git init`, the project is written there, named
+/// after the folder, and the steps printed start in it. Run again, it stops with the files named (exit code 2) and
+/// changes nothing; a folder whose name cannot be the project's is told so, and stays empty.
+#[test]
+fn hermet_new_dot_makes_the_project_in_the_current_folder() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-here", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let site = dir.join("my-site");
+    fs::create_dir_all(site.join(".git")).unwrap();
+    fs::write(site.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let repo = repo.to_str().unwrap();
+    let (code, out, err) = hermet(&["new", ".", "--hermet-path", repo], &site);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("Created the project my-site in the current folder (19 files).\n") && out.contains("\n  hermet dev\n") && !out.contains("cd "), "{out}");
+    assert!(fs::read_to_string(site.join("cloudflare.rs")).unwrap().contains("Worker::new(\"my-site\")"));
+    assert!(fs::read_to_string(site.join("Cargo.toml")).unwrap().contains("name = \"my-site\"\n"));
+    assert_eq!(fs::read_to_string(site.join(".git/HEAD")).unwrap(), "ref: refs/heads/main\n");
+    // The same files as in a new folder of that name
+    fs::create_dir_all(dir.join("named")).unwrap();
+    let (code, _, err) = hermet(&["new", "my-site", "--hermet-path", repo], &dir.join("named"));
+    assert_eq!(code, Some(0), "{err}");
+    for file in ["Cargo.toml", "cloudflare.rs", "AGENTS.md", "src/lib.rs", "src/manifest.rs", "src/pages/home.html", "src/pages/about.html"] {
+        assert_eq!(fs::read_to_string(site.join(file)).unwrap(), fs::read_to_string(dir.join("named/my-site").join(file)).unwrap(), "{file}");
+    }
+    // The project checks where it is
+    let (code, out, err) = hermet(&["check"], &site);
+    assert!(code == Some(0) && out.contains("No problems"), "{out}{err}");
+
+    // A second time: the owner's change is kept, and nothing is written
+    fs::write(site.join("src/pages/home.html"), "<h1>Mine</h1>\n").unwrap();
+    let (code, out, err) = hermet(&["new", "."], &site);
+    assert!(code == Some(2) && out.is_empty(), "{out}{err}");
+    assert!(err.contains("hermet new only makes new files, and 19 of the paths it writes are taken in ") && err.contains("\n  src/pages/home.html: exists, and would be overwritten\n") && err.contains("Nothing was written."), "{err}");
+    assert_eq!(fs::read_to_string(site.join("src/pages/home.html")).unwrap(), "<h1>Mine</h1>\n");
+
+    // A folder whose name cannot name a project
+    let bad = dir.join("My Site");
+    fs::create_dir_all(&bad).unwrap();
+    let (code, _, err) = hermet(&["new", "."], &bad);
+    assert!(code == Some(2) && err.contains("the project name (My Site) must start with a lowercase letter") && err.contains("rename the folder, or make the project in a new one (hermet new my-site)"), "{err}");
+    assert!(fs::read_dir(&bad).unwrap().next().is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The notes for AI coding agents (#102): `hermet agents` prints them, `hermet new` writes the same text to `AGENTS.md`,
 /// and `hermet update` replaces the old ones under the site folder, also when the dependencies have nothing to change.
 /// Notes whose text was changed are named and kept, and the update goes on.

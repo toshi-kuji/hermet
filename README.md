@@ -147,6 +147,20 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
 - `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command (to move the site to a later version, see [Moving a site to a newer version](#moving-a-site-to-a-newer-version-hermet-update)). Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release: the tag of its version may not exist yet, or may be an earlier Hermet than the files the command writes (between a change to the settings and the release that carries it, the `cloudflare.rs` it writes does not compile against that tag). Without the flag the new site would name that tag.
+- **In a folder that exists: `hermet new .`** The project is written in the current folder, which gives it its name, with the same files as in a new folder of that name. The steps the command prints then start with `hermet check`, without a `cd`.
+
+  ```sh
+  mkdir my-site
+  cd my-site
+  git init
+  hermet new .
+  hermet dev
+  ```
+
+  - What the folder holds is left as it is: `.git/`, a README, any file the project does not write.
+  - No file is written over, and nothing is merged. The command looks at every path it writes before it writes the first one. When one is taken, it names each of them and writes nothing: a file that is there (`.gitignore`, `Cargo.toml`), a file where the project has a folder (`src`), or a symbolic link at one of the paths or above it, which would send a file out of the folder. Move them away and run it again. Running `hermet new .` a second time in the project stops the same way, with your files as they are.
+  - The folder's name has to pass the rules of a project name, below. When it does not, rename the folder, or make the project in a new one (`hermet new my-site`).
+  - `hermet new my-site` still wants a name that is free: when `my-site` exists, it stops and names `hermet new .`.
 - The project name (`my-site`) becomes the name of the Worker and of the site's Rust crate. It starts with a lowercase letter, has only lowercase letters, digits and `-`, does not end with `-`, and is at most 63 characters. `hermet new` also refuses a word of the Rust language (`match`, `type`) and the name of a crate the site uses (`hermet`, `worker`, `std`): the site's code would not compile. The Worker can still have such a name: it is `Worker::new(…)` in `cloudflare.rs`, which you can change after the site is made.
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
@@ -3707,6 +3721,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 ```sh
 # hermet is installed as in "Prerequisites" above
 hermet new my-site                          # creates a small site (see "Create a minimal site" above)
+hermet new .                                # the same site in the current folder, named after it; no file is written over
 hermet new my-docs --markdown               # creates a site of Markdown pages instead (content/*.md, no Rust to write)
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
