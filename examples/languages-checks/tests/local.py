@@ -19,6 +19,8 @@
 #     accepted goes to the thanks page in the form's language; one that is not shows the page again (422) in that
 #     language, with the reasons in it, and its Island in it; a field that is missing, empty, sent twice or not a
 #     language of the site is a 400
+#  8. A page a form shows again whose second Island takes another language type than the form's: 500, and neither of
+#     its Islands is called, the first one included
 import json, os, re, subprocess, sys, urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
@@ -112,11 +114,12 @@ def got(path):
     body, status = out.rsplit("__S__", 1)
     return int(status), body
 
-def contact(*fields):
-    """The contact form, with the pairs as sent (a name can be sent twice): the status, the Location, and the body."""
+def contact(*fields, path="/checks/contact"):
+    """A form, the contact form by default, with the pairs as sent (a name can be sent twice): the status, the Location,
+    and the body."""
     args = ["-D", "-", "-w", "__S__%{http_code}", "-X", "POST", "-H", "origin: " + B, "-H", "content-type: application/x-www-form-urlencoded", "--data", "&".join(
         f"{k}={urllib.parse.quote_plus(v)}" if v is not None else k for k, v in fields)]
-    out = curl(*args, B + "/checks/contact")
+    out = curl(*args, B + path)
     text, status = out.rsplit("__S__", 1)
     head, _, body = text.partition("\r\n\r\n")
     location = re.search(r"(?mi)^location: (.*?)\r?$", head)
@@ -153,4 +156,10 @@ for fields, why in [
 ]:
     status, location, _ = contact(*fields)
     check(f"the field {why}: 400, and the handler is not called", (status, location) == (400, None), (status, location))
+
+# 8. An Island of another language type on a page a form shows again
+check("/checks/island-calls: no Island called yet", got("/checks/island-calls") == (200, "0"), got("/checks/island-calls"))
+status, _, body = contact(("hermet-lang", "ja"), path="/checks/mixed")
+check("/checks/mixed: 500, the page is not shown", status == 500 and 'class="where"' not in body, (status, body))
+check("/checks/island-calls: neither Island was called, the first one included", got("/checks/island-calls") == (200, "0"), got("/checks/island-calls"))
 finish()

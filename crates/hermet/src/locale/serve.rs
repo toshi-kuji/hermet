@@ -192,6 +192,13 @@ impl<T> std::future::Future for InLanguage<'_, T> {
     }
 }
 
+/// The work `make` returns, run in `locale`: the call that makes it, and each poll of it ([`InLanguage`]). A handler or
+/// an Island may render a view before it returns its future (a closure that renders, then returns `async move { … }`),
+/// and that view is in the language too. As it is for none.
+pub(crate) fn made_in_language<'a, T: 'a>(locale: Option<PageLocale>, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    in_language(locale, render_in(locale, make))
+}
+
 /// `work` run in `locale` ([`InLanguage`]), or as it is for none.
 pub(crate) fn in_language<'a, T: 'a>(locale: Option<PageLocale>, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
     match locale {

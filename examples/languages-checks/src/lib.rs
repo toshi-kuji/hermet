@@ -17,6 +17,10 @@
 //!   `ctx.locale()`; Hermet's English for a reason the site does not word);
 //! - a field that is missing, empty, sent twice, or not a language of the site is a 400.
 //!
+//! `POST /checks/mixed` always shows a page again whose second Island takes another language type than the form's
+//! (`other::Lang`). The Gate answers 500 before either Island runs: `GET /checks/island-calls` counts the calls of both
+//! Islands in the Gate's isolate, and stays at 0.
+//!
 //! `GET /checks/up` answers once the site is up (the probe of `scripts/with-hermet-dev.sh`), at its path only, as an API is.
 //!
 //! The form (`POST /checks/notes`) and the queue's consumer (`TRANSLATED`) write a text and purge the note's pages in
@@ -54,6 +58,8 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/checks/contact", contact).until_deploy())
         .page(Page::at("/checks/thanks", thanks).until_deploy())
         .form(Form::with_context("/checks/contact", send))
+        .form(Form::with_context("/checks/mixed", mixed))
+        .api(hermet::Api::get("/checks/island-calls", island_calls))
         .consumer(TRANSLATED, translated)
         .api(hermet::Api::get("/checks/up", up))
 }
@@ -229,6 +235,44 @@ async fn send(ctx: context::Form<Lang>, form: FormData) -> std::result::Result<R
         }
         Err(state) => Err(Reject::Invalid(ctx.invalid_page(&ContactView::of(&state.worded(wording(ctx.locale())))))),
     }
+}
+
+/// Another language type, with the same languages as the site's
+pub mod other {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+    #[locale(prefix = "all")]
+    pub enum Lang {
+        #[locale(default)]
+        En,
+        Ja,
+    }
+}
+
+/// A page a form shows again whose first Island takes the form's language type, and whose second takes another
+pub struct Mixed;
+hermet::template!(Mixed, "pages/mixed.html", islands { "first": first_island, "second": second_island });
+
+/// The calls of the Islands of `Mixed`, in this isolate
+static ISLAND_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+async fn first_island(ctx: context::ServerIsland<Lang>) -> Result<Where> {
+    ISLAND_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(Where { tag: ctx.locale().tag() })
+}
+
+async fn second_island(ctx: context::ServerIsland<other::Lang>) -> Result<Where> {
+    ISLAND_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(Where { tag: ctx.locale().tag() })
+}
+
+/// `POST /checks/mixed`: the page again, with an Island of another language type
+async fn mixed(ctx: context::Form<Lang>, _form: FormData) -> std::result::Result<Redirect, Reject> {
+    Err(Reject::Invalid(ctx.invalid_page(&Mixed)))
+}
+
+/// `GET /checks/island-calls`: how many times the Islands of `Mixed` were called
+async fn island_calls(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<u32, Reject> {
+    Ok(ISLAND_CALLS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(target_arch = "wasm32")]

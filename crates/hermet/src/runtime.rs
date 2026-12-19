@@ -2323,10 +2323,7 @@ impl<L: Locale> Form<L> {
         Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
     {
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            let fut = form_language::<L>(&body).map(|(locale, form)| {
-                let work: Boxed<std::result::Result<Redirect, Reject>> = Box::pin(handle(crate::context::Form { deps, session, locale }, form));
-                crate::locale::in_language(Some(crate::locale::locale_index(locale)), work)
-            });
+            let fut = in_form_language::<L, _>(&body, |locale, form| Box::pin(handle(crate::context::Form { deps, session, locale }, form)));
             form_response(fut)
         });
         Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
@@ -2342,6 +2339,15 @@ fn form_language<L: Locale>(body: &str) -> Option<(L, FormData)> {
     let tag = form.take_lang_field()?;
     let locale = *L::ALL.iter().find(|l| l.tag() == tag)?;
     Some((locale, form))
+}
+
+/// The handler's work for a form's body, in the form's language: the call that makes it, and each poll of it. A closure
+/// may render a view before it returns its future, and that view is in the language too. `None`, a 400, as
+/// [`form_language`].
+#[cfg(feature = "locales")]
+fn in_form_language<L: Locale, T: 'static>(body: &str, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+    let (locale, form) = form_language::<L>(body)?;
+    Some(crate::locale::made_in_language(Some(crate::locale::locale_index(locale)), || call(locale, form)))
 }
 
 impl<Lc> Form<Lc> {
@@ -6440,8 +6446,8 @@ fn spawn_islands(
     let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
     for island in islands {
         let name = island.name;
-        // Polled in the page's language: the Island's view writes it ({hermet:lang-field} in a form it shows)
-        let fut = crate::locale::island_in(lang, (island.render)(
+        // Made and polled in the page's language: the Island's view writes it ({hermet:lang-field} in a form it shows)
+        let fut = crate::locale::island_in(lang, || (island.render)(
             GetDeps { bindings: bindings.clone(), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             params.clone(),
@@ -7255,13 +7261,13 @@ async fn invalid_response(
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
         // The language the page was written in: the form's, for a handler that takes it (context::Form<Lang>). Its
-        // Islands get it, and are polled in it: their views write it too. Nothing on a site without the feature, whose
+        // Islands get it, and are made and polled in it: their views write it too. Nothing on a site without the feature, whose
         // closure takes nothing more
         #[cfg(feature = "locales")]
         let language = page.language;
         #[cfg(not(feature = "locales"))]
         let language = ();
-        let fut = crate::locale::island_in(language, (island.render)(
+        let fut = crate::locale::island_in(language, || (island.render)(
             GetDeps { bindings: app.bindings(env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             // No path values: a form's path is fixed (no {param}: fixed_write_path). So the page shown here is meant to
@@ -10682,6 +10688,70 @@ mod tests {
             }
             // A form registered with Form::at reads no language: its values are as they were sent
             assert_eq!(FormData::parse("hermet-lang=JA&name=Aki").unwrap().get("hermet-lang"), Some("JA"));
+        }
+
+        /// A future that is pending once, as an await of a binding is
+        struct YieldOnce(bool);
+        impl Future for YieldOnce {
+            type Output = ();
+            fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                if std::mem::replace(&mut self.0, true) {
+                    return std::task::Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+
+        #[test]
+        fn a_forms_handler_writes_the_forms_language_when_it_is_called_and_after_an_await() {
+            // An English-default site, a form sent in Japanese, and another language set around the handler
+            let en = crate::locale::locale_index(Lang::En);
+            let field = || Markup::of(&LangField).into_html();
+            crate::locale::render_in(Some(en), || {
+                // A closure that renders before it returns its future, and its future renders after an await
+                let mut work = in_form_language::<Lang, (String, String)>("name=Aki&hermet-lang=ja", |locale, form| {
+                    assert_eq!((locale, form.get("hermet-lang")), (Lang::Ja, None));
+                    let before = field();
+                    Box::pin(async move {
+                        YieldOnce(false).await;
+                        (before, field())
+                    })
+                })
+                .expect("a language of the site");
+                assert_eq!(crate::locale::rendering(), Some(en), "put back once the future is made");
+                let waker = std::task::Waker::noop();
+                let mut cx = std::task::Context::from_waker(waker);
+                assert!(work.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(crate::locale::rendering(), Some(en), "put back between polls");
+                let std::task::Poll::Ready((before, after)) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
+                assert_eq!((before, after), (field_of("ja"), field_of("ja")));
+                assert_eq!(crate::locale::rendering(), Some(en), "put back after the handler");
+            });
+            assert!(crate::locale::rendering_is_empty());
+            // A form that is refused (400) calls nothing
+            assert!(in_form_language::<Lang, ()>("hermet-lang=fr", |_, _| panic!("not called")).is_none());
+        }
+
+        #[test]
+        fn an_islands_view_made_before_its_future_is_in_the_pages_language() {
+            // Both Gate paths make an Island's work with island_in: a page's Islands, and those of a page a form shows
+            let ja = crate::locale::locale_index(Lang::Ja);
+            let field = || Markup::of(&LangField).into_html();
+            let mut work = crate::locale::island_in(Some(ja), || -> std::pin::Pin<Box<dyn Future<Output = (String, String)>>> {
+                let before = field();
+                Box::pin(async move {
+                    YieldOnce(false).await;
+                    (before, field())
+                })
+            });
+            assert!(crate::locale::rendering_is_empty());
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            assert!(work.as_mut().poll(&mut cx).is_pending());
+            let std::task::Poll::Ready(written) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
+            assert_eq!(written, (field_of("ja"), field_of("ja")));
+            assert!(crate::locale::rendering_is_empty());
         }
 
         #[test]

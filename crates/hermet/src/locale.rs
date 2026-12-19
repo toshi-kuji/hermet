@@ -334,11 +334,12 @@ pub type IslandLang = Option<PageLocale>;
 #[doc(hidden)]
 pub type IslandLang = ();
 
-/// A Server Island's work, polled in the language of its page ([`InLanguage`]): the views it renders write it.
+/// A Server Island's work, made and polled in the language of its page ([`made_in_language`]): the views it renders
+/// write it.
 #[cfg(feature = "locales")]
 #[inline(always)]
-pub(crate) fn island_in<'a, T: 'a>(lang: IslandLang, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
-    in_language(lang, work)
+pub(crate) fn island_in<'a, T: 'a>(lang: IslandLang, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    made_in_language(lang, make)
 }
 
 /// The language of the templates being written, for the Islands of a page a form shows again ([`crate::InvalidPage`]).
@@ -351,8 +352,8 @@ pub(crate) fn rendering_lang() -> IslandLang {
 /// Without the feature `locales`, an Island's work is as it is.
 #[cfg(not(feature = "locales"))]
 #[inline(always)]
-pub(crate) fn island_in<'a, T: 'a>((): IslandLang, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
-    work
+pub(crate) fn island_in<'a, T: 'a>((): IslandLang, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+    make()
 }
 
 /// The language type of a site that declares none: what the context types take when no language is written
