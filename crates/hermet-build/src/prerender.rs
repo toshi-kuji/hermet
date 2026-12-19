@@ -629,7 +629,7 @@ fn unfolded_by_setting(mut problems: Vec<Failure>, fold: bool) -> Vec<Failure> {
 }
 
 /// Same as [`reflect`]. With `fold`, if there are more than 100 rules (Cloudflare's `_headers` limit), page rules with the same headers in the same parent folder
-/// are merged into `/parent/:p/` before checking ([`hermet_syntax::prerender::fold_page_rules`]). The generation core calls it with `fold`
+/// are merged into `/parent/:p/`, then across sibling folders if needed ([`hermet_syntax::prerender::fold_page_rules_for_build`]). The generation core calls it with `fold`
 /// except for sites whose `[assets] not_found_handling` is something other than `none`.
 pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec<Failure>> {
     reflect_inner(out, public, fold, false).map(|(report, _)| report)
@@ -672,7 +672,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         staged_headers.push_str(&hermet_syntax::prerender::xml_rule());
     }
     // Only when the rules exceed the limit (100, Cloudflare's _headers limit; Wrangler ignores rules after the 100th), merge page rules with the same headers
-    // in the same parent folder into /parent/:p/. With 100 or fewer, do not merge, so the served responses do not change at all
+    // in the same parent folder and then, if necessary, across sibling folders. With 100 or fewer, do not merge, so the served responses do not change at all
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
     let mut unfolded: Vec<String> = Vec::new();
     let mut one_version: Option<String> = None;
@@ -682,7 +682,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     if fold && over(&staged_headers) {
         let all: Vec<String> = files.iter().chain(public_files.iter()).filter(|r| *r != "_headers" && *r != "_redirects").cloned().collect();
         let redirects = join(&fs::read_to_string(public.join("_redirects")).unwrap_or_default(), &fs::read_to_string(out.join("_redirects")).unwrap_or_default());
-        let (folded, why) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &staged_headers, &all, &redirects);
+        let (folded, why) = hermet_syntax::prerender::fold_page_rules_for_build(&current_headers, &staged_headers, &all, &redirects);
         // Still too many, on a site with a Service Worker: each stored page's rule carries that page's own version, so no
         // two of them are folded. The stored pages get one version between them, and the rules are folded again from
         // there (Issue #280). Only here: under the limit, and where folding the other pages' rules is enough, each
@@ -690,7 +690,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         let shared = if over(&folded) { crate::service_worker::share_one_version(out, &staged_headers) } else { None };
         match shared {
             Some(shared) => {
-                (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &shared.headers, &all, &redirects);
+                (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_for_build(&current_headers, &shared.headers, &all, &redirects);
                 one_version = Some(shared.line());
                 one_version_script = Some(shared.script);
             }
@@ -1822,6 +1822,41 @@ mod tests {
     const SW_CSP: &str = "default-src 'none'; script-src 'none'; img-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
     fn docs(n: usize) -> Vec<(String, String, String)> {
         (0..n).map(|i| (format!("/docs/{i}/"), format!("page {i}"), SW_CSP.to_string())).collect()
+    }
+
+    #[test]
+    fn sibling_folding_precedes_version_sharing_and_retries_after_it() {
+        let chapters = |n: usize| (0..n).flat_map(|i| (0..if i == 0 { 2 } else { 1 }).map(move |j|
+            (format!("/book/{i}/{j}/"), format!("section {i}-{j}"), SW_CSP.to_string())
+        )).collect::<Vec<_>>();
+
+        // 96 chapter rules, three stored pages and /static/* plus /sw.js.
+        // Sharing the stored versions would get below the limit, but is unnecessary.
+        let mut mixed = docs(3);
+        mixed.extend(chapters(96));
+        let (report, js, headers) = sw_build("sw-siblings", "/docs/", &mixed, "image", "", true).unwrap();
+        assert!(report.one_version.is_none(), "{report:?}");
+        let (_, own) = sw_versions(&js);
+        assert_eq!(own.len(), 3);
+        assert_eq!(served_versions(&headers), own);
+        assert_ne!(own[0].1, own[1].1);
+        assert!(headers.contains("/book/:folder/:page/\n"));
+
+        // Every page is stored. Even after sharing, one rule per chapter is too many.
+        let mut stored = chapters(101);
+        let (report, js, headers) = sw_build("sw-shared-siblings", "/", &stored, "image", "", true).unwrap();
+        assert!(report.one_version.is_some());
+        let (_, pages) = sw_versions(&js);
+        assert_eq!(pages.len(), stored.len());
+        assert!(pages.iter().all(|(_, v)| v == &pages[0].1));
+        assert_eq!(served_versions(&headers), [("/book/:folder/:page/".into(), pages[0].1.clone())]);
+        assert!(diagnose_public(&d_public("sw-shared-siblings")).is_empty());
+
+        stored[0].2.push_str("; font-src 'self'");
+        let failed = sw_build("sw-siblings-apart", "/", &stored, "image", "", true).unwrap_err();
+        assert!(failed.iter().any(|f| f.message.contains("/book/:folder/:page/") && f.message.contains("/book/0/0/") &&
+            f.message.contains("content-security-policy") && !f.message.contains("hermet-sw-version")), "{failed:?}");
+        assert!(!d_public("sw-siblings-apart").join("sw.js").exists());
     }
 
     /// Issue #280. Each page the Service Worker stores has a version of its own in its rule, so those rules are never
