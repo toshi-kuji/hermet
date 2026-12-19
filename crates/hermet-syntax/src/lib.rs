@@ -1065,8 +1065,10 @@ fn escape_xml(s: &str, apos: &str, out: &mut String) {
 /// The most URLs one sitemap file may list (the sitemap protocol's limit). A sitemap index names at most as many files.
 pub const SITEMAP_MAX_URLS: usize = 50_000;
 
-/// The most bytes one sitemap file may have, uncompressed (the sitemap protocol's limit: 50 MB). The same for an index.
-pub const SITEMAP_MAX_BYTES: usize = 52_428_800;
+/// The most bytes one sitemap file may have, uncompressed: 25 MiB, the most Cloudflare serves as one static file
+/// (Workers Static Assets, on every plan). The sitemap protocol allows 50 MB; a larger file would be built, and then
+/// refused when it is deployed. The same for an index.
+pub const SITEMAP_MAX_BYTES: usize = 26_214_400;
 
 /// The start of a sitemap file, up to its first `<url>`.
 const SITEMAP_URLSET_START: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
@@ -3099,7 +3101,19 @@ mod tests {
         assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
         check(&files, &many, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
         assert_eq!(urls_in(&files[1].1).len(), SITEMAP_MAX_URLS);
-        assert_eq!(SITEMAP_MAX_BYTES, 50 * 1024 * 1024);
+        assert_eq!(SITEMAP_MAX_BYTES, 25 * 1024 * 1024);
+        // The real byte limit, 25 MiB, with fewer URLs than 50,000: long URLs make a second file, the first as full as
+        // the limit lets it be
+        let long_urls = (1..=45_000).map(|i| (format!("https://example.com/{}/{i}", "p".repeat(600)), None)).collect::<Vec<_>>();
+        let files = sitemap_files("https://example.com", &long_urls).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        check(&files, &long_urls, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
+        let first = urls_in(&files[1].1).len();
+        assert!(files[1].1.len() <= SITEMAP_MAX_BYTES && files[1].1.len() + sitemap_xml(&[long_urls[first].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len() > SITEMAP_MAX_BYTES, "{}", files[1].1.len());
+        // Within 25 MiB, one file of the same URLs (as many as fit at the length of the longest)
+        let fit = (SITEMAP_MAX_BYTES - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len()) / (sitemap_xml(&[long_urls[44_999].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len());
+        assert!(fit < first + 1 && fit > 40_000, "{fit} {first}");
+        assert_eq!(sitemap_files("https://example.com", &long_urls[..fit]).unwrap().len(), 1);
     }
 
     /// The index names the files with absolute URLs, escaped, and its files' names are told from other files

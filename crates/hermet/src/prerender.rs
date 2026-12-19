@@ -254,7 +254,7 @@ fn origin_from(passed: Option<String>, generated: &crate::Generated) -> Option<S
 /// Writes `sitemap.xml` to `out`, listing the generated pages at `paths` (`/guide/a/`, `/about`), when the site
 /// declares its public origin; without one nothing is written (a sitemap's URLs are absolute). For a render program
 /// that writes its pages one by one with [`write_prerendered`]; `App::write_prerendered` writes the sitemap itself.
-/// With more URLs than one sitemap file may hold (50,000, or 50 MB), `sitemap.xml` is a sitemap index naming
+/// With more URLs than one sitemap file may hold (50,000, or 25 MiB: the most Cloudflare serves as one static file), `sitemap.xml` is a sitemap index naming
 /// `sitemap-1.xml`, `sitemap-2.xml`, …, which hold the URLs in the order given.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_sitemap(out: &std::path::Path, generated: &crate::Generated, paths: &[&str]) -> Result<(), String> {
