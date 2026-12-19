@@ -67,6 +67,9 @@ impl<L: Locale> SiteLocale for L {
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
     }
+    fn login_hooks() -> Option<&'static LoginHooks> {
+        Some(HooksOf::<L>::LOGIN)
+    }
     fn here() -> Here<L> {
         PAGE.with(|page| match &*page.borrow() {
             Some((locale, path)) => Here { locale: L::ALL[usize::from(locale.index)], url: Url::local(path).unwrap_or_else(|| default_url::<L>()) },
@@ -418,14 +421,20 @@ pub struct LocaleHooks {
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
     pub(crate) prefix_at: fn(usize) -> Option<&'static str>,
     pub(crate) count: fn() -> usize,
+    /// The language at this index of `Locale::ALL` (the render program writes a page in the language of its URL)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) locale_at: fn(usize) -> PageLocale,
+}
+
+/// What a login flow or a login page on a site with languages adds ([`crate::SiteLocale::login_hooks`]): read only by
+/// `App::guest_redirect` and `App::email_login`, so a site that calls neither does not have it in its Worker.
+#[doc(hidden)]
+pub struct LoginHooks {
     /// The URL of a page generated from a list, at this path without a language, in the language at this index when it
     /// was written in it, else in the default language, else in the first it was written in, in the order of
     /// `Locale::ALL`: that language exactly, and not another region of it as `Accept-Language` would choose. `None` when
     /// the record has it in no language, or the Worker's record cannot be read
     pub(crate) listed_url: fn(&str, PageLangs, usize) -> Option<String>,
-    /// The language at this index of `Locale::ALL` (the render program writes a page in the language of its URL)
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) locale_at: fn(usize) -> PageLocale,
 }
 
 pub(crate) struct HooksOf<L>(PhantomData<L>);
@@ -440,12 +449,15 @@ impl<L: Locale> HooksOf<L> {
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
+        #[cfg(not(target_arch = "wasm32"))]
+        locale_at: locale_of::<L>,
+    };
+
+    pub(crate) const LOGIN: &'static LoginHooks = &LoginHooks {
         listed_url: |path, langs, index| match listed_by::<L>(path, langs, |written| [index, default_index::<L>()].into_iter().chain(0..L::ALL.len()).find(|i| written.has(*i))) {
             Routed::Redirect(url) => Some(url),
             _ => None,
         },
-        #[cfg(not(target_arch = "wasm32"))]
-        locale_at: locale_of::<L>,
     };
 }
 
@@ -877,7 +889,7 @@ mod tests {
     /// the URL was written in. Not another region of it, as `Accept-Language` chooses for a visit (#416)
     #[test]
     fn the_url_of_a_list_in_a_language_is_that_language_exactly() {
-        let url = HooksOf::<Pt>::HOOKS.listed_url;
+        let url = HooksOf::<Pt>::LOGIN.listed_url;
         // en, pt-PT: from pt-BR, the default language (not the first in the enum), not the other region
         set_record(Some(record(3, &[("/posts/a", 0b101), ("/posts/b", 0b001), ("/posts/c", 0b011)])));
         assert_eq!(url("/posts/a", PageLangs::EVERY, 1), Some("/en/posts/a".to_string()));
@@ -935,7 +947,7 @@ mod tests {
     /// A login flow's `then` in a list, on such a site: the URL in the default language is the path itself
     #[test]
     fn without_a_prefix_on_the_default_language_the_url_of_a_list_in_it_is_the_path() {
-        let url = HooksOf::<L>::HOOKS.listed_url;
+        let url = HooksOf::<L>::LOGIN.listed_url;
         set_record(Some(record(3, &[("/posts/a", 0b011), ("/posts/b/", 0b001), ("/", 0b001)])));
         assert_eq!(url("/posts/a", PageLangs::EVERY, 0), Some("/posts/a".to_string()));
         assert_eq!(url("/posts/a", PageLangs::EVERY, 1), Some("/ja/posts/a".to_string()));

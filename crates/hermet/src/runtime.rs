@@ -2746,7 +2746,7 @@ struct LoginTargets {
     default: usize,
     code: InLanguages,
     then: InLanguages,
-    /// Reads the record of the languages a list's URLs were written in (`LocaleHooks::listed_url`)
+    /// Reads the record of the languages a list's URLs were written in (`LoginHooks::listed_url`)
     listed: fn(&str, PageLangs, usize) -> Option<String>,
 }
 
@@ -5054,6 +5054,10 @@ pub(crate) struct AppCore {
     /// by `App::guest_redirect`, as `prepare_login`
     #[cfg(feature = "locales")]
     make_login: Option<fn(&App, &crate::locale::LocaleHooks, &str, &Url) -> Option<Url>>,
+    /// On a site with languages, what the login pages per language read ([`crate::locale::LoginHooks`]). Set by
+    /// `App::guest_redirect` and `App::email_login`, as `prepare_login`
+    #[cfg(feature = "locales")]
+    login_hooks: Option<&'static crate::locale::LoginHooks>,
     /// The databases of the login flows, each once: the scheduled run removes their requests that are over
     login_dbs: Vec<crate::D1>,
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
@@ -5087,7 +5091,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -5532,7 +5536,7 @@ fn login_in_languages(app: &App, hooks: &crate::locale::LocaleHooks) {
     let default = usize::from((hooks.default_locale)().index);
     for (urls, code, then) in &app.core.login_urls {
         refuse_prefix("EmailLogin::then", then);
-        let targets = LoginTargets { default, code: in_languages(app, hooks, code), then: in_languages(app, hooks, then), listed: hooks.listed_url };
+        let targets = LoginTargets { default, code: in_languages(app, hooks, code), then: in_languages(app, hooks, then), listed: app.core.login_hooks.map_or(|_, _, _| None, |login| login.listed_url) };
         // Made once per manifest: a flow is in one manifest
         let _ = urls.set(targets);
     }
@@ -5544,7 +5548,7 @@ fn login_in_languages(app: &App, hooks: &crate::locale::LocaleHooks) {
 /// fragment are kept.
 ///
 /// A page generated from a list (`.prerender_each`) is in the languages its URL was written in. The Worker has their
-/// record, read here ([`crate::locale::LocaleHooks::listed_url`]): the same choice among them. On a site with a prefix
+/// record, read here ([`crate::locale::LoginHooks::listed_url`]): the same choice among them. On a site with a prefix
 /// on every language the record has every URL of the lists; on a site whose default language has none, it has only
 /// the URLs of the login flows' `then` that are in a list. A page marked `.unlocalized()`, a path that is no page, and
 /// a URL the record has in no language (or a record that cannot be read: the Gate answers there as it does for any
@@ -5559,7 +5563,8 @@ fn url_in_page_language(app: &App, hooks: &crate::locale::LocaleHooks, written: 
         return written.to_string();
     }
     if app.listed(page) {
-        return (hooks.listed_url)(route_of(path), page.langs, index).map_or_else(|| written.to_string(), |url| format!("{url}{rest}"));
+        let url = app.core.login_hooks.and_then(|login| (login.listed_url)(route_of(path), page.langs, index));
+        return url.map_or_else(|| written.to_string(), |url| format!("{url}{rest}"));
     }
     let default = usize::from((hooks.default_locale)().index);
     let chosen = [index, default].into_iter().chain(0..(hooks.count)()).find(|i| page.langs.has(*i)).unwrap_or(default);
@@ -6267,6 +6272,7 @@ impl<L: SiteLocale> App<L> {
         #[cfg(feature = "locales")]
         {
             self.core.prepare_login = Some(login_in_languages);
+            self.core.login_hooks = L::login_hooks();
             self.core.make_login = Some(|app, hooks, path, login| {
                 let index = island_lang(app, path).map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
                 Url::local(&url_in_page_language(app, hooks, login.as_str(), index))
@@ -6349,6 +6355,7 @@ impl<L: SiteLocale> App<L> {
         {
             self.core.login_urls.push((run.urls.clone(), run.code_path.as_str().to_string(), run.then.as_str().to_string()));
             self.core.prepare_login = Some(login_in_languages);
+            self.core.login_hooks = L::login_hooks();
         }
         let (asks, checks) = (run.clone(), run);
         let mut ask = Lc::login_form(&ask_path, move |deps, locale, form| login_ask(asks.clone(), deps, locale, form));
@@ -10781,15 +10788,15 @@ mod tests {
             let login_page = || app().page(Page::at("/login", article).until_deploy());
             // Neither: nothing to prepare, and a guest gets 401
             let neither = __erase_app(app());
-            assert!(neither.core.prepare_login.is_none() && neither.core.make_login.is_none());
+            assert!(neither.core.prepare_login.is_none() && neither.core.make_login.is_none() && neither.core.login_hooks.is_none());
             assert_eq!(guest(&neither, "/ja/articles/1"), None);
             // The login page alone: in the language of the page the guest opened
             let page_only = __erase_app(login_page().guest_redirect("/login"));
-            assert!(page_only.core.prepare_login.is_some() && page_only.core.make_login.is_some());
+            assert!(page_only.core.prepare_login.is_some() && page_only.core.make_login.is_some() && page_only.core.login_hooks.is_some());
             assert_eq!(guest(&page_only, "/ja/articles/1"), Some(Ok("/ja/login?next=/ja/articles/1".to_string())));
             // A flow alone: its pages in each language, and no login page
             let flow_only = __erase_app(app().email_login(login_in_languages().then("/articles/1")));
-            assert!(flow_only.core.prepare_login.is_some() && flow_only.core.make_login.is_none());
+            assert!(flow_only.core.prepare_login.is_some() && flow_only.core.make_login.is_none() && flow_only.core.login_hooks.is_some());
             assert_eq!(targets(&flow_only, 0).1, texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"]));
             assert_eq!(guest(&flow_only, "/ja/articles/1"), None);
             // Both, in either order, and a flow without with_locale

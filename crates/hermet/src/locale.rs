@@ -402,6 +402,9 @@ pub trait SiteLocale: 'static {
     /// What a site with languages adds to the Gate and the Renderer; `None` without languages
     #[cfg(feature = "locales")]
     fn hooks() -> Option<&'static LocaleHooks>;
+    /// What a login flow or a login page adds on a site with languages; `None` without languages
+    #[cfg(feature = "locales")]
+    fn login_hooks() -> Option<&'static LoginHooks>;
 }
 
 impl SiteLocale for NoLocale {
@@ -412,6 +415,10 @@ impl SiteLocale for NoLocale {
     fn current(_: IslandLang) {}
     #[cfg(feature = "locales")]
     fn hooks() -> Option<&'static LocaleHooks> {
+        None
+    }
+    #[cfg(feature = "locales")]
+    fn login_hooks() -> Option<&'static LoginHooks> {
         None
     }
 }
