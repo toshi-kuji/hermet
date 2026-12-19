@@ -109,6 +109,7 @@ The second pass starts from the same eligible pages and compares each proposed r
 ### Conditions for merging
 
 - Merged rules are those for pages ending in `/` (`<URL>index.html`) that match exactly the page URL and add only the 4 headers Hermet adds to pages (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control`).
+- Each pass skips a proposed rule if a header value contains any placeholder used by that rule. Static Assets substitutes the matched segment even inside a longer word. For example, `:prod` contains `:p`, so it prevents a merge into `/parent/:p/`. It can still be used with `/prefix/:folder/:page/`.
 - Rules with other headers (such as a `Permissions-Policy` added by middleware) or removing lines (`!`), and pages that other rules match, are not merged. The order in which Cloudflare applies rules is not fixed, so overlaps can change the order of values.
 - The response headers of every URL that Static Assets answers are compared before and after merging, including values and order; if even one differs, that group keeps its individual rules. The compared URLs are every file, redirects to pages (`/x/a`, `/x/a/index.html`, `/x/a//`, `/x//a/`, and so on), and the sources of `_redirects`. URLs without a static file are answered by the Worker and get no `_headers` (verified in production).
 - If `_redirects` has a source with a wildcard (`*`), a `:name`, or a host, nothing is merged (because it cannot be known which URLs are redirected).
@@ -122,7 +123,12 @@ A URL that points to a page with a different `%` spelling (`/x/%61/`) gets a 307
 
 ### Local verification of two named segments
 
-With Wrangler 4.172.1 and a local Worker fallback, a bilingual book fixture with 718 HTML pages went from 118 combined rules after the first pass to 38 after the second. All 694 book URLs returned 200 with the expected page headers. The five redirect spellings per URL returned 307 to the canonical path without the page headers (3,470 responses). Production verification of the two-segment rules is still pending.
+With Wrangler 4.172.1 and a local Worker fallback, a bilingual book fixture with 718 HTML pages went from 118 combined rules after the first pass to 38 after the second. All 694 book URLs returned 200 with the expected page headers.
+
+- For each book URL, five spellings redirected to the canonical URL with a 307 and no page headers (3,470 responses). These were the path without its final slash, the path with a double slash at the end or between the last two segments, and the paths ending in `index.html` or `index`.
+- A separate check covered `/book/chapter-01/01-01/` and `/ja/book/chapter-01/01-01/`. Encoding the first character of the chapter, the section or both (for example, `/book/%63hapter-01/%301-01/`) gave six 307s to the canonical URLs. Each carried the same four page headers as the corresponding 200. The five spellings above still redirected without those headers.
+
+**Before releasing v0.13.0 (Phase 3)**, repeat the checks for the two-segment rules on a production Cloudflare Worker. The 200 responses, the five redirect spellings and the percent-encoded redirects are still unverified in production for these rules.
 
 ### Verified in production
 

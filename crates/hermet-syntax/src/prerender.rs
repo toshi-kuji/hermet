@@ -686,6 +686,7 @@ fn redirect_sources(text: &str) -> Result<Vec<String>, String> {
 /// - Folded rules are rules for exactly the page URL of pages ending in `/` (`<URL>index.html`) that only add [`FOLDABLE_HEADERS`]
 ///   (no removal lines). No other rule may match that page or its redirect URLs (the order in which Cloudflare applies rules is
 ///   not fixed, so overlaps could change the order of values)
+/// - A header value containing the pattern's placeholder text would be rewritten by Static Assets, so its rule stays separate.
 /// - `:p` only matches one segment without `/`, so it matches the page's 200 but not the URLs that redirect to it (307 for `/x/a` or `/x/a//`),
 ///   non-page files, or deeper pages (a `*` pattern would also attach to redirects for repeated `/`)
 /// - If `_redirects` has a wildcard, `:name`, or host-qualified source, nothing is folded. Fixed-URL sources are added to the URLs compared
@@ -875,6 +876,16 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         requests.iter().flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc))).map(|(r, sc)| index.served_headers_at(r, sc)).collect()
     };
     let original = served_all(&before_index);
+    // Static Assets replaces each named segment wherever its text occurs in a
+    // header value (even :p in :path). The comparison below sees literal values.
+    fn placeholder_conflict(pattern: &str, set: &Headers) -> Option<String> {
+        for token in pattern.split('/').filter(|s| s.starts_with(':')) {
+            if let Some((name, _)) = set.iter().find(|(_, value)| value.contains(token)) {
+                return Some(format!("Cloudflare would replace {token} in the {name} header"));
+            }
+        }
+        None
+    }
     // Only replace rules written by this run. A rejected trial leaves every
     // earlier successful fold in place, including folds at other depths.
     let trial_fold = |result: &str, remove: &HashSet<&str>, pattern: &str, set: &Headers| {
@@ -916,6 +927,10 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             }
             continue;
         }
+        if let Some(reason) = placeholder_conflict(&pattern, set) {
+            note(&mut folders, &mut folder_idx, parent, reason, "");
+            continue;
+        }
         if let Some(trial) = trial_fold(&result, &url_set, &pattern, set) {
             result = trial;
             folded.insert(parent.clone());
@@ -924,14 +939,14 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         }
     }
     let sibling_notes = if siblings && header_blocks(&join(current, &result)).len() > HEADERS_MAX_RULES {
-        fold_siblings(&mut result, &buckets, &folded, &requests, trial_fold)
+        fold_siblings(&mut result, &buckets, &mut folded, &requests, trial_fold)
     } else {
         Vec::new()
     };
     fn fold_siblings(
         result: &mut String,
         buckets: &[(String, Headers, Vec<String>)],
-        folded: &HashSet<String>,
+        folded: &mut HashSet<String>,
         requests: &[(String, Option<String>)],
         trial_fold: impl Fn(&str, &HashSet<&str>, &str, &Headers) -> Option<String>,
     ) -> Vec<String> {
@@ -961,6 +976,10 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                 sibling_notes.push(format!("Cannot fold into {pattern}: {} differs from {} in {}.", urls[0], example[0], differ(common, other)));
                 continue;
             }
+            if let Some(reason) = placeholder_conflict(&pattern, common) {
+                sibling_notes.push(format!("Cannot fold into {pattern}: {reason} for {}.", example[0]));
+                continue;
+            }
             let pages: HashSet<_> = group.iter().flat_map(|(_, _, urls)| urls.iter()).collect();
             if let Some((path, _)) = requests.iter().find(|(r, p)| {
                 rule_matches(&pattern, r) && !p.as_ref().is_some_and(|page| pages.contains(page))
@@ -977,6 +996,8 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             let remove = pages.into_iter().chain(&generated).map(String::as_str).collect();
             if let Some(trial) = trial_fold(result, &remove, &pattern, common) {
                 *result = trial;
+                // A conflict with :p alone no longer matters after a successful second pass.
+                folded.extend(group.iter().map(|(parent, _, _)| (*parent).clone()));
             } else {
                 sibling_notes.push(format!("Cannot fold into {pattern}: the served headers would change."));
             }
@@ -1656,6 +1677,42 @@ mod tests {
     }
 
     #[test]
+    fn page_rules_keep_literal_placeholder_text_in_header_values() {
+        let files = ["docs/a/index.html".to_string(), "docs/b/index.html".to_string()];
+        for text in [":p", ":path", ":prod", ":page"] {
+            let staged: String = ["/docs/a/", "/docs/b/"].iter().map(|url| {
+                format!("{url}\n  Cache-Control: no-cache\n  Content-Security-Policy: default-src 'none'; connect-src https://example.org/items{text}/\n")
+            }).collect();
+            let (result, why) = fold_page_rules_why("", &staged, &files, "");
+            assert_eq!(result, staged);
+            assert_eq!(why, ["The 2 page rules under /docs/ were not folded into /docs/:p/. Cloudflare would replace :p in the content-security-policy header."]);
+            assert_eq!((result, why), ref_fold_page_rules_why("", &staged, &files, ""));
+        }
+    }
+
+    #[test]
+    fn sibling_rules_check_only_the_names_in_the_proposed_pattern() {
+        // Keep the combined count over 100 even after the first pass.
+        let current: String = (0..99).map(|i| format!("/asset-{i}\n  X-Test: ok\n")).collect();
+        let urls = ["/docs/a/one/", "/docs/a/two/", "/docs/b/one/"];
+        let files: Vec<_> = urls.iter().map(|u| output_file(u).unwrap()).collect();
+        let rules = |text: &str| urls.iter().map(|u| format!("{u}\n  Cache-Control: no-cache, tag=\"item{text}\"\n")).collect::<String>();
+        for (text, name) in [(":folderSuffix", ":folder"), (":pages", ":page")] {
+            let staged = rules(text);
+            let (one, _) = fold_page_rules_why(&current, &staged, &files, "");
+            // :folderSuffix allows a first-pass fold. :pages conflicts even with :p.
+            assert_eq!(one.contains("/docs/a/:p/"), name == ":folder");
+            let (result, why) = fold_page_rules_for_build(&current, &staged, &files, "");
+            assert_eq!(result, one);
+            assert!(why.iter().any(|m| m.contains("/docs/:folder/:page/") && m.contains(&format!("replace {name} in the cache-control header"))), "{why:?}");
+        }
+        // The second pass can still combine the pages if only :p conflicts.
+        let (result, why) = fold_page_rules_for_build(&current, &rules(":prod"), &files, "");
+        assert_eq!(result, "/docs/:folder/:page/\n  cache-control: no-cache, tag=\"item:prod\"\n");
+        assert!(why.is_empty(), "{why:?}");
+    }
+
+    #[test]
     fn sibling_rules_preserve_other_folds_and_name_the_conflict() {
         let mut files = Vec::new();
         let mut staged = String::new();
@@ -2133,6 +2190,10 @@ mod tests {
                         }
                     }
                 }
+                continue;
+            }
+            if let Some((name, _)) = set.iter().find(|(_, value)| value.contains(":p")) {
+                note(&mut folders, parent, format!("Cloudflare would replace :p in the {name} header"), "");
                 continue;
             }
             let trial = join(&ref_remove_blocks(&result, urls), &format_rule(&pattern, set));
