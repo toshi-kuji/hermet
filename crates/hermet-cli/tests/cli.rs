@@ -508,7 +508,8 @@ fn hermet_new_refuses_an_option_it_does_not_have() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `--template` (Issue #415): `docs` is the site of Markdown pages and `blog` the site with a blog, also in the current folder. A name that is no
+/// `--template` (Issue #415): `docs` is the site of Markdown pages, `blog` the site with a blog, `i18n` the site in
+/// two languages and `todo` the page with a list of tasks, each also in the current folder. A name that is no
 /// template stops the command with exit code 2 before a folder is made, with the names there are. `hermet new --help`
 /// lists the templates.
 #[test]
@@ -529,16 +530,18 @@ fn hermet_new_takes_a_template_by_name() {
     assert!(code == Some(0) && err.is_empty(), "{err}");
     assert!(help.starts_with("Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]\n"), "{help}");
     assert!(help.contains("\n  blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!"), "{help}");
+    assert!(help.contains("\n  i18n  a site in English and Japanese: ") && help.contains("\n  todo  one page with a list of tasks, a Client Island: "), "{help}");
     assert_eq!(hermet(&["new", "my-site", "-h"], &dir).1, help);
     // The usage printed with an error lists them too
     let (code, _, usage) = hermet(&["new"], &dir);
     assert!(code == Some(2) && usage.contains("hermet new <project> [--template <name>]") && usage.contains("\n        blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && usage.contains("\n        docs  a documentation site of Markdown pages: "), "{usage}");
+    assert!(usage.contains("\n        i18n  a site in English and Japanese: ") && usage.contains("\n        todo  one page with a list of tasks, a Client Island: "), "{usage}");
 
     // A name that is no template
     let (code, out, err) = hermet(&["new", "my-site", "--template", "shop"], &dir);
-    assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: blog, docs (hermet new --help says what each one is)\n"), "{err}");
+    assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: blog, docs, i18n, todo (hermet new --help says what each one is)\n"), "{err}");
     let (code, _, err) = hermet(&["new", "my-site", "--template"], &dir);
-    assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: blog, docs "), "{err}");
+    assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: blog, docs, i18n, todo "), "{err}");
     assert!(empty(&dir));
 
     // docs: the site of Markdown pages, which checks as it is
@@ -576,6 +579,89 @@ fn hermet_new_takes_a_template_by_name() {
     for file in blog {
         assert_eq!(fs::read_to_string(here.join(file)).unwrap(), fs::read_to_string(site.join(file)).unwrap(), "{file}");
     }
+
+    // i18n: the languages, the page and the folder of each language; todo: the page and its Client Island. Each checks
+    // as it is, and is the same files in the current folder
+    let i18n = ["Cargo.toml", "src/lang.rs", "src/manifest.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_language.html", "content/en/index.md", "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md"];
+    let todo = ["Cargo.toml", "src/manifest.rs", "src/components/mod.rs", "src/components/todo.html", "src/pages/home.rs", "src/pages/home.html"];
+    for (template, project, count, last, files) in [("i18n", "my-guide", 20, "src/lang.rs", &i18n[..]), ("todo", "my-list", 15, "src/components/todo.html", &todo[..])] {
+        let (code, out, err) = hermet(&["new", project, "--template", template, "--hermet-path", repo], &dir);
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.starts_with(&format!("Created {project} ({count} files).\n")) && out.lines().last().unwrap().contains(last), "{out}");
+        let site = dir.join(project);
+        assert!(files.iter().all(|file| site.join(file).is_file()), "{template}");
+        let (code, out, err) = hermet(&["check"], &site);
+        assert!(code == Some(0) && out.contains("No problems. Warnings: 0"), "{template}: {out}{err}");
+        let here = dir.join("here").join(project);
+        fs::create_dir_all(&here).unwrap();
+        let (code, out, err) = hermet(&["new", ".", "--template", template, "--hermet-path", repo], &here);
+        assert!(code == Some(0) && out.starts_with(&format!("Created the project {project} in the current folder ({count} files).\n")), "{out}{err}");
+        for file in files {
+            assert_eq!(fs::read_to_string(here.join(file)).unwrap(), fs::read_to_string(site.join(file)).unwrap(), "{template}: {file}");
+        }
+    }
+    assert!(fs::read_to_string(dir.join("my-guide/Cargo.toml")).unwrap().contains("features = [\"markdown\", \"locales\"]") && !dir.join("my-guide/content/ja/translate.md").exists());
+    assert!(!fs::read_to_string(dir.join("my-list/Cargo.toml")).unwrap().contains("features"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `hermet update` on a site made from a template (Issue #415): what the owner changed stays. A site of the template
+/// `i18n` at an older tag, with a word changed in `src/lang.rs` and an article translated, is moved to this version:
+/// the lines of `Cargo.toml` change, with the features the template turned on kept, and every other file is as the
+/// owner left it. Calls no network: the site is never built here.
+#[test]
+fn update_keeps_what_the_owner_changed_in_a_site_made_from_a_template() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-update-template", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let own = env!("CARGO_PKG_VERSION");
+    let (code, _, err) = hermet(&["new", "my-guide", "--template", "i18n"], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    let site = dir.join("my-guide");
+    let new = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+    assert!(new.contains(&format!("tag = \"v{own}\", features = [\"markdown\", \"locales\"] }}")), "{new}");
+
+    // The owner's changes: a Japanese word, a translation, the page's HTML, and a line of their own in AGENTS.md
+    let lang = fs::read_to_string(site.join("src/lang.rs")).unwrap();
+    assert!(lang.contains("次の記事："), "{lang}");
+    fs::write(site.join("src/lang.rs"), lang.replace("次の記事：", "次へ：")).unwrap();
+    fs::write(site.join("content/ja/translate.md"), "+++\ntitle = \"記事を翻訳する\"\norder = 2\n+++\n\n# 記事を翻訳する\n").unwrap();
+    let html = fs::read_to_string(site.join("src/pages/article.html")).unwrap();
+    fs::write(site.join("src/pages/article.html"), html.replace("<main>", "<main class=\"wide\">")).unwrap();
+    let agents = fs::read_to_string(site.join("AGENTS.md")).unwrap();
+    fs::write(site.join("AGENTS.md"), format!("{agents}\n## This site\n\n- The Japanese words are reviewed by the owner.\n")).unwrap();
+    // The site at an older version
+    let old = new.replace(&format!("tag = \"v{own}\""), "tag = \"v0.0.2\"");
+    assert_eq!(old.matches("v0.0.2").count(), 3, "{old}");
+    fs::write(site.join("Cargo.toml"), &old).unwrap();
+
+    fn tree(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                tree(&path, base, out);
+            } else if path.file_name().is_some_and(|name| name != "Cargo.toml") {
+                out.push((path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), fs::read_to_string(&path).unwrap()));
+            }
+        }
+        out.sort();
+    }
+    let mut before = Vec::new();
+    tree(&site, &site, &mut before);
+    assert!(before.iter().any(|(file, _)| file == "content/ja/translate.md") && before.iter().any(|(file, text)| file == "src/lang.rs" && text.contains("次へ：")));
+
+    let (code, out, err) = hermet(&["update"], &site);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Changed 3 lines in 1 file."), "{out}");
+    // The manifest is the one hermet new writes for this version, features included; nothing else changed
+    assert_eq!(fs::read_to_string(site.join("Cargo.toml")).unwrap(), new);
+    let mut after = Vec::new();
+    tree(&site, &site, &mut after);
+    assert_eq!(after, before);
     let _ = fs::remove_dir_all(&dir);
 }
 

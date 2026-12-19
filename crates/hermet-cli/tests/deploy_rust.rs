@@ -1167,6 +1167,162 @@ fn the_blog_template_builds_as_it_is_made() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// `hermet new . --template i18n` (Issues #415 and #419): the site builds as it is made, with nothing changed. Its
+/// pages are the files of `content/en/` at `/…` and of `content/ja/` at `/ja/…`, each with `lang` and `dir` of its
+/// language, the names of its lists and the words of its links in that language, links to the pages before and after
+/// with none past either end, and a link to the other language only where the page is in it. The article that is in
+/// English only is no page in Japanese, and the build warns about it.
+///
+/// The first changes the template names are then made: a Japanese word is changed, and the article is translated.
+#[test]
+fn the_i18n_template_builds_as_it_is_made() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site_here("handbook", &["--template", "i18n"]);
+    let site = base.join("handbook");
+    assert!(printed.contains("Created the project handbook in the current folder (20 files).") && printed.contains("src/lang.rs") && !printed.contains("cd "), "{printed}");
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("No problems. Warnings: 0"), "{output}");
+    let (status, output) = run("hermet build", "build.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    // The page missing in Japanese: said with its file and the language it is written in, and the build goes on
+    let missing = "warning: content/ja: not in ja, and a 404 at its URL in ja: translate.md (written in en).";
+    assert!(output.contains("rendered 5 page(s)") && output.contains(missing), "{output}");
+
+    let public = site.join(".hermet/public");
+    let page = |path: &str| fs::read_to_string(public.join(path)).unwrap_or_else(|e| panic!("{path}: {e}\n{output}"));
+    let files = || {
+        let mut written = Vec::new();
+        list_files(&public, &public, &mut written);
+        written.sort();
+        written
+    };
+    assert_eq!(files(), ["_headers", "index.html", "ja/index.html", "ja/two-languages/index.html", "translate/index.html", "two-languages/index.html"]);
+    let (en, en_two, en_only) = (page("index.html"), page("two-languages/index.html"), page("translate/index.html"));
+    let (ja, ja_two) = (page("ja/index.html"), page("ja/two-languages/index.html"));
+    // Each page says its language, and names its lists in it
+    for (html, lang, pages, turn) in [(&en, "en", "Pages", "Previous and next article"), (&en_two, "en", "Pages", "Previous and next article"), (&en_only, "en", "Pages", "Previous and next article"), (&ja, "ja", "ページ一覧", "前後の記事"), (&ja_two, "ja", "ページ一覧", "前後の記事")] {
+        assert!(html.contains(&format!("<html lang=\"{lang}\" dir=\"ltr\">")), "{html}");
+        assert!(html.contains(&format!("aria-label=\"{pages}\">")) && html.contains(&format!("aria-label=\"{turn}\">")), "{html}");
+        // The site's CSS and the page's own, and no script and nothing of the standard page
+        assert!(html.contains("body{margin:0;") && html.contains("{display:flex;") && !html.contains("<script") && !html.contains("md-nav"), "{html}");
+    }
+    assert!(en.contains("<title>Home</title>") && en.contains("<h1 id=\"c-hello-hermet\">Hello, Hermet!</h1>") && ja.contains("<title>ホーム</title>") && ja.contains("こんにちは、Hermet！</h1>"), "{en}{ja}");
+    // The list of pages is the pages of the page's language: three in English, two in Japanese
+    let listed = "<a href=\"/\">Home</a>\n<a href=\"/two-languages/\">How this site is in two languages</a>\n<a href=\"/translate/\">Translate an article</a>\n</nav>";
+    assert!(en.contains(listed) && en_two.contains(listed) && en_only.contains(listed), "{en}");
+    let listed = "<a href=\"/ja/\">ホーム</a>\n<a href=\"/ja/two-languages/\">このサイトを2つの言語で作るしくみ</a>\n</nav>";
+    assert!(ja.contains(listed) && ja_two.contains(listed) && !ja.contains("translate"), "{ja}");
+    // The links to the pages before and after, in the page's language, with none past an end
+    assert!(en.contains("<a href=\"/two-languages/\">Next article: How this site is in two languages</a>") && !en.contains("Previous article: "), "{en}");
+    assert!(en_two.contains("<a href=\"/\">Previous article: Home</a>") && en_two.contains("<a href=\"/translate/\">Next article: Translate an article</a>"), "{en_two}");
+    assert!(en_only.contains("<a href=\"/two-languages/\">Previous article: How this site is in two languages</a>") && !en_only.contains("Next article: "), "{en_only}");
+    assert!(ja.contains("<a href=\"/ja/two-languages/\">次の記事：このサイトを2つの言語で作るしくみ</a>") && !ja.contains("前の記事："), "{ja}");
+    assert!(ja_two.contains("<a href=\"/ja/\">前の記事：ホーム</a>") && !ja_two.contains("次の記事："), "{ja_two}");
+    // The other language: a link where the page is in it, under that language's own name, and none where it is not
+    assert!(en.contains("<a href=\"/ja/\" lang=\"ja\" hreflang=\"ja\">日本語</a>") && en_two.contains("<a href=\"/ja/two-languages/\" lang=\"ja\" hreflang=\"ja\">日本語</a>"), "{en}{en_two}");
+    assert!(ja.contains("<a href=\"/\" lang=\"en\" hreflang=\"en\">English</a>") && ja_two.contains("<a href=\"/two-languages/\" lang=\"en\" hreflang=\"en\">English</a>"), "{ja}{ja_two}");
+    assert!(!en_only.contains("hreflang") && !en_only.contains("日本語"), "{en_only}");
+    // A relative link of a file is to the page of the same language
+    assert!(en.contains("<li><a href=\"/two-languages/\">How this site is in two languages</a></li>") && ja.contains("<li><a href=\"/ja/two-languages/\">このサイトを2つの言語で作るしくみ</a></li>"), "{en}{ja}");
+
+    // The first changes. A word of one language is in src/lang.rs, and the other language keeps its own
+    let lang = fs::read_to_string(site.join("src/lang.rs")).unwrap();
+    assert_eq!(lang.matches("format!(\"次の記事：{title}\")").count(), 1, "{lang}");
+    let changed = lang.replace("format!(\"次の記事：{title}\")", "format!(\"次へ：{title}\")");
+    fs::write(site.join("src/lang.rs"), &changed).unwrap();
+    // The translation is the file at the same path in the other language's folder, as the article says
+    let translation = "+++\ntitle = \"記事を翻訳する\"\norder = 2\n+++\n\n# 記事を翻訳する\n\n[最初のページ](index.md)に戻る。\n";
+    fs::write(site.join("content/ja/translate.md"), translation).unwrap();
+    let (status, output) = run("hermet build", "more.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 6 page(s)") && !output.contains("warning: content/"), "{output}");
+    assert_eq!(files(), ["_headers", "index.html", "ja/index.html", "ja/translate/index.html", "ja/two-languages/index.html", "translate/index.html", "two-languages/index.html"]);
+    let (en_two, en_only, ja, ja_two, ja_only) = (page("two-languages/index.html"), page("translate/index.html"), page("ja/index.html"), page("ja/two-languages/index.html"), page("ja/translate/index.html"));
+    assert!(ja.contains("<a href=\"/ja/two-languages/\">次へ：このサイトを2つの言語で作るしくみ</a>") && ja_two.contains("<a href=\"/ja/translate/\">次へ：記事を翻訳する</a>") && !ja.contains("次の記事"), "{ja}{ja_two}");
+    assert!(en_two.contains("<a href=\"/translate/\">Next article: Translate an article</a>"), "{en_two}");
+    // The two pages link to each other, and the Japanese pages list the new one
+    assert!(en_only.contains("<a href=\"/ja/translate/\" lang=\"ja\" hreflang=\"ja\">日本語</a>") && ja_only.contains("<a href=\"/translate/\" lang=\"en\" hreflang=\"en\">English</a>"), "{en_only}{ja_only}");
+    assert!(ja_only.contains("<html lang=\"ja\" dir=\"ltr\">") && ja_only.contains("<title>記事を翻訳する</title>") && ja_only.contains("<a href=\"/ja/two-languages/\">前の記事：このサイトを2つの言語で作るしくみ</a>") && ja_only.contains("<a href=\"/ja/\">最初のページ</a>"), "{ja_only}");
+    assert!(ja.contains("<a href=\"/ja/translate/\">記事を翻訳する</a>\n</nav>"), "{ja}");
+    // The builds wrote nothing into what the owner changed
+    assert_eq!(fs::read_to_string(site.join("src/lang.rs")).unwrap(), changed);
+    assert_eq!(fs::read_to_string(site.join("content/ja/translate.md")).unwrap(), translation);
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// `hermet new . --template todo` (Issues #415 and #419): the site builds as it is made, with nothing changed. Its one
+/// page holds the list of tasks, a Client Island: the element with its form, its empty list and the `<template>` a
+/// task is copied from, the component's CSS, and its JavaScript as a public file the page loads by hash. What the
+/// list does in a browser (adding a task, marking it done) is `tests/todo/browser.cjs`, run in Chromium by CI.
+///
+/// The first change the template names is then made: how a task that is done looks.
+#[test]
+fn the_todo_template_builds_as_it_is_made() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site_here("tasks", &["--template", "todo"]);
+    let site = base.join("tasks");
+    assert!(printed.contains("Created the project tasks in the current folder (15 files).") && printed.contains("src/components/todo.html") && !printed.contains("cd "), "{printed}");
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("No problems. Warnings: 0"), "{output}");
+    let (status, output) = run("hermet build", "build.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 1 page(s)"), "{output}");
+
+    let public = site.join(".hermet/public");
+    let files = || {
+        let mut written = Vec::new();
+        list_files(&public, &public, &mut written);
+        written.sort();
+        written
+    };
+    // The page, and the JavaScript of the component under a name with the hash of its content
+    let written = files();
+    assert!(written.len() == 3 && written[0] == "_headers" && written[1].starts_with("assets/todo.") && written[1].ends_with(".js") && written[2] == "index.html", "{written:?}");
+    let script = fs::read_to_string(public.join(&written[1])).unwrap();
+    assert!(script.contains("customElements.define(\"x-todo\"") && script.contains("cloneNode(true)") && !script.contains("<script"), "{script}");
+    let home = fs::read_to_string(public.join("index.html")).unwrap();
+    assert!(home.contains("<title>tasks</title>") && home.contains("<h1>Tasks</h1>") && home.contains("reloading the page clears it."), "{home}");
+    // The element as the page was rendered: a form, an empty list, and the <template> of a task, whose class is the
+    // one the CSS of the component names
+    assert!(home.contains("<x-todo class=\"todo_") && home.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && home.contains("<button disabled>Add</button>") && home.contains("<ul aria-label=\"Tasks\"></ul>") && home.contains("<input type=\"checkbox\"> <span class=\"task_"), "{home}");
+    assert!(home.contains(" :checked + .task_") && home.contains("{text-decoration:line-through;opacity:0.6}"), "{home}");
+    // The page loads the file, and its policy allows that script by hash and no other
+    assert_eq!(home.matches("<script").count(), 1, "{home}");
+    assert!(home.contains(&format!("<script type=\"module\" src=\"/{}\" integrity=\"sha256-", written[1])), "{home}");
+    let headers = fs::read_to_string(public.join("_headers")).unwrap();
+    assert!(headers.contains("script-src 'sha256-") && !headers.contains("'unsafe-inline'"), "{headers}");
+
+    // The first change: how a task that is done looks is the CSS of the component's file
+    let todo = fs::read_to_string(site.join("src/components/todo.html")).unwrap();
+    assert_eq!(todo.matches("text-decoration: line-through; opacity: 0.6;").count(), 1, "{todo}");
+    fs::write(site.join("src/components/todo.html"), todo.replace("text-decoration: line-through; opacity: 0.6;", "text-decoration: line-through; color: green;")).unwrap();
+    let (status, output) = run("hermet build", "more.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    let home = fs::read_to_string(public.join("index.html")).unwrap();
+    assert!(home.contains("{text-decoration:line-through;color:green}") && !home.contains("opacity:0.6"), "{home}");
+    // The JavaScript did not change, so its file keeps its name
+    assert_eq!(files(), written);
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// `hermet new . --template docs` (Issues #348, #415 and #419): the site builds as it is made, with nothing changed, and its pages are the two
 /// files of `content/`, the first at `/`, each with its title, the list of pages and the link to the other page. It has
 /// no `style.css`, no `layout.html`, and no page that is not from the folder.

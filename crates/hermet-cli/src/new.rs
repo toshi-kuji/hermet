@@ -208,7 +208,7 @@ pub(crate) struct Template {
 }
 
 /// The templates, in the order `hermet new --help` lists them.
-pub(crate) const TEMPLATES: [Template; 2] = [
+pub(crate) const TEMPLATES: [Template; 4] = [
     Template {
         name: "blog",
         about: "an HTML home page, and a blog of Markdown posts at /blog/: the .md files of content/blog/, in a page of the site's own",
@@ -220,6 +220,18 @@ pub(crate) const TEMPLATES: [Template; 2] = [
         about: "a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout",
         files: docs_files,
         first: "The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.",
+    },
+    Template {
+        name: "i18n",
+        about: "a site in English and Japanese: the .md files of content/en/ and content/ja/, at /… and /ja/…, in a page with its words in each language",
+        files: i18n_files,
+        first: "The pages are the Markdown files in content/en/ and content/ja/, and the words around them are in src/lang.rs: change a Japanese word there, or translate content/en/translate.md.",
+    },
+    Template {
+        name: "todo",
+        about: "one page with a list of tasks, a Client Island: add a task and mark it done, in the browser's memory",
+        files: todo_files,
+        first: "The list is the Client Island src/components/todo.html, with its HTML, CSS and JavaScript: change how a task that is done looks, or what adding a task does.",
     },
 ];
 
@@ -399,6 +411,55 @@ pub(crate) fn docs_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
         ("content/index.md", MARKDOWN_INDEX_MD.replace("{name}", name)),
         ("content/about.md", MARKDOWN_ABOUT_MD.to_string()),
     ])
+}
+
+/// The files of the template `i18n` (Issue #415), by their paths in it.
+///
+/// A site in English and Japanese, small enough to read in one sitting. The languages are declared in `src/lang.rs`
+/// (English is the default and has no prefix, Japanese is at `/ja/…`), with the words of the site's own HTML in each.
+/// The pages are one folder of Markdown, `content/`, with a folder for each language: two pages are in both, and one
+/// article is in English only, so that the site shows what a missing translation does. A page function of the site's
+/// own (`src/pages/article.rs`, with its HTML) writes the list of pages, the links to the pages before and after and
+/// the link to the same page in the other language, each in the page's language. The site has the CSS of the site
+/// without a template, and no page that is not from the folder.
+pub(crate) fn i18n_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+    Ok(vec![
+        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown", "locales"])?),
+        ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
+        ("build.rs", BUILD_RS.to_string()),
+        (".gitignore", GITIGNORE.to_string()),
+        ("AGENTS.md", crate::agents::notes()),
+        ("src/lib.rs", I18N_LIB_RS.to_string()),
+        ("src/bin/render.rs", I18N_RENDER_RS.to_string()),
+        ("src/manifest.rs", I18N_MANIFEST_RS.to_string()),
+        ("src/lang.rs", I18N_LANG_RS.to_string()),
+        ("src/global.css", GLOBAL_CSS.to_string()),
+        ("src/pages/mod.rs", I18N_PAGES_MOD_RS.to_string()),
+        ("src/pages/article.rs", I18N_ARTICLE_RS.to_string()),
+        ("src/pages/article.html", I18N_ARTICLE_HTML.to_string()),
+        ("src/pages/article_link.html", I18N_ARTICLE_LINK_HTML.to_string()),
+        ("src/pages/article_language.html", I18N_ARTICLE_LANGUAGE_HTML.to_string()),
+        ("content/en/index.md", I18N_EN_INDEX_MD.to_string()),
+        ("content/en/two-languages.md", I18N_EN_TWO_LANGUAGES_MD.to_string()),
+        ("content/en/translate.md", I18N_EN_TRANSLATE_MD.to_string()),
+        ("content/ja/index.md", I18N_JA_INDEX_MD.to_string()),
+        ("content/ja/two-languages.md", I18N_JA_TWO_LANGUAGES_MD.to_string()),
+    ])
+}
+
+/// The files of the template `todo` (Issue #415), by their paths in it.
+///
+/// The site without a template, with a list of tasks on its page: a Client Island (`src/components/todo.html`) to add
+/// a task and to mark it done. The list is kept in the page's memory, and the page says that a reload clears it:
+/// nothing is sent to the Worker, and the site has no database. Every other file is the one the site without a
+/// template has.
+pub(crate) fn todo_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+    let mut files = files(name, hermet_path)?;
+    for (path, text) in [("src/components/mod.rs", TODO_COMPONENTS_MOD_RS), ("src/pages/home.rs", TODO_HOME_RS), ("src/pages/home.html", TODO_HOME_HTML)] {
+        files.iter_mut().find(|(file, _)| *file == path).expect("a file of the site without a template").1 = text.to_string();
+    }
+    files.push(("src/components/todo.html", TODO_HTML.to_string()));
+    Ok(files)
 }
 
 /// What to do next, as printed. `hermet dev` builds the one mode `default` and serves it with workerd (the test
@@ -1006,6 +1067,422 @@ const MARKDOWN_AGENTS: &str = r#"
   pages). `content/about.md` says how.
 "#;
 
+/// `src/lib.rs` of the template `i18n`: the two entrypoints, and the modules of the languages, the manifest and the page.
+const I18N_LIB_RS: &str = r#"//! The two entrypoints of the Worker, and the site's Rust files.
+//!
+//! The pages of this site are the Markdown files in `content/`, each in the folder of its language: they are made when
+//! the site is built, and Cloudflare serves them as files. The Worker answers what is not a file. Today it has nothing
+//! of its own to answer; a page it renders, a form or an API is added in `src/manifest.rs`.
+//!
+//! This file is read twice: as the Worker's library (wasm32), and natively as a module of the render program
+//! (`src/bin/render.rs`), which writes the pages. A module declared here that another file names with `crate::…` is
+//! `pub mod`, so that the render program sees it too.
+
+use worker::*;
+
+pub mod lang;
+pub mod manifest;
+pub mod pages;
+
+/// Gate: cache disabled. Runs on every request and calls the Renderer.
+#[event(fetch)]
+async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
+}
+
+/// Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "Renderer")]
+async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+}
+"#;
+
+/// `src/bin/render.rs` of the template `i18n`.
+const I18N_RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: it reads the folder of Markdown the manifest
+//! declares (`content/`), converts each file of each language, checks it, and writes its page. The last line is the
+//! whole program.
+
+// The site, read from src/lib.rs as a module. (The Worker's library has no `rlib` to use here: see Cargo.toml.)
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../lib.rs"]
+mod site;
+// The site's modules at the root of this program too, so that `crate::lang` and `crate::pages` in the site's files
+// mean the same here as in the Worker
+#[cfg(not(target_arch = "wasm32"))]
+use site::*;
+
+hermet::render_main!(manifest::app);
+"#;
+
+/// `src/lang.rs`: the languages of the site, and the words of its own HTML in each. English is the default language
+/// and has no prefix; Japanese is at `/ja/…`.
+const I18N_LANG_RS: &str = r#"//! The site's languages, and the words of the site's own HTML in each of them.
+//!
+//! The default language has no prefix: English is at `/…`, and Japanese at `/ja/…`. To serve other languages, change
+//! the variants here (`Fr` is French, at `/fr/…`), give each `match` below its words, and name the folders of
+//! `content/` after the languages' tags (`content/fr/`).
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+pub enum Lang {
+    #[locale(default)]
+    En,
+    Ja,
+}
+
+/// The words. Each `match` names every language and has no `_ =>` arm: a language added to `Lang` does not compile
+/// until its words are written here. Hermet does not translate: the text of the pages is the Markdown of `content/`.
+impl Lang {
+    /// The language's own name: the text of the link to a page in it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Ja => "日本語",
+        }
+    }
+
+    /// The name of the list of pages, for a screen reader (`aria-label`).
+    pub fn pages(self) -> &'static str {
+        match self {
+            Lang::En => "Pages",
+            Lang::Ja => "ページ一覧",
+        }
+    }
+
+    /// The name of the links to the articles before and after, for a screen reader.
+    pub fn turn(self) -> &'static str {
+        match self {
+            Lang::En => "Previous and next article",
+            Lang::Ja => "前後の記事",
+        }
+    }
+
+    /// The link to the article before this one.
+    pub fn previous_article(self, title: &str) -> String {
+        match self {
+            Lang::En => format!("Previous article: {title}"),
+            Lang::Ja => format!("前の記事：{title}"),
+        }
+    }
+
+    /// The link to the article after this one.
+    pub fn next_article(self, title: &str) -> String {
+        match self {
+            Lang::En => format!("Next article: {title}"),
+            Lang::Ja => format!("次の記事：{title}"),
+        }
+    }
+}
+"#;
+
+/// `src/manifest.rs` of the template `i18n`: the languages, and the one folder, with the site's own page.
+const I18N_MANIFEST_RS: &str = r#"//! The manifest: the site's languages, and what the site serves. Today that is one folder of Markdown.
+
+use hermet::App;
+
+use crate::{lang::Lang, pages::article};
+
+pub fn app() -> App<Lang> {
+    App::new(hermet::generated!())
+        // The languages of `Lang` (src/lang.rs): English at /…, Japanese at /ja/…
+        .locales()
+        // Each .md file of content/ becomes a page when the site is built, in the language of its folder:
+        // content/en/index.md is /, and content/ja/index.md is /ja/. The file at the same path in the other folder
+        // is its translation. `article::page` (src/pages/article.rs) puts each file into src/pages/article.html.
+        // A page the Worker renders, a form or an API is added to this chain: `.page(…)`, `.form(…)`, `.api(…)`
+        .markdown(hermet::markdown!("content").at("/"), article::page)
+}
+"#;
+
+const I18N_PAGES_MOD_RS: &str = "//! The pages' Rust files, one line for each.\n\npub mod article;\n";
+
+/// `src/pages/article.rs`: the page function of the template `i18n`. It reads the page's language, and takes the words
+/// from `src/lang.rs`.
+const I18N_ARTICLE_RS: &str = r#"//! A page of the site: what `article.html` shows, and `page`, which makes it from a Markdown file of `content/`.
+//! The manifest (src/manifest.rs) gives `page` to `.markdown(…)`, and `hermet build` calls it once for each file of
+//! each language. The links are made here, at build time: the Worker keeps nothing of them.
+
+use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+
+use crate::lang::Lang;
+
+/// One field for each `{…}` of `article.html`.
+pub struct Article {
+    title: String,
+    /// The pages of this page's language, under their name for a screen reader
+    pages_label: &'static str,
+    pages: Markup,
+    /// The same page in the other languages
+    languages: Markup,
+    /// The Markdown of the file, converted to HTML
+    body: TrustedHtml,
+    /// The articles before and after, under their name for a screen reader
+    turn_label: &'static str,
+    turn: Markup,
+}
+hermet::template!(Article, "pages/article.html");
+
+/// A link to a page of the same language (`article_link.html`).
+pub struct Link {
+    href: Url,
+    text: String,
+}
+hermet::template!(Link, "pages/article_link.html");
+
+/// A link to the same page in another language (`article_language.html`).
+pub struct LanguageLink {
+    href: Url,
+    /// The language's tag (`ja`), for `lang` and `hreflang`
+    tag: &'static str,
+    name: &'static str,
+}
+hermet::template!(LanguageLink, "pages/article_language.html");
+
+pub fn page(page: &MarkdownPage<Lang>) -> Article {
+    // The language of the file's folder: `Lang::Ja` for content/ja/index.md. The words come from it (src/lang.rs)
+    let lang = page.locale();
+    let url = |url: &str| Url::local(url).expect("a page's URL is a path of the site");
+    let link = |to: &MarkdownEntry, text: String| Link { href: url(to.url()), text };
+    // The pages of this language, in the order of `order` at the top of each file
+    let pages = page.pages().iter().map(|to| link(to, to.title().to_string()));
+    // The other languages that have this page: `url_in` is `None` where the file is missing, and no link is written
+    let languages = Lang::ALL.iter().filter(|other| **other != lang).filter_map(|other| page.url_in(*other).map(|to| LanguageLink { href: url(to), tag: other.tag(), name: other.name() }));
+    // The pages before and after, in this language: each is a page, or `None` at an end
+    let turn = [page.previous().map(|to| link(to, lang.previous_article(to.title()))), page.next().map(|to| link(to, lang.next_article(to.title())))];
+    Article {
+        title: page.title().to_string(),
+        pages_label: lang.pages(),
+        pages: Markup::each(pages),
+        languages: Markup::each(languages),
+        body: page.body(),
+        turn_label: lang.turn(),
+        turn: Markup::each(turn.into_iter().flatten()),
+    }
+}
+"#;
+
+/// `src/pages/article.html`: a whole document, in the language of the page (`{hermet:lang}`, `{hermet:dir}`). The CSS
+/// of the site (`src/global.css`) applies.
+const I18N_ARTICLE_HTML: &str = r#"<!doctype html>
+<html lang="{hermet:lang}" dir="{hermet:dir}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+{hermet:head}
+</head>
+<body>
+<main>
+<header class="top">
+<nav class="pages" aria-label="{pages_label}">{pages}</nav>
+<div class="languages">{languages}</div>
+</header>
+<article>
+{body}
+</article>
+<nav class="turn" aria-label="{turn_label}">{turn}</nav>
+</main>
+</body>
+</html>
+<style>
+  .top { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 3rem; }
+  .pages { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+  .languages { margin: 0; white-space: nowrap; }
+  .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
+</style>
+"#;
+
+const I18N_ARTICLE_LINK_HTML: &str = "<a href=\"{href}\">{text}</a>\n";
+
+/// The link to the same page in another language: `lang` says which language its text is in, and `hreflang` which
+/// language it leads to.
+const I18N_ARTICLE_LANGUAGE_HTML: &str = "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n";
+
+/// `content/en/index.md`: the first page in English, at `/`.
+const I18N_EN_INDEX_MD: &str = r#"+++
+title = "Home"
+order = 0
++++
+
+# Hello, Hermet!
+
+This site is in English and Japanese. This page is the file `content/en/index.md`, and its Japanese translation is
+`content/ja/index.md`, at [/ja/](/ja/).
+
+- [How this site is in two languages](two-languages.md)
+- [Translate an article](translate.md)
+"#;
+
+/// `content/en/two-languages.md`: where the text, the words and the languages are.
+const I18N_EN_TWO_LANGUAGES_MD: &str = r#"+++
+title = "How this site is in two languages"
+order = 1
++++
+
+# How this site is in two languages
+
+Each page is a Markdown file in the folder of its language: `content/en/` for English, `content/ja/` for Japanese.
+The file at the same path in the other folder is its translation, and the link to the other language at the top of
+the page is made from it.
+
+The words around the text are not in the Markdown: "Next article" and the names of the lists are in `src/lang.rs`,
+one for each language. Change a word there, and every page of that language follows.
+
+The languages themselves are declared in `src/lang.rs` too. English is the default language, so its pages have no
+prefix (`/two-languages/`), and the Japanese pages are under `/ja/`.
+"#;
+
+/// `content/en/translate.md`: an article in English only. It says what a page missing in a language does, and how to
+/// translate it. The build warns about it, as the article says.
+const I18N_EN_TRANSLATE_MD: &str = r#"+++
+title = "Translate an article"
+order = 2
++++
+
+# Translate an article
+
+This article is in English only: there is no `content/ja/translate.md`. So this page has no link to Japanese, the
+Japanese pages do not list it, and `/ja/translate/` is a 404. `hermet build` says so in a warning, which names this
+file and the language it is missing in.
+
+To translate it, copy this file to `content/ja/translate.md` and write it in Japanese. At the next build the warning
+is gone, `/ja/translate/` is a page, and the two pages link to each other.
+"#;
+
+/// `content/ja/index.md`: the first page in Japanese, at `/ja/`. It links to the one article Japanese has.
+const I18N_JA_INDEX_MD: &str = r#"+++
+title = "ホーム"
+order = 0
++++
+
+# こんにちは、Hermet！
+
+このサイトには英語と日本語のページがあります。このページは `content/ja/index.md` というファイルです。英語のページは
+`content/en/index.md` で、[/](/) で開けます。
+
+- [このサイトを2つの言語で作るしくみ](two-languages.md)
+"#;
+
+/// `content/ja/two-languages.md`: the translation of `content/en/two-languages.md`.
+const I18N_JA_TWO_LANGUAGES_MD: &str = r#"+++
+title = "このサイトを2つの言語で作るしくみ"
+order = 1
++++
+
+# このサイトを2つの言語で作るしくみ
+
+ページは、言語ごとのフォルダに置いた Markdown ファイルです。英語は `content/en/`、日本語は `content/ja/` に置きます。
+もう一方のフォルダの同じパスにあるファイルが、そのページの翻訳です。ページの上にある、もう一方の言語へのリンクは、
+このファイルの対応から作られます。
+
+本文のまわりの言葉は Markdown には書きません。「次の記事」やリストの名前は `src/lang.rs` に、言語ごとに書いてあります。
+そこで言葉を変えると、その言語のすべてのページに反映されます。
+
+サイトの言語そのものも `src/lang.rs` で宣言しています。英語が既定の言語なので、英語のページの URL には接頭辞が付かず
+（`/two-languages/`）、日本語のページは `/ja/` の下に置かれます。
+"#;
+
+/// `src/components/mod.rs` of the template `todo`: the layout, and the type of the list of tasks.
+const TODO_COMPONENTS_MOD_RS: &str = r#"//! What pages share: the type of each component, bound to its HTML in this folder. Today that is the layout and the list of tasks.
+
+use hermet::{PageMain, PageMarkup, Template};
+
+/// The shared layout: the document (`<head>`, `<body>`) that every page's HTML goes into.
+/// `title` is the document's `<title>`, and `main` is the page's HTML, already rendered.
+pub struct Layout {
+    title: String,
+    main: PageMarkup,
+}
+hermet::template!(Layout, "components/layout.html");
+
+/// Puts a page into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
+pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
+    let title = title.into();
+    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup() }
+}
+
+/// The list of tasks (`todo.html`): a Client Island. Its work is the `<script>` of its HTML file, which runs in the
+/// browser, so the type has no field and no `.rs` of its own. A page puts it in with `Markup::of(&TodoList {})`.
+pub struct TodoList {}
+hermet::template!(TodoList, "components/todo.html");
+"#;
+
+/// `src/components/todo.html`: the list of tasks, a Client Island. Its HTML, its CSS and its JavaScript are this one
+/// file. Adding a task copies the `<template>`; a task is marked done by its checkbox, and the CSS strikes it through.
+const TODO_HTML: &str = r#"<x-todo class="todo">
+  <form>
+    <label>New task <input name="task" required maxlength="80" autocomplete="off" disabled></label>
+    <button disabled>Add</button>
+  </form>
+  <ul aria-label="Tasks"></ul>
+  <template>
+    <li><label><input type="checkbox"> <span class="task"></span></label></li>
+  </template>
+</x-todo>
+<style>
+  .todo { display: block; }
+  .todo form { display: flex; align-items: end; gap: 0.5rem; }
+  .todo ul { padding: 0; list-style: none; }
+  /* A task that is done: its checkbox is checked */
+  .todo :checked + .task { text-decoration: line-through; opacity: 0.6; }
+  /* A long task without a space is wrapped, not wider than the page */
+  .todo .task { overflow-wrap: anywhere; }
+</style>
+<script type="module">
+// The list is kept in the page and nowhere else: a reload starts again from the HTML above, with no task.
+customElements.define("x-todo", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "true";
+    const form = this.querySelector("form"), list = this.querySelector("ul"), template = this.querySelector("template");
+    // Add a task: a copy of the <template>, with what was typed. textContent writes it as text, never as HTML
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = form.elements.task.value.trim();
+      if (!text) return;
+      const item = template.content.firstElementChild.cloneNode(true);
+      item.querySelector("span").textContent = text;
+      list.append(item);
+      form.reset();
+    });
+    // The field and the button are disabled in the HTML: a form that this script does not listen to yet would send the
+    // task to the Worker, in the URL. Now that it listens, enable them
+    for (const control of form.elements) control.disabled = false;
+    // Mark a task done: the checkbox does it, and the CSS above strikes the task through. No JavaScript is needed
+  }
+});
+</script>
+"#;
+
+/// `src/pages/home.rs` of the template `todo`: the page puts the list in as `Markup`.
+const TODO_HOME_RS: &str = r#"//! The home page: what `home.html` shows (the view), and `load`, which makes it.
+//! The manifest (src/manifest.rs) registers `load` at `/`.
+
+use hermet::{context, Markup, Result};
+
+use crate::components::TodoList;
+
+/// One field for each `{…}` of `home.html`.
+pub struct HomeView {
+    /// The list of tasks: the Client Island `src/components/todo.html`, rendered into the page
+    todo: Markup,
+}
+// Binds the type to its HTML: a `{…}` without a field, or a field without a `{…}`, stops the build
+hermet::template!(HomeView, "pages/home.html");
+
+/// Makes the page. The list starts empty for every visitor: the tasks are added in the browser, and are not sent to
+/// the Worker.
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
+    Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))
+}
+"#;
+
+/// `src/pages/home.html` of the template `todo`: it says where the list is kept, and names the file to change.
+const TODO_HOME_HTML: &str = r#"<h1>Tasks</h1>
+<p>Add a task, and tick it when it is done. The list is kept in memory, in this page: reloading the page clears it.</p>
+{todo}
+<p>The list is a Client Island: its HTML, CSS and JavaScript are the file <code>src/components/todo.html</code>. <a href="https://hermet.build/guide/client">Read the guide</a></p>
+"#;
+
 /// The template itself, as the Rust it is (for the test below).
 #[cfg(test)]
 #[path = "../templates/cloudflare.rs"]
@@ -1102,6 +1579,131 @@ mod tests {
         // The notes for agents are the ones of every site
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
         assert!(next_steps(Some("my-blog"), Some(template("blog"))).last().unwrap().contains("content/blog/"));
+    }
+
+    /// `hermet new --template i18n`: a site in English and Japanese. The languages and the words of the site's own HTML
+    /// are one file, with a `match` for each word that names both languages and has no `_` arm. The folder has a folder
+    /// for each language: two pages are in both, and one article is in English only. The page function takes the
+    /// page in the site's languages, and writes a link to another language only where the page is in it.
+    #[test]
+    fn the_i18n_template_is_a_folder_of_markdown_in_two_languages_with_its_words_in_each() {
+        let written = (template("i18n").files)("my-guide", None).unwrap();
+        let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "src/lang.rs", "src/global.css",
+                "src/pages/mod.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_language.html", "content/en/index.md",
+                "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md",
+            ]
+        );
+        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+
+        // Both features, and the rest of Cargo.toml as without a template
+        assert_eq!(text("Cargo.toml").replace(", features = [\"markdown\", \"locales\"]", ""), cargo_toml("my-guide", None).unwrap());
+        assert!(text("cloudflare.rs").contains("Worker::new(\"my-guide\")") && text("cloudflare.rs").contains("Build::prerender()"));
+        for module in ["pub mod lang;", "pub mod manifest;", "pub mod pages;"] {
+            assert!(text("src/lib.rs").contains(module), "{module}");
+        }
+        // The languages: English is the default and no language has a prefix written for it, so English is at /… and
+        // Japanese at /ja/…
+        let lang = text("src/lang.rs");
+        assert!(lang.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}") && !lang.contains("prefix ="), "{lang}");
+        // The words: every match names both languages, and none has an arm for the rest
+        assert_eq!(lang.matches("match self {").count(), 5, "{lang}");
+        assert!(lang.matches("Lang::En => ").count() == 5 && lang.matches("Lang::Ja => ").count() == 5 && !lang.contains("_ =>\n") && !lang.contains("\n            _ =>"), "{lang}");
+        for words in ["\"English\"", "\"日本語\"", "\"Pages\"", "format!(\"Next article: {title}\")", "format!(\"次の記事：{title}\")", "format!(\"Previous article: {title}\")", "format!(\"前の記事：{title}\")"] {
+            assert!(lang.contains(words), "{words}");
+        }
+        // The manifest: the languages of the type, and the folder at / with the site's own page
+        let manifest = text("src/manifest.rs");
+        assert!(manifest.contains("pub fn app() -> App<Lang> {") && manifest.contains("        .locales()\n") && manifest.contains(".markdown(hermet::markdown!(\"content\").at(\"/\"), article::page)"), "{manifest}");
+        // The page function: the page's language, the pages of that language, and the other languages that have the page
+        let article = text("src/pages/article.rs");
+        assert!(article.contains("pub fn page(page: &MarkdownPage<Lang>) -> Article {") && article.contains("let lang = page.locale();") && article.contains("page.url_in(*other)") && article.contains("page.pages()") && article.contains("page.previous()") && article.contains("page.next()"), "{article}");
+        assert!(article.contains("lang.next_article(to.title())") && article.contains("lang.previous_article(to.title())") && article.contains("pages_label: lang.pages()") && article.contains("turn_label: lang.turn()"), "{article}");
+        // The document says its language with Hermet's values, and names its lists in the page's language
+        let html = text("src/pages/article.html");
+        assert!(html.starts_with("<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>"), "{html}");
+        assert!(html.contains("aria-label=\"{pages_label}\">{pages}</nav>") && html.contains("{languages}") && html.contains("{body}") && html.contains("aria-label=\"{turn_label}\">{turn}</nav>"), "{html}");
+        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\">{text}</a>\n");
+        assert_eq!(text("src/pages/article_language.html"), "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n");
+        // The content: a file at the same path in both folders is one page in two languages. Each first page links to
+        // the pages of its own language, by their files
+        let both: Vec<&str> = names.iter().filter_map(|name| name.strip_prefix("content/en/")).filter(|file| names.contains(&format!("content/ja/{file}").as_str())).collect();
+        assert_eq!(both, ["index.md", "two-languages.md"]);
+        assert!(!names.contains(&"content/ja/translate.md"));
+        let (en, ja) = (text("content/en/index.md"), text("content/ja/index.md"));
+        assert!(en.contains("# Hello, Hermet!") && en.contains("](two-languages.md)") && en.contains("](translate.md)") && en.contains("](/ja/)"), "{en}");
+        assert!(ja.contains("# こんにちは、Hermet！") && ja.contains("](two-languages.md)") && !ja.contains("translate.md") && ja.contains("](/)"), "{ja}");
+        for (file, order) in [("index.md", "order = 0"), ("two-languages.md", "order = 1")] {
+            assert!(text(&format!("content/en/{file}")).contains(order) && text(&format!("content/ja/{file}")).contains(order), "{file}");
+        }
+        // The article in one language says which file is missing, and it is
+        assert!(text("content/en/translate.md").contains("order = 2") && text("content/en/translate.md").contains("there is no `content/ja/translate.md`"));
+        // Every file of the site a file names is a file of the site, but the one that is missing by design
+        for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
+            for path in body.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))).filter(|word| (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')) {
+                let path = path.trim_end_matches('.');
+                assert!(names.contains(&path) || path == "content/ja/translate.md", "{name} names {path}, which the template does not write");
+            }
+        }
+        assert!(!written.iter().any(|(_, text)| text.contains("{name}") && !text.contains("{name}</a>")));
+        // The notes for agents are the ones of every site
+        assert_eq!(text("AGENTS.md"), crate::agents::notes());
+        let first = next_steps(Some("my-guide"), Some(template("i18n"))).last().unwrap().clone();
+        assert!(first.contains("src/lang.rs") && first.contains("content/en/translate.md") && names.contains(&"src/lang.rs"), "{first}");
+    }
+
+    /// `hermet new --template todo`: the site without a template, with a list of tasks on its page. The files the two
+    /// have in common are the same but for three: the type of the component, and the page's two files. The list is one
+    /// file, a Client Island with its HTML, its CSS and one script, and the page says that the list is kept in memory.
+    #[test]
+    fn the_todo_template_is_the_site_without_a_template_with_a_client_island_on_its_page() {
+        let written = (template("todo").files)("my-list", None).unwrap();
+        let plain = files("my-list", None).unwrap();
+        let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, plain.iter().map(|(name, _)| *name).chain(["src/components/todo.html"]).collect::<Vec<_>>());
+        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        let changed: Vec<&str> = plain.iter().filter(|(name, plain)| text(name) != plain).map(|(name, _)| *name).collect();
+        assert_eq!(changed, ["src/components/mod.rs", "src/pages/home.rs", "src/pages/home.html"]);
+
+        // The component: its element, a form to add a task, the list, and the <template> a task is copied from
+        let todo = text("src/components/todo.html");
+        assert!(todo.starts_with("<x-todo class=\"todo\">\n") && todo.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && todo.contains("<button disabled>Add</button>") && todo.contains("<ul aria-label=\"Tasks\"></ul>"), "{todo}");
+        assert!(todo.contains("<template>\n    <li><label><input type=\"checkbox\"> <span class=\"task\"></span></label></li>\n  </template>"), "{todo}");
+        // One script, which defines the element, copies the <template> and writes the task as text
+        assert_eq!(todo.matches("<script").count(), 1, "{todo}");
+        assert!(todo.contains("<script type=\"module\">") && todo.contains("customElements.define(\"x-todo\"") && todo.contains("template.content.firstElementChild.cloneNode(true)") && todo.contains(".textContent = text") && !todo.contains("innerHTML"), "{todo}");
+        // A task that is done is the CSS of the component
+        assert!(todo.contains(".todo :checked + .task { text-decoration: line-through;"), "{todo}");
+        assert!(todo.contains(".todo .task { overflow-wrap: anywhere; }"), "{todo}");
+        // Nothing is sent before the script listens: the form's controls are disabled in the HTML, and the script
+        // enables them after it has added its listener
+        let (listens, enables) = (todo.find("form.addEventListener(\"submit\"").unwrap(), todo.find("for (const control of form.elements) control.disabled = false;").unwrap());
+        assert!(listens < enables, "{todo}");
+        // Nothing is stored or sent
+        for absent in ["localStorage", "sessionStorage", "fetch(", "method=\"post\"", "action="] {
+            assert!(!todo.contains(absent), "{absent}");
+        }
+        // The type has no field, and the page puts the component in as Markup
+        let components = text("src/components/mod.rs");
+        assert!(components.contains("pub struct TodoList {}\nhermet::template!(TodoList, \"components/todo.html\");") && components.contains("hermet::template!(Layout, \"components/layout.html\");"), "{components}");
+        assert!(text("src/pages/home.rs").contains("Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))"));
+        let home = text("src/pages/home.html");
+        assert!(home.starts_with("<h1>Tasks</h1>\n") && home.contains("\n{todo}\n") && home.contains("The list is kept in memory, in this page: reloading the page clears it.") && home.contains("<code>src/components/todo.html</code>") && home.contains("<a href=\"https://hermet.build/guide/client\">"), "{home}");
+        // No feature, no database, no second page
+        assert_eq!(text("Cargo.toml"), cargo_toml("my-list", None).unwrap());
+        assert_eq!(text("src/manifest.rs"), MANIFEST_RS.replace("{name}", "my-list"));
+        assert_eq!(text("cloudflare.rs"), CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-list"));
+        // Every file of the site a file names is a file of the site
+        for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
+            for path in body.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))).filter(|word| word.starts_with("src/") && word.contains('.')) {
+                assert!(names.contains(&path.trim_end_matches('.')), "{name} names {path}, which the template does not write");
+            }
+        }
+        assert_eq!(text("AGENTS.md"), crate::agents::notes());
+        assert!(next_steps(Some("my-list"), Some(template("todo"))).last().unwrap().contains("src/components/todo.html"));
     }
 
     /// `hermet new --template docs`: the site has one folder of Markdown and nothing of the site without a template

@@ -178,10 +178,14 @@ hermet new --help                    # the templates, with what each one has
 
 A template is another set of files to start from, in place of the minimal site above. It is written once: nothing in the project records which template it came from, and afterwards it is a Hermet site like any other, changed, updated (`hermet update`) and deployed the same way. A feature a template does not have is added to it as to the minimal site.
 
+`blog` and `docs` are sites to start from. `i18n` and `todo` are small examples of one feature each, to read in one sitting and to change: a site in two languages, and a Client Island. Each runs locally as it is made, without an account or a database.
+
 | Template | What the project has |
 |---|---|
 | `blog` | An HTML home page, and a blog of Markdown posts at `/blog/`: the `.md` files of `content/blog/`, in a page of the site's own. [Below](#the-blog-template-a-home-page-and-a-blog-of-markdown-posts) |
 | `docs` | A documentation site of Markdown pages: the `.md` files of `content/`, served at `/`, in Hermet's standard layout. [Below](#the-docs-template-a-site-of-markdown-pages) |
+| `i18n` | A site in English and Japanese: the `.md` files of `content/en/` and `content/ja/`, at `/…` and `/ja/…`, in a page with its words in each language. [Below](#the-i18n-template-a-site-in-english-and-japanese) |
+| `todo` | One page with a list of tasks, a Client Island: add a task and mark it done, in the browser's memory. [Below](#the-todo-template-a-page-with-a-list-of-tasks) |
 
 - A name that is not in the list stops the command before anything is written, and the message has the names there are.
 - A project starts from one template: `--template` given twice is refused.
@@ -235,6 +239,60 @@ With `--template docs`, the new site is a documentation site to write in Markdow
 - **It is a Hermet site like any other.** A page the Worker renders, a form, an API or a login is added in `src/manifest.rs` later, as in [Writing a site](#writing-a-site).
 - **A site with pages of its own and pages from Markdown** starts from the minimal site (`hermet new` without `--template`), which has the render program already. Add three things to it: `features = ["markdown"]` on the `hermet` dependency in `Cargo.toml` (`hermet = { git = "…", tag = "…", features = ["markdown"] }`), a line in the manifest (`.markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)`, at a path no other page has), and the folder with a first file (`content/index.md`).
 - `hermet update` moves a site made from the template as any other: the tag changes, and the feature stays.
+
+#### The `i18n` template: a site in English and Japanese
+
+```sh
+hermet new my-guide --template i18n
+cd my-guide
+hermet dev                  # the English pages at http://127.0.0.1:8787, and the Japanese ones at /ja/
+```
+
+With `--template i18n`, the new site is in two languages ([Serving a site in its languages](#serving-a-site-in-its-languages)): English is the default language and has no prefix, and Japanese is at `/ja/…`. Its pages are one folder of Markdown with a folder for each language, in a page of the site's own. `hermet check --full` and `hermet build` pass on it as it is made (20 files).
+
+| File | URL | Contents |
+|---|---|---|
+| `content/en/index.md`, `content/ja/index.md` | `/`, `/ja/` | The first page, in each language |
+| `content/en/two-languages.md`, `content/ja/two-languages.md` | `/two-languages/`, `/ja/two-languages/` | An article in both languages: the file at the same path in the other folder is its translation |
+| `content/en/translate.md` | `/translate/` | An article in English only. `/ja/translate/` is a 404, and `hermet build` writes a warning that names the file and the language it is missing in |
+
+| File | Contents |
+|---|---|
+| `src/lang.rs` | The languages (`enum Lang`, with `hermet::Locale`), and the words of the site's own HTML in each: the name of each language, the names of the lists for a screen reader, "Next article" and "次の記事". Each word is a `match` that names both languages, with no `_` arm |
+| `src/manifest.rs` | `App<Lang>`, `.locales()`, and the folder: `.markdown(hermet::markdown!("content").at("/"), article::page)` |
+| `src/pages/article.rs` | The page function. It takes `&MarkdownPage<Lang>`: `page.locale()` is the page's language, `page.pages()`, `page.previous()` and `page.next()` are the pages of that language, and `page.url_in(other)` is the same page in another language, or `None` |
+| `src/pages/article.html` | The HTML of a page: a whole document with `<html lang="{hermet:lang}" dir="{hermet:dir}">`, the list of pages, the link to the other language, and the links to the articles before and after |
+| `src/pages/article_link.html`, `src/pages/article_language.html` | One link to a page of the same language, and one to the same page in another language (with `lang` and `hreflang`) |
+
+The rest is what every site has, with `features = ["markdown", "locales"]` on the `hermet` dependency and the CSS of the minimal site (`src/global.css`).
+
+- **Compare a page in its two languages**: `/two-languages/` and `/ja/two-languages/`. `<html lang>`, the names of the lists, the words of the links and the text differ, and each links to the other.
+- **To change a word**, change it in `src/lang.rs`: `"次の記事：{title}"` to `"次へ：{title}"`. After the rebuild, open `/ja/` to see `次へ` on the link to the next article. The English home page still says `Next article`.
+- **To translate the article**, copy `content/en/translate.md` to `content/ja/translate.md` and write it in Japanese. At the next build the warning is gone, `/ja/translate/` is a page, the Japanese pages list it, and the two pages link to each other. A link to the other language is written only where the page is in that language.
+- **English and Japanese are this example's choice.** For other languages, change the variants of `Lang`, give each `match` its words (a language without words does not compile), and name the folders of `content/` after the languages' tags. Hermet does not translate: the text of each language is yours.
+- The links are made at build time, and the Worker keeps nothing of them. The guide compares the same article on a site without languages, in Japanese only, and in both ([One article, three ways](https://hermet.build/guide/languages#one-article-three-ways)).
+
+#### The `todo` template: a page with a list of tasks
+
+```sh
+hermet new my-list --template todo
+cd my-list
+hermet dev                  # the list at http://127.0.0.1:8787
+```
+
+With `--template todo`, the new site is the minimal site with a list of tasks on its page: a [Client Island](#client-islands), which runs in the browser. Type a task and add it, and tick it when it is done. The list is kept in the page's memory: nothing is sent to the Worker, the site has no database, and reloading the page clears the list (the page says so). `hermet check --full` and `hermet build` pass on it as it is made. It has the 14 files of the minimal site and one more:
+
+| File | Contents |
+|---|---|
+| `src/components/todo.html` | The list, in one file: its HTML (the element `<x-todo>` with a form, an empty list and the `<template>` of a task), its CSS, and one `<script type="module">` that defines the element |
+
+Three files of the minimal site differ: `src/components/mod.rs` has the type of the component (`TodoList`, with no field), and `src/pages/home.rs` and `src/pages/home.html` put it into the page (`Markup::of(&TodoList {})`, `{todo}`).
+
+- **Adding a task** copies the `<template>` and writes what was typed with `textContent`, as text. The script builds no HTML from a string.
+- **Nothing is sent before the script runs.** The field and the button are `disabled` in the HTML, and the script enables them once it listens to the form. A form without that would send the task to the Worker in the URL (`/?task=…`) while the script is still loading, or with JavaScript turned off.
+- **Marking a task done** is its checkbox, and the CSS of the component strikes a checked task through: `.todo :checked + .task`. To change how a task that is done looks, change that rule. A long task without a space is wrapped (`overflow-wrap: anywhere`).
+- **To change what the list does** (remove a task, count the ones left), change the `<script>` of the same file. `hermet build` writes it to a public file that the page loads by hash.
+- **To keep the list**, it has to be stored somewhere: the browser's storage, from the same script, or a database, through a form or an API of the site ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). The template stores nothing.
 
 #### The settings, and how they follow Cloudflare's `cloudflare.config.ts`
 
@@ -3758,6 +3816,8 @@ hermet new my-site                          # creates the smallest site that run
 hermet new .                                # the same site in the current folder, named after it; no file is written over
 hermet new my-docs --template docs          # starts from a template instead: docs is a site of Markdown pages (content/*.md)
 hermet new my-blog --template blog          # blog is an HTML home page and a blog of Markdown posts (content/blog/*.md)
+hermet new my-guide --template i18n         # i18n is a site in English and Japanese (content/en/*.md, content/ja/*.md)
+hermet new my-list --template todo          # todo is one page with a list of tasks, a Client Island
 hermet new --help                           # lists the templates
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)

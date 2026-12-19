@@ -58,6 +58,8 @@ const USAGE: &str = "Usage:
       --template <name>: other files to start from, written once (hermet new --help prints this list alone):
         blog  an HTML home page, and a blog of Markdown posts at /blog/: the .md files of content/blog/, in a page of the site's own
         docs  a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout
+        i18n  a site in English and Japanese: the .md files of content/en/ and content/ja/, at /… and /ja/…, in a page with its words in each language
+        todo  one page with a list of tasks, a Client Island: add a task and mark it done, in the browser's memory
   hermet agents
       Print the notes for AI coding agents that work on a Hermet site: the rules that differ from other frameworks,
       the commands, and where the whole guide is. hermet new writes the same text to AGENTS.md. Writes no file: send
