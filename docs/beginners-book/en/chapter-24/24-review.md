@@ -67,7 +67,7 @@ The first row is startup configuration; the remaining three run per request. `gr
 | 24-6 | `.end()` | Method that invalidates the current session and returns a cookie-clearing instruction |
 | 24-7 | Profile | Browser boundary isolating settings and cookie storage |
 
-### Next chapter
+### On to the next chapter
 
 This chapter connected repeat visits within a single browser using sessions. Supporting cross-device continuity and protecting private data requires verifying user identity (authentication). In the next chapter, we implement email verification.
 

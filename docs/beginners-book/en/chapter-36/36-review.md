@@ -9,7 +9,7 @@ On the first screen of the dictionary at the counter are 小口, 背, 地, and �
 Including both readings and definitions on the list page lets users reach the same headword either by scanning readings or by filtering definition text.
 
 - **Multiple lookup paths**: Even without knowing the reading, entering “切り口” (cut edge) in “Search the definitions” narrows the list to three candidates, allowing the user to compare “at the bottom” and “at the top” and open 天.
-- **Single source of truth**: Each entry's text is maintained in one place (`src/pages/words.rs`). Rebuilding regenerates both the list page and the individual entry page from the same definition.
+- **Single source of truth**: Each entry’s text is maintained in one place (`src/pages/words.rs`). Rebuilding regenerates both the list page and the individual entry page from the same definition.
 - **Service Worker version switching**: When updated text reaches a browser that cached an earlier version must be verified separately. The Service Worker in this version of Hermet waits to activate a new version until all tabs opened with the previous version have closed.
 
 ### Design trade-offs at larger scale and recording test conditions
@@ -45,7 +45,7 @@ Local and production environments differ in both file serving and network routes
 
 1. No. The search field inspects only the definition paragraph inside each `li`, so it does not match readings such as `てん`. To browse by reading, clear the input and select the “天（てん）” link.
 2. All six pages can be built in advance. A search term is needed only in the browser to decide which definitions already on the list to hide.
-3. Check whether the video file is included in the offline precache. This version of Hermet precaches the guide page and its `<img>` diagram, but excludes audio and video contents. Playing them while online does not change this: the Service Worker does not cache responses beyond the initial set and passes Range playback requests straight through to the network, so this version of Hermet's Service Worker alone cannot support offline video playback.
+3. Check whether the video file is included in the offline precache. This version of Hermet precaches the guide page and its `<img>` diagram, but excludes audio and video contents. Playing them while online does not change this: the Service Worker does not cache responses beyond the initial set and passes Range playback requests straight through to the network, so this version of Hermet’s Service Worker alone cannot support offline video playback.
 4. 52 ms. Both timestamps are measured from the same navigation start, so they are not added together. This figure alone does not confirm whether the entire definition of 天 was readable at that moment.
 5. Edit the `body` field of the entry with `id` `bottom` inside the `words` function in `src/pages/words.rs`, then rebuild and verify the updated text on both the list page and the individual entry page.
 

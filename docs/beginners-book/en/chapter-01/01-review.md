@@ -1,6 +1,6 @@
 ## Chapter 1 review — Back at Hidamari Books
 
-Your friend reports back: "I had to wait a bit for the cover, but I found the book. When I opened the page again at home, though, the quantity I'd picked had reset." The first question to ask is: "Did you press 'Add to cart' after picking the quantity?" Even when both screens show `2` before closing, whether that value persists depends on whether it lived only in the browser or was saved on the server.
+Your friend reports back: "I had to wait a bit for the cover, but I found the book. When I opened the page again at home, though, the quantity I’d picked had reset." The first question to ask is: "Did you press 'Add to cart' after picking the quantity?" Even when both screens show `2` before closing, whether that value persists depends on whether it lived only in the browser or was saved on the server.
 
 ### Check your understanding
 
@@ -9,7 +9,7 @@ Answers and explanations follow immediately below. Use the key terms tables at t
 1. After opening book 1, a user opens book 2 at the same store. Which part of the URL resolves where to connect, and which part changes to request a different book?
 2. The heading renders, but the cover image is missing. The Network panel shows `200` for the product page and `404` for the image. Did communication with the store fail? What should you check first?
 3. You edited the displayed price to ¥1 in DevTools. Should the server use a price sent by the browser to compute the cart total? What else must the server do?
-4. Compare mistyping a template placeholder name with storing another book's title in the correct field. Which error can Rust catch, and why?
+4. Compare mistyping a template placeholder name with storing another book’s title in the correct field. Which error can Rust catch, and why?
 5. Two visitors open the store sequentially and the second receives the cover immediately. Was the Rust program recompiled for the second visitor? What might have been reused?
 6. For Hidamari Books, which component handles each of the following: the book description, the member name in the greeting, and the selected quantity before clicking "Add to cart"?
 
@@ -43,7 +43,7 @@ Apply the three questions from Section 1-8:
 - **Member name in greeting (Personalization: yes)**: Varies per user, so the Gate renders it per request in a Server Island.
 - **Selected quantity before adding to cart (In the browser: yes)**: Temporary browser-local state, so a Client Island manages it.
 
-If you later append "By an author you bought before" to the description, that line depends on the signed-in user's history and can no longer live in shared HTML. Placement depends on what data is required to generate the content, not where it sits visually.
+If you later append "By an author you bought before" to the description, that line depends on the signed-in user’s history and can no longer live in shared HTML. Placement depends on what data is required to generate the content, not where it sits visually.
 
 ### Key terms
 

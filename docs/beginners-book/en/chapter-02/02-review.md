@@ -38,7 +38,7 @@ Verify `Cargo.toml` and `src` with `pwd` and `ls`, then open `hidamari` in your 
 
 1. In a new terminal, which two commands show your working folder and its contents?
 2. Does seeing a version number from `rustc --version` prove the Wasm target is installed?
-3. In which folder—and with which command—do you verify that your checkout matches the book's commit?
+3. In which folder—and with which command—do you verify that your checkout matches the book’s commit?
 4. Your working folder is `bookshop` and you already created `hidamari` yesterday. Do you need to run `hermet new` again?
 5. After `hermet check --full` passes, what must you run to open the bookstore page in a browser?
 6. `hermet dev` fails with a port-in-use error. Are your files corrupted? What should you check first, and when does `--port` solve the issue?
