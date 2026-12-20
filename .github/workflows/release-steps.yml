@@ -6,24 +6,22 @@ name: Release steps
 # run the same ones, in the release before the tag; the pull request's workflow uses no secret), and tries the script
 # on copies of the files that name the version.
 #
-# It is a workflow of its own so that a pull request that changes release.yml alone (a step, or a line of its comment)
-# runs these, in well under a minute, and not the three jobs of CI (2026-12-05: a comment changed there ran them all,
-# about ten minutes, for a test of a few seconds). The tests need bash, curl and python3 and build nothing.
-#
-# CI runs the same tests in its `test` job, for a change to a script or to a test itself (ci.yml starts for those,
-# as for any file that is not documentation). A pull request that changes release.yml and code runs them in both.
+# Run these tests once for release workflow or script changes, including mixed
+# pull requests. Keep the script list in sync with the exclusions in ci.yml.
+# A manual run of the full CI workflow also runs both tests.
 on:
   push:
     branches: [main]
-    paths:
+    paths: &release-paths
       - ".github/workflows/release.yml"
       - ".github/workflows/release-steps.yml"
       - ".github/workflows/release-checks.yml"
+      - ".github/scripts/publish-crates.sh"
+      - ".github/scripts/publish-crates.test.sh"
+      - ".github/scripts/release-checks.sh"
+      - ".github/scripts/release-checks.test.sh"
   pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/workflows/release-steps.yml"
-      - ".github/workflows/release-checks.yml"
+    paths: *release-paths
   workflow_dispatch:
 
 permissions:
