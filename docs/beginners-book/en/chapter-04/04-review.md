@@ -66,9 +66,17 @@ Although both Aki’s profile and the business hours work locally, keep the URL 
 | 4-8 | Metrics | Measurements tracking Worker runtime behavior |
 | 4-8 | Requests | Dashboard request counts (`Total`, `Success`, `Errors`) |
 
+### You’ve reached the first milestone
+
+By this point, you have built a website, run it locally, and learned what to check before publishing it.
+
+You’ve run the site locally without publishing it. Before publishing, remove the developer instructions and demo controls, then check every page visitors can reach. When you’re ready, see [“For the person who actually publishes” in 4-7](04-07.md#sidebar-—-for-the-person-who-actually-publishes).
+
+If your goal was to understand how a website works, you’ve reached that goal.
+
 ### On to the next chapter
 
-In this chapter, you organized every prerequisite for publishing—target account and Worker name, pricing and limits, permissions, published files, `workers.dev` URLs, redeployment steps, and dashboard metrics (see the 4-7 sidebar for actual deploy commands). Your local `src/pages/home.html` is back to the original greeting and `hermet dev` is stopped.
+In this chapter, you organized every prerequisite for publishing—target account and Worker name, pricing and limits, permissions, published files, `workers.dev` URLs, redeployment steps, and dashboard metrics. Your local `src/pages/home.html` is back to the original greeting and `hermet dev` is stopped.
 
 In the next chapter, you will rebuild this greeting and store data in Rust structs and render them into HTML templates.
 

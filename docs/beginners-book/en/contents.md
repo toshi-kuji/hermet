@@ -10,7 +10,7 @@ Follow the book step by step to learn Rust and web development with Cloudflare.
 
 If you already build web apps in Rust, try the [Hermet Guide](https://hermet.build/guide) for a short overview or read [Appendix K](appendices/k.md) followed by [Chapters 10–13](chapter-10/10-01.md). For the exercises, complete the [Chapter 2 setup](chapter-02/02-01.md) first.
 
-## Part 1 — Publish your first website
+## Part 1 — Build your first website
 
 ### Chapter 1 — What can you build with Hermet?
 
@@ -51,7 +51,7 @@ MVP 01 — The world’s smallest website
 - [3-8 See a change through on your computer](chapter-03/03-08.md)
 - [Chapter 3 review — When the store asks you to change closing time](chapter-03/03-review.md)
 
-### Chapter 4 — Publishing your site on the internet
+### Chapter 4 — Preparing to publish your site
 
 MVP 02 — A profile site
 
