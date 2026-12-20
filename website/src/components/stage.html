@@ -21,7 +21,7 @@ customElements.define("x-stage", class extends HTMLElement {
         if (!entries.some((e) => e.isIntersecting)) return;
         once.disconnect();
         this.#seen = true;
-        if (this.#build) this.start();
+        if (this.#build) this.start({ auto: true });
       }, { threshold: 0.5 });
       once.observe(this);
     }
@@ -30,13 +30,13 @@ customElements.define("x-stage", class extends HTMLElement {
   // Called by the demo inside this stage, once its own element is ready
   use(build) {
     this.#build = build;
-    if (this.#seen && this.#state === "idle") this.start();
+    if (this.#seen && this.#state === "idle") this.start({ auto: true });
   }
 
-  start() {
+  start({ auto = false } = {}) {
     if (!this.#build) return;
     cancelAnimationFrame(this.#raf);
-    const made = this.#build();
+    const made = this.#build({ auto });
     this.#steps = made.steps.slice().sort((a, b) => a[0] - b[0]);
     this.#frame = made.frame || null;
     this.#end = made.end;
