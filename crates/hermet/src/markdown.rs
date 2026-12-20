@@ -1711,9 +1711,9 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n");
             for (label, n) in numbered {
-                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a>");
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
                     Some((note, _)) => note,
                     None => {
@@ -2026,7 +2026,7 @@ mod tests {
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
         );
     }
@@ -2166,7 +2166,51 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
+    }
+
+    #[test]
+    fn footnotes_mark_english_labels_and_inherit_document_lang() {
+        let dir = temp("footnotes-languages");
+        // Multi-language folder (.locales()): both English and Japanese pages keep <section> and <ol> without lang="en"
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("en/index.md", "# Docs\n\nText[^1].\n\n[^1]: Note.\n"),
+                ("ja/index.md", "# ドキュメント\n\n本文[^1]。\n\n[^1]: 脚注。\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
+        let expected_section = "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n";
+        let expected_back = "<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>";
+        for url in ["/docs/", "/ja/docs/"] {
+            let body = page(url).body();
+            let body = body.as_str();
+            assert!(body.contains(expected_section), "{body}");
+            assert!(body.contains(expected_back), "{body}");
+        }
+        // Single-language site without .locales() using a custom Japanese layout.html:
+        // <section> and <ol> inherit <html lang="ja"> while only the label element and backlink carry lang="en"
+        let ja_layout = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>{title}</title>\n{hermet:head}\n</head>\n<body>\n<main>{body}</main>\n</body>\n</html>\n";
+        let single = folder_of(
+            &dir,
+            "single-ja",
+            &[
+                ("layout.html", ja_layout),
+                ("index.md", "# 文書\n\n本文[^1]。\n\n[^1]: 脚注の本文。\n"),
+            ],
+        );
+        let read = super::read(&single, true, None).unwrap();
+        let html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(&read.pages[0])));
+        assert!(html.contains("<html lang=\"ja\">"), "{html}");
+        assert!(html.contains(expected_section), "{html}");
+        assert!(html.contains(&format!("<li id=\"c-fn:1\">\n<p>脚注の本文。 {expected_back}</p>\n</li>")), "{html}");
+        assert!(!html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\""), "{html}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
