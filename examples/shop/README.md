@@ -36,11 +36,18 @@ node tests/session-race.cjs                # an old ID is not accepted even if t
 node tests/body-limit.cjs                  # the body limit (64 KiB) also applies to requests without a length
 node tests/head.cjs                        # HEAD does not start Islands (counts rows in the D1 history)
 node tests/sold-out.cjs                    # adding a product that is out of stock: 303 back to its page (which says sold out), nothing added; the JSON API 400
-node tests/islands.cjs                     # each page's Server Islands once (the product page's four; recent only there); BUILD=local-checks against the local-checks build (steps at the top of the file) checks a page with one registered twice, BUILD=default (the default) that it is not in the build
-node tests/island-timeout.cjs              # only the Island that does not return shows "Could not load." after 5 seconds; the rest of the page arrives
+node tests/islands.cjs                     # each page's Server Islands once and all /checks/ URLs absent
 node tests/login-next.cjs                  # signing in from the header link returns to the original page (path and query)
 node tests/relogin.cjs                     # sign out from another device and sign in again (start right after revocation, user tag swap)
 node tests/session-ttl.cjs                 # shortening the configured TTL also expires earlier sessions at that length (writes KV directly)
+```
+
+Only the local test Worker registers the pages under `/checks/`. Start it with `hermet dev --mode local-checks --port 8788`, then run these checks from the shop folder in a second terminal.
+
+```sh
+BUILD=local-checks node tests/islands.cjs  # also checks the page with one Island registered twice
+node tests/direct.cjs                      # direct and context page loads
+node tests/island-timeout.cjs              # only the slow Island times out
 ```
 
 The tests that read or write D1 or KV directly (`head`, `sold-out`, `islands`, `relogin`, `session-race`, `session-ttl`) go through `tests/store.cjs`: against a local URL it calls `hermet dev d1 DB "<SQL>"` and `hermet dev kv SESSIONS …` on the running `hermet dev` (run the tests in this folder with `hermet` on `PATH`).

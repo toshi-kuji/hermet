@@ -7,7 +7,9 @@ pub mod product_list;
 pub mod cart;
 pub mod maintenance;
 pub mod offers;
+#[cfg(feature = "local-checks")]
 pub mod island_timeout;
+#[cfg(feature = "local-checks")]
 pub mod direct_check;
 #[cfg(feature = "local-checks")]
 pub mod island_twice;

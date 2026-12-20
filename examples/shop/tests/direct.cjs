@@ -9,7 +9,7 @@
 //     context::BundledMemberPage; and three Islands in one template, written with the arguments, with
 //     context::ServerIsland and with context::ServerIsland<context::WithQuery>
 //
-// Usage: with hermet dev --port 8788 running in the site folder,
+// Usage: with hermet dev --mode local-checks --port 8788 running in the site folder,
 //   node tests/direct.cjs [http://127.0.0.1:8788]
 const { execFileSync } = require("child_process");
 

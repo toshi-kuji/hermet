@@ -35,7 +35,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 }
 
 /// For the local tests only (`hermet dev --mode local-checks`): built with the
-/// local-checks feature (a check page broken on purpose), on storage that exists only locally. Never deployed.
+/// local-checks feature (the /checks/ routes), on storage that exists only locally. Never deployed.
 fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(base().build(Build::worker_build().release().features(["island-bundle", "local-checks"])).worker(
         worker("hermet-shop-local-checks")
