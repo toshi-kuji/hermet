@@ -1238,49 +1238,166 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
 /// Writes an inline script into a page's HTML: `<script>{script}</script>` as the last thing in `<head>`.
 /// `Ok(None)` when the head already has it, as a script the browser runs.
 ///
-/// The page may be one the site wrote itself (a generated page of a render package of its own), so it is read twice,
-/// and a place counts only when both readings take it for a tag:
-/// - as [`insert_canonical`] reads a document: comments, the inside of `<style>`, `<script>` and `<template>`, and
-///   attribute values are not tags (and here, the inside of `<noscript>`, which a browser reads as text in a head);
-/// - as [`prerender::scan`] reads one: the content of `<title>`, `<textarea>` and the other elements a browser reads
-///   as text is not tags either.
+/// The page may be one the site wrote itself (a generated page of a render package of its own), so it is read in a
+/// single forward scan that ignores non-tag regions the way a browser does:
+/// - comments (`<!-->`, `<!--->`, `<!-- … -->`), doctypes and processing instructions (`<!…>`, `<?…>`), and attribute values;
+/// - the content of `<template>`, of `<noscript>` inside `<head>` (which a browser with scripting enabled reads as raw text),
+///   and of the raw-text elements (`<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`).
 ///
 /// So a `</head>` written in a comment or in the title does not end the head, and the script's text in a comment, an
 /// attribute value, a `<template>` or the title is not the script.
 /// - "The head already has it": a `<script>` element of the head whose content is `script`, byte for byte, and that
 ///   the browser runs while it reads the head (no `src`, no `nomodule`, and no `type` or the type of JavaScript; a
-///   module runs later, so it does not count). The content is read from the HTML itself: the masked copy has the
-///   inside of every `<script>` blanked.
+///   module runs later, so it does not count).
 /// - `Err`, with the reason, for a document without `<head>…</head>`: there is nowhere to write it.
 pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, String> {
-    const PROBE: &str = "hermet-probe";
-    let lower = mask_html(html, true, true).to_ascii_lowercase();
-    // Whether a tag written at `at` is one in the second reading too: the last element read is then that tag
-    let a_tag_goes = |at: usize| prerender::scan(&[&html[..at], "<", PROBE, ">"].concat()).last().is_some_and(|e| e.name == PROBE);
-    let in_noscript = |from: usize, at: usize| lower[from..at].rfind("<noscript").is_some_and(|n| find_tag(&lower[..at], "</noscript", from + n).is_none());
-    let Some(open) = find_tag(&lower, "<head", 0) else {
+    let b = html.as_bytes();
+    let n = b.len();
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+
+    let mut in_head = false;
+    let mut template_depth = 0usize;
+    let mut has_script = false;
+    let mut close: Option<usize> = None;
+
+    let mut i = 0;
+    while i < n {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel;
+        let rest = &b[i..];
+
+        // Comment (<!--> and <!---> close immediately, matching HTML5 and prerender::scan)
+        if rest.starts_with(b"<!--") {
+            i = if rest.starts_with(b"<!-->") {
+                i + 5
+            } else if rest.starts_with(b"<!--->") {
+                i + 6
+            } else {
+                html[i + 4..].find("-->").map_or(n, |e| i + 4 + e + 3)
+            };
+            continue;
+        }
+        // End tag: </name
+        if rest.starts_with(b"</") {
+            let after = &b[i + 2..];
+            if in_head && template_depth == 0 && after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"head") && name_ends(b.get(i + 6)) {
+                close = Some(i);
+                break;
+            }
+            if after.len() >= 8 && after[..8].eq_ignore_ascii_case(b"template") && name_ends(b.get(i + 10)) {
+                template_depth = template_depth.saturating_sub(1);
+            }
+            i = html[i + 2..].find('>').map_or(n, |e| i + 2 + e + 1);
+            continue;
+        }
+        // Doctype or processing instruction: skip to >
+        if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
+            i = html[i + 2..].find('>').map_or(n, |e| i + 2 + e + 1);
+            continue;
+        }
+        if !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+            continue;
+        }
+
+        // Start tag: <name ...>
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
+            j += 1;
+        }
+        let tag_name = &html[name_start..j];
+        let is_script = tag_name.eq_ignore_ascii_case("script");
+        let inspect_script = is_script && in_head && template_depth == 0 && !has_script;
+
+        let mut has_src = false;
+        let mut has_nomodule = false;
+        let mut script_type: Option<&str> = None;
+
+        // Parse attributes, respecting quoted values so `>` or `</head>` inside attributes does not terminate the tag
+        loop {
+            while j < n && (ws(b[j]) || b[j] == b'/') {
+                j += 1;
+            }
+            if j >= n {
+                break;
+            }
+            if b[j] == b'>' {
+                j += 1;
+                break;
+            }
+            let attr_start = j;
+            j += 1; // the first character of an attribute name may be '='
+            while j < n && !ws(b[j]) && !matches!(b[j], b'/' | b'>' | b'=') {
+                j += 1;
+            }
+            let attr_name = &html[attr_start..j];
+            while j < n && ws(b[j]) {
+                j += 1;
+            }
+            let raw_val = if j < n && b[j] == b'=' {
+                j += 1;
+                while j < n && ws(b[j]) {
+                    j += 1;
+                }
+                if j < n && (b[j] == b'"' || b[j] == b'\'') {
+                    let q = b[j] as char;
+                    let vs = j + 1;
+                    let ve = html[vs..].find(q).map_or(n, |e| vs + e);
+                    j = (ve + 1).min(n);
+                    &html[vs..ve]
+                } else {
+                    let vs = j;
+                    while j < n && !ws(b[j]) && b[j] != b'>' {
+                        j += 1;
+                    }
+                    &html[vs..j]
+                }
+            } else {
+                ""
+            };
+            if inspect_script {
+                if attr_name.eq_ignore_ascii_case("src") {
+                    has_src = true;
+                } else if attr_name.eq_ignore_ascii_case("nomodule") {
+                    has_nomodule = true;
+                } else if script_type.is_none() && attr_name.eq_ignore_ascii_case("type") {
+                    script_type = Some(raw_val);
+                }
+            }
+        }
+
+        if let Some(raw_name) = raw_text_name(tag_name) {
+            let body_start = j;
+            let body_end = find_end_tag_ci_or_eof(b, raw_name, body_start).unwrap_or(n);
+            if inspect_script
+                && !has_src
+                && !has_nomodule
+                && script_type.is_none_or(is_classic_script_type)
+                && &html[body_start..body_end] == script
+            {
+                has_script = true;
+            }
+            i = body_end;
+            continue;
+        }
+        if tag_name.eq_ignore_ascii_case("template") {
+            template_depth += 1;
+        } else if in_head && template_depth == 0 && tag_name.eq_ignore_ascii_case("noscript") {
+            // In <head> with scripting enabled, browsers read <noscript> as raw text until </noscript>
+            i = find_end_tag_ci_or_eof(b, b"noscript", j).unwrap_or(n);
+            continue;
+        } else if !in_head && template_depth == 0 && tag_name.eq_ignore_ascii_case("head") {
+            in_head = true;
+        }
+        i = j;
+    }
+
+    let Some(close) = close else {
         return Err("the page has no <head>…</head>".into());
     };
-    // The head's end tag: the first </head> both readings take for a tag
-    let mut from = open;
-    let close = loop {
-        let Some(at) = find_tag(&lower, "</head", from) else {
-            return Err("the page has no <head>…</head>".into());
-        };
-        if !in_noscript(open, at) && a_tag_goes(at) {
-            break at;
-        }
-        from = at + 1;
-    };
-    let mut from = open;
-    while let Some(tag) = find_tag(&lower, "<script", from).filter(|tag| *tag < close) {
-        // Attribute values are blanked in the copy, so the first > is the end of the start tag
-        let Some(body) = lower[tag..].find('>').map(|e| tag + e + 1) else { break };
-        let end = find_tag(&lower, "</script", body).unwrap_or(lower.len());
-        if &html[body..end] == script && !in_noscript(open, tag) && prerender::scan(&html[..end]).last().is_some_and(|e| runs_in_head(e, script)) {
-            return Ok(None);
-        }
-        from = end.max(body);
+    if has_script {
+        return Ok(None);
     }
     let mut out = String::with_capacity(html.len() + script.len() + 17);
     out.push_str(&html[..close]);
@@ -1291,16 +1408,28 @@ pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, St
     Ok(Some(out))
 }
 
-/// Whether `el` is an inline script with the content `script` that the browser runs where it stands, while it reads
-/// the document: a classic script. Not one with `src` (its content is not run), `nomodule` (a browser with modules
-/// skips it), or a `type` that is not JavaScript's (a module runs after the document is read; any other type is data).
-fn runs_in_head(el: &prerender::Element, script: &str) -> bool {
-    let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.trim().to_ascii_lowercase());
-    el.name == "script"
-        && el.content.as_deref() == Some(script)
-        && attr("src").is_none()
-        && attr("nomodule").is_none()
-        && attr("type").is_none_or(|t| matches!(t.as_str(), "" | "text/javascript" | "application/javascript"))
+/// All 8 raw-text elements from `prerender::scan` (`RAW_TEXT`), whose content is not read as tags.
+fn raw_text_name(tag_name: &str) -> Option<&'static [u8]> {
+    if tag_name.eq_ignore_ascii_case("script") {
+        Some(b"script")
+    } else if tag_name.eq_ignore_ascii_case("style") {
+        Some(b"style")
+    } else {
+        head_raw_text_name(tag_name)
+    }
+}
+
+/// Whether a `<script type="…">` attribute value denotes a classic JavaScript script that runs while parsing `<head>`.
+fn is_classic_script_type(raw: &str) -> bool {
+    let check = |s: &str| {
+        let t = s.trim();
+        t.is_empty() || t.eq_ignore_ascii_case("text/javascript") || t.eq_ignore_ascii_case("application/javascript")
+    };
+    if raw.contains('&') {
+        check(&prerender::decode_refs(raw))
+    } else {
+        check(raw)
+    }
 }
 
 /// `s` with the five characters that end text or an attribute value written as references (`apos`: how `'` is written).
@@ -3276,6 +3405,109 @@ mod tests {
         assert!(insert_head_script("<p>a fragment</p>", JS).unwrap_err().contains("no <head>"));
         for no_end in ["<html><head><!-- </head> --><body>", "<html><head><title></head></title><body>"] {
             assert!(insert_head_script(no_end, JS).unwrap_err().contains("no <head>"), "{no_end}");
+        }
+    }
+
+    #[test]
+    fn head_script_single_pass_edge_cases() {
+        const JS: &str = "{const u=\"/sw.js\";go(u)}";
+        let tag = format!("<script>{JS}</script>");
+        let once = |html: &str| insert_head_script(html, JS).unwrap().unwrap_or_else(|| panic!("expected insertion: {html}"));
+
+        // </head> and <script>{JS}</script> inside every raw-text element (all 8 RAW_TEXT tags) are ignored
+        for raw in ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"] {
+            let html = format!("<html><head><{raw}>before </head> {tag} after</{raw}></head><body></body></html>");
+            let expected = format!("<html><head><{raw}>before </head> {tag} after</{raw}>{tag}</head><body></body></html>");
+            assert_eq!(once(&html), expected, "raw-text <{raw}>");
+            assert_eq!(insert_head_script(&expected, JS), Ok(None), "idempotent raw-text <{raw}>");
+        }
+
+        // Nested <template> and <noscript> inside <template> do not end <head> or swallow </template>
+        let nested_tpl = format!("<html><head><template><template></head>{tag}</template><noscript></template></head><body></body></html>");
+        assert_eq!(
+            once(&nested_tpl),
+            format!("<html><head><template><template></head>{tag}</template><noscript></template>{tag}</head><body></body></html>")
+        );
+
+        // Self-closing comments <!--> and <!---> close immediately so the following </head> is real
+        for comment in ["<!-->", "<!--->"] {
+            let html = format!("<html><head>{comment}</head><body></body></html>");
+            assert_eq!(once(&html), format!("<html><head>{comment}{tag}</head><body></body></html>"), "{comment}");
+        }
+
+        // Quoted and unquoted attributes containing </head> or >
+        for attr_tag in [
+            "<meta data-a=\"</head>\">",
+            "<meta data-a='</head>'>",
+            "<meta data-a=</head>>",
+            "<meta data-a=\"a>b</head>\">",
+        ] {
+            let html = format!("<html><head>{attr_tag}</head><body></body></html>");
+            assert_eq!(once(&html), format!("<html><head>{attr_tag}{tag}</head><body></body></html>"), "{attr_tag}");
+        }
+
+        // <head> inside a comment, <template>, or <title> before the real <head> is skipped
+        for prefix in ["<!-- <head></head> -->", "<template><head></head></template>", "<title><head></head></title>"] {
+            let html = format!("<!doctype html><html>{prefix}<head><meta charset=\"utf-8\"></head><body></body></html>");
+            assert_eq!(
+                once(&html),
+                format!("<!doctype html><html>{prefix}<head><meta charset=\"utf-8\">{tag}</head><body></body></html>"),
+                "{prefix}"
+            );
+        }
+
+        // Existing classic scripts that run in <head> return Ok(None)
+        for existing in [
+            format!("<script>{JS}</script>"),
+            format!("<script type=\"application/javascript\">{JS}</script>"),
+            format!("<script type=\" TEXT/JAVASCRIPT \">{JS}</script>"),
+            format!("<script type=\"text&#x2f;javascript\">{JS}</script>"),
+            format!("<script type=\"text/javascript\" type=\"module\">{JS}</script>"),
+            format!("<script data-x=\">\" >{JS}</script>"),
+        ] {
+            let html = format!("<html><head>{existing}</head><body></body></html>");
+            assert_eq!(insert_head_script(&html, JS), Ok(None), "{existing}");
+        }
+
+        // Non-classic, external, or nomodule scripts do NOT count as already present
+        for non_running in [
+            format!("<script type=\"module\">{JS}</script>"),
+            format!("<script type=\"module\" type=\"text/javascript\">{JS}</script>"),
+            format!("<script src=\"/sw.js\">{JS}</script>"),
+            format!("<script src>{JS}</script>"),
+            format!("<script nomodule>{JS}</script>"),
+            format!("<script NOMODULE=\"\">{JS}</script>"),
+            format!("<script type=\"application/json\">{JS}</script>"),
+        ] {
+            let html = format!("<html><head>{non_running}</head><body></body></html>");
+            assert_eq!(once(&html), format!("<html><head>{non_running}{tag}</head><body></body></html>"), "{non_running}");
+        }
+
+        // Missing </head> still errors even when the registration script is present or <noscript> is unclosed
+        for missing_close in [
+            format!("<html><head>{tag}<body></body></html>"),
+            "<html><head><noscript></head><body></body></html>".to_string(),
+            "<html><head><template></head><body></body></html>".to_string(),
+        ] {
+            assert_eq!(insert_head_script(&missing_close, JS), Err("the page has no <head>…</head>".into()), "{missing_close}");
+        }
+
+        // Malformed inputs where the old two-reader scan disagreed and returned Err, while the single tokenizer
+        // follows browser parsing and inserts before </head>
+        for malformed in [
+            "<head><title><template></title></head>",
+            "<head><title><noscript></title></head>",
+            "<head><title><!--</title></head>",
+            "<head><title><script></title></head>",
+            "<head><textarea><template></textarea></head>",
+            "<head><noscript><template></noscript></head>",
+            "<head><noscript><!--</noscript></head>",
+            "<head><?xml <template>?></head>",
+            "<head><!bogus <template>></head>",
+        ] {
+            let expected = malformed.replace("</head>", &format!("{tag}</head>"));
+            assert_eq!(once(malformed), expected, "malformed: {malformed}");
+            assert_eq!(insert_head_script(&expected, JS), Ok(None), "idempotent malformed: {malformed}");
         }
     }
 
