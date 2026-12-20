@@ -1779,8 +1779,8 @@ impl CronDeps {
 }
 
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
-/// Runs the site's jobs (`App::cron`), removes the login requests that are over (`App::email_login`), then processes
-/// the purge queue.
+/// Runs the site's jobs (`App::cron`), then removes the login requests that are over (`App::email_login`) and
+/// processes the purge queue together.
 pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: ScheduleContext) -> Result<()> {
     scheduled_inner(app.borrow(), env, ctx).await
 }
