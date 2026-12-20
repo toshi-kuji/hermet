@@ -237,6 +237,10 @@ fn write_file(out: &std::path::Path, path: &str, body: &str) -> Result<(), Strin
 /// Session writer for static generation (`App::write_prerendered`): keeps buffered append handles for `out/_headers`
 /// and `PAGE_SCRIPTS_ENV`, and remembers which static assets in `generated.files` have already been verified on disk
 /// so a multi-page build scales linearly in page count.
+///
+/// Because each verified asset path is cached for the lifetime of the session, it is not re-read from disk on later
+/// pages; this assumes page files written during the session do not overwrite asset paths (which only arises for a
+/// hand-built `Generated` whose page file equals an asset path).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrerenderWriter<'a> {
     out: &'a std::path::Path,
