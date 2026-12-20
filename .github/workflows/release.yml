@@ -56,10 +56,10 @@ name: Release
 # replace the secret and re-run the failed jobs. `hermet` and `hermet-macros` are not published: the runtime depends
 # on a workers-rs that is not released.
 #
-# The website goes out with the release, after the crates (its install line names the version on crates.io): after the release is made, the Website workflow (website.yml) builds website/
-# at the released commit and publishes it (the Worker hermet-website on Cloudflare, https://hermet.build). The site is built with the crates of the same commit, so the framework and
-# what its website says about it are one release. If that part fails, or the crates before it, the release stands; run
-# the Website workflow by hand on main to publish the site (after the crates are on crates.io). The site alone, without a release, is published the same way.
+# Once the crates are published, smoke installs that exact CLI from crates.io on a fresh runner. It generates
+# and builds each starter against the new tag. If this fails, the release and crates remain published and the
+# previous website stays live. Choose Re-run failed jobs to retry the check and let the website follow it.
+# The website job publishes the released commit to hermet.build. It can also be run separately via website.yml.
 on:
   workflow_dispatch:
     inputs:
@@ -181,9 +181,104 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: bash .github/scripts/publish-crates.sh publish hermet-cli
 
+  # A fresh runner. No checkout, restored cache, publishing credentials or Cloudflare token.
+  smoke:
+    name: Install the published CLI and build five new sites
+    needs: [release, crates]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Install the release from crates.io
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+          version=${VERSION#v}
+          for attempt in {1..5}; do
+            if cargo install hermet-cli --version "$version" --locked; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              echo "Could not install hermet-cli $version after five attempts." >&2
+              exit 1
+            fi
+            sleep 30
+          done
+          installed=$(hermet --version)
+          echo "$installed"
+          if [ "${installed%%$'\n'*}" != "hermet $version" ]; then
+            echo "Expected hermet $version." >&2
+            exit 1
+          fi
+
+      - name: Generate, check and build the projects as a user would
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          import tomllib
+
+          def check_dependencies(site):
+              manifest = tomllib.loads((site / "Cargo.toml").read_text())
+              tag = os.environ["VERSION"]
+              for key, name in [("dependencies", "hermet"), ("build-dependencies", "hermet-build"),
+                                ("build-dependencies", "hermet-config")]:
+                  dep = manifest[key][name]
+                  if dep.get("git") != "https://github.com/toshi-kuji/hermet" or dep.get("tag") != tag or "path" in dep:
+                      raise ValueError(f"expected {name} from Hermet at {tag}, got {dep}")
+              worker = manifest["dependencies"]["worker"]
+              if worker.get("git") != "https://github.com/cloudflare/workers-rs" or not re.fullmatch("[0-9a-f]{40}", worker.get("rev", "")):
+                  raise ValueError(f"expected worker at a pinned workers-rs revision, got {worker}")
+
+          def page(path, *expected):
+              html = path.read_text()
+              if not html.strip():
+                  raise ValueError(f"{path} is empty")
+              for text in expected:
+                  if text not in html:
+                      raise ValueError(f"{path} is missing {text!r}")
+
+          def check_project(root, name, template):
+              site = root / name
+              if template == "blog":
+                  site.mkdir()
+                  subprocess.run(["hermet", "new", ".", "--template", "blog"], cwd=site, check=True)
+              else:
+                  options = ["--template", template] if template else []
+                  subprocess.run(["hermet", "new", name, *options], cwd=root, check=True)
+              check_dependencies(site)
+              subprocess.run(["hermet", "check", "--full"], cwd=site, check=True)
+              subprocess.run(["hermet", "build"], cwd=site, check=True)
+              public = site / ".hermet/public"
+              if not template:
+                  page(public / "index.html", "Hello, Hermet!", "src/pages/home.html")
+              elif template == "docs":
+                  page(public / "index.html")
+                  page(public / "about/index.html")
+              elif template == "i18n":
+                  page(public / "two-languages/index.html", '<html lang="en"', 'aria-label="Pages"', "Previous article: Home")
+                  page(public / "ja/two-languages/index.html", '<html lang="ja"', 'aria-label="ページ一覧"', "前の記事：ホーム")
+              elif template == "blog":
+                  page(public / "blog/index.html")
+                  page(public / "blog/first-post/index.html")
+
+          for name, template in [("my-site", None), ("my-docs", "docs"), ("my-guide", "i18n"),
+                                 ("my-list", "todo"), ("my-blog", "blog")]:
+              print(f"Checking {name}", flush=True)
+              try:
+                  with tempfile.TemporaryDirectory() as root:
+                      check_project(Path(root), name, template)
+              except Exception as error:
+                  raise SystemExit(f"::error::{name} failed. {error}") from error
+
   # The website of the released commit (see the top of this file)
   website:
-    needs: [release, crates]
+    needs: smoke
     # actions: read: the Website workflow looks for the build of this commit made by the push to main, and publishes it
     permissions:
       contents: read

@@ -193,11 +193,22 @@ got=$(sed -n 's/^ *run: bash \.github\/scripts\/publish-crates\.sh \(.*\)$/\1/p'
 want="verify hermet-syntax;publish hermet-syntax;verify hermet-config;publish hermet-config;verify hermet-build;publish hermet-build;verify hermet-cli;publish hermet-cli;"
 [ "$got" = "$want" ] && echo "ok    the Release workflow runs the eight steps in this order" || { echo "FAIL  steps in release.yml: $got"; failed=1; }
 # In the job `crates`, each line that gives the token is followed by a publish step, and there are four
-tokens=$(awk '/^  crates:/{on=1} /^  website:/{on=0} on && /CARGO_REGISTRY_TOKEN: \$\{\{ secrets/{getline next_line; print next_line}' "$workflow")
+tokens=$(awk '/^  crates:/{on=1} /^  smoke:/{on=0} on && /CARGO_REGISTRY_TOKEN: \$\{\{ secrets/{getline next_line; print next_line}' "$workflow")
 if [ "$(grep -c -F 'publish-crates.sh publish ' <<< "$tokens")" = 4 ] && [ "$(wc -l <<< "$tokens" | tr -d ' ')" = 4 ]; then
   echo "ok    the token is given to the four publish steps and to nothing else in the job"
 else
   echo "FAIL  where the job crates gives the token:"; echo "$tokens" | sed 's/^/        /'; failed=1
+fi
+
+# Re-running a failed smoke check must leave publication alone and unblock the website only on success.
+smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
+if grep -qFx '    needs: [release, crates]' <<< "$smoke" &&
+   grep -qFx '    permissions: {}' <<< "$smoke" &&
+   ! grep -Eq 'secrets\.|actions/checkout|actions/cache|--hermet-path|publish-crates\.sh' <<< "$smoke" &&
+   grep -qFx '    needs: smoke' < <(sed -n '/^  website:$/,$p' "$workflow"); then
+  echo "ok    the published CLI is checked on a fresh runner before the website"
+else
+  echo "FAIL  check the smoke job isolation and the order crates -> smoke -> website"; failed=1
 fi
 
 exit $failed
