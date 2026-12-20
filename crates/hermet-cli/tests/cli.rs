@@ -631,7 +631,7 @@ fn update_keeps_what_the_owner_changed_in_a_site_made_from_a_template() {
     fs::write(site.join("src/lang.rs"), lang.replace("次の記事：", "次へ：")).unwrap();
     fs::write(site.join("content/ja/translate.md"), "+++\ntitle = \"記事を翻訳する\"\norder = 2\n+++\n\n# 記事を翻訳する\n").unwrap();
     let html = fs::read_to_string(site.join("src/pages/article.html")).unwrap();
-    fs::write(site.join("src/pages/article.html"), html.replace("<main>", "<main class=\"wide\">")).unwrap();
+    fs::write(site.join("src/pages/article.html"), html.replace("<main id=\"main-content\" tabindex=\"-1\">", "<main id=\"main-content\" tabindex=\"-1\" class=\"wide\">")).unwrap();
     let agents = fs::read_to_string(site.join("AGENTS.md")).unwrap();
     fs::write(site.join("AGENTS.md"), format!("{agents}\n## This site\n\n- The Japanese words are reviewed by the owner.\n")).unwrap();
     // The site at an older version

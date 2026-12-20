@@ -641,10 +641,47 @@ body {
   color: #1f2328;
   background: #fbfbfa;
 }
+body > header,
 main {
   max-width: 36rem;
   margin: 0 auto;
   padding: 5rem 1.5rem;
+}
+body > header {
+  padding-bottom: 0;
+}
+body > header + main {
+  padding-top: 2rem;
+}
+.skip-link {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 1rem;
+  left: 1rem;
+  z-index: 1000;
+  width: auto;
+  height: auto;
+  padding: 0.5rem 1rem;
+  overflow: visible;
+  clip-path: none;
+  border-radius: 0.25rem;
+  background: #0b57d0;
+  color: #ffffff;
+  text-decoration: none;
+  outline: 2px solid #1f2328;
+  outline-offset: 2px;
+}
+main[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
 }
 h1 {
   margin: 0 0 1rem;
@@ -653,6 +690,10 @@ h1 {
 }
 a {
   color: #0b57d0;
+}
+a[aria-current="page"] {
+  font-weight: 700;
+  color: inherit;
 }
 code {
   padding: 0.1em 0.35em;
@@ -667,6 +708,12 @@ code {
   }
   a {
     color: #8ab4f8;
+  }
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    background: #8ab4f8;
+    color: #15171a;
+    outline-color: #e6e8eb;
   }
   code {
     background: #2a2d31;
@@ -802,7 +849,7 @@ pub fn page(page: &MarkdownPage) -> Post {
 "#;
 
 /// `src/pages/post.html`: a whole document, as the shared layout is. The CSS of the site (`src/global.css`) applies.
-const BLOG_POST_HTML: &str = r#"<!doctype html>
+const BLOG_POST_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -811,8 +858,11 @@ const BLOG_POST_HTML: &str = r#"<!doctype html>
 {hermet:head}
 </head>
 <body>
-<main>
-<p><a href="/">Home</a> · <a href="/blog/">Blog</a></p>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<header>
+<nav aria-label="Site"><a href="/">Home</a> · <a href="/blog/">Blog</a></nav>
+</header>
+<main id="main-content" tabindex="-1">
 <article>
 {body}
 </article>
@@ -823,7 +873,7 @@ const BLOG_POST_HTML: &str = r#"<!doctype html>
 <style>
   .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
 </style>
-"#;
+"##;
 
 const BLOG_POST_LINK_HTML: &str = "<a href=\"{href}\">{label}: {title}</a>\n";
 
@@ -1140,6 +1190,14 @@ impl Lang {
         }
     }
 
+    /// The text of the skip link to the main content.
+    pub fn skip_to_content(self) -> &'static str {
+        match self {
+            Lang::En => "Skip to main content",
+            Lang::Ja => "本文へスキップ",
+        }
+    }
+
     /// The name of the list of pages, for a screen reader (`aria-label`).
     pub fn pages(self) -> &'static str {
         match self {
@@ -1208,6 +1266,8 @@ use crate::lang::Lang;
 /// One field for each `{…}` of `article.html`.
 pub struct Article {
     title: String,
+    /// The skip link to the main content
+    skip_label: &'static str,
     /// The pages of this page's language, under their name for a screen reader
     pages_label: &'static str,
     pages: Markup,
@@ -1225,6 +1285,8 @@ hermet::template!(Article, "pages/article.html");
 pub struct Link {
     href: Url,
     text: String,
+    /// `"page"` when this link is the current page, `"false"` otherwise (`aria-current`)
+    current: &'static str,
 }
 hermet::template!(Link, "pages/article_link.html");
 
@@ -1241,7 +1303,11 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
     // The language of the file's folder: `Lang::Ja` for content/ja/index.md. The words come from it (src/lang.rs)
     let lang = page.locale();
     let url = |url: &str| Url::local(url).expect("a page's URL is a path of the site");
-    let link = |to: &MarkdownEntry, text: String| Link { href: url(to.url()), text };
+    let link = |to: &MarkdownEntry, text: String| Link {
+        href: url(to.url()),
+        text,
+        current: if to.url() == page.url() { "page" } else { "false" },
+    };
     // The pages of this language, in the order of `order` at the top of each file
     let pages = page.pages().iter().map(|to| link(to, to.title().to_string()));
     // The other languages that have this page: `url_in` is `None` where the file is missing, and no link is written
@@ -1250,6 +1316,7 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
     let turn = [page.previous().map(|to| link(to, lang.previous_article(to.title()))), page.next().map(|to| link(to, lang.next_article(to.title())))];
     Article {
         title: page.title().to_string(),
+        skip_label: lang.skip_to_content(),
         pages_label: lang.pages(),
         pages: Markup::each(pages),
         languages: Markup::each(languages),
@@ -1262,7 +1329,7 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
 
 /// `src/pages/article.html`: a whole document, in the language of the page (`{hermet:lang}`, `{hermet:dir}`). The CSS
 /// of the site (`src/global.css`) applies.
-const I18N_ARTICLE_HTML: &str = r#"<!doctype html>
+const I18N_ARTICLE_HTML: &str = r##"<!doctype html>
 <html lang="{hermet:lang}" dir="{hermet:dir}">
 <head>
 <meta charset="utf-8">
@@ -1271,11 +1338,12 @@ const I18N_ARTICLE_HTML: &str = r#"<!doctype html>
 {hermet:head}
 </head>
 <body>
-<main>
+<a class="skip-link" href="#main-content">{skip_label}</a>
 <header class="top">
 <nav class="pages" aria-label="{pages_label}">{pages}</nav>
 <div class="languages">{languages}</div>
 </header>
+<main id="main-content" tabindex="-1">
 <article>
 {body}
 </article>
@@ -1284,14 +1352,14 @@ const I18N_ARTICLE_HTML: &str = r#"<!doctype html>
 </body>
 </html>
 <style>
-  .top { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 3rem; }
+  .top { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
   .pages { display: flex; flex-wrap: wrap; gap: 0 1rem; }
   .languages { margin: 0; white-space: nowrap; }
   .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
 </style>
-"#;
+"##;
 
-const I18N_ARTICLE_LINK_HTML: &str = "<a href=\"{href}\">{text}</a>\n";
+const I18N_ARTICLE_LINK_HTML: &str = "<a href=\"{href}\" aria-current=\"{current}\">{text}</a>\n";
 
 /// The link to the same page in another language: `lang` says which language its text is in, and `hreflang` which
 /// language it leads to.
@@ -1564,6 +1632,9 @@ mod tests {
         let (post, html) = (text("src/pages/post.rs"), text("src/pages/post.html"));
         assert!(post.contains("pub fn page(page: &MarkdownPage) -> Post") && post.contains("link(\"Previous\", to)") && post.contains("link(\"Next\", to)") && post.contains("change \"Next\" to \"Next article\""), "{post}");
         assert!(html.starts_with("<!doctype html>") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>") && html.contains("{body}") && html.contains("{turn}") && html.contains("<a href=\"/blog/\">"), "{html}");
+        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n<header>\n<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
+        let css = text("src/global.css");
+        assert!(css.contains(".skip-link") && css.contains("body > header,") && css.contains("a[aria-current=\"page\"]"), "{css}");
         assert_eq!(text("src/pages/post_link.html"), "<a href=\"{href}\">{label}: {title}</a>\n");
         // The index comes first and links to each post by its file; the posts follow in their order
         let index = text("content/blog/index.md");
@@ -1610,9 +1681,9 @@ mod tests {
         let lang = text("src/lang.rs");
         assert!(lang.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}") && !lang.contains("prefix ="), "{lang}");
         // The words: every match names both languages, and none has an arm for the rest
-        assert_eq!(lang.matches("match self {").count(), 5, "{lang}");
-        assert!(lang.matches("Lang::En => ").count() == 5 && lang.matches("Lang::Ja => ").count() == 5 && !lang.contains("_ =>\n") && !lang.contains("\n            _ =>"), "{lang}");
-        for words in ["\"English\"", "\"日本語\"", "\"Pages\"", "format!(\"Next article: {title}\")", "format!(\"次の記事：{title}\")", "format!(\"Previous article: {title}\")", "format!(\"前の記事：{title}\")"] {
+        assert_eq!(lang.matches("match self {").count(), 6, "{lang}");
+        assert!(lang.matches("Lang::En => ").count() == 6 && lang.matches("Lang::Ja => ").count() == 6 && !lang.contains("_ =>\n") && !lang.contains("\n            _ =>"), "{lang}");
+        for words in ["\"English\"", "\"日本語\"", "\"Skip to main content\"", "\"本文へスキップ\"", "\"Pages\"", "format!(\"Next article: {title}\")", "format!(\"次の記事：{title}\")", "format!(\"Previous article: {title}\")", "format!(\"前の記事：{title}\")"] {
             assert!(lang.contains(words), "{words}");
         }
         // The manifest: the languages of the type, and the folder at / with the site's own page
@@ -1621,12 +1692,13 @@ mod tests {
         // The page function: the page's language, the pages of that language, and the other languages that have the page
         let article = text("src/pages/article.rs");
         assert!(article.contains("pub fn page(page: &MarkdownPage<Lang>) -> Article {") && article.contains("let lang = page.locale();") && article.contains("page.url_in(*other)") && article.contains("page.pages()") && article.contains("page.previous()") && article.contains("page.next()"), "{article}");
-        assert!(article.contains("lang.next_article(to.title())") && article.contains("lang.previous_article(to.title())") && article.contains("pages_label: lang.pages()") && article.contains("turn_label: lang.turn()"), "{article}");
+        assert!(article.contains("lang.next_article(to.title())") && article.contains("lang.previous_article(to.title())") && article.contains("skip_label: lang.skip_to_content()") && article.contains("pages_label: lang.pages()") && article.contains("turn_label: lang.turn()") && article.contains("to.url() == page.url()"), "{article}");
         // The document says its language with Hermet's values, and names its lists in the page's language
         let html = text("src/pages/article.html");
         assert!(html.starts_with("<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>"), "{html}");
+        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">{skip_label}</a>\n<header class=\"top\">\n") && html.contains("</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
         assert!(html.contains("aria-label=\"{pages_label}\">{pages}</nav>") && html.contains("{languages}") && html.contains("{body}") && html.contains("aria-label=\"{turn_label}\">{turn}</nav>"), "{html}");
-        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\">{text}</a>\n");
+        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\" aria-current=\"{current}\">{text}</a>\n");
         assert_eq!(text("src/pages/article_language.html"), "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n");
         // The content: a file at the same path in both folders is one page in two languages. Each first page links to
         // the pages of its own language, by their files

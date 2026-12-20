@@ -1148,6 +1148,9 @@ fn the_blog_template_builds_as_it_is_made() {
     assert!(index.contains("<title>Blog</title>") && index.contains("<li><a href=\"/blog/first-post/\">A first post</a></li>") && index.contains("<li><a href=\"/blog/second-post/\">A second post</a></li>"), "{index}");
     assert!(index.contains("<a href=\"/blog/first-post/\">Next: A first post</a>") && !index.contains("Previous: "), "{index}");
     // A post: its title, the site's CSS and the page's own, the way back, and the pages before and after
+    for page_html in [&index, &first, &second] {
+        assert!(page_html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n<header>\n<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{page_html}");
+    }
     assert!(first.contains("<title>A first post</title>") && first.contains("<h1 id=\"c-a-first-post\">A first post</h1>") && first.contains("<a href=\"/\">Home</a>"), "{first}");
     assert!(first.contains("<a href=\"/blog/\">Previous: Blog</a>") && first.contains("<a href=\"/blog/second-post/\">Next: A second post</a>"), "{first}");
     assert!(first.contains("body{margin:0;") && first.contains("{display:flex;") && !first.contains("<script") && !first.contains("md-nav"), "{first}");
@@ -1209,24 +1212,26 @@ fn the_i18n_template_builds_as_it_is_made() {
     let (en, en_two, en_only) = (page("index.html"), page("two-languages/index.html"), page("translate/index.html"));
     let (ja, ja_two) = (page("ja/index.html"), page("ja/two-languages/index.html"));
     // Each page says its language, and names its lists in it
-    for (html, lang, pages, turn) in [(&en, "en", "Pages", "Previous and next article"), (&en_two, "en", "Pages", "Previous and next article"), (&en_only, "en", "Pages", "Previous and next article"), (&ja, "ja", "ページ一覧", "前後の記事"), (&ja_two, "ja", "ページ一覧", "前後の記事")] {
+    for (html, lang, skip, pages, turn) in [(&en, "en", "Skip to main content", "Pages", "Previous and next article"), (&en_two, "en", "Skip to main content", "Pages", "Previous and next article"), (&en_only, "en", "Skip to main content", "Pages", "Previous and next article"), (&ja, "ja", "本文へスキップ", "ページ一覧", "前後の記事"), (&ja_two, "ja", "本文へスキップ", "ページ一覧", "前後の記事")] {
         assert!(html.contains(&format!("<html lang=\"{lang}\" dir=\"ltr\">")), "{html}");
+        assert!(html.contains(&format!("<body>\n<a class=\"skip-link\" href=\"#main-content\">{skip}</a>\n<header ")) && html.contains("</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
         assert!(html.contains(&format!("aria-label=\"{pages}\">")) && html.contains(&format!("aria-label=\"{turn}\">")), "{html}");
         // The site's CSS and the page's own, and no script and nothing of the standard page
         assert!(html.contains("body{margin:0;") && html.contains("{display:flex;") && !html.contains("<script") && !html.contains("md-nav"), "{html}");
     }
     assert!(en.contains("<title>Home</title>") && en.contains("<h1 id=\"c-hello-hermet\">Hello, Hermet!</h1>") && ja.contains("<title>ホーム</title>") && ja.contains("こんにちは、Hermet！</h1>"), "{en}{ja}");
-    // The list of pages is the pages of the page's language: three in English, two in Japanese
-    let listed = "<a href=\"/\">Home</a>\n<a href=\"/two-languages/\">How this site is in two languages</a>\n<a href=\"/translate/\">Translate an article</a>\n</nav>";
-    assert!(en.contains(listed) && en_two.contains(listed) && en_only.contains(listed), "{en}");
-    let listed = "<a href=\"/ja/\">ホーム</a>\n<a href=\"/ja/two-languages/\">このサイトを2つの言語で作るしくみ</a>\n</nav>";
-    assert!(ja.contains(listed) && ja_two.contains(listed) && !ja.contains("translate"), "{ja}");
+    // The list of pages is the pages of the page's language: three in English, two in Japanese, with aria-current="page" only on the active page
+    assert!(en.contains("<a href=\"/\" aria-current=\"page\">Home</a>\n<a href=\"/two-languages/\" aria-current=\"false\">How this site is in two languages</a>\n<a href=\"/translate/\" aria-current=\"false\">Translate an article</a>\n</nav>"), "{en}");
+    assert!(en_two.contains("<a href=\"/\" aria-current=\"false\">Home</a>\n<a href=\"/two-languages/\" aria-current=\"page\">How this site is in two languages</a>\n<a href=\"/translate/\" aria-current=\"false\">Translate an article</a>\n</nav>"), "{en_two}");
+    assert!(en_only.contains("<a href=\"/\" aria-current=\"false\">Home</a>\n<a href=\"/two-languages/\" aria-current=\"false\">How this site is in two languages</a>\n<a href=\"/translate/\" aria-current=\"page\">Translate an article</a>\n</nav>"), "{en_only}");
+    assert!(ja.contains("<a href=\"/ja/\" aria-current=\"page\">ホーム</a>\n<a href=\"/ja/two-languages/\" aria-current=\"false\">このサイトを2つの言語で作るしくみ</a>\n</nav>") && !ja.contains("translate"), "{ja}");
+    assert!(ja_two.contains("<a href=\"/ja/\" aria-current=\"false\">ホーム</a>\n<a href=\"/ja/two-languages/\" aria-current=\"page\">このサイトを2つの言語で作るしくみ</a>\n</nav>"), "{ja_two}");
     // The links to the pages before and after, in the page's language, with none past an end
-    assert!(en.contains("<a href=\"/two-languages/\">Next article: How this site is in two languages</a>") && !en.contains("Previous article: "), "{en}");
-    assert!(en_two.contains("<a href=\"/\">Previous article: Home</a>") && en_two.contains("<a href=\"/translate/\">Next article: Translate an article</a>"), "{en_two}");
-    assert!(en_only.contains("<a href=\"/two-languages/\">Previous article: How this site is in two languages</a>") && !en_only.contains("Next article: "), "{en_only}");
-    assert!(ja.contains("<a href=\"/ja/two-languages/\">次の記事：このサイトを2つの言語で作るしくみ</a>") && !ja.contains("前の記事："), "{ja}");
-    assert!(ja_two.contains("<a href=\"/ja/\">前の記事：ホーム</a>") && !ja_two.contains("次の記事："), "{ja_two}");
+    assert!(en.contains("<a href=\"/two-languages/\" aria-current=\"false\">Next article: How this site is in two languages</a>") && !en.contains("Previous article: "), "{en}");
+    assert!(en_two.contains("<a href=\"/\" aria-current=\"false\">Previous article: Home</a>") && en_two.contains("<a href=\"/translate/\" aria-current=\"false\">Next article: Translate an article</a>"), "{en_two}");
+    assert!(en_only.contains("<a href=\"/two-languages/\" aria-current=\"false\">Previous article: How this site is in two languages</a>") && !en_only.contains("Next article: "), "{en_only}");
+    assert!(ja.contains("<a href=\"/ja/two-languages/\" aria-current=\"false\">次の記事：このサイトを2つの言語で作るしくみ</a>") && !ja.contains("前の記事："), "{ja}");
+    assert!(ja_two.contains("<a href=\"/ja/\" aria-current=\"false\">前の記事：ホーム</a>") && !ja_two.contains("次の記事："), "{ja_two}");
     // The other language: a link where the page is in it, under that language's own name, and none where it is not
     assert!(en.contains("<a href=\"/ja/\" lang=\"ja\" hreflang=\"ja\">日本語</a>") && en_two.contains("<a href=\"/ja/two-languages/\" lang=\"ja\" hreflang=\"ja\">日本語</a>"), "{en}{en_two}");
     assert!(ja.contains("<a href=\"/\" lang=\"en\" hreflang=\"en\">English</a>") && ja_two.contains("<a href=\"/two-languages/\" lang=\"en\" hreflang=\"en\">English</a>"), "{ja}{ja_two}");
@@ -1247,12 +1252,13 @@ fn the_i18n_template_builds_as_it_is_made() {
     assert!(output.contains("rendered 6 page(s)") && !output.contains("warning: content/"), "{output}");
     assert_eq!(files(), ["_headers", "index.html", "ja/index.html", "ja/translate/index.html", "ja/two-languages/index.html", "translate/index.html", "two-languages/index.html"]);
     let (en_two, en_only, ja, ja_two, ja_only) = (page("two-languages/index.html"), page("translate/index.html"), page("ja/index.html"), page("ja/two-languages/index.html"), page("ja/translate/index.html"));
-    assert!(ja.contains("<a href=\"/ja/two-languages/\">次へ：このサイトを2つの言語で作るしくみ</a>") && ja_two.contains("<a href=\"/ja/translate/\">次へ：記事を翻訳する</a>") && !ja.contains("次の記事"), "{ja}{ja_two}");
-    assert!(en_two.contains("<a href=\"/translate/\">Next article: Translate an article</a>"), "{en_two}");
+    assert!(ja.contains("<a href=\"/ja/two-languages/\" aria-current=\"false\">次へ：このサイトを2つの言語で作るしくみ</a>") && ja_two.contains("<a href=\"/ja/translate/\" aria-current=\"false\">次へ：記事を翻訳する</a>") && !ja.contains("次の記事"), "{ja}{ja_two}");
+    assert!(en_two.contains("<a href=\"/translate/\" aria-current=\"false\">Next article: Translate an article</a>"), "{en_two}");
     // The two pages link to each other, and the Japanese pages list the new one
     assert!(en_only.contains("<a href=\"/ja/translate/\" lang=\"ja\" hreflang=\"ja\">日本語</a>") && ja_only.contains("<a href=\"/translate/\" lang=\"en\" hreflang=\"en\">English</a>"), "{en_only}{ja_only}");
-    assert!(ja_only.contains("<html lang=\"ja\" dir=\"ltr\">") && ja_only.contains("<title>記事を翻訳する</title>") && ja_only.contains("<a href=\"/ja/two-languages/\">前の記事：このサイトを2つの言語で作るしくみ</a>") && ja_only.contains("<a href=\"/ja/\">最初のページ</a>"), "{ja_only}");
-    assert!(ja.contains("<a href=\"/ja/translate/\">記事を翻訳する</a>\n</nav>"), "{ja}");
+    assert!(ja_only.contains("<html lang=\"ja\" dir=\"ltr\">") && ja_only.contains("<title>記事を翻訳する</title>") && ja_only.contains("<a href=\"/ja/two-languages/\" aria-current=\"false\">前の記事：このサイトを2つの言語で作るしくみ</a>") && ja_only.contains("<a href=\"/ja/\">最初のページ</a>"), "{ja_only}");
+    assert!(ja.contains("<a href=\"/ja/translate/\" aria-current=\"false\">記事を翻訳する</a>\n</nav>"), "{ja}");
+    assert!(ja_only.contains("<a href=\"/ja/translate/\" aria-current=\"page\">記事を翻訳する</a>\n</nav>"), "{ja_only}");
     // The builds wrote nothing into what the owner changed
     assert_eq!(fs::read_to_string(site.join("src/lang.rs")).unwrap(), changed);
     assert_eq!(fs::read_to_string(site.join("content/ja/translate.md")).unwrap(), translation);
