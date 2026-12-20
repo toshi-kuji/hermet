@@ -353,6 +353,61 @@ const readButtons = (page) =>
         await context.close();
       }
     }
+
+    // 3. Normal motion: manual start before half visible, then scrolling into view clears the status region
+    {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        reducedMotion: "no-preference",
+      });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+      page.on("pageerror", (e) => errors.push(String(e)));
+
+      try {
+        const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
+        check("normal-motion hand-start /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.evaluate(() => customElements.whenDefined("x-stage"));
+        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
+
+        const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
+        const beforeStart = await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").dataset.state);
+        check("normal-motion hand-start /: demo starts idle before scrolling into view", beforeStart === "idle", beforeStart);
+
+        // Start manually without scrolling into view
+        await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").click());
+        const handLoading = await readStatus();
+        check(
+          "normal-motion hand-start /: manual start before half visible announces loading status",
+          handLoading === "Loading Server Islands for Member.",
+          handLoading,
+        );
+
+        // Scroll into view so IntersectionObserver restarts the demo automatically
+        await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
+        await page.waitForFunction(
+          () => document.querySelector("x-island-demo [data-status]").textContent === "",
+          { timeout: 5000 },
+        );
+        check("normal-motion hand-start /: scroll auto-restart clears prior loading status", true);
+
+        await page.waitForFunction(
+          () => document.querySelector("#cache x-stage [data-play]").dataset.state === "idle",
+          { timeout: 10000 },
+        );
+        const afterAutoRestart = await readStatus();
+        check(
+          "normal-motion hand-start /: status region remains empty after auto-restarted run finishes",
+          afterAutoRestart === "",
+          afterAutoRestart,
+        );
+
+        check("normal-motion hand-start /: raised no error", errors.length === 0, errors);
+      } finally {
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

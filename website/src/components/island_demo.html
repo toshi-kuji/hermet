@@ -113,6 +113,8 @@ customElements.define("x-island-demo", class extends HTMLElement {
   #clearStatus() {
     clearTimeout(this.#announce);
     this.#announce = 0;
+    const status = this.querySelector("[data-status]");
+    if (status && status.textContent) status.textContent = "";
   }
 
   #say(text) {
@@ -121,7 +123,6 @@ customElements.define("x-island-demo", class extends HTMLElement {
     const pending = Boolean(status.textContent || this.#announce);
     this.#clearStatus();
     if (pending) {
-      status.textContent = "";
       this.#announce = setTimeout(() => {
         this.#announce = 0;
         status.textContent = text;
