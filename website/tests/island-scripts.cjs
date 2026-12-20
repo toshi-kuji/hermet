@@ -1,13 +1,16 @@
-// Regression check for Client Island script scoping across prerendered website pages.
+// Regression check for Client Island script scoping and lazy loading across prerendered website pages.
 // Inspects website/.hermet/public/ after `hermet build` and verifies that:
-//  - every <script type="module" src="/assets/..."> tag in each prerendered HTML page defines a custom element
-//    whose tag actually appears in that page's HTML (no unused island scripts)
-//  - every custom element <x-...> rendered in a page has its defining module script included (no missing scripts)
-//  - the four representative templates (/, /faq, /guide, /guide/forms) carry the exact expected script counts
+//  - every eager <script type="module" src="/assets/..."> tag defines a custom element used in that page's HTML
+//  - the standard <script type="importmap"> integrity map lists the deferred Client Island scripts, and the
+//    SHA-256 hashes of the importmap and inline loader <script> appear in _headers CSP script-src
+//  - every custom element <x-...> rendered in a page is covered by either an eager module script or a deferred
+//    entry in the importmap (no missing scripts, no duplicate eager+deferred scripts)
+//  - the four representative templates (/, /faq, /guide, /guide/forms) carry the exact expected eager and deferred counts
 // Exits with status 1 if any check fails.
 //
 // Usage, in website/ after hermet build:
 //   node tests/island-scripts.cjs
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -19,6 +22,8 @@ const check = (name, ok, detail) => {
   console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`);
   if (!ok) failed++;
 };
+
+const sha256Base64 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("base64");
 
 // Map each emitted JS module (/assets/<file>.js) to the custom element tag it defines.
 const scriptToTag = new Map();
@@ -32,6 +37,27 @@ for (const entry of fs.readdirSync(assetsDir).sort()) {
   if (defines.length === 1) {
     scriptToTag.set(src, defines[0]);
     tagToScript.set(defines[0], src);
+  }
+}
+
+// Parse _headers so we can confirm importmap and inline loader hashes are present in CSP script-src.
+const headersPath = path.join(publicDir, "_headers");
+const headersByRoute = new Map();
+if (fs.existsSync(headersPath)) {
+  let currentRoute = null;
+  for (const line of fs.readFileSync(headersPath, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (!/^\s/.test(line)) {
+      currentRoute = line.trim();
+      headersByRoute.set(currentRoute, new Map());
+    } else if (currentRoute) {
+      const idx = line.indexOf(":");
+      if (idx !== -1) {
+        const key = line.slice(0, idx).trim().toLowerCase();
+        const val = line.slice(idx + 1).trim();
+        headersByRoute.get(currentRoute).set(key, val);
+      }
+    }
   }
 }
 
@@ -57,43 +83,105 @@ const routeFor = (file) => {
 };
 
 const expectedCounts = new Map([
-  ["/", 7],
-  ["/faq", 1],
-  ["/guide", 2],
-  ["/guide/forms", 4],
+  ["/", { eager: 3, deferred: 4 }],
+  ["/faq", { eager: 1, deferred: 0 }],
+  ["/guide", { eager: 2, deferred: 0 }],
+  ["/guide/forms", { eager: 3, deferred: 1 }],
+]);
+
+const expectedDeferredAll = new Set([
+  "x-stage",
+  "x-island-demo",
+  "x-terminal",
+  "x-code-check",
+  "x-outline",
 ]);
 
 for (const file of htmlFiles) {
   const route = routeFor(file);
   const html = fs.readFileSync(file, "utf8");
 
-  const scripts = [...html.matchAll(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  const eagerScripts = [...html.matchAll(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  const importmapMatch = html.match(/<script type="importmap">([\s\S]*?)<\/script>/);
+  const importmapRaw = importmapMatch ? importmapMatch[1] : null;
+  const importmap = importmapRaw ? JSON.parse(importmapRaw) : null;
+  const integrityPaths = new Set(importmap && importmap.integrity ? Object.keys(importmap.integrity) : []);
+  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+
+  if (route === "/") {
+    check("/: emits <script type=\"importmap\"> and inline loader", Boolean(importmap && inlineScripts.length > 0), {
+      hasImportmap: Boolean(importmap),
+      inlineScriptCount: inlineScripts.length,
+    });
+    const importmapTags = new Set(
+      [...integrityPaths].map((src) => scriptToTag.get(src)).filter(Boolean),
+    );
+    check(
+      "/: importmap integrity lists all 5 deferred scripts",
+      integrityPaths.size === expectedDeferredAll.size &&
+        importmapTags.size === expectedDeferredAll.size &&
+        [...expectedDeferredAll].every((tag) => integrityPaths.has(tagToScript.get(tag))),
+      {
+        integrityCount: integrityPaths.size,
+        importmapTags: [...importmapTags].sort(),
+      },
+    );
+
+    const csp = headersByRoute.get("/")?.get("content-security-policy") || "";
+    const mapHash = importmapRaw ? `'sha256-${sha256Base64(importmapRaw)}'` : "";
+    const inlineHashes = inlineScripts.map((s) => `'sha256-${sha256Base64(s)}'`);
+    check(
+      "/: CSP script-src includes SHA-256 hashes for importmap and inline scripts",
+      Boolean(mapHash && inlineHashes.length > 0 && csp.includes(mapHash) && inlineHashes.every((h) => csp.includes(h))),
+      { mapHash, inlineHashes },
+    );
+  }
+
   const usedTags = new Set(
     [...html.matchAll(/<(x-[a-z0-9-]+)(?=[\s>/])/g)]
       .map((m) => m[1])
       .filter((tag) => tagToScript.has(tag)),
   );
 
-  const unexpected = [];
-  const loadedTags = new Set();
-  for (const src of scripts) {
+  const unexpectedEager = [];
+  const eagerTags = new Set();
+  for (const src of eagerScripts) {
     const tag = scriptToTag.get(src);
     if (!tag) {
-      unexpected.push({ src, reason: "unknown module" });
+      unexpectedEager.push({ src, reason: "unknown module" });
       continue;
     }
-    loadedTags.add(tag);
-    if (!usedTags.has(tag)) unexpected.push({ src, tag });
+    eagerTags.add(tag);
+    if (!usedTags.has(tag)) unexpectedEager.push({ src, tag });
   }
 
-  const missing = [...usedTags].filter((tag) => !loadedTags.has(tag));
+  const deferredUsedTags = new Set();
+  const missing = [];
+  const duplicated = [];
+  for (const tag of usedTags) {
+    const inEager = eagerTags.has(tag);
+    const inDeferred = integrityPaths.has(tagToScript.get(tag));
+    if (inEager && inDeferred) duplicated.push(tag);
+    else if (inDeferred) deferredUsedTags.add(tag);
+    else if (!inEager) missing.push(tag);
+  }
 
-  check(`${route}: no unused module scripts`, unexpected.length === 0, unexpected.length ? unexpected : undefined);
-  check(`${route}: no missing module scripts`, missing.length === 0, missing.length ? missing : undefined);
+  check(`${route}: no unused eager module scripts`, unexpectedEager.length === 0, unexpectedEager.length ? unexpectedEager : undefined);
+  check(`${route}: no missing module scripts (eager or deferred)`, missing.length === 0, missing.length ? missing : undefined);
+  check(`${route}: no island loaded both eagerly and deferred`, duplicated.length === 0, duplicated.length ? duplicated : undefined);
 
   if (expectedCounts.has(route)) {
     const expected = expectedCounts.get(route);
-    check(`${route}: script count is ${expected}`, scripts.length === expected, { actual: scripts.length, scripts });
+    check(
+      `${route}: eager=${expected.eager}, deferred=${expected.deferred}`,
+      eagerScripts.length === expected.eager && deferredUsedTags.size === expected.deferred,
+      {
+        eager: eagerScripts.length,
+        eagerTags: [...eagerTags].sort(),
+        deferred: deferredUsedTags.size,
+        deferredTags: [...deferredUsedTags].sort(),
+      },
+    );
   }
 }
 

@@ -126,6 +126,7 @@ const verifyErrorContrast = async (page, label) => {
     try {
       const res = await page.goto(`${base}/`);
       check("dark /: answers 200", res !== null && res.status() === 200, res && res.status());
+      await page.locator("x-code-check").scrollIntoViewIfNeeded();
       await page.waitForFunction(() => customElements.get("x-code-check") !== undefined);
 
       // Verify initial active step semantics and non-color indicator
@@ -222,6 +223,7 @@ const verifyErrorContrast = async (page, label) => {
     try {
       const res = await lightPage.goto(`${base}/`);
       check("light /: answers 200", res !== null && res.status() === 200, res && res.status());
+      await lightPage.locator("x-code-check").scrollIntoViewIfNeeded();
       await lightPage.waitForFunction(() => customElements.get("x-code-check") !== undefined);
       await verifyErrorContrast(lightPage, "light /");
 
