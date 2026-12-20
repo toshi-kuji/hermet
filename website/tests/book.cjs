@@ -98,6 +98,14 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
           assert.ok(hrefs(body).includes(root + target), url + " shortcut to " + target);
         }
       }
+      if (page === "chapter-01/01-01/") {
+        assert.ok(hrefs(body).includes(root + "appendices/k/"), url + " shortcut to appendices/k/");
+      }
+      if (page === "chapter-01/01-08/") {
+        for (const target of ["chapter-11/11-06/", "chapter-13/13-06/"]) {
+          assert.ok(hrefs(body).includes(root + target), url + " link to " + target);
+        }
+      }
       assert.ok(html.includes(`href="${url}" aria-current="page"`), url);
       for (const [rel, target] of [["prev", urls[index - 1]], ["next", urls[index + 1]]]) {
         const link = html.match(new RegExp(`href="([^"]+)" rel="${rel}"`));

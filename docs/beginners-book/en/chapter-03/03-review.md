@@ -78,4 +78,4 @@ An unclosed HTML comment is validated without compiling Rust, so `hermet check` 
 
 Everything built in this chapter runs only on your local machine (`127.0.0.1`) and cannot be opened from other devices. In the next chapter, you will add a one-line introduction of Aki to the home page and learn how to publish the site to Cloudflare.
 
-Next up — Chapter 4 — Publishing your site on the internet
+Next up — Chapter 4 — Preparing to publish your site
