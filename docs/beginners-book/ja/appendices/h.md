@@ -115,7 +115,7 @@ COVERS             R2        name は gallery-covers-local
 | キューから配達があったとき | `triggers::queue(RUN)` に `.name` | `#[event(queue)]` と `.consumer`。送り口の `JOBS` と受け手の `RUN` を取り違えない（29章） |
 | 配達をやり直し、それでも終えられなかったとき | `.max_retries`、`.dead_letter_queue` | 移した先のキューから受け取る設定と、その確認係の仕事（29-5） |
 | 同じカウンターを名前で呼ぶとき | `.exports` の `exports::durable_object`、`.storage("sqlite")` | `#[durable_object]` のクラス名と、`get_by_name` で選ぶひとつの相手を区別する（30章） |
-| WebSocketで会話するとき | `.websockets(WebSockets::Enabled)` | `hermet::websocket_classes!` と `.websocket` の入り口（31章） |
+| WebSocketで会話するとき | `.websockets(WebSockets::Enabled)` | `hermet::websocket_classes!` と `.websocket` で登録するエンドポイント（31章） |
 
 `triggers::queue` では、`.retry_delay(秒数)` で再試行までの待ち時間、`.max_concurrency(バッチ数)` でCloudflareが同時に処理するバッチ数の上限を指定できます。手元のシミュレーターでは再試行をすぐに行い、バッチは一つずつ処理します。
 
@@ -158,7 +158,7 @@ COVERS             R2        name は gallery-covers-local
 | `Worker` | **`Worker::assets`** | 静的アセットに対するURLの扱いや見つからないときの動作を設定するメソッド |
 | `Worker` | `.domains` | このWorkerに結び付ける独自ドメインの一覧。追加分だけを書かない |
 
-表にない設定もひとつあります。Workers Cachingです。`cloudflare.rs` に何も書かなくても、この版のHermetは、ビルドのときにWorkers Cachingを有効にする設定を書き足します。Worker全体で有効にしたうえで、共通のHTMLを作るRendererのエントリポイントは有効、リクエストを最初に受けるGateのエントリポイントは無効です（4-2、付録K）。サイトの側で書き換える場所ではないので、ここを探しても見つかりません。料金の数え方への影響は、4-2のコラムで公式の資料から確かめられた範囲を読んでください。
+表にない設定もひとつあります。Workers Cachingです。`cloudflare.rs` に何も書かなくても、この版のHermetは、ビルドのときにWorkers Cachingを有効にする設定を書き足します。Worker全体で有効にしたうえで、共通のHTMLを作るRendererのエントリーポイントは有効、リクエストを最初に受けるGateのエントリーポイントは無効です（4-2、付録K）。サイトの側で書き換える場所ではないので、ここを探しても見つかりません。料金の数え方への影響は、4-2のコラムで公式の資料から確かめられた範囲を読んでください。
 
 #### ブラウザに前の案内が残る
 
