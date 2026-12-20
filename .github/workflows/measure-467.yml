@@ -1,0 +1,82 @@
+name: Measure deploy_mock (467)
+on:
+  push:
+    branches: [codex/measure-467]
+permissions:
+  contents: read
+env:
+  HERMET_DEPLOY_MOCK_TEST: "1"
+  CARGO_TERM_COLOR: always
+jobs:
+  cold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: &variants
+      fail-fast: false
+      matrix:
+        setup: [full, lean]
+    steps: &measure
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+          rustc -V
+          nproc
+      - name: Cache
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/worker-build
+            target
+            crates/hermet-cli/target
+          key: measure-467-${{ github.run_id }}-${{ matrix.setup }}
+      - name: Worker tool
+        run: |
+          if [[ "${{ github.job }}" == warm ]]; then
+            test "${{ steps.cache.outputs.cache-hit }}" = true
+          else
+            test "${{ steps.cache.outputs.cache-hit }}" != true
+          fi
+          command -v worker-build || cargo install --git https://github.com/cloudflare/workers-rs --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked
+      - name: Standalone checker
+        if: matrix.setup == 'full'
+        run: |
+          cargo build --locked -p hermet-build --bin hermet-check-public
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - name: Release CLI
+        if: matrix.setup == 'full'
+        run: |
+          cargo build --locked --release --manifest-path crates/hermet-cli/Cargo.toml
+          echo "$GITHUB_WORKSPACE/crates/hermet-cli/target/release" >> "$GITHUB_PATH"
+      - name: Compile tests
+        run: |
+          if [[ "${{ matrix.setup }}" == lean ]]; then
+            ! command -v hermet || exit 1
+            ! command -v hermet-check-public || exit 1
+          fi
+          cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock --no-run
+      - name: Run tests
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tests"
+          grep -F '10 passed; 0 failed' "$RUNNER_TEMP/tests"
+          if grep -F 'runs only with' "$RUNNER_TEMP/tests"; then exit 1; fi
+      - name: Negative control (outside measurement)
+        if: github.job == 'warm'
+        run: |
+          sed -i 's/record.starts_with(b"HMLR")/record.starts_with(b"BAD_MAGIC")/' crates/hermet-cli/tests/deploy_mock.rs
+          if cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --exact the_record_of_languages_against_a_mock_api --nocapture > "$RUNNER_TEMP/mutation" 2>&1; then exit 1; fi
+          tail -25 "$RUNNER_TEMP/mutation"
+          grep -F 'assertion failed: record.starts_with(b"BAD_MAGIC")' "$RUNNER_TEMP/mutation"
+  warm:
+    needs: cold
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: *variants
+    steps: *measure
