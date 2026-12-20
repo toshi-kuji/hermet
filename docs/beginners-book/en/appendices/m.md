@@ -131,7 +131,7 @@ If every article must be available in every language before publication, add `.r
 
 ### Who writes “Next article”?
 
-The standard page chooses the articles in the current language. Its navigation labels, including “Next”, are in English. For your own labels, use a page function like the one in `examples/markdown/src/pages/doc.rs` in the Hermet checkout. Give its argument the type `&MarkdownPage<Lang>`. Inside that function you can choose the text yourself.
+The standard page chooses the articles in the current language. Its navigation labels, including “Next”, are in English. For your own labels, use a page function like the one in [`examples/markdown/src/pages/doc.rs`](../../../../examples/markdown/src/pages/doc.rs) in the Hermet checkout. Give its argument the type `&MarkdownPage<Lang>`. Inside that function you can choose the text yourself.
 
 ```rust
 let next_label = match page.locale() {
@@ -144,7 +144,7 @@ Pass `next_label` to your HTML template as a field. Show it with a link only whe
 
 ### When you add a form or a members’ page
 
-You can come back to this section after Chapters 14 and 25. Open `examples/languages-checks/src/pages/contact.html` and `examples/languages-checks/src/lib.rs` in your Hermet checkout. Follow a Japanese message from the contact form to the page that shows an input error.
+You can come back to this section after Chapters 14 and 25. Open [`examples/languages-checks/src/pages/contact.html`](../../../../examples/languages-checks/src/pages/contact.html) and [`examples/languages-checks/src/lib.rs`](../../../../examples/languages-checks/src/lib.rs) in your Hermet checkout. Follow a Japanese message from the contact form to the page that shows an input error.
 
 1. Find `{hermet:lang-field}` inside the POST form. It writes one hidden field, `hermet-lang`. For this page the value is `ja`.
 2. Look for `Form::with_context` and the handler named `send`. If the field is missing, empty, repeated, or names an undeclared language, Hermet returns 400 before calling the handler. A visitor can change the field to another declared language. Use it for display only. Check membership and permissions separately.

@@ -12,8 +12,35 @@ assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")
 for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"]) {
   assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
 }
-// The header also links to the book. Only count links inside the new note.
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
+// A manually published 0.12 site predates the book's release tag.
+const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
+const bookRef = /^version = "0\.12\./m.test(manifest) ? "82b4394580755cfeab1a8d6c4958af5a321e04d4" : "v0.13.0";
+// Each example mentioned in prose needs a link on that page. Repeated paths
+// and paths in commands do not each need their own link.
+function checkExamples(html, ref, page) {
+  const prose = html.replace(/<pre\b[^>]*>.*?<\/pre>/gs, "");
+  const linked = new Set();
+  // Validate destinations independently of the text a reader clicks.
+  for (const href of hrefs(prose)) {
+    const match = href.match(/^https:\/\/github\.com\/toshi-kuji\/hermet\/(tree|blob)\/([^/]+)\/(examples\/[^?#]+)/);
+    if (!match) continue;
+    const [, kind, revision, sample] = match;
+    const target = fs.statSync(path.join(__dirname, "../..", sample), { throwIfNoEntry: false });
+    assert.ok(target, page + " links to a missing path: " + sample);
+    assert.equal(kind, target.isDirectory() ? "tree" : "blob", page + " " + href);
+    assert.equal(revision, ref, page + " " + href);
+    linked.add(sample);
+  }
+  for (const [, sample] of prose.matchAll(/<code>(?:hermet\/)?(examples\/[\w./-]+)<\/code>/g)) {
+    assert.ok(linked.has(sample), page + " missing link to " + sample);
+  }
+}
+for (const file of fs.readdirSync(path.join(__dirname, "../.hermet/public/guide"))) {
+  if (file.endsWith(".html")) checkExamples(read("guide/" + file), "main", file);
+}
+
+// The header also links to the book. Only count links inside the new note.
 const note = read("guide.html").match(/<p\b[^>]*\bdata-book-note\b[^>]*>.*?<\/p>/s)?.[0];
 assert.ok(note, "Guide book note");
 assert.deepEqual(hrefs(note), ["/book/", "/ja/book/"]);
@@ -85,6 +112,11 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     } else {
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
+      checkExamples(body, bookRef, url);
+      // Chapter 9 names the sample in prose instead of spelling out the path.
+      if (page === "chapter-09/09-01/") {
+        assert.ok(hrefs(body).includes(`https://github.com/toshi-kuji/hermet/tree/${bookRef}/examples/markdown`), url);
+      }
       // Markdown examples may contain literal **. In prose, punctuation next
       // to Japanese particles can leave the delimiters visible to readers.
       const prose = body.replace(/<(pre|code)\b[^>]*>.*?<\/\1>/gs, "").replace(/<[^>]*>/g, "");

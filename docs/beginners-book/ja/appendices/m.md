@@ -131,7 +131,7 @@ hermet dev
 
 ### 「次の記事」はどこで訳す？
 
-標準ページの一覧には、表示中の言語の記事が並びます。「Next」などの案内文は英語です。案内文も訳すには、Hermetのソースにある `examples/markdown/src/pages/doc.rs` を参考に、自分のページ関数を用意します。引数の型は `&MarkdownPage<Lang>` です。関数の中で文言を選べます。
+標準ページの一覧には、表示中の言語の記事が並びます。「Next」などの案内文は英語です。案内文も訳すには、Hermetのソースにある [`examples/markdown/src/pages/doc.rs`](../../../../examples/markdown/src/pages/doc.rs) を参考に、自分のページ関数を用意します。引数の型は `&MarkdownPage<Lang>` です。関数の中で文言を選べます。
 
 ```rust
 let next_label = match page.locale() {
@@ -144,7 +144,7 @@ let next_label = match page.locale() {
 
 ### フォームや会員ページを追加したら
 
-第14章と第25章を終えたら、ここに戻ってきてください。Hermetのソースから `examples/languages-checks/src/pages/contact.html` と `examples/languages-checks/src/lib.rs` を開き、日本語の問い合わせフォームで入力を間違えたときの流れを追います。
+第14章と第25章を終えたら、ここに戻ってきてください。Hermetのソースから [`examples/languages-checks/src/pages/contact.html`](../../../../examples/languages-checks/src/pages/contact.html) と [`examples/languages-checks/src/lib.rs`](../../../../examples/languages-checks/src/lib.rs) を開き、日本語の問い合わせフォームで入力を間違えたときの流れを追います。
 
 1. POSTするフォームの中にある `{hermet:lang-field}` を探します。ここに `hermet-lang` という隠しフィールドが1つ出力されます。日本語のページなら値は `ja` です。
 2. `Form::with_context` と、ハンドラーの `send` を探します。フィールドがない場合や複数ある場合、値が空の場合や未宣言の言語を指定した場合は、ハンドラーを呼ぶ前に400を返します。利用者は宣言済みの別の言語に値を変えられます。言語は表示にだけ使い、会員かどうかや操作の権限は別に確認します。
