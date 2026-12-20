@@ -80,8 +80,17 @@ manuscripts. Hermet’s Markdown renderer converts it at build time. The page fu
 uses the language of the page for the contents and navigation, and `url_in` for the other edition.
 The landing page, guide and FAQ use `.unlocalized()` and keep their original URLs.
 
+The book keeps the text diagrams in the manuscripts so readers can also follow them on GitHub.
+For the website, the render program draws the diagrams listed in `src/pages/book/diagrams.txt` as SVG.
+To add one, put a fenced `text` block immediately before its numbered caption in both editions and
+add its number to the list. The build checks that each number occurs once in each edition.
+Tables, code samples, command output and unlisted text blocks stay selectable. Wide diagrams scroll
+within their frame on small screens. Figures 1-20 through 1-22 use separate wide and narrow illustrations
+in `public/figures/`. Update these files and their descriptions in `src/pages/book/figures.rs` when
+the examples change.
+
 Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
-Run `node tests/book.cjs` to check the contents, navigation, sitemap and sharing metadata in both editions.
+Run `node tests/book.cjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
 
 The Website build on pull requests and pushes to main also checks the shared practice site once for both editions.
 This covers changes to the practice files, the CLI and the framework. With this checkout’s `hermet` on PATH,

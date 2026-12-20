@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 523" lang="en" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="523" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="58" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 58H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="18" y="35" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="start" class="m">GET /books/1</text>
+<text x="332" y="35" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="end" class="">Gate identifies the visitor</text>
+<path d="M175.0 78V449" stroke="var(--line)" stroke-width="1" fill="none"/>
+<g transform="translate(93.0 100) scale(0.95)">
+<circle cx="0" cy="0" r="28" fill="var(--warm)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-21 -7 -15 -15Q-13 -23 -4 -21Q3 -26 8 -21Q20 -22 14 -6L12 -3L8 -14Q2 -6 -9 -9Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--ink)"/>
+<path d="M-8 12Q0 23 8 12" stroke="var(--ink)" stroke-width="1.25" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<text x="93.0" y="149" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">First · Suzuki</text>
+<rect x="19.0" y="175" width="148" height="151" fill="var(--paper)" stroke="var(--line)" rx="9" stroke-width="1"/>
+<text x="93.0" y="197" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">CACHE MISS</text>
+<g transform="translate(93.0 238) scale(0.49)">
+<rect x="-54" y="-18" width="102" height="59" fill="var(--paper)" stroke="var(--ink)" rx="7" stroke-width="2"/>
+<rect x="-39" y="-52" width="72" height="39" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="2"/>
+<path d="M-27 -40h31M-27 -34h46M-27 -28h41" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<rect x="-61" y="-14" width="115" height="54" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="2"/>
+<rect x="-44" y="-22" width="82" height="6" fill="var(--ink)" stroke="var(--ink)" rx="2" stroke-width="1"/>
+<circle cx="41" cy="-3" r="3" fill="#ff9828" stroke="var(--ink)" stroke-width="1.3"/>
+<path d="M-52 -3h12M-35 -3h4" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+<rect x="-48" y="8" width="88" height="22" fill="var(--ink)" stroke="var(--ink)" rx="3" stroke-width="1"/>
+<path d="M-35 15H29L39 54H-51Z" stroke="var(--ink)" stroke-width="2" fill="var(--paper)"/>
+<path d="M-23 24h15l-2 18h-18Z" stroke="var(--ink)" stroke-width="1.45" fill="#ff9828"/>
+<path d="M-1 25h19M-1 30h24M-1 35h19M-1 40h25" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<rect x="42" y="45" width="38" height="9" fill="var(--paper)" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M49 45v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<rect x="46" y="36" width="38" height="9" fill="#ff9828" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M53 36v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<rect x="42" y="27" width="38" height="9" fill="var(--bg)" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M49 27v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<g transform="translate(55 -34) scale(1)">
+<path d="M0 -6V-13M6 -3L11 -8M8 3H15" stroke="var(--rust)" stroke-width="2" fill="none"/>
+</g>
+<path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+</g>
+<text x="93.0" y="291" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Renderer builds</text>
+<text x="93.0" y="311" font-size="12.6" font-weight="500" fill="var(--grey)" text-anchor="middle" class="">Save shared HTML</text>
+<path d="M87.0 340h12M93.0 334v12" stroke="var(--grey)" stroke-width="1.8" fill="none"/>
+<text x="93.0" y="369" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">Server Islands</text>
+<text x="93.0" y="396" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Hello, Suzuki</text>
+<g transform="translate(47.0 410) scale(0.77)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<text x="105.0" y="424" font-size="14" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">Cart (5)</text>
+<g transform="translate(257.0 100) scale(0.95)">
+<circle cx="0" cy="0" r="28" fill="var(--mint)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--mint)"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-13 -5Q-20 -22 -4 -22Q8 -25 12 -18Q18 -14 13 -5L7 -13Q0 -6 -9 -9L-12 -5" stroke="var(--ink)" stroke-width="1.5" fill="var(--ink)"/>
+<path d="M-11 -4h8v3q0 5 -8 1ZM3 -4h8v4q-8 4 -8 -1ZM-3 -3h6" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+<path d="M-11 15l4 8M10 15l-4 8" stroke="var(--ink)" stroke-width="1.1" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<text x="257.0" y="149" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Next · Tanaka</text>
+<rect x="183.0" y="175" width="148" height="151" fill="var(--paper)" stroke="var(--line)" rx="9" stroke-width="1"/>
+<text x="257.0" y="197" font-size="13" font-weight="600" fill="var(--green)" text-anchor="middle" class="m">CACHE HIT</text>
+<g transform="translate(257.0 238) scale(1)">
+<path d="M-30 23V-13L-21 -24H21L30 -13V23Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--paper)"/>
+<rect x="-30" y="-13" width="60" height="36" fill="var(--mint)" stroke="var(--ink)" rx="2" stroke-width="1.8"/>
+<rect x="-26" y="-10" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="-7" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<rect x="-26" y="6" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="9" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<path d="M-36 23H37M-22 -19H22" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+</g>
+<text x="257.0" y="291" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Read from cache</text>
+<text x="257.0" y="311" font-size="12.6" font-weight="500" fill="var(--grey)" text-anchor="middle" class="">Reuse shared HTML</text>
+<path d="M251.0 340h12M257.0 334v12" stroke="var(--grey)" stroke-width="1.8" fill="none"/>
+<text x="257.0" y="369" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">Server Islands</text>
+<text x="257.0" y="396" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Hello, Tanaka</text>
+<g transform="translate(211.0 410) scale(0.77)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<text x="269.0" y="424" font-size="14" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">Cart (2)</text>
+<rect x="0" y="453" width="350" height="70" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 453H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="175.0" y="479" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Gate sends shared and personal HTML</text>
+<text x="175.0" y="502" font-size="13" font-weight="400" fill="var(--grey)" text-anchor="middle" class="">Client Island handles quantity changes</text>
+</svg>

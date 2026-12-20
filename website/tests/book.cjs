@@ -48,7 +48,10 @@ const japanese = note.match(/<a\b[^>]*href="\/ja\/book\/"[^>]*>/)?.[0];
 assert.match(japanese, / lang="ja"/);
 assert.match(japanese, / hreflang="ja"/);
 
+const diagrams = fs.readFileSync(path.join(__dirname, "../src/pages/book/diagrams.txt"), "utf8").trim().split(/\s+/);
+const illustrated = ["1-20", "1-21", "1-22"];
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
+  const seen = new Set();
   const image = "og-book-" + lang + ".png";
   const png = fs.readFileSync(path.join(__dirname, "../.hermet/public", image));
   assert.equal(png.toString("ascii", 1, 4), "PNG");
@@ -113,6 +116,23 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
       checkExamples(body, bookRef, url);
+      for (const [, file, alt] of body.matchAll(/<img src="\/figures\/([^"]+)" alt="([^"]*)"/g)) {
+        assert.ok(alt.trim(), url + " figure description");
+        assert.ok(file.startsWith(lang + "-"), url + " " + file);
+        assert.ok(!seen.has(file), "duplicate figure " + file);
+        seen.add(file);
+        const svg = read("figures/" + file);
+        assert.ok(svg.includes(`lang="${lang}"`), file);
+        assert.match(svg, /prefers-color-scheme:\s*dark/, file);
+        assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bhref=/i, file);
+      }
+      // Numbered tables and annotated commands are still selectable text.
+      if (page === "chapter-27/27-02/" || page === "chapter-27/27-05/") {
+        assert.match(body, /<table>.*?<td>/s, url);
+      }
+      if (page === "chapter-21/21-03/") {
+        assert.match(body, /<code class="language-text">hermet dev kv\s+NOTICES\s+put/, url);
+      }
       // Chapter 9 names the sample in prose instead of spelling out the path.
       if (page === "chapter-09/09-01/") {
         assert.ok(hrefs(body).includes(`https://github.com/toshi-kuji/hermet/tree/${bookRef}/examples/markdown`), url);
@@ -154,5 +174,9 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       }
     }
   }
+  const expected = diagrams.flatMap(id => illustrated.includes(id)
+    ? [`${lang}-${id}-wide.svg`, `${lang}-${id}-small.svg`]
+    : [`${lang}-${id}.svg`]);
+  assert.deepEqual(seen, new Set(expected), root + " illustrated figures");
   console.log(`${lang} book verified, ${urls.length} pages, ${rules.length} site header rules`);
 }
