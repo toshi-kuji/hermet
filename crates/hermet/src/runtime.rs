@@ -5690,22 +5690,24 @@ impl<L: SiteLocale> App<L> {
     ///
     /// The Worker keeps neither the folder nor `page`, nor the templates only `page` uses.
     #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-    pub fn markdown<F, V>(mut self, folder: crate::Markdown, page: F) -> Self
+    pub fn markdown<Lc, F, V>(mut self, folder: crate::Markdown<Lc>, page: F) -> Self
     where
+        Lc: crate::markdown::MarkdownOf<L>,
         F: Fn(&crate::MarkdownPage<L>) -> V + 'static,
         V: Template + DocumentTemplate,
     {
         #[cfg(feature = "locales")]
         self.core.markdown_at.push(folder.served_at());
-        self.core.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(&p.retyped::<L>()).to_html()) });
+        self.core.markdown.push(crate::markdown::MarkdownFolder { folder: folder.erase(), standard: V::__markdown_standard(), render: Box::new(move |p| page(&p.retyped::<L>()).to_html()) });
         self
     }
 
     /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them
     /// but where they are served, on a site with languages.
     #[cfg(all(feature = "markdown", target_arch = "wasm32"))]
-    pub fn markdown<F, V>(#[allow(unused_mut)] mut self, _folder: crate::Markdown, _page: F) -> Self
+    pub fn markdown<Lc, F, V>(#[allow(unused_mut)] mut self, _folder: crate::Markdown<Lc>, _page: F) -> Self
     where
+        Lc: crate::markdown::MarkdownOf<L>,
         F: Fn(&crate::MarkdownPage<L>) -> V + 'static,
         V: Template + DocumentTemplate,
     {
@@ -11629,6 +11631,27 @@ mod tests {
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), crate::markdown::page));
             crate::locale::set_record(None);
             assert_eq!((app.core.locales.expect("a site with languages has its hooks").route)(&app, "/docs/none", Some("ja")), crate::locale::Routed::Path("/docs/none", None));
+            // Per-language labels via .labels(|lang| match lang { ... }) with hermet::markdown::page
+            static WITH_STYLE_CSP: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; style-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+            let app = __erase_app(App::new(&WITH_STYLE_CSP).locales::<Lang>().markdown(
+                crate::Markdown::__folder(content, "content").at("/docs/").labels(|lang| match lang {
+                    Lang::En => crate::markdown::Labels::ENGLISH,
+                    Lang::Ja => crate::markdown::Labels::new().nav("ページ一覧").pagination("前後のページ").previous("前へ").next("次へ"),
+                    Lang::Ar => crate::markdown::Labels::new().nav("الصفحات").pagination("السابق والتالي").previous("السابق").next("التالي"),
+                }),
+                crate::markdown::page,
+            ));
+            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            let out_labels = dir.join("out-labels");
+            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out_labels, None)), Ok(5));
+            let en_setup = read(&out_labels, "docs/setup/index.html");
+            assert!(en_setup.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{en_setup}");
+            assert!(en_setup.contains("<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n<a href=\"/docs/next/\" rel=\"prev\"><span>Previous</span> Next</a>\n</nav>"), "{en_setup}");
+            let ja_setup = read(&out_labels, "ja/docs/setup/index.html");
+            assert!(ja_setup.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{ja_setup}");
+            assert!(ja_setup.contains("<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n<a href=\"/ja/docs/\" rel=\"prev\"><span>前へ</span> ドキュメント</a>\n</nav>"), "{ja_setup}");
+            assert!(ja_setup.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ja_setup}");
+            assert_eq!(ja_setup.match_indices("lang=\"en\"").count(), 1, "{ja_setup}");
             // With a login flow whose `then` is a URL of a list, the record has that URL only, and no page of the folder
             let app = __erase_app(
                 App::new(&GENERATED)
