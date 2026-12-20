@@ -316,13 +316,14 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-segment button[aria-pressed="true"] { background: var(--nav-active); border-color: var(--accent-ink); }
 .hm-segment button:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 
-/* ArrivalBar: data-at is the time on a 0 to 100 scale; while a demo plays, its Client Island sets the width */
+/* ArrivalBar: data-at is the time on a 0 to 100 scale; while a demo plays, its Client Island shifts the bar with translateX */
 .hm-arrival { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--space-4) var(--space-16); }
 .hm-arrival__time { font: var(--text-code); font-variant-numeric: tabular-nums; }
-.hm-arrival__track { grid-column: 1 / -1; position: relative; height: var(--space-8); border-radius: var(--space-4); background: var(--raised); }
+.hm-arrival__track { grid-column: 1 / -1; position: relative; height: var(--space-8); overflow: hidden; border-radius: var(--space-4); background: var(--raised); }
 .hm-arrival__bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; min-width: var(--space-8); border-radius: var(--space-4); background: var(--muted); }
-.hm-arrival__bar[data-at="40"] { width: 40%; }
-.hm-arrival__bar[data-at="90"] { width: 90%; }
+.hm-arrival__bar[data-bar] { width: 100%; min-width: 0; transform: translateX(calc(var(--space-8) - 100%)); }
+.hm-arrival__bar[data-at="40"] { transform: translateX(-60%); }
+.hm-arrival__bar[data-at="90"] { transform: translateX(-10%); }
 .hm-arrival--island .hm-arrival__bar { background: var(--island-live); }
 
 /* IslandIllustration: shared HTML with three islands landing once. The easing of a landing is on the island, not in the
