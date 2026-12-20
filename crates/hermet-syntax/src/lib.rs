@@ -983,19 +983,17 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
 /// Writes an inline script into a page's HTML: `<script>{script}</script>` as the last thing in `<head>`.
 /// `Ok(None)` when the head already has it, as a script the browser runs.
 ///
-/// The page may be one the site wrote itself (a generated page of a render package of its own), so it is read twice,
-/// and a place counts only when both readings take it for a tag:
-/// - as [`insert_canonical`] reads a document: comments, the inside of `<style>`, `<script>` and `<template>`, and
-///   attribute values are not tags (and here, the inside of `<noscript>`, which a browser reads as text in a head);
-/// - as [`prerender::scan`] reads one: the content of `<title>`, `<textarea>` and the other elements a browser reads
-///   as text is not tags either.
+/// The page may be one the site wrote itself (a generated page of a render package of its own), so it is read in a
+/// single forward scan that ignores non-tag regions the way a browser does:
+/// - comments (`<!-->`, `<!--->`, `<!-- … -->`), doctypes and processing instructions (`<!…>`, `<?…>`), and attribute values;
+/// - the content of `<template>`, of `<noscript>` inside `<head>` (which a browser with scripting enabled reads as raw text),
+///   and of the raw-text elements (`<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`).
 ///
 /// So a `</head>` written in a comment or in the title does not end the head, and the script's text in a comment, an
 /// attribute value, a `<template>` or the title is not the script.
 /// - "The head already has it": a `<script>` element of the head whose content is `script`, byte for byte, and that
 ///   the browser runs while it reads the head (no `src`, no `nomodule`, and no `type` or the type of JavaScript; a
-///   module runs later, so it does not count). The content is read from the HTML itself: the masked copy has the
-///   inside of every `<script>` blanked.
+///   module runs later, so it does not count).
 /// - `Err`, with the reason, for a document without `<head>…</head>`: there is nowhere to write it.
 pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, String> {
     let b = html.as_bytes();
@@ -3223,6 +3221,24 @@ mod tests {
             "<html><head><template></head><body></body></html>".to_string(),
         ] {
             assert_eq!(insert_head_script(&missing_close, JS), Err("the page has no <head>…</head>".into()), "{missing_close}");
+        }
+
+        // Malformed inputs where the old two-reader scan disagreed and returned Err, while the single tokenizer
+        // follows browser parsing and inserts before </head>
+        for malformed in [
+            "<head><title><template></title></head>",
+            "<head><title><noscript></title></head>",
+            "<head><title><!--</title></head>",
+            "<head><title><script></title></head>",
+            "<head><textarea><template></textarea></head>",
+            "<head><noscript><template></noscript></head>",
+            "<head><noscript><!--</noscript></head>",
+            "<head><?xml <template>?></head>",
+            "<head><!bogus <template>></head>",
+        ] {
+            let expected = malformed.replace("</head>", &format!("{tag}</head>"));
+            assert_eq!(once(malformed), expected, "malformed: {malformed}");
+            assert_eq!(insert_head_script(&expected, JS), Ok(None), "idempotent malformed: {malformed}");
         }
     }
 
