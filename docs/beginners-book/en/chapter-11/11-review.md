@@ -16,7 +16,7 @@ When combining all three on a single page, ask three questions to decide which l
 
 - **Location (by the window upstairs)**: Every visitor sees the same value and it does not change on each request, so place it in the Renderer’s cached shared HTML (like the top line of `/clock`).
 - **Time the visitor opened the page**: It needs to change on every request, but no user check is needed, so generate it per request in a Gate Server Island (like the bottom line of `/clock`).
-- **Child’s ticket number**: Running per request does not check who is allowed to see the value—add an authorization check inside the Server Island before returning it. Never put any visitor’s name or ticket number into the shared HTML placeholder, because the original HTML reaches every browser even after client-side replacement.
+- **Child’s ticket number**: Each child has a different ticket number, so keep it out of shared HTML. Running a Server Island on every request does not establish whether the visitor may see that number. Check authorization inside the Server Island before returning it. Never put anyone’s name or ticket number in the shared placeholder. Every browser receives the original HTML, even if JavaScript later replaces the placeholder.
 
 ### What to verify and where to look in developer tools
 
