@@ -10,6 +10,7 @@
 //  6. A window leaves: the other is told
 //  7. From the home page, the link leads to a room that connects
 //  8. A bell that is not rung (the site answers 503, or cannot be reached): the page says so, and no bell arrives
+//  9. The message log is keyboard focusable, named, scrollable with ArrowDown/PageDown, and preserves scroll when scrolled up
 const { chromium } = require("playwright");
 
 const base = (process.argv[2] || "http://127.0.0.1:8807").replace(/\/$/, "");
@@ -122,6 +123,86 @@ function check(name, ok, extra) {
   await ring();
   await line(d, /^The bell rang$/);
   check("a bell that is rung after that: it arrives, and the failure is no longer shown", (await failed.isHidden()) && new URL(d.url()).pathname === `/rooms/${OTHER}`);
+
+  // 9. Keyboard focus, ARIA attributes, keyboard scrolling, and scroll-position preservation on the message log
+  const scrollRoom = `scroll-${run}`;
+  const sender = await open(`/rooms/${scrollRoom}`);
+  await connected(sender);
+  const words = ["hello", "yes", "no", "thanks", "bye"];
+  for (let i = 0; i < 18; i++) {
+    await sender.click(`x-room button[data-word="${words[i % words.length]}"]`);
+  }
+  await sender.waitForFunction(() => document.querySelectorAll("x-room [data-lines] li").length >= 18, null, { timeout: 10000 });
+
+  // Open a fresh window so the kept messages arrive via "before" and Tab starts from the top of the page
+  const s = await open(`/rooms/${scrollRoom}`);
+  await connected(s);
+  await s.waitForFunction(() => document.querySelectorAll("x-room [data-lines] li").length >= 18, null, { timeout: 10000 });
+  const log = s.locator('x-room [role="log"]');
+  const metrics = await log.evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    scrollTop: el.scrollTop,
+    role: el.getAttribute("role"),
+    ariaLive: el.getAttribute("aria-live"),
+    ariaLabel: el.getAttribute("aria-label"),
+    tabIndex: el.getAttribute("tabindex"),
+  }));
+  check(
+    "the message log has role=log, aria-live=polite, aria-label, and tabindex=0",
+    metrics.role === "log" && metrics.ariaLive === "polite" && metrics.ariaLabel === "Room messages" && metrics.tabIndex === "0",
+    JSON.stringify(metrics),
+  );
+  check("the message log overflows with more than 15 messages", metrics.scrollHeight > metrics.clientHeight, JSON.stringify(metrics));
+  check("initial history load scrolls the message log to the bottom", metrics.scrollTop > 0 && metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop <= 2, JSON.stringify(metrics));
+
+  // Tab from the top of the page to the log container
+  let focusedLog = false;
+  for (let i = 0; i < 5; i++) {
+    await s.keyboard.press("Tab");
+    if (await s.evaluate(() => document.activeElement && document.activeElement.matches('x-room [role="log"]'))) {
+      focusedLog = true;
+      break;
+    }
+  }
+  check("pressing Tab reaches the message log", focusedLog);
+
+  // Scroll to the top so ArrowDown and PageDown have room to scroll down
+  const scrollByKey = async (key) => {
+    await log.evaluate((el) => {
+      el._scrollDone = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(el.scrollTop), 5000);
+        el.addEventListener(
+          "scrollend",
+          () => {
+            clearTimeout(timer);
+            resolve(el.scrollTop);
+          },
+          { once: true },
+        );
+      });
+    });
+    await s.keyboard.press(key);
+    return log.evaluate((el) => el._scrollDone);
+  };
+  await log.evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+  await s.waitForFunction(() => document.querySelector('x-room [role="log"]').scrollTop === 0, null, { timeout: 2000 });
+  const atTop = await log.evaluate((el) => el.scrollTop);
+  const afterArrowDown = await scrollByKey("ArrowDown");
+  check("ArrowDown scrolls the focused message log", afterArrowDown > atTop, `${atTop} -> ${afterArrowDown}`);
+
+  const afterPageDown = await scrollByKey("PageDown");
+  check("PageDown scrolls the focused message log further", afterPageDown > afterArrowDown, `${afterArrowDown} -> ${afterPageDown}`);
+
+  // When scrolled up, a live update from another visitor does not force scrollTop back to the bottom
+  await log.evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+  await s.waitForFunction(() => document.querySelector('x-room [role="log"]').scrollTop === 0, null, { timeout: 2000 });
+  const countBefore = await s.locator("x-room [data-lines] li").count();
+  await sender.click('x-room button[data-word="hello"]');
+  await s.waitForFunction((prev) => document.querySelectorAll("x-room [data-lines] li").length > prev, countBefore, { timeout: 10000 });
+  const scrollAfterUpdate = await log.evaluate((el) => el.scrollTop);
+  check("a live message does not jump scrollTop to the bottom while scrolled up", scrollAfterUpdate === 0, String(scrollAfterUpdate));
+
   await browser.close();
   console.log(ng ? `NG: ${ng}` : "all OK");
   process.exit(ng ? 1 : 0);
