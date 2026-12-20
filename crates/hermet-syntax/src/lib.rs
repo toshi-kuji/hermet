@@ -365,7 +365,6 @@ pub fn postprocess_rendered_html<'a>(
 
     let b = html.as_bytes();
     let n = b.len();
-    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
 
     let mut last_body_close: Option<usize> = None;
     let mut template_depth = 0usize;
@@ -388,191 +387,119 @@ pub fn postprocess_rendered_html<'a>(
     // For check_islands (matches data_islands: mask_html(html, false, true))
     let mut islands: Vec<(usize, &'a str)> = Vec::new();
 
-    // For drop_unused_scripts (matches elements_copy: mask_html(html, true, false))
+    // For drop_unused_scripts (matches start tags outside comments, attributes, and <script>/<style> bodies)
     let track_scripts = !head.is_empty() && !scripts.is_empty();
     let mut first_used_pos: Vec<usize> = if track_scripts { vec![usize::MAX; scripts.len()] } else { Vec::new() };
     let mut remaining_scripts = if track_scripts { scripts.len() } else { 0 };
 
-    let mut i = 0;
-    while i < n {
-        if b[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        // Comment: <!-- ... -->
-        if b[i..].starts_with(b"<!--") {
-            let body = i + 4;
-            let end = html[body..].find("-->").map_or(n, |e| body + e);
-            i = (end + 3).min(n);
-            continue;
-        }
-        // End tag: </name
-        if b[i..].starts_with(b"</") {
-            let after = &b[i + 2..];
-            if after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"body") && name_ends(b.get(i + 6)) {
-                last_body_close = Some(i);
-            } else if after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"head") && name_ends(b.get(i + 6)) {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    head_close_any = Some(i);
-                }
-                if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
-                    canon_head_close = Some(i);
-                }
-            } else if after.len() >= 8 && after[..8].eq_ignore_ascii_case(b"template") && name_ends(b.get(i + 10)) {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    template_closes_in_head.push(i);
-                }
-                template_depth = template_depth.saturating_sub(1);
-            } else if after.len() >= 8
-                && after[..8].eq_ignore_ascii_case(b"noscript")
-                && name_ends(b.get(i + 10))
-                && head_open_any.is_some()
-                && head_close_any.is_none()
-            {
-                noscript_closes_in_head.push(i);
-            }
-            i += 2;
-            continue;
-        }
-        if !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            i += 1;
-            continue;
-        }
-        // Start tag: <name ...>
-        let tag_start = i;
-        let name_start = i + 1;
-        let mut j = name_start;
-        while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
-            j += 1;
-        }
-        let tag_name = &html[name_start..j];
-        let tag_name_ended = j < n;
+    let mut cur_tag_start = 0usize;
+    let mut want_data_island = false;
+    let mut want_canonical_link = false;
+    let mut seen_rel = false;
 
-        if tag_name_ended {
-            if tag_name.eq_ignore_ascii_case("head") {
-                if head_open_any.is_none() {
-                    head_open_any = Some(tag_start);
+    scan_html(html, |ev| {
+        match ev {
+            HtmlEvent::EndTag { pos, name, ended: true } => {
+                if name.eq_ignore_ascii_case("body") {
+                    last_body_close = Some(pos);
+                } else if name.eq_ignore_ascii_case("head") {
+                    if head_open_any.is_some() && head_close_any.is_none() {
+                        head_close_any = Some(pos);
+                    }
+                    if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
+                        canon_head_close = Some(pos);
+                    }
+                } else if name.eq_ignore_ascii_case("template") {
+                    if head_open_any.is_some() && head_close_any.is_none() {
+                        template_closes_in_head.push(pos);
+                    }
+                    template_depth = template_depth.saturating_sub(1);
+                } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                    noscript_closes_in_head.push(pos);
                 }
-                if template_depth == 0 && canon_head_open.is_none() {
-                    canon_head_open = Some(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("body") {
-                if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
-                    first_body_in_head_any = Some(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("template") {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    template_opens_in_head.push(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
-                noscript_opens_in_head.push(tag_start);
             }
+            HtmlEvent::StartTag { pos, name, ended } => {
+                if ended {
+                    if name.eq_ignore_ascii_case("head") {
+                        if head_open_any.is_none() {
+                            head_open_any = Some(pos);
+                        }
+                        if template_depth == 0 && canon_head_open.is_none() {
+                            canon_head_open = Some(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("body") {
+                        if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
+                            first_body_in_head_any = Some(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("template") {
+                        if head_open_any.is_some() && head_close_any.is_none() {
+                            template_opens_in_head.push(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                        noscript_opens_in_head.push(pos);
+                    }
 
-            if remaining_scripts > 0 {
-                for (idx, script) in scripts.iter().enumerate() {
-                    if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| tag_name.eq_ignore_ascii_case(el)) {
-                        first_used_pos[idx] = tag_start;
-                        remaining_scripts -= 1;
-                        if remaining_scripts == 0 {
-                            break;
+                    if remaining_scripts > 0 {
+                        for (idx, script) in scripts.iter().enumerate() {
+                            if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                                first_used_pos[idx] = pos;
+                                remaining_scripts -= 1;
+                                if remaining_scripts == 0 {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
+                cur_tag_start = pos;
+                want_data_island = template_depth == 0;
+                want_canonical_link = canonical.is_some()
+                    && !has_canonical_link
+                    && template_depth == 0
+                    && canon_head_open.is_some()
+                    && canon_head_close.is_none()
+                    && pos >= head_raw_text_end
+                    && name.eq_ignore_ascii_case("link");
+                seen_rel = false;
             }
-        }
-
-        let want_data_island = template_depth == 0;
-        let want_canonical_link = canonical.is_some()
-            && !has_canonical_link
-            && template_depth == 0
-            && canon_head_open.is_some()
-            && canon_head_close.is_none()
-            && tag_start >= head_raw_text_end
-            && tag_name.eq_ignore_ascii_case("link");
-        let mut seen_rel = false;
-
-        // Read attributes
-        loop {
-            while j < n && (ws(b[j]) || b[j] == b'/') {
-                j += 1;
-            }
-            if j >= n {
-                break;
-            }
-            if b[j] == b'>' {
-                j += 1;
-                break;
-            }
-            let attr_start = j;
-            // A leading '=' is part of the attribute name (matches mask_html and data_islands)
-            j += 1;
-            while j < n && !ws(b[j]) && !matches!(b[j], b'=' | b'>' | b'/') {
-                j += 1;
-            }
-            let attr_name = &html[attr_start..j];
-            let mut k = j;
-            while k < n && ws(b[k]) {
-                k += 1;
-            }
-            if k >= n || b[k] != b'=' {
-                if want_canonical_link && !seen_rel && attr_name.eq_ignore_ascii_case("rel") {
-                    seen_rel = true;
+            HtmlEvent::Attr { name, value } => match value {
+                None => {
+                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                        seen_rel = true;
+                    }
                 }
-                continue;
-            }
-            k += 1;
-            while k < n && ws(b[k]) {
-                k += 1;
-            }
-            let (val_start, val_end, next_j) = if k < n && (b[k] == b'"' || b[k] == b'\'') {
-                let q = b[k] as char;
-                let end = html[k + 1..].find(q).map_or(n, |e| k + 1 + e);
-                (k + 1, end, (end + 1).min(n))
-            } else {
-                let mut e = k;
-                while e < n && !ws(b[e]) && b[e] != b'>' {
-                    e += 1;
+                Some(val) => {
+                    if want_data_island && name.eq_ignore_ascii_case("data-island") {
+                        islands.push((cur_tag_start, &html[val.clone()]));
+                    }
+                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                        seen_rel = true;
+                        if rel_has_canonical(&html[val]) {
+                            has_canonical_link = true;
+                        }
+                    }
                 }
-                (k, e, e)
-            };
-            if want_data_island && attr_name.eq_ignore_ascii_case("data-island") {
-                islands.push((tag_start, &html[val_start..val_end]));
-            }
-            if want_canonical_link && !seen_rel && attr_name.eq_ignore_ascii_case("rel") {
-                seen_rel = true;
-                if rel_has_canonical(&html[val_start..val_end]) {
-                    has_canonical_link = true;
+            },
+            HtmlEvent::StartTagEnd { pos, name, end } => {
+                if name.eq_ignore_ascii_case("template") {
+                    template_depth += 1;
+                } else if canonical.is_some()
+                    && !has_canonical_link
+                    && template_depth == 0
+                    && canon_head_open.is_some()
+                    && canon_head_close.is_none()
+                    && pos >= head_raw_text_end
+                {
+                    if let Some(raw_name) = head_raw_text_name(name) {
+                        let raw_end = find_end_tag_ci_or_eof(b, raw_name, end).unwrap_or(n);
+                        head_raw_text_end = head_raw_text_end.max(raw_end);
+                    }
                 }
             }
-            j = next_j;
+            HtmlEvent::Comment { .. } | HtmlEvent::RawText { .. } | HtmlEvent::EndTag { ended: false, .. } => {}
         }
-
-        if tag_name.eq_ignore_ascii_case("script") {
-            let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
-            i = end.max(j);
-            continue;
-        }
-        if tag_name.eq_ignore_ascii_case("style") {
-            let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
-            i = end.max(j);
-            continue;
-        }
-        if tag_name.eq_ignore_ascii_case("template") {
-            template_depth += 1;
-        } else if canonical.is_some()
-            && !has_canonical_link
-            && template_depth == 0
-            && canon_head_open.is_some()
-            && canon_head_close.is_none()
-            && tag_start >= head_raw_text_end
-        {
-            if let Some(raw_name) = head_raw_text_name(tag_name) {
-                let end = find_end_tag_ci_or_eof(b, raw_name, j).unwrap_or(n);
-                head_raw_text_end = head_raw_text_end.max(end);
-            }
-        }
-        i = j.max(i + 1);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
 
     let cut_end = last_body_close.unwrap_or(n);
     let cut_html = &html[..cut_end];
@@ -810,11 +737,6 @@ impl ElementScript<'_> {
     pub fn late_tag(&self) -> String {
         format!("<script type=\"module\" async src=\"{}\" integrity=\"sha256-{}\"></script>", self.src, self.integrity)
     }
-
-    /// Whether `lower` (a masked, lowercased copy of some HTML) has a start tag of one of the elements.
-    fn used_in(&self, lower: &str) -> bool {
-        self.elements.iter().any(|name| find_tag(lower, &format!("<{name}"), 0).is_some())
-    }
 }
 
 /// A Client Island's `<script>` in `{hermet:head}`: a module at a hashed URL, with the integrity the policy allows.
@@ -822,11 +744,227 @@ pub fn module_script(src: &str, integrity: &str) -> String {
     format!("<script type=\"module\" src=\"{src}\" integrity=\"sha256-{integrity}\"></script>")
 }
 
-/// A copy of `html` to look for elements in: comments, the inside of `<style>` and `<script>`, and attribute values are
-/// blanked (an element's name in a text or a value is not an element). The inside of `<template>` stays: an element
-/// there is one a Client Island clones into the page, and an element of a declarative shadow root.
-fn elements_copy(html: &str) -> String {
-    mask_html(html, true, false).to_ascii_lowercase()
+/// Events emitted by [`scan_html`] during a single zero-copy forward pass over HTML.
+enum HtmlEvent<'a> {
+    /// Body of `<!-- ... -->`: byte range `body..end` (excluding `<!--` and `-->`).
+    Comment { body: usize, end: usize },
+    /// End tag `</name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
+    EndTag { pos: usize, name: &'a str, ended: bool },
+    /// Start tag `<name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
+    StartTag { pos: usize, name: &'a str, ended: bool },
+    /// Attribute on the current start tag. `value` is `Some(range)` when `=` was present.
+    Attr { name: &'a str, value: Option<std::ops::Range<usize>> },
+    /// End of a non-`<script>`/non-`<style>` start tag (`end` is byte offset after `>`, or `html.len()`).
+    StartTagEnd { pos: usize, name: &'a str, end: usize },
+    /// Body of `<script>` or `<style>` up to its matching end tag (or EOF).
+    RawText { start: usize, end: usize },
+}
+
+/// Shared zero-copy HTML tag scanner backing [`mask_html`], [`postprocess_rendered_html`], and script-module pruning.
+///
+/// Walks `html` once in a forward pass, skipping HTML comments (`<!-- ... -->`), quoted and unquoted attribute values
+/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`find_end_tag_ci`]).
+/// Start tags inside `<template>` are visited normally; callers that ignore `<template>` track nesting depth via
+/// `StartTagEnd` and `EndTag`.
+fn scan_html<'a>(html: &'a str, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
+    let b = html.as_bytes();
+    let n = b.len();
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+    let mut i = 0;
+    while i < n {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel;
+        if b[i..].starts_with(b"<!--") {
+            let body = i + 4;
+            let end = html[body..].find("-->").map_or(n, |e| body + e);
+            if on_event(HtmlEvent::Comment { body, end }).is_break() {
+                return;
+            }
+            i = (end + 3).min(n);
+            continue;
+        }
+        if b[i..].starts_with(b"</") {
+            let name_start = i + 2;
+            let mut j = name_start;
+            while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
+                j += 1;
+            }
+            if on_event(HtmlEvent::EndTag { pos: i, name: &html[name_start..j], ended: j < n }).is_break() {
+                return;
+            }
+            i += 2;
+            continue;
+        }
+        if !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+            continue;
+        }
+        let tag_start = i;
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
+            j += 1;
+        }
+        let tag_name = &html[name_start..j];
+        if on_event(HtmlEvent::StartTag { pos: tag_start, name: tag_name, ended: j < n }).is_break() {
+            return;
+        }
+        loop {
+            while j < n && (ws(b[j]) || b[j] == b'/') {
+                j += 1;
+            }
+            if j >= n {
+                break;
+            }
+            if b[j] == b'>' {
+                j += 1;
+                break;
+            }
+            let attr_start = j;
+            // A leading '=' is part of the attribute name.
+            j += 1;
+            while j < n && !ws(b[j]) && !matches!(b[j], b'=' | b'>' | b'/') {
+                j += 1;
+            }
+            let attr_name = &html[attr_start..j];
+            let mut k = j;
+            while k < n && ws(b[k]) {
+                k += 1;
+            }
+            if k >= n || b[k] != b'=' {
+                if on_event(HtmlEvent::Attr { name: attr_name, value: None }).is_break() {
+                    return;
+                }
+                continue;
+            }
+            k += 1;
+            while k < n && ws(b[k]) {
+                k += 1;
+            }
+            let (val_range, next_j) = if k < n && (b[k] == b'"' || b[k] == b'\'') {
+                let q = b[k] as char;
+                let end = html[k + 1..].find(q).map_or(n, |e| k + 1 + e);
+                (k + 1..end, (end + 1).min(n))
+            } else {
+                let mut e = k;
+                while e < n && !ws(b[e]) && b[e] != b'>' {
+                    e += 1;
+                }
+                (k..e, e)
+            };
+            if on_event(HtmlEvent::Attr { name: attr_name, value: Some(val_range) }).is_break() {
+                return;
+            }
+            j = next_j;
+        }
+        if tag_name.eq_ignore_ascii_case("script") {
+            let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
+            if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
+                return;
+            }
+            i = end.max(j);
+            continue;
+        }
+        if tag_name.eq_ignore_ascii_case("style") {
+            let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
+            if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
+                return;
+            }
+            i = end.max(j);
+            continue;
+        }
+        if on_event(HtmlEvent::StartTagEnd { pos: tag_start, name: tag_name, end: j }).is_break() {
+            return;
+        }
+        i = j.max(i + 1);
+    }
+}
+
+/// Fast O(1) prefilter rejecting HTML start tags (like `<p>`, `<div>`, `<span>`) that cannot match any target
+/// element name, avoiding per-script linear scans on every tag in the document.
+struct TagPrefilter {
+    min_len: usize,
+    max_len: usize,
+    first_alpha_mask: u32,
+    all_have_hyphen: bool,
+}
+
+impl TagPrefilter {
+    fn new() -> Self {
+        Self { min_len: usize::MAX, max_len: 0, first_alpha_mask: 0, all_have_hyphen: true }
+    }
+
+    fn insert(&mut self, name: &str) {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        self.min_len = self.min_len.min(bytes.len());
+        self.max_len = self.max_len.max(bytes.len());
+        let first = bytes[0].to_ascii_lowercase();
+        if first.is_ascii_lowercase() {
+            self.first_alpha_mask |= 1u32 << (first - b'a');
+        }
+        if !bytes.contains(&b'-') {
+            self.all_have_hyphen = false;
+        }
+    }
+
+    #[inline]
+    fn may_match(&self, tag_name: &str) -> bool {
+        let bytes = tag_name.as_bytes();
+        let len = bytes.len();
+        len >= self.min_len
+            && len <= self.max_len
+            && (self.first_alpha_mask & (1u32 << (bytes[0].to_ascii_lowercase() - b'a'))) != 0
+            && (!self.all_have_hyphen || bytes.contains(&b'-'))
+    }
+}
+
+/// Marks which `ElementScript` entries appear as real start tags in `html` (via [`scan_html`]), returning the matched
+/// slice and count. Unlike substring search on masked HTML, `<x-name` inside another tag's attributes (e.g.
+/// `<div <x-chart>>` or after a missing `>`) is not treated as a start tag.
+fn with_used_element_scripts<R>(html: &str, scripts: &[ElementScript], f: impl FnOnce(&[bool], usize) -> R) -> R {
+    let mut inline = [false; 64];
+    let mut heap = Vec::new();
+    let used: &mut [bool] = if scripts.len() <= inline.len() {
+        &mut inline[..scripts.len()]
+    } else {
+        heap.resize(scripts.len(), false);
+        &mut heap
+    };
+    let mut prefilter = TagPrefilter::new();
+    let mut remaining = 0usize;
+    for script in scripts {
+        if !script.elements.is_empty() {
+            remaining += 1;
+            for el in script.elements {
+                prefilter.insert(el);
+            }
+        }
+    }
+    let total = remaining;
+    if remaining > 0 {
+        scan_html(html, |ev| {
+            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
+                return std::ops::ControlFlow::Continue(());
+            };
+            if !prefilter.may_match(name) {
+                return std::ops::ControlFlow::Continue(());
+            }
+            for (idx, script) in scripts.iter().enumerate() {
+                if !used[idx] && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                    used[idx] = true;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    f(used, total - remaining)
 }
 
 /// Takes out of a page's `<head>` the scripts of [`ElementScript`]s whose elements the page does not have.
@@ -839,12 +977,22 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
         return html.to_string();
     }
     let Some(at) = html.find(head) else { return html.to_string() };
-    let lower = elements_copy(html);
-    let mut page_head = head.to_string();
-    for script in scripts.iter().filter(|s| !s.used_in(&lower)) {
-        page_head = page_head.replacen(&script.head_tag(), "", 1);
-    }
-    format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
+    with_used_element_scripts(html, scripts, |used, _| {
+        let mut page_head = head.to_string();
+        for (idx, script) in scripts.iter().enumerate() {
+            if !used[idx] {
+                let tag = script.head_tag();
+                if let Some(pos) = page_head.find(&tag) {
+                    page_head.replace_range(pos..pos + tag.len(), "");
+                }
+            }
+        }
+        let mut out = String::with_capacity(html.len() - head.len() + page_head.len());
+        out.push_str(&html[..at]);
+        out.push_str(&page_head);
+        out.push_str(&html[at + head.len()..]);
+        out
+    })
 }
 
 /// The environment variable static generation gives the render program: the file to write the site's [`ElementScript`]s
@@ -876,30 +1024,124 @@ pub fn page_scripts_lines(file: &str, scripts: &[ElementScript]) -> String {
     scripts.iter().map(|s| format!("{PAGE_LINE}\t{file}\t{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
 }
 
+/// Pre-parsed entry from a scripts list: its exact `<script>` tag and space-separated custom element names.
+struct ListedScript {
+    tag: String,
+    elements: String,
+}
+
+fn parse_listed_script(line: &str) -> Option<ListedScript> {
+    let mut fields = line.split('\t');
+    let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else {
+        return None;
+    };
+    Some(ListedScript { tag: module_script(src, integrity), elements: elements.to_string() })
+}
+
+struct ScriptCandidate<'a> {
+    tag: std::borrow::Cow<'a, str>,
+    first_pos: usize,
+    elements: &'a str,
+    used: bool,
+}
+
+/// Scans `html` once via [`scan_html`] for real start tags matching `candidates`, then removes all unused candidate
+/// script tags in a single allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
+fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut prefilter = TagPrefilter::new();
+    let mut remaining = 0usize;
+    for candidate in candidates.iter() {
+        let mut any = false;
+        for name in candidate.elements.split(' ').filter(|name| !name.is_empty()) {
+            prefilter.insert(name);
+            any = true;
+        }
+        if any {
+            remaining += 1;
+        }
+    }
+    if remaining > 0 {
+        scan_html(html, |ev| {
+            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
+                return std::ops::ControlFlow::Continue(());
+            };
+            if !prefilter.may_match(name) {
+                return std::ops::ControlFlow::Continue(());
+            }
+            for candidate in candidates.iter_mut() {
+                if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
+                    candidate.used = true;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for candidate in candidates.iter().filter(|c| !c.used) {
+        let len = candidate.tag.len();
+        let mut search_from = candidate.first_pos;
+        loop {
+            let pos = if search_from == candidate.first_pos {
+                candidate.first_pos
+            } else {
+                let Some(rel) = html[search_from..].find(candidate.tag.as_ref()) else { break };
+                search_from + rel
+            };
+            let end = pos + len;
+            if let Some(&(_, overlap_end)) = ranges.iter().find(|&&(s, e)| pos < e && s < end) {
+                search_from = overlap_end;
+                continue;
+            }
+            ranges.push((pos, end));
+            break;
+        }
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    let removed: usize = ranges.iter().map(|&(start, end)| end - start).sum();
+    let mut out = String::with_capacity(html.len() - removed);
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        out.push_str(&html[cursor..start]);
+        cursor = end;
+    }
+    out.push_str(&html[cursor..]);
+    Some(out)
+}
+
 /// A scripts list read back: what [`page_scripts_list`] wrote for every page, and what [`page_scripts_lines`] wrote
 /// for single pages.
 pub struct ScriptsList {
-    /// The lines for every page
-    every: String,
-    /// The lines for one page, by its file, in the form of the lines for every page
-    pages: std::collections::HashMap<String, String>,
+    /// Pre-parsed entries for every page
+    every: Vec<ListedScript>,
+    /// Pre-parsed entries for one page, by its file
+    pages: std::collections::HashMap<String, Vec<ListedScript>>,
 }
 
 impl ScriptsList {
     /// Reads `list`. A line for a page that does not have its five fields is skipped.
     pub fn read(list: &str) -> ScriptsList {
-        let mut read = ScriptsList { every: String::new(), pages: std::collections::HashMap::new() };
+        let mut read = ScriptsList { every: Vec::new(), pages: std::collections::HashMap::new() };
         for line in list.lines() {
             match line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
                 Some(rest) => {
                     let Some((file, script)) = rest.split_once('\t') else { continue };
-                    let lines = read.pages.entry(file.to_string()).or_default();
-                    lines.push_str(script);
-                    lines.push('\n');
+                    let Some(parsed) = parse_listed_script(script) else { continue };
+                    read.pages.entry(file.to_string()).or_default().push(parsed);
                 }
                 None => {
-                    read.every.push_str(line);
-                    read.every.push('\n');
+                    if let Some(parsed) = parse_listed_script(line) {
+                        read.every.push(parsed);
+                    }
                 }
             }
         }
@@ -910,10 +1152,18 @@ impl ScriptsList {
     /// parts): with the lines for every page, and the lines for this page. `None` when nothing is taken out. A page
     /// that is not at the file it was written to has no line of its own, and keeps the scripts of its folder.
     pub fn drop_unused(&self, file: &str, html: &str) -> Option<String> {
-        match self.pages.get(file) {
-            Some(own) => drop_listed_scripts(html, &format!("{}{own}", self.every)),
-            None => drop_listed_scripts(html, &self.every),
+        let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
+        for entry in self.every.iter().chain(self.pages.get(file).into_iter().flatten()) {
+            if let Some(first_pos) = html.find(&entry.tag) {
+                candidates.push(ScriptCandidate {
+                    tag: std::borrow::Cow::Borrowed(&entry.tag),
+                    first_pos,
+                    elements: &entry.elements,
+                    used: false,
+                });
+            }
         }
+        drop_script_candidates(html, &mut candidates)
     }
 }
 
@@ -923,21 +1173,16 @@ impl ScriptsList {
 /// out. A line that does not have the three fields is skipped. A line for one page alone ([`page_scripts_lines`]) is
 /// not read here: [`ScriptsList`] reads the two kinds.
 pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
-    let mut lower = None;
-    let mut page = None::<String>;
+    let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
     for line in list.lines() {
         let mut fields = line.split('\t');
         let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
         let tag = module_script(src, integrity);
-        if !page.as_deref().unwrap_or(html).contains(&tag) {
-            continue;
-        }
-        let lower = lower.get_or_insert_with(|| elements_copy(html));
-        if !elements.split(' ').any(|name| !name.is_empty() && find_tag(lower, &format!("<{name}"), 0).is_some()) {
-            page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+        if let Some(first_pos) = html.find(&tag) {
+            candidates.push(ScriptCandidate { tag: std::borrow::Cow::Owned(tag), first_pos, elements, used: false });
         }
     }
-    page
+    drop_script_candidates(html, &mut candidates)
 }
 
 /// The scripts a Server Island's fragment needs: the [`ElementScript`]s whose elements are in `html`, as `<script>` tags to
@@ -947,8 +1192,18 @@ pub fn fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
     if scripts.is_empty() {
         return String::new();
     }
-    let lower = elements_copy(html);
-    scripts.iter().filter(|s| s.used_in(&lower)).map(ElementScript::late_tag).collect()
+    with_used_element_scripts(html, scripts, |used, matched| {
+        if matched == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        for (idx, script) in scripts.iter().enumerate() {
+            if used[idx] {
+                out.push_str(&script.late_tag());
+            }
+        }
+        out
+    })
 }
 
 /// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
@@ -1308,113 +1563,37 @@ fn rfind_tag(lower: &str, pat: &str) -> Option<usize> {
 ///   so placeholder matching does not count it either (so a placeholder no fragment can reach is not accepted and cached with 200)
 /// Both added 2026-11-18 after review feedback.
 fn mask_html(html: &str, attrs: bool, templates: bool) -> String {
-    let lower = html.to_ascii_lowercase();
-    let lb = lower.as_bytes();
-    let n = lb.len();
     let mut out = html.as_bytes().to_vec();
-    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+    let blank = |out: &mut [u8], from: usize, to: usize| {
         for b in &mut out[from..to.max(from)] {
             *b = b' ';
         }
     };
-    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
     let mut depth = 0usize;
     let mut template_body = 0usize;
-    let mut i = 0;
-    while i < n {
-        if lb[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        if lb[i..].starts_with(b"<!--") {
-            let body = i + 4;
-            let end = lower[body..].find("-->").map_or(n, |e| body + e);
-            blank(&mut out, body, end);
-            i = (end + 3).min(n);
-            continue;
-        }
-        if lb[i..].starts_with(b"</") {
-            if templates && depth > 0 && lb[i + 2..].starts_with(b"template") && name_ends(lb.get(i + 10)) {
+    scan_html(html, |ev| {
+        match ev {
+            HtmlEvent::Comment { body, end } => blank(&mut out, body, end),
+            HtmlEvent::EndTag { pos, name, ended: true } if templates && depth > 0 && name.eq_ignore_ascii_case("template") => {
                 depth -= 1;
                 if depth == 0 {
-                    blank(&mut out, template_body, i);
+                    blank(&mut out, template_body, pos);
                 }
             }
-            i += 2;
-            continue;
-        }
-        if !lb.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            i += 1;
-            continue;
-        }
-        // Start tag: name
-        let name_start = i + 1;
-        let mut j = name_start;
-        while j < n && !ws(lb[j]) && lb[j] != b'>' && lb[j] != b'/' {
-            j += 1;
-        }
-        let name = &lower[name_start..j];
-        // Attributes
-        loop {
-            while j < n && (ws(lb[j]) || lb[j] == b'/') {
-                j += 1;
-            }
-            if j >= n {
-                break;
-            }
-            if lb[j] == b'>' {
-                j += 1;
-                break;
-            }
-            let attr_start = j;
-            while j < n && !ws(lb[j]) && !matches!(lb[j], b'>' | b'/') && !(lb[j] == b'=' && j > attr_start) {
-                j += 1;
-            }
-            let mut k = j;
-            while k < n && ws(lb[k]) {
-                k += 1;
-            }
-            if k >= n || lb[k] != b'=' {
-                continue;
-            }
-            k += 1;
-            while k < n && ws(lb[k]) {
-                k += 1;
-            }
-            if k < n && (lb[k] == b'"' || lb[k] == b'\'') {
-                let q = lb[k] as char;
-                let end = lower[k + 1..].find(q).map_or(n, |e| k + 1 + e);
-                if attrs {
-                    blank(&mut out, k + 1, end);
+            HtmlEvent::Attr { value: Some(range), .. } if attrs => blank(&mut out, range.start, range.end),
+            HtmlEvent::RawText { start, end } => blank(&mut out, start, end),
+            HtmlEvent::StartTagEnd { name, end, .. } if templates && name.eq_ignore_ascii_case("template") => {
+                if depth == 0 {
+                    template_body = end;
                 }
-                j = (end + 1).min(n);
-            } else {
-                let mut e = k;
-                while e < n && !ws(lb[e]) && lb[e] != b'>' {
-                    e += 1;
-                }
-                if attrs {
-                    blank(&mut out, k, e);
-                }
-                j = e;
+                depth += 1;
             }
+            _ => {}
         }
-        if name == "script" || name == "style" {
-            let end = find_tag(&lower, &format!("</{name}"), j).unwrap_or(n);
-            blank(&mut out, j, end);
-            i = end.max(j);
-            continue;
-        }
-        if templates && name == "template" {
-            if depth == 0 {
-                template_body = j;
-            }
-            depth += 1;
-        }
-        i = j.max(i + 1);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
     if templates && depth > 0 {
-        blank(&mut out, template_body, n);
+        blank(&mut out, template_body, html.len());
     }
     // Only bytes between ASCII delimiters were blanked, so it is still valid UTF-8
     String::from_utf8(out).unwrap_or_else(|_| html.to_string())
@@ -2923,6 +3102,96 @@ mod tests {
         assert_eq!(fragment_scripts("<x-menu><a href=\"/\">x</a></x-menu>", &scripts), "<script type=\"module\" async src=\"/assets/menu.2.js\" integrity=\"sha256-BBB=\"></script>");
         assert_eq!(fragment_scripts("<x-menu></x-menu><x-chart></x-chart>", &scripts), format!("{}{}", chart.late_tag(), menu.late_tag()));
         assert_eq!(fragment_scripts("<x-menu></x-menu>", &[]), "");
+
+        // Edge cases: mixed-case tags, <script>/<style> bodies, quoted & unquoted attributes, comments,
+        // <template> shadow roots, EOF-truncated tags, multiple dropped scripts, and duplicate script lines
+        let extra = ElementScript { elements: &["x-modal", "x-dialog"], src: "/assets/modal.4.js", integrity: "DDD=" };
+        let three_scripts = [chart, menu, extra];
+        let three_head = format!("<style>p{{}}</style>{always}{}{}{}", extra.head_tag(), chart.head_tag(), menu.head_tag());
+        let three_list = page_scripts_list(&three_scripts);
+        let three_scripts_list = ScriptsList::read(&three_list);
+        let three_page = |body: &str| format!("<!doctype html><html><head>{three_head}</head><body>{body}");
+
+        let edge_bodies = [
+            // Mixed-case start tags and multi-element scripts
+            "<X-CHART></X-CHART>",
+            "<x-MENU-Item data-a=1></x-MENU-Item>",
+            "<X-Dialog/><X-Chart>",
+            // <script> and <style> bodies (including mixed-case tags and unclosed bodies)
+            "<script>const s = '<x-chart></x-chart><x-menu>';</script><p>ok</p>",
+            "<SCRIPT type=\"text/javascript\">var a = '<x-modal>';</SCRIPT><x-chart></x-chart>",
+            "<style>.a::before { content: '<x-chart>'; } /* <x-menu> */</style><p>ok</p>",
+            "<STYLE>/* <x-modal> */</STYLE><x-menu></x-menu>",
+            "<script>unclosed <x-chart></x-chart>",
+            "<style>unclosed <x-menu></x-menu>",
+            // Quoted (double & single, with '>' inside) and unquoted attribute values
+            "<div title=\"<x-chart>\" data-a='<x-menu>' data-b=\"> <x-modal>\">text</div>",
+            "<div data-x=<x-chart> data-y=<x-menu>>text</div>",
+            "<div =attr=\"<x-chart>\" data-ok=1><x-modal></x-modal></div>",
+            // Comments (closed and unclosed)
+            "<!-- <x-chart><x-menu><x-modal> --><p>ok</p>",
+            "<!-- unclosed comment <x-chart>",
+            // <template> and declarative shadow roots (must be visible)
+            "<TEMPLATE><x-chart></x-chart></TEMPLATE>",
+            "<x-card><template shadowrootmode=\"open\"><template><X-Modal></X-Modal></template></template></x-card>",
+            // EOF-truncated tags (must NOT match without a delimiter after the name)
+            "<x-chart",
+            "<x-menu-item",
+            "<p>ok</p><x-modal",
+            // Tag name ended by space, slash, or '>' before EOF (must match)
+            "<x-chart ",
+            "<x-menu/",
+            "<x-modal>",
+            // Reverse order in HTML: fragment_scripts must preserve exact `scripts` slice order
+            "<x-modal></x-modal><x-menu></x-menu><x-chart></x-chart>",
+        ];
+        for body in edge_bodies {
+            let html = three_page(body);
+            let expected_frag = legacy_fragment_scripts(body, &three_scripts);
+            assert_eq!(fragment_scripts(body, &three_scripts), expected_frag, "fragment_scripts mismatch on {body:?}");
+
+            let expected_drop = legacy_drop_unused_scripts(&html, &three_head, &three_scripts);
+            assert_eq!(drop_unused_scripts(&html, &three_head, &three_scripts), expected_drop, "drop_unused_scripts mismatch on {body:?}");
+
+            let expected_listed = legacy_drop_listed_scripts(&html, &three_list);
+            assert_eq!(drop_listed_scripts(&html, &three_list), expected_listed, "drop_listed_scripts mismatch on {body:?}");
+            assert_eq!(three_scripts_list.drop_unused("index.html", &html), expected_listed, "ScriptsList::drop_unused mismatch on {body:?}");
+        }
+
+        // Malformed HTML where `<x-name` appears inside another tag (as an attribute name or part of another tag name,
+        // e.g. a forgotten `>`): `scan_html` requires a real start tag, so it drops/omits the script (unlike the old
+        // substring search on masked text, which matched `<x-chart` inside another tag and kept the script).
+        for malformed in [
+            "<div <x-chart>>",
+            "<div class=\"a\" <x-chart></x-chart>",
+            "<x-foo<x-chart>>",
+        ] {
+            let html = three_page(malformed);
+            assert_eq!(fragment_scripts(malformed, &three_scripts), "", "malformed {malformed:?} should not match");
+            let dropped = drop_unused_scripts(&html, &three_head, &three_scripts);
+            assert!(!dropped.contains("/assets/chart.1.js"), "malformed {malformed:?} should drop chart script: {dropped}");
+            assert_eq!(drop_listed_scripts(&html, &three_list).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
+            assert_eq!(three_scripts_list.drop_unused("index.html", &html).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
+            // Confirm this is where the old substring-on-masked-text scanner differed (old kept the script).
+            assert_eq!(legacy_fragment_scripts(malformed, &three_scripts), chart.late_tag(), "legacy kept script on {malformed:?}");
+        }
+
+        // Duplicate script lines: single tag in HTML (removed once, no overlapping-range panic)
+        let dup_list = format!("{three_list}{three_list}malformed\tline\n");
+        let plain_three = three_page("<p>plain</p>");
+        assert_eq!(drop_listed_scripts(&plain_three, &dup_list), legacy_drop_listed_scripts(&plain_three, &dup_list));
+        assert_eq!(ScriptsList::read(&dup_list).drop_unused("index.html", &plain_three), legacy_drop_listed_scripts(&plain_three, &dup_list));
+
+        // Duplicate script lines: tag appears twice in HTML (both occurrences removed)
+        let double_tag_html = format!("<!doctype html><html><head>{}{}{}</head><body><p>plain</p></body></html>", chart.head_tag(), menu.head_tag(), chart.head_tag());
+        assert_eq!(drop_listed_scripts(&double_tag_html, &dup_list), legacy_drop_listed_scripts(&double_tag_html, &dup_list));
+        assert_eq!(ScriptsList::read(&dup_list).drop_unused("index.html", &double_tag_html), legacy_drop_listed_scripts(&double_tag_html, &dup_list));
+
+        // Duplicate script lines where one line's element is used and the other line's element is unused
+        let conflicting_dup = "/assets/chart.1.js\tAAA=\tx-chart\n/assets/chart.1.js\tAAA=\tx-unused\n";
+        let with_chart = three_page("<x-chart></x-chart>");
+        assert_eq!(drop_listed_scripts(&with_chart, conflicting_dup), legacy_drop_listed_scripts(&with_chart, conflicting_dup));
+        assert_eq!(ScriptsList::read(conflicting_dup).drop_unused("index.html", &with_chart), legacy_drop_listed_scripts(&with_chart, conflicting_dup));
     }
 
     #[test]
@@ -3997,6 +4266,160 @@ mod tests {
                 page.len(),
                 legacy_us / single_us,
             );
+        }
+    }
+
+    fn legacy_drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) -> String {
+        if scripts.is_empty() || head.is_empty() {
+            return html.to_string();
+        }
+        let Some(at) = html.find(head) else { return html.to_string() };
+        let lower = mask_html(html, true, false).to_ascii_lowercase();
+        let mut page_head = head.to_string();
+        for script in scripts.iter().filter(|s| !s.elements.iter().any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some())) {
+            page_head = page_head.replacen(&script.head_tag(), "", 1);
+        }
+        format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
+    }
+
+    fn legacy_drop_listed_scripts(html: &str, list: &str) -> Option<String> {
+        let mut lower = None;
+        let mut page = None::<String>;
+        for line in list.lines() {
+            let mut fields = line.split('\t');
+            let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
+            let tag = module_script(src, integrity);
+            if !page.as_deref().unwrap_or(html).contains(&tag) {
+                continue;
+            }
+            let lower = lower.get_or_insert_with(|| mask_html(html, true, false).to_ascii_lowercase());
+            if !elements.split(' ').any(|name| !name.is_empty() && find_tag(lower, &format!("<{name}"), 0).is_some()) {
+                page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+            }
+        }
+        page
+    }
+
+    fn legacy_fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
+        if scripts.is_empty() {
+            return String::new();
+        }
+        let lower = mask_html(html, true, false).to_ascii_lowercase();
+        scripts
+            .iter()
+            .filter(|s| s.elements.iter().any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some()))
+            .map(ElementScript::late_tag)
+            .collect()
+    }
+
+    /// Compares single-pass script scanning against the legacy triple-copy implementation on multi-kilobyte
+    /// Server Island fragments and prerendered pages with 10 to 30 listed scripts
+    /// (run by hand: cargo test --release -p hermet-syntax script_scanning_bench -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn script_scanning_bench() {
+        let make_scripts = |count: usize| -> Vec<(String, String, Vec<String>)> {
+            (0..count)
+                .map(|i| {
+                    (
+                        format!("/assets/island-{i}.deadbeef{i:02}.js"),
+                        format!("HASH{i:02}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+                        vec![format!("x-comp-{i}"), format!("x-comp-{i}-item")],
+                    )
+                })
+                .collect()
+        };
+
+        let build_fragment = |target_bytes: usize, include_tags: &[&str]| -> String {
+            let mut out = String::with_capacity(target_bytes + 512);
+            out.push_str("<section class=\"island\">");
+            let chunk = "<article class=\"card\" data-info=\"<x-comp-0>\"><h3>Item</h3><p>Server Island fragment body with realistic HTML markup and attributes.</p><!-- <x-comp-1> --></article>";
+            while out.len() < target_bytes {
+                out.push_str(chunk);
+            }
+            for tag in include_tags {
+                out.push('<');
+                out.push_str(tag);
+                out.push_str("></");
+                out.push_str(tag);
+                out.push('>');
+            }
+            out.push_str("</section>");
+            out
+        };
+
+        for script_count in [10usize, 30usize] {
+            let owned = make_scripts(script_count);
+            let elem_slices: Vec<Vec<&str>> = owned.iter().map(|(_, _, els)| els.iter().map(String::as_str).collect()).collect();
+            let scripts: Vec<ElementScript<'_>> = owned
+                .iter()
+                .zip(&elem_slices)
+                .map(|((src, integrity, _), els)| ElementScript { elements: els, src, integrity })
+                .collect();
+            let list = page_scripts_list(&scripts);
+            let parsed_list = ScriptsList::read(&list);
+
+            let mut head = String::from("<style>body{margin:0}</style>");
+            for s in &scripts {
+                head.push_str(&s.head_tag());
+            }
+
+            // 1. fragment_scripts on 8 KB and 32 KB Server Island fragments
+            for (label, target, iters) in [("8 KB", 8_000, 1000), ("32 KB", 32_000, 300)] {
+                let frag = build_fragment(target, &["x-comp-2"]);
+                let expected = legacy_fragment_scripts(&frag, &scripts);
+                let actual = fragment_scripts(&frag, &scripts);
+                assert_eq!(actual, expected);
+
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(legacy_fragment_scripts(&frag, &scripts));
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_new = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(fragment_scripts(&frag, &scripts));
+                }
+                let new_us = t_new.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                println!(
+                    "fragment_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> new={new_us:.1} us ({:.2}x speedup)",
+                    frag.len(),
+                    leg_us / new_us,
+                );
+            }
+
+            // 2. drop_listed_scripts and ScriptsList::drop_unused on 16 KB and 64 KB prerendered pages
+            for (label, target, iters) in [("16 KB", 16_000, 400), ("64 KB", 64_000, 150)] {
+                let mut page = build_representative_page(target, &head);
+                // Include two custom elements so most listed scripts are dropped
+                page.insert_str(page.find("</body>").unwrap(), "<x-comp-0></x-comp-0><x-comp-5-item></x-comp-5-item>");
+
+                let expected = legacy_drop_listed_scripts(&page, &list);
+                assert_eq!(drop_listed_scripts(&page, &list), expected);
+                assert_eq!(parsed_list.drop_unused("index.html", &page), expected);
+
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(legacy_drop_listed_scripts(&page, &list));
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_listed = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(drop_listed_scripts(&page, &list));
+                }
+                let listed_us = t_listed.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_pre = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(parsed_list.drop_unused("index.html", &page));
+                }
+                let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                println!(
+                    "drop_listed_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | ScriptsList={pre_us:.1} us ({:.2}x)",
+                    page.len(),
+                    leg_us / listed_us,
+                    leg_us / pre_us,
+                );
+            }
         }
     }
 }
