@@ -8,6 +8,7 @@
   --muted: #5e6675;
   --line: #e2e5ea;
   --accent: #2f5bd3;
+  --accent-ink: #ffffff;
   --ok: #1a7a42;
   --warn: #8f5b00;
   --bad: #c53030;
@@ -23,6 +24,7 @@
     --muted: #9aa3b2;
     --line: #2c3340;
     --accent: #7fa2ff;
+    --accent-ink: #12151b;
     --ok: #4cc488;
     --warn: #e0a84a;
     --bad: #f07070;
@@ -39,6 +41,31 @@ body {
   font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 a { color: var(--accent); }
+/* SkipLink: visually hidden until keyboard focus */
+.skip-link {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  z-index: 1000;
+  display: inline-flex; align-items: center;
+  width: auto; height: auto; min-height: 36px;
+  padding: 0 16px;
+  overflow: visible; clip-path: none;
+  border-radius: 8px;
+  background: var(--accent); color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none; white-space: nowrap;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+main[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
 nav {
   display: flex;
   flex-wrap: wrap;

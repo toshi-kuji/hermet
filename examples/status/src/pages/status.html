@@ -7,9 +7,10 @@
 {hermet:head}
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <nav><a href="/">Hermet status demo</a> <a href="/status">Snapshot</a> <a href="/status/live">Live</a> <a href="/help/reading/">Reading it</a> <a href="/help/updates/">How it is updated</a></nav>
 <p class="demo"><strong>A demo of Hermet, not a status page.</strong> It is updated once a week and shows a few services. For Cloudflare's actual status, see <a href="https://www.cloudflarestatus.com/">cloudflarestatus.com</a>.</p>
-<main>
+<main id="main-content" tabindex="-1">
 <h1>{heading}</h1>
 <p class="overall"><span>Taken <strong>{taken_at}</strong> UTC</span><span>Cloudflare overall: <strong>{description}</strong></span></p>
 <h2>Services</h2>
