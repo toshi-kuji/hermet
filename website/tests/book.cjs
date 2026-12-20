@@ -12,8 +12,24 @@ assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")
 for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"]) {
   assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
 }
-// The header also links to the book. Only count links inside the new note.
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
+// Each example mentioned in prose needs a link on that page. Repeated paths
+// and paths in commands do not each need their own link.
+function checkExamples(html, ref, page) {
+  const prose = html.replace(/<pre\b[^>]*>.*?<\/pre>/gs, "");
+  const links = new Set(hrefs(prose));
+  for (const [, sample] of prose.matchAll(/<code>(?:hermet\/)?(examples\/[\w./-]+)<\/code>/g)) {
+    const target = fs.statSync(path.join(__dirname, "../..", sample));
+    const kind = target.isDirectory() ? "tree" : "blob";
+    const url = `https://github.com/toshi-kuji/hermet/${kind}/${ref}/${sample}`;
+    assert.ok(links.has(url), page + " missing " + url);
+  }
+}
+for (const file of fs.readdirSync(path.join(__dirname, "../.hermet/public/guide"))) {
+  if (file.endsWith(".html")) checkExamples(read("guide/" + file), "main", file);
+}
+
+// The header also links to the book. Only count links inside the new note.
 const note = read("guide.html").match(/<p\b[^>]*\bdata-book-note\b[^>]*>.*?<\/p>/s)?.[0];
 assert.ok(note, "Guide book note");
 assert.deepEqual(hrefs(note), ["/book/", "/ja/book/"]);
@@ -85,6 +101,11 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     } else {
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
+      checkExamples(body, "v0.13.0", url);
+      // Chapter 9 names the sample in prose instead of spelling out the path.
+      if (page === "chapter-09/09-01/") {
+        assert.ok(hrefs(body).includes("https://github.com/toshi-kuji/hermet/tree/v0.13.0/examples/markdown"), url);
+      }
       // Markdown examples may contain literal **. In prose, punctuation next
       // to Japanese particles can leave the delimiters visible to readers.
       const prose = body.replace(/<(pre|code)\b[^>]*>.*?<\/\1>/gs, "").replace(/<[^>]*>/g, "");

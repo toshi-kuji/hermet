@@ -357,11 +357,7 @@ pub fn prepare() -> std::io::Result<()> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = body.replace(
-                "](../../practice/src)",
-                "](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
-            );
-            let body = adapt_headings(&body);
+            let body = adapt_body(body);
             let path = out.join(name);
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, manuscript(&title, i + 1, &body))?;
@@ -377,16 +373,34 @@ fn manuscript(title: &str, order: usize, body: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn adapt_headings(body: &str) -> String {
+fn adapt_body(body: &str) -> String {
     use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
     // Promote print headings by one level. In headings, <h1> and Vec<Book>
-    // are literal text. Copy code spans and everything outside headings verbatim.
+    // are literal text. Keep the manuscript's relative source links usable on
+    // GitHub, but send readers of the website to the book's version of Hermet.
     let mut out = String::with_capacity(body.len());
     let mut cursor = 0;
     let mut heading = false;
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
+            Event::Start(Tag::Link { dest_url, .. }) if !heading => {
+                let path = match dest_url.strip_prefix("../../../../") {
+                    Some(path) if path.starts_with("examples/") => path,
+                    _ if dest_url.as_ref() == "../../practice/src" => "docs/beginners-book/practice/src",
+                    _ => continue,
+                };
+                // Only rewrite inline links of the form [label](path).
+                let Some(label) = body[range.clone()].strip_suffix(&format!("({dest_url})")) else {
+                    continue;
+                };
+                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
+                let kind = if source.is_dir() { "tree" } else { "blob" };
+                out.push_str(&body[cursor..range.start]);
+                out.push_str(label);
+                out.push_str(&format!("(https://github.com/toshi-kuji/hermet/{kind}/v0.13.0/{path})"));
+                cursor = range.end;
+            }
             Event::Start(Tag::Heading {
                 level: HeadingLevel::H3 | HeadingLevel::H4,
                 ..
@@ -421,7 +435,7 @@ mod tests {
         for marker in ["```", "~~~"] {
             let example = format!("{marker}markdown\n### <inside>\n{marker}{marker}\n");
             assert_eq!(
-                adapt_headings(&format!("{example}### <outside>\n")),
+                adapt_body(&format!("{example}### <outside>\n")),
                 format!("{example}## &lt;outside>\n"),
             );
         }
@@ -430,8 +444,19 @@ mod tests {
     #[test]
     fn heading_code_spans_keep_literal_angle_brackets() {
         assert_eq!(
-            adapt_headings("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n"),
+            adapt_body("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n"),
             "### Vec&lt;T> and ``a ` <T>`` and ``<U>`` and `<V>` then &lt;W>\n",
+        );
+    }
+
+    #[test]
+    fn source_links_leave_code_examples_alone() {
+        let link = "[login](../../../../examples/login)";
+        let example = format!("`{link}`\n\n```md\n{link}\n```\n");
+        assert_eq!(adapt_body(&example), example);
+        assert_eq!(
+            adapt_body("[files](../../practice/src)"),
+            "[files](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
         );
     }
 
