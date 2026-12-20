@@ -1368,7 +1368,9 @@ fn the_docs_template_builds_as_it_is_made() {
     assert!(first.contains("<a href=\"/about/\">how this site is made, and how to change it</a>") && first.contains("<a href=\"/about/\" rel=\"next\"><span>Next</span> How this site is made</a>"), "{first}");
     assert!(second.contains("<title>How this site is made</title>") && second.contains("<li><a href=\"/about/\" aria-current=\"page\">How this site is made</a></li>") && second.contains("<a href=\"/\" rel=\"prev\"><span>Previous</span> pages</a>"), "{second}");
     // The standard layout and the standard CSS: the folder has no file to change them
-    assert!(first.contains("@layer markdown-default {") && first.contains("<main class=\"md-content\">") && !first.contains("<script"), "{first}");
+    let skip = "<a class=\"md-skip-link\" href=\"#md-content\">Skip to main content</a>";
+    assert!(first.contains("@layer markdown-default {") && first.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\">") && !first.contains("<script"), "{first}");
+    assert!(first.find(skip).is_some_and(|at| first.find("<nav class=\"md-nav\"").is_some_and(|nav_at| at < nav_at)), "{first}");
 
     // What the second page says to do, done as it is written there. Its fenced blocks, in order: a file with the
     // block of information at its top, a style.css, a layout.html

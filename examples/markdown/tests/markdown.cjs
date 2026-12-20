@@ -94,9 +94,13 @@ check("a heading in Devanagari has its id", headings.includes('<h2 id="c-नम�
 
 // 3. The standard page
 const layers = page("/notes/topics/layers/");
+const SKIP = '<a class="md-skip-link" href="#md-content">Skip to main content</a>';
 check(
-  "the standard layout: the title, the description, and the content in <main>",
-  page("/notes/").includes('<title>Notes</title>\n<meta name="description" content="A folder of Markdown with the standard page: no template and no Rust of the site&#39;s own">') && layers.includes('<main class="md-content">\n<h1 id="c-layers">Layers</h1>'),
+  "the standard layout: the title, the description, the skip link before {nav}, and the content in <main>",
+  page("/notes/").includes('<title>Notes</title>\n<meta name="description" content="A folder of Markdown with the standard page: no template and no Rust of the site&#39;s own">') &&
+    layers.includes(SKIP) &&
+    layers.indexOf(SKIP) < layers.indexOf('<nav class="md-nav"') &&
+    layers.includes('<main id="md-content" class="md-content" tabindex="-1">\n<h1 id="c-layers">Layers</h1>'),
   page("/notes/").slice(0, 600)
 );
 const NAV = [

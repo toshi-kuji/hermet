@@ -1013,8 +1013,8 @@ body { max-width: 50rem; font-family: Georgia, serif; }
 .md-content h2 { border-bottom: 1px solid; }
 ```
 
-The classes Hermet writes are `md-nav` (the list of pages), `md-content` (the content of the page) and
-`md-pagination` (the links to the pages before and after).
+The classes Hermet writes are `md-skip-link` (the link to skip to the content), `md-nav` (the list of pages),
+`md-content` (the content of the page) and `md-pagination` (the links to the pages before and after).
 
 ## Change the HTML around the content
 
