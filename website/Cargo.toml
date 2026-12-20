@@ -36,6 +36,7 @@ worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 toml = "1.2"
+unicode-width = "0.2"
 
 [build-dependencies]
 hermet-build = { path = "../crates/hermet-build" }

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 580" lang="ja" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="580" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="580" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<text x="22" y="36" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="start" class="">1つの HTTP レスポンス</text>
+<path d="M28 66L28 548" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M33 541L28 548l-5 -7" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<circle cx="28" cy="72" r="14" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="28" y="77" font-size="14" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">1</text>
+<text x="51" y="78" font-size="15" font-weight="700" fill="var(--green)" text-anchor="start" class="">共有 HTML</text>
+<text x="51" y="103" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">本が見える</text>
+<g transform="translate(156 60) scale(0.88)">
+<rect x="0" y="0" width="200" height="163" fill="var(--bg)" stroke="var(--ink)" rx="8" stroke-width="1.6"/>
+<path d="M0 24H200" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<circle cx="12" cy="12" r="2.3" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="20" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="28" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="105" y="16" font-size="11" font-weight="400" fill="var(--grey)" text-anchor="middle" class="m">/books/1</text>
+<rect x="12" y="34" width="126" height="21" rx="4" fill="var(--paper)" stroke="var(--grey)" stroke-dasharray="3 4"/>
+<g transform="translate(148 35) scale(0.85)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<circle cx="180" cy="44" r="9" fill="var(--paper)" stroke="var(--line)" stroke-width="1"/>
+<path d="M177 44h6" stroke="var(--grey)" stroke-width="1.2" fill="none"/>
+<path d="M12 66H188" stroke="var(--line)" stroke-width="1" fill="none"/>
+<g transform="translate(16 79) scale(0.95)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="77" y="97" font-size="13" font-weight="700" fill="var(--ink)" text-anchor="start" class="">はじめてのRust</text>
+<text x="77" y="117" font-size="13" font-weight="500" fill="var(--grey)" text-anchor="start" class="">2,800円</text>
+<path d="M77 131H179M77 139H146" stroke="var(--line)" stroke-width="3" fill="none"/>
+</g>
+<circle cx="28" cy="241" r="14" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="28" y="246" font-size="14" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">2</text>
+<text x="51" y="247" font-size="15" font-weight="700" fill="var(--rust)" text-anchor="start" class="">あいさつ</text>
+<text x="51" y="272" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">名前が入る</text>
+<g transform="translate(156 229) scale(0.88)">
+<rect x="0" y="0" width="200" height="163" fill="var(--bg)" stroke="var(--ink)" rx="8" stroke-width="1.6"/>
+<path d="M0 24H200" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<circle cx="12" cy="12" r="2.3" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="20" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="28" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="105" y="16" font-size="11" font-weight="400" fill="var(--grey)" text-anchor="middle" class="m">/books/1</text>
+<rect x="10" y="32" width="128" height="25" fill="var(--warm)" stroke="none" rx="5" stroke-width="1"/>
+<text x="74" y="49" font-size="12" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">こんにちは、鈴木さん</text>
+<g transform="translate(148 35) scale(0.85)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<circle cx="180" cy="44" r="9" fill="var(--paper)" stroke="var(--line)" stroke-width="1"/>
+<path d="M177 44h6" stroke="var(--grey)" stroke-width="1.2" fill="none"/>
+<path d="M12 66H188" stroke="var(--line)" stroke-width="1" fill="none"/>
+<g transform="translate(16 79) scale(0.95)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="77" y="97" font-size="13" font-weight="700" fill="var(--ink)" text-anchor="start" class="">はじめてのRust</text>
+<text x="77" y="117" font-size="13" font-weight="500" fill="var(--grey)" text-anchor="start" class="">2,800円</text>
+<path d="M77 131H179M77 139H146" stroke="var(--line)" stroke-width="3" fill="none"/>
+</g>
+<circle cx="28" cy="410" r="14" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="28" y="415" font-size="14" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">3</text>
+<text x="51" y="416" font-size="15" font-weight="700" fill="var(--rust)" text-anchor="start" class="">カート</text>
+<text x="51" y="441" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">件数が入る</text>
+<g transform="translate(156 398) scale(0.88)">
+<rect x="0" y="0" width="200" height="163" fill="var(--bg)" stroke="var(--ink)" rx="8" stroke-width="1.6"/>
+<path d="M0 24H200" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<circle cx="12" cy="12" r="2.3" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="20" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="28" cy="12" r="2.3" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="105" y="16" font-size="11" font-weight="400" fill="var(--grey)" text-anchor="middle" class="m">/books/1</text>
+<rect x="10" y="32" width="128" height="25" fill="var(--warm)" stroke="none" rx="5" stroke-width="1"/>
+<text x="74" y="49" font-size="12" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">こんにちは、鈴木さん</text>
+<g transform="translate(148 35) scale(0.85)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<circle cx="180" cy="44" r="11" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<text x="180" y="49" font-size="14" font-weight="700" fill="#171d27" text-anchor="middle" class="">5</text>
+<path d="M12 66H188" stroke="var(--line)" stroke-width="1" fill="none"/>
+<g transform="translate(16 79) scale(0.95)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="77" y="97" font-size="13" font-weight="700" fill="var(--ink)" text-anchor="start" class="">はじめてのRust</text>
+<text x="77" y="117" font-size="13" font-weight="500" fill="var(--grey)" text-anchor="start" class="">2,800円</text>
+<path d="M77 131H179M77 139H146" stroke="var(--line)" stroke-width="3" fill="none"/>
+</g>
+</svg>

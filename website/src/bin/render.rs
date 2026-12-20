@@ -18,13 +18,20 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     use std::process::ExitCode;
 
-    if let Err(err) = pages::book::prepare() {
-        eprintln!("render: prepare the book: {err}");
-        return ExitCode::FAILURE;
-    }
+    let figures = match pages::book::prepare() {
+        Ok(figures) => figures,
+        Err(err) => {
+            eprintln!("render: prepare the book: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let pages = hermet::render_main(manifest::app);
     // Without the output directory, render_main has said how the program is called
     let Some(out) = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|_| pages == ExitCode::SUCCESS) else { return pages };
+    if let Err(err) = figures.write(&out) {
+        eprintln!("render: write book diagrams: {err}");
+        return ExitCode::FAILURE;
+    }
     // Each file, and its rule in _headers after the pages' rules. Content-Type: Static Assets answers a .txt file as
     // text/plain without a charset, and the files hold characters outside ASCII
     let write = |name: &str, text: Result<String, String>| -> Result<(), String> {

@@ -5,6 +5,9 @@ use crate::components::{FontPreload, ThemeToggle};
 use crate::manifest::Lang;
 use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod figures;
+
 pub struct Book {
     title: String,
     path: String,
@@ -329,13 +332,14 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
 }
 // Adapt the print headings and reading order without changing the manuscripts.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn prepare() -> std::io::Result<()> {
+pub fn prepare() -> std::io::Result<figures::Figures> {
     use std::{fs, path::Path};
     let site = Path::new(env!("CARGO_MANIFEST_DIR"));
     let stage = site.join(".hermet/book");
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
+    let mut figures = figures::Figures::default();
     for lang in ["en", "ja"] {
         let root = site.join("../docs/beginners-book").join(lang);
         let out = stage.join(lang);
@@ -357,7 +361,7 @@ pub fn prepare() -> std::io::Result<()> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = adapt_body(body).map_err(|err| {
+            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang)).map_err(|err| {
                 std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
             })?;
             let path = out.join(name);
@@ -365,7 +369,7 @@ pub fn prepare() -> std::io::Result<()> {
             fs::write(path, manuscript(&title, i + 1, &body))?;
         }
     }
-    Ok(())
+    Ok(figures)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
