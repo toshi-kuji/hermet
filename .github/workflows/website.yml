@@ -158,6 +158,9 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Lazy Client Island loading in Chromium (tests/lazy-islands.cjs)
+        working-directory: website
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/lazy-islands.cjs http://127.0.0.1:8787
       - name: Demo playback labels and timeline role in Chromium (tests/demo-controls.cjs)
         working-directory: website
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/demo-controls.cjs http://127.0.0.1:8787

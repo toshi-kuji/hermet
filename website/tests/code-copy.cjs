@@ -117,6 +117,10 @@ const inspectCodeBlocks = (page) =>
 
         const res = await page.goto(`${base}${path}`, { waitUntil: "networkidle" });
         check(`${path}: answers 200`, res !== null && res.status() === 200, res && res.status());
+        if (await page.evaluate(() => customElements.get("x-code") === undefined)) {
+          await page.locator("x-code").first().scrollIntoViewIfNeeded();
+        }
+        await page.evaluate(() => customElements.whenDefined("x-code"));
         await waitSettled(page);
 
         if (cdp) {
