@@ -11,7 +11,7 @@
 //     BUILD=local-checks the route must give 302 / 403 / 500 with nothing written; with BUILD=default (the default, as in
 //     production) it must be a 404 for everyone. So a route that went missing from the local-checks build, or one that got into
 //     the default build, fails. The rows are counted in the local D1 of the running hermet dev: the mode HERMET_DEV_MODE if
-//     given, else BUILD (CI serves the default build and says so, so BUILD=local-checks there is a wrong expectation that
+//     given, else BUILD (the first CI step serves the default build, so BUILD=local-checks there is a wrong expectation that
 //     must end in NG lines, not in "no hermet dev is running")
 //
 // Usage: with hermet dev --port 8788 running in the site folder (hermet on PATH),
@@ -73,6 +73,15 @@ const rows = () => store.count("SELECT count(*) AS n FROM recent_views");
       ["island-twice (local-checks build), VIP (allowed): 500, no fragment, and recent wrote nothing", twice.vip.status === 500 && twice.vip.fragments === 0 && twice.vip.recentRows === 0],
     );
   } else {
+    // A missing direct page can itself return 404. Use the ID that tests/direct.cjs expects to find.
+    for (const route of [
+      "island-timeout", "direct/1", "direct-member", "direct-member-shared", "direct-island", "plain-data",
+      "context/1", "context-bundled/7", "context-member", "context-bundled-member", "context-islands/3",
+    ]) {
+      const response = await fetch(base + "/checks/" + route, { redirect: "manual" });
+      await response.body?.cancel();
+      checks.push([`/checks/${route} is absent from the default build (got ${response.status})`, response.status === 404]);
+    }
     checks.push(["island-twice (default build, as in production): not there, a 404 for a guest, a regular member and a VIP, nothing written", [twice.guest, twice.regular, twice.vip].every((t) => t.status === 404 && t.fragments === 0 && t.recentRows === 0)]);
   }
   checks.push(["the product page is still served to the VIP (recent once, one row)", twice.vipProduct.status === 200 && twice.vipProduct.recent === 1 && twice.vipProduct.recentRows === 1]);

@@ -25,26 +25,6 @@ pub fn app() -> App {
         .page(Page::at("/login", pages::login::page()).until_deploy())
         // Where the middleware redirects during maintenance (middleware cannot render pages)
         .page(Page::at("/maintenance", pages::maintenance::page()).until_deploy())
-        // A check page: Island timeout (plan 8.1). One fast Island and one Island that deliberately never returns
-        .page(Page::at("/checks/island-timeout", pages::island_timeout::page()).until_deploy())
-        // Check pages: a load function registered as it is (no PageBody). Its view is a whole document. A None is a 404,
-        // and a load that takes Member is rendered per member type and needs only_for before the cache is chosen
-        .page(Page::at("/checks/direct/{id}", pages::direct_check::by_id).cache(Cache::Ttl(60)))
-        .page(Page::at("/checks/direct-member", pages::direct_check::for_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
-        .page(Page::at("/checks/direct-member-shared", pages::direct_check::for_member_with_shared).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
-        // A load registered directly whose view has a Server Island wired in its template (prototype): the manifest still
-        // gets only the load
-        .page(Page::at("/checks/direct-island", pages::direct_check::with_island).until_deploy())
-        // A check page: the cart Island registered with .island under a const name, while the product page wires the same
-        // name in its template (prototype). A name belongs to a page, so both are fine
-        // A check page: a Load that returns plain data (not a template), turned into a whole document with .map
-        .page(Page::at("/checks/plain-data", pages::direct_check::plain_data_page()).until_deploy())
-        // The same with one context value (hermet::context), beside the functions above
-        .page(Page::at("/checks/context/{id}", pages::direct_check::context_page).cache(Cache::Ttl(60)))
-        .page(Page::at("/checks/context-bundled/{id}", pages::direct_check::context_bundled).until_deploy())
-        .page(Page::at("/checks/context-member", pages::direct_check::context_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
-        .page(Page::at("/checks/context-bundled-member", pages::direct_check::context_bundled_member).only_for([REGULAR, VIP]).until_deploy())
-        .page(Page::at("/checks/context-islands/{id}", pages::direct_check::context_islands).until_deploy())
         // Cart page: the frame is shared until the next deploy; a Server Island streams the per-user contents
         .page(Page::at("/cart", pages::cart::page()).until_deploy())
         // Declares which member types may enter (plan 7.3). There is one Renderer, shared by everyone allowed in
@@ -98,11 +78,30 @@ pub fn app() -> App {
     local_checks(app)
 }
 
-/// A check page broken on purpose: "recent" wired by two documents composed with .map(first).map(second) (tests/islands.cjs). Stopped after the access decision, before
-/// any Island runs. Registered only in the Worker for local tests (feature local-checks): production builds do not include it
+/// Only the local test Worker serves these routes.
 #[cfg(feature = "local-checks")]
 fn local_checks(app: App) -> App {
-    app.page(Page::at("/checks/island-twice/{id}", pages::island_twice::page()).cache(Cache::None).only_for([VIP]))
+    app
+        // A check page: Island timeout (plan 8.1). One fast Island and one Island that deliberately never returns
+        .page(Page::at("/checks/island-timeout", pages::island_timeout::page()).until_deploy())
+        // Check pages: a load function registered as it is (no PageBody). Its view is a whole document. A None is a 404,
+        // and a load that takes Member is rendered per member type and needs only_for before the cache is chosen
+        .page(Page::at("/checks/direct/{id}", pages::direct_check::by_id).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/direct-member", pages::direct_check::for_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/direct-member-shared", pages::direct_check::for_member_with_shared).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
+        // A load registered directly whose view has a Server Island wired in its template (prototype): the manifest still
+        // gets only the load
+        .page(Page::at("/checks/direct-island", pages::direct_check::with_island).until_deploy())
+        // A check page: a Load that returns plain data (not a template), turned into a whole document with .map
+        .page(Page::at("/checks/plain-data", pages::direct_check::plain_data_page()).until_deploy())
+        // The same with one context value (hermet::context), beside the functions above
+        .page(Page::at("/checks/context/{id}", pages::direct_check::context_page).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/context-bundled/{id}", pages::direct_check::context_bundled).until_deploy())
+        .page(Page::at("/checks/context-member", pages::direct_check::context_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/context-bundled-member", pages::direct_check::context_bundled_member).only_for([REGULAR, VIP]).until_deploy())
+        .page(Page::at("/checks/context-islands/{id}", pages::direct_check::context_islands).until_deploy())
+        // Two documents both wire "recent". The Gate must stop the request before either Island runs.
+        .page(Page::at("/checks/island-twice/{id}", pages::island_twice::page()).cache(Cache::None).only_for([VIP]))
 }
 
 #[cfg(not(feature = "local-checks"))]

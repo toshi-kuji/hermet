@@ -62,7 +62,7 @@ on:
   workflow_dispatch:
     inputs:
       shop_islands_build:
-        description: "The build the shop's tests/islands.cjs is told it runs against (BUILD). The job builds the default build, so local-checks must make the job fail: run with it to see a failing end-to-end check fail CI"
+        description: "The build the shop's tests/islands.cjs is told it runs against (BUILD). For the default build, local-checks must make the job fail: run with it to see a failing end-to-end check fail CI"
         type: choice
         options: [default, local-checks]
         default: default
@@ -233,21 +233,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # End-to-end checks of Server Islands in a running Worker (2026-11-27), on the shop built above (default build, as in
-      # production) and the law sample, with local test data (nothing reaches Cloudflare); tests/islands.cjs counts each
-      # Island's fragment per page. The shop runs on hermet dev (workerd alone; 2026-11-29): scripts/with-hermet-dev.sh starts
-      # it with empty local storage (the migrations are applied by hermet dev), stops it and returns the test's exit status,
-      # so a failing check fails this job. The test reads the local D1 with `hermet dev d1`.
-      # tests/direct.cjs runs after it on the same Worker: a page's load registered as it is with Page::at, in each form of
-      # arguments and of context (hermet::context), members and guests, and Islands of both forms in one template with the
-      # session, a cookie and the declared query names only
-      - name: Shop - Server Islands and the forms of a page's load in a running Worker (tests/islands.cjs, then tests/direct.cjs)
+      # Always check the production build first. The manual input can deliberately give the test the wrong
+      # expectation, but it still reads the D1 of the running Worker.
+      - name: Shop - Server Islands and 404s for all check pages in the default build
         working-directory: examples/shop
         env:
           BUILD: ${{ inputs.shop_islands_build || 'default' }}
-          # hermet dev below serves the default build: count rows in its local D1 whatever BUILD expects
           HERMET_DEV_MODE: default
-        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/islands.cjs http://127.0.0.1:8788 && node tests/direct.cjs http://127.0.0.1:8788'
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs
+      - name: Shop - duplicate Islands and the forms of a page's load in the local-checks build
+        working-directory: examples/shop
+        env:
+          BUILD: local-checks
+        run: |
+          hermet build --mode local-checks
+          sh ../../scripts/with-hermet-dev.sh 8788 /products local-checks sh -c 'node tests/islands.cjs && node tests/direct.cjs'
       # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

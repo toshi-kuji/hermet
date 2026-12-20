@@ -4,6 +4,7 @@
 //  3. The response body can be read to the end (</body></html>)
 // The body stream is read with curl, with arrival times. The display is checked in a browser.
 //
+// With hermet dev --mode local-checks --port 8788 running in the site folder.
 // Usage: node tests/island-timeout.cjs [http://127.0.0.1:8788]
 //   curl reads without compression: hermet dev does not compress, and wrangler dev buffers the stream when it does (plan 8.5).
 const { spawn } = require("child_process");
