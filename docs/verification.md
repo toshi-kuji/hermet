@@ -144,7 +144,17 @@ With Wrangler 4.172.1 and a local Worker fallback, a bilingual book fixture with
 - For each book URL, five spellings redirected to the canonical URL with a 307 and no page headers (3,470 responses). These were the path without its final slash, the path with a double slash at the end or between the last two segments, and the paths ending in `index.html` or `index`.
 - A separate check covered `/book/chapter-01/01-01/` and `/ja/book/chapter-01/01-01/`. Encoding the first character of the chapter, the section or both (for example, `/book/%63hapter-01/%301-01/`) gave six 307s to the canonical URLs. Each carried the same four page headers as the corresponding 200. The five spellings above still redirected without those headers.
 
-**Before releasing v0.13.0 (Phase 3)**, repeat the checks for the two-segment rules on a production Cloudflare Worker. The 200 responses, the five redirect spellings and the percent-encoded redirects are still unverified in production for these rules.
+### Production verification of two named segments
+
+For v0.13.0 Phase 3 ([#424](https://github.com/toshi-kuji/hermet/issues/424)), we checked hermet.build after [deploying `906552a` to Cloudflare](https://github.com/toshi-kuji/hermet/actions/runs/50560028620). The [website build](https://github.com/toshi-kuji/hermet/actions/runs/50559922076) produced 40 header rules. Two rules, `/book/:folder/:page/` and `/ja/book/:folder/:page/`, covered 692 sections and appendices. Each cover had its own rule.
+
+All 4,170 distinct GET requests passed. We checked the first response without following redirects and compared the values of `Content-Security-Policy`, `Cache-Control`, `Referrer-Policy` and `X-Content-Type-Options` with the locally generated `_headers` for the same source tree.
+
+| Request | English | Japanese | Response |
+| --- | ---: | ---: | --- |
+| Canonical URL, including the cover | 347 | 347 | 200 with all four headers |
+| Five alternate spellings per page, as above | 1,735 | 1,735 | 307 to the canonical URL with none of the four headers |
+| First character of the chapter, section or both percent-encoded on section 1-1 | 3 | 3 | 307 to the canonical URL with the same four headers as the 200 |
 
 ### Verified in production
 
