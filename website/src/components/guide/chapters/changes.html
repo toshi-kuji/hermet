@@ -20,6 +20,14 @@
 <td data-label="Status">Your Rust render program runs at build time. Node.js and Wrangler are not needed.</td>
 </tr>
 <tr>
+<td data-label="Item">The HTML of <code>&#123;nav}</code> and <code>&#123;pagination}</code></td>
+<td data-label="Status">On a non-English Markdown page using <code>hermet::markdown::page</code> without <code>.labels(…)</code> (a site with languages, or a <code>layout.html</code> with a non-English <code>&lt;html lang&gt;</code>), <code>&#123;nav}</code> and <code>&#123;pagination}</code> add <code>lang="en"</code> on <code>&lt;nav&gt;</code> and on the <code>&lt;span&gt;</code> of <code>Previous</code> and <code>Next</code>, and restore the page's <code>lang</code> on the top-level <code>&lt;ul&gt;</code> and each pagination <code>&lt;a&gt;</code>. English pages and folders that provide <code>.labels(…)</code> keep the same HTML as before.</td>
+</tr>
+<tr>
+<td data-label="Item">Markdown HTML</td>
+<td data-label="Status">The body HTML of every Markdown folder (also with a <code>layout.html</code> or a page function of your own) wraps each table in <code>&lt;div class="md-table" role="region" aria-label="…" tabindex="0"&gt;</code> and adds <code>tabindex="0"</code> to <code>&lt;pre&gt;</code>. A direct-child CSS selector such as <code>.article &gt; table</code> stops matching (use <code>.article table</code> or <code>.article &gt; .md-table</code>), and a post-processing command in <code>assemble</code> that looks for <code>&lt;pre&gt;&lt;code</code> literally should allow attributes on <code>&lt;pre&gt;</code>.</td>
+</tr>
+<tr>
 <td data-label="Item">The Worker's build tool</td>
 <td data-label="Status">For now, Hermet depends on changes to workers-rs that are not merged yet (pull requests #1078 and #1079). So it uses the <code>worker-build</code> of a specific commit. Hermet installs it itself the first time you run <code>hermet build</code> or a similar command, so you do not need to install it by hand.</td>
 </tr>

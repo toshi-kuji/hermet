@@ -22,10 +22,278 @@
 //! new release of the parser (its version is pinned too): CommonMark, tables, footnotes, and the language of a fenced
 //! code block. HTML written in a file stops the build, with the file and the line.
 
+/// The labels written by `{nav}` and `{pagination}` on Hermet's standard page ([`page`]): the accessible names of
+/// `<nav class="md-nav">` and `<nav class="md-pagination">`, and the visible text before the links to the previous and
+/// next pages.
+///
+/// Defaults to English (`Pages`, `Previous and next`, `Previous`, `Next`). Start from [`Labels::new`] (or
+/// [`Labels::ENGLISH`]) and override labels with its setter methods, so labels added in future releases keep their
+/// defaults without breaking existing code:
+///
+/// ```
+/// use hermet::markdown::Labels;
+///
+/// const JA: Labels = Labels::new()
+///     .nav("ページ一覧")
+///     .pagination("前後のページ")
+///     .previous("前へ")
+///     .next("次へ");
+/// assert_ne!(JA, Labels::ENGLISH);
+/// ```
+///
+/// Fields are private, so a struct literal does not compile:
+///
+/// ```compile_fail
+/// let _ = hermet::markdown::Labels { nav: "a", pagination: "b", previous: "c", next: "d" };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Labels {
+    /// `aria-label` of `<nav class="md-nav">` (default `"Pages"`)
+    nav: &'static str,
+    /// `aria-label` of `<nav class="md-pagination">` (default `"Previous and next"`)
+    pagination: &'static str,
+    /// Visible label inside `<span>` of the link to the previous page (default `"Previous"`)
+    previous: &'static str,
+    /// Visible label inside `<span>` of the link to the next page (default `"Next"`)
+    next: &'static str,
+    /// Whether each label is still Hermet's built-in English default (not overridden by a setter)
+    nav_default: bool,
+    pagination_default: bool,
+    previous_default: bool,
+    next_default: bool,
+}
+
+impl Labels {
+    /// The default English labels: `"Pages"`, `"Previous and next"`, `"Previous"`, and `"Next"`.
+    pub const ENGLISH: Labels = Labels {
+        nav: "Pages",
+        pagination: "Previous and next",
+        previous: "Previous",
+        next: "Next",
+        nav_default: true,
+        pagination_default: true,
+        previous_default: true,
+        next_default: true,
+    };
+
+    /// Starts with the default English labels ([`Labels::ENGLISH`]). Override individual labels with [`Labels::nav`],
+    /// [`Labels::pagination`], [`Labels::previous`], and [`Labels::next`].
+    pub const fn new() -> Labels {
+        Self::ENGLISH
+    }
+
+    /// Sets `aria-label` of `<nav class="md-nav">` (default `"Pages"`).
+    pub const fn nav(mut self, label: &'static str) -> Labels {
+        self.nav = label;
+        self.nav_default = false;
+        self
+    }
+
+    /// Sets `aria-label` of `<nav class="md-pagination">` (default `"Previous and next"`).
+    pub const fn pagination(mut self, label: &'static str) -> Labels {
+        self.pagination = label;
+        self.pagination_default = false;
+        self
+    }
+
+    /// Sets the visible label inside `<span>` of the link to the previous page (default `"Previous"`).
+    pub const fn previous(mut self, label: &'static str) -> Labels {
+        self.previous = label;
+        self.previous_default = false;
+        self
+    }
+
+    /// Sets the visible label inside `<span>` of the link to the next page (default `"Next"`).
+    pub const fn next(mut self, label: &'static str) -> Labels {
+        self.next = label;
+        self.next_default = false;
+        self
+    }
+}
+
+impl Default for Labels {
+    fn default() -> Self {
+        Self::ENGLISH
+    }
+}
+
+/// Marker type for a folder without custom `.labels(…)` (accepted on any site, with or without languages).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct NoLabels;
+
+/// Label configuration for a folder given fixed [`Labels`] (for a site without languages).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct FixedLabels {
+    #[cfg(not(target_arch = "wasm32"))]
+    labels: Labels,
+}
+
+/// Label configuration for a folder given a per-language function `Fn(L) -> Labels` (for a site with languages).
+#[doc(hidden)]
+pub struct PerLanguage<L> {
+    #[cfg(not(target_arch = "wasm32"))]
+    labels: std::rc::Rc<dyn Fn(usize) -> Labels>,
+    _locale: std::marker::PhantomData<fn() -> L>,
+}
+
+impl<L> Clone for PerLanguage<L> {
+    fn clone(&self) -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            labels: self.labels.clone(),
+            _locale: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<L> std::fmt::Debug for PerLanguage<L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PerLanguage").finish_non_exhaustive()
+    }
+}
+
+/// Type-erased label configuration kept in `MarkdownFolder` after `App::markdown` checks the language type.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ErasedLabels(ErasedLabelsInner);
+
+#[cfg(not(target_arch = "wasm32"))]
+enum ErasedLabelsInner {
+    None,
+    Fixed(Labels),
+    PerLanguage(std::rc::Rc<dyn Fn(usize) -> Labels>),
+}
+
+/// Internal label-resolution interface implemented for [`NoLabels`], [`FixedLabels`], [`PerLanguage`], and [`ErasedLabels`].
+#[doc(hidden)]
+pub trait LabelsSpec {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_labels(&self) -> bool;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn labels_for(&self, language_index: Option<usize>) -> Option<Labels>;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn into_erased(self) -> ErasedLabels;
+}
+
+impl LabelsSpec for NoLabels {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_labels(&self) -> bool {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn labels_for(&self, _language_index: Option<usize>) -> Option<Labels> {
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn into_erased(self) -> ErasedLabels {
+        ErasedLabels(ErasedLabelsInner::None)
+    }
+}
+
+impl LabelsSpec for FixedLabels {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_labels(&self) -> bool {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn labels_for(&self, _language_index: Option<usize>) -> Option<Labels> {
+        Some(self.labels)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn into_erased(self) -> ErasedLabels {
+        ErasedLabels(ErasedLabelsInner::Fixed(self.labels))
+    }
+}
+
+impl<L> LabelsSpec for PerLanguage<L> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_labels(&self) -> bool {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn labels_for(&self, language_index: Option<usize>) -> Option<Labels> {
+        Some((self.labels)(language_index.unwrap_or(0)))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn into_erased(self) -> ErasedLabels {
+        ErasedLabels(ErasedLabelsInner::PerLanguage(self.labels))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LabelsSpec for ErasedLabels {
+    fn has_labels(&self) -> bool {
+        !matches!(self.0, ErasedLabelsInner::None)
+    }
+    fn labels_for(&self, language_index: Option<usize>) -> Option<Labels> {
+        match &self.0 {
+            ErasedLabelsInner::None => None,
+            ErasedLabelsInner::Fixed(labels) => Some(*labels),
+            ErasedLabelsInner::PerLanguage(f) => Some(f(language_index.unwrap_or(0))),
+        }
+    }
+    fn into_erased(self) -> ErasedLabels {
+        self
+    }
+}
+
+/// What [`Markdown::labels`] accepts:
+/// - a [`Labels`] value on a site without languages (`App`), or
+/// - a function `Fn(L) -> Labels + 'static` on a site with languages (`App<L>`), typically a `match` on `L`.
+pub trait IntoLabels<M> {
+    #[doc(hidden)]
+    fn into_spec(self) -> M;
+}
+
+impl IntoLabels<FixedLabels> for Labels {
+    fn into_spec(self) -> FixedLabels {
+        #[cfg(target_arch = "wasm32")]
+        let _ = self;
+        FixedLabels {
+            #[cfg(not(target_arch = "wasm32"))]
+            labels: self,
+        }
+    }
+}
+
+impl<L: crate::Locale, F: Fn(L) -> Labels + 'static> IntoLabels<PerLanguage<L>> for F {
+    fn into_spec(self) -> PerLanguage<L> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = self;
+        PerLanguage {
+            #[cfg(not(target_arch = "wasm32"))]
+            labels: std::rc::Rc::new(move |index| {
+                let lang = L::ALL.get(index).copied().unwrap_or(L::DEFAULT);
+                self(lang)
+            }),
+            _locale: std::marker::PhantomData,
+        }
+    }
+}
+
+/// The label-language types a site with language type `Site` accepts in `App::markdown`:
+/// - [`NoLabels`] (no `.labels(…)` configured) on any site,
+/// - [`FixedLabels`] (`.labels(Labels)`) on a site without languages (`App`),
+/// - [`PerLanguage<Site>`] (`.labels(|lang| …)`) on a site with languages (`App<Site>`).
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a Markdown folder with labels `{Self}` cannot be added to an `App<{Site}>`",
+    label = "the folder's `.labels(…)` does not match the site's language type",
+    note = "on a site with languages (`App<Lang>`), pass a function of the language: `.labels(|lang| match lang {{ ... }})`",
+    note = "on a site without languages (`App`), pass a `hermet::markdown::Labels` value: `.labels(Labels::new().nav(\"…\")...)`"
+)]
+pub trait MarkdownOf<Site>: LabelsSpec {}
+impl<S: crate::locale::SiteLocale> MarkdownOf<S> for NoLabels {}
+impl MarkdownOf<crate::NoLocale> for FixedLabels {}
+#[cfg(feature = "locales")]
+impl<L: crate::Locale> MarkdownOf<L> for PerLanguage<L> {}
+
 /// A folder of Markdown files whose pages are generated at build time. Made by [`crate::markdown!`] and given to
 /// `App::markdown`.
 #[derive(Clone, Copy, Debug)]
-pub struct Markdown {
+pub struct Markdown<Lc = NoLabels> {
     /// The folder, from the package root of the site (`CARGO_MANIFEST_DIR`). Empty in the Worker's build
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     dir: &'static str,
@@ -38,14 +306,19 @@ pub struct Markdown {
     /// A page missing in a language stops the build (`.require_all_languages()`)
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     all_languages: bool,
+    /// Custom labels for `{nav}` and `{pagination}` on Hermet's standard page (`NoLabels` uses default English labels).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    labels: Lc,
 }
 
 impl Markdown {
     #[doc(hidden)]
     pub const fn __folder(dir: &'static str, written: &'static str) -> Markdown {
-        Markdown { dir, written, at: "/", all_languages: false }
+        Markdown { dir, written, at: "/", all_languages: false, labels: NoLabels }
     }
+}
 
+impl<Lc> Markdown<Lc> {
     /// The folder as the site wrote it, for the messages.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shown(&self) -> &'static str {
@@ -55,22 +328,59 @@ impl Markdown {
     /// Where the folder's pages are served (default `/`): with `.at("/docs/")`, `setup.md` is the page `/docs/setup/`
     /// and `index.md` is `/docs/`. It starts and ends with `/`, and holds the characters of a generated URL
     /// (letters and digits, `-._~` and `/`): the render program stops on another value.
-    pub const fn at(mut self, prefix: &'static str) -> Markdown {
+    pub fn at(mut self, prefix: &'static str) -> Markdown<Lc> {
         self.at = prefix;
         self
     }
 
+    /// The labels written by `{nav}` and `{pagination}` on Hermet's standard page ([`page`]), in the language of the
+    /// folder's pages. Without it, Hermet writes the default English labels (`Pages`, `Previous and next`, `Previous`,
+    /// `Next`), tagged with `lang="en"` on non-English layouts.
+    ///
+    /// - On a site without languages (`App`), pass a [`Labels`] value:
+    ///   `.labels(Labels::new().nav("…").pagination("…").previous("…").next("…"))`.
+    /// - On a site with languages (`App<Lang>`), pass a function of the site's language type:
+    ///   `.labels(|lang| match lang { Lang::En => Labels::ENGLISH, Lang::Ja => Labels::new()... })`.
+    ///
+    /// On a folder with a page function of the site's own (instead of [`page`]), `.labels(…)` is not used and the
+    /// build writes a warning.
+    ///
+    /// Passing a single [`Labels`] value on a site with languages does not compile:
+    ///
+    /// ```compile_fail
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq, hermet::Locale)]
+    /// # enum Lang { #[locale(default)] En, Ja }
+    /// # static GEN: hermet::Generated = hermet::Generated { head: "", csp: "", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+    /// let _ = hermet::App::new(&GEN)
+    ///     .locales::<Lang>()
+    ///     .markdown(
+    ///         hermet::markdown!("content").labels(hermet::markdown::Labels::new().nav("ページ")),
+    ///         hermet::markdown::page,
+    ///     );
+    /// ```
+    pub fn labels<M, I: IntoLabels<M>>(self, labels: I) -> Markdown<M> {
+        Markdown { dir: self.dir, written: self.written, at: self.at, all_languages: self.all_languages, labels: labels.into_spec() }
+    }
+
     /// On a site with languages, a page that is in one language and not in another stops the build, with the files
     /// missing. Without it, the build lists them as a warning, and their URLs in that language are 404.
-    pub const fn require_all_languages(mut self) -> Markdown {
+    pub fn require_all_languages(mut self) -> Markdown<Lc> {
         self.all_languages = true;
         self
     }
 
     /// Where the folder's pages are served, as `.at(…)` gave it.
     #[cfg(feature = "locales")]
-    pub(crate) const fn served_at(&self) -> &'static str {
+    pub(crate) fn served_at(&self) -> &'static str {
         self.at
+    }
+}
+
+impl<Lc: LabelsSpec> Markdown<Lc> {
+    /// Erases the label language type after `App::markdown` has checked it against the site's language type.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn erase(self) -> Markdown<ErasedLabels> {
+        Markdown { dir: self.dir, written: self.written, at: self.at, all_languages: self.all_languages, labels: self.labels.into_erased() }
     }
 }
 
@@ -293,7 +603,7 @@ impl<L> MarkdownPage<L> {
 /// A folder the manifest declared, with the site's function, which renders a page to its HTML.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct MarkdownFolder {
-    pub(crate) folder: Markdown,
+    pub(crate) folder: Markdown<ErasedLabels>,
     /// The function is Hermet's standard page ([`page`]): the pages get the standard CSS
     pub(crate) standard: bool,
     pub(crate) render: Box<dyn Fn(&MarkdownPage) -> String>,
@@ -494,14 +804,14 @@ mod read {
 
     /// Convenience wrapper around [`read_with_cache`] using a fresh [`SiteScanCache`], for tests.
     #[cfg(test)]
-    pub(super) fn read(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
+    pub(super) fn read<Lc: super::LabelsSpec>(folder: &Markdown<Lc>, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
         read_with_cache(folder, standard, languages, &mut SiteScanCache::default())
     }
 
     /// The generated pages of a folder, in the folder's order, reusing `cache` for site template scans across
     /// multiple Markdown folders under the same root. The error lists every problem of every file, each with the file
     /// (and the line, where there is one).
-    pub(crate) fn read_with_cache(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>, cache: &mut SiteScanCache) -> Result<super::FolderRead, String> {
+    pub(crate) fn read_with_cache<Lc: super::LabelsSpec>(folder: &Markdown<Lc>, standard: bool, languages: Option<&[super::FolderLanguage]>, cache: &mut SiteScanCache) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
         let mut warnings = Vec::new();
         if let Err(why) = check_at(folder.at) {
@@ -559,27 +869,31 @@ mod read {
         // The CSS of the layout's <style>, for the layer of layouts, and the layout as it was read, for its names
         let mut layout_css = String::new();
         let mut own_names = None;
-        let layout = match (&own_layout, standard) {
+        let (layout, layout_lang) = match (&own_layout, standard) {
             // The file's own classes are named from its path as the manifest writes it: two folders can each have a
             // class of one name
             (Some(text), true) => match parse_layout(&format!("{}/layout.html", folder.written), text) {
                 Ok(layout) => {
                     layout_css = layout.css.clone();
                     let pieces = layout.pieces.clone();
+                    let lang = layout.lang.clone();
                     own_names = Some(layout);
-                    pieces
+                    (pieces, lang)
                 }
                 Err(found) => {
                     problems.extend(found.into_iter().map(|e| at_line(&format!("{}/layout.html", folder.written), e.line, &e.msg)));
-                    Vec::new()
+                    (Vec::new(), None)
                 }
             },
             (Some(_), false) => {
                 warnings.push(format!("warning: {0}/layout.html is not used: the pages of {0} are made by a page function of the site's own, which puts them in a template of the site. The file is read with hermet::markdown::page. Take the file out, or give hermet::markdown::page to App::markdown", folder.written));
-                Vec::new()
+                (Vec::new(), None)
             }
             (None, _) => standard_layout(languages.is_some()),
         };
+        if !standard && folder.labels.has_labels() {
+            warnings.push(format!("warning: {0}: .labels() is not used: the pages of {0} are made by a page function of the site's own, which puts them in a template of the site. It is read with hermet::markdown::page. Take .labels() out, or give hermet::markdown::page to App::markdown", folder.written));
+        }
         let (css, style_keyframes) = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
         problems.extend(css_names(folder, own_names.as_ref(), style_keyframes, cache));
         let script = match own_names.as_ref().map(|layout| layout_script(folder, layout, cache)) {
@@ -725,6 +1039,7 @@ mod read {
             return Err(format!("{} problem(s) in the Markdown of {}:\n  {}", problems.len(), folder.written, problems.join("\n  ")));
         }
 
+        let layout_uses_page_lang = layout.contains(&Piece::Lang);
         let mut pages = Vec::new();
         for (group, mut converted) in groups.iter().zip(converted) {
             // The folder's order: by order, then the pages without one; each by URL, so a folder's own page (index.md)
@@ -736,7 +1051,13 @@ mod read {
                 .map(|(s, _)| MarkdownEntry { url: s.url.clone(), title: s.title.clone(), description: s.description.clone(), order: s.order, source: format!("{folder_of}{}", s.rel), source_hash: s.hash.clone() })
                 .collect();
             let prefix = group.language.and_then(|language| language.prefix).map_or(String::new(), |prefix| format!("/{prefix}"));
-            let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout.clone(), &entries, &format!("{prefix}{}", folder.at), &folder_of)));
+            let page_lang = if layout_uses_page_lang {
+                group.language.map(|l| l.tag.to_string())
+            } else {
+                layout_lang.clone()
+            };
+            let labels = folder.labels.labels_for(group.language.map(|l| l.index));
+            let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout.clone(), &entries, &format!("{prefix}{}", folder.at), &folder_of, labels, page_lang)));
             for (index, (source, body)) in converted.into_iter().enumerate() {
                 let urls: std::rc::Rc<[Option<String>]> = in_languages.get(source.rel.as_str()).map_or_else(|| std::rc::Rc::from(Vec::new()), |urls| std::rc::Rc::from(urls.clone()));
                 pages.push(MarkdownPage { pages: entries.clone(), index, body, language: group.language, urls, path: source.path.clone(), standard: standard.clone(), _locale: std::marker::PhantomData });
@@ -815,13 +1136,19 @@ mod read {
     pub(super) const STANDARD_CSS: &str = include_str!("markdown/style.css");
 
     /// The standard layout. On a site with languages, its `<html>` has the language and the direction of each page.
-    fn standard_layout(languages: bool) -> Vec<Piece> {
+    fn standard_layout(languages: bool) -> (Vec<Piece>, Option<String>) {
         let layout = if languages {
             hermet_syntax::markdown_layout::parse_in_languages("hermet/markdown/layout.html", &STANDARD_LAYOUT.replacen("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">", 1))
         } else {
             hermet_syntax::markdown_layout::parse("hermet/markdown/layout.html", STANDARD_LAYOUT)
         };
-        layout.expect("Hermet's standard layout is a layout").pieces
+        let layout = layout.expect("Hermet's standard layout is a layout");
+        (layout.pieces, layout.lang)
+    }
+
+    /// Whether a BCP 47 language tag has English (`en`) as its primary subtag.
+    fn is_english(lang: &str) -> bool {
+        lang.split('-').next().is_some_and(|primary| primary.eq_ignore_ascii_case("en"))
     }
 
     /// What the standard page of a folder is made with: the layout, and the folder's pages as `{nav}` shows them.
@@ -832,6 +1159,10 @@ mod read {
         nav: Vec<Node>,
         /// The pages in the order of `{nav}`, top to bottom: indexes into the folder's list
         order: Vec<usize>,
+        /// Labels for `{nav}` and `{pagination}`
+        labels: super::Labels,
+        /// The page's `<html lang="...">` value, if any
+        lang: Option<String>,
         /// The position of each page (by index into the folder's list) in `order`, for O(1) pagination lookup
         order_pos: Vec<Option<usize>>,
     }
@@ -851,7 +1182,7 @@ mod read {
     impl Standard {
         /// `at` is where the pages are served (with the prefix of their language), and `folder_of` the folder of their
         /// language at the start of their sources (`ja/`), or nothing.
-        fn new(layout: Vec<Piece>, entries: &[MarkdownEntry], at: &str, folder_of: &str) -> Standard {
+        fn new(layout: Vec<Piece>, entries: &[MarkdownEntry], at: &str, folder_of: &str, labels: Option<super::Labels>, lang: Option<String>) -> Standard {
             let mut root = Node { url: at.to_string(), ..Node::default() };
             for (index, entry) in entries.iter().enumerate() {
                 // content/guide/setup.md is the page /docs/guide/setup/: one name on disk for each part of the URL
@@ -905,14 +1236,35 @@ mod read {
                     slot.get_or_insert(pos);
                 }
             }
-            Standard { layout, nav, order, order_pos }
+            let labels = labels.unwrap_or(super::Labels::ENGLISH);
+            Standard { layout, nav, order, order_pos, labels, lang }
+        }
+
+        /// The page's language tag when it is known and not English, so a `<nav>` whose `aria-label` is still
+        /// Hermet's English default can be tagged `lang="en"` and its descendants reset to the page language
+        /// (WCAG 2.2 Technique H58).
+        fn non_english_page_lang(&self) -> Option<&str> {
+            self.lang.as_deref().filter(|lang| !is_english(lang))
+        }
+
+        /// Whether a `<span>` label (`Previous` or `Next`) still using Hermet's English default needs `lang="en"`:
+        /// when the page is not known to be English.
+        fn tag_pagination_span_en(&self, is_default: bool) -> bool {
+            is_default && !self.lang.as_deref().is_some_and(is_english)
         }
 
         /// `{nav}`: the folder's pages as nested lists that follow its subfolders, with the page being read marked.
         /// The elements and the class name are fixed: a site's CSS relies on them.
         pub(super) fn write_nav(&self, entries: &[MarkdownEntry], current: usize, out: &mut String) {
-            fn list(nodes: &[Node], entries: &[MarkdownEntry], current: usize, out: &mut String) {
-                out.push_str("<ul>\n");
+            fn list(nodes: &[Node], entries: &[MarkdownEntry], current: usize, lang: Option<&str>, out: &mut String) {
+                match lang {
+                    Some(lang) => {
+                        out.push_str("<ul lang=\"");
+                        crate::AttrValue::write_attr(lang, out);
+                        out.push_str("\">\n");
+                    }
+                    None => out.push_str("<ul>\n"),
+                }
                 for node in nodes {
                     out.push_str("<li>");
                     match node.page {
@@ -931,14 +1283,21 @@ mod read {
                     }
                     if !node.children.is_empty() {
                         out.push('\n');
-                        list(&node.children, entries, current, out);
+                        list(&node.children, entries, current, None, out);
                     }
                     out.push_str("</li>\n");
                 }
                 out.push_str("</ul>\n");
             }
-            out.push_str("<nav class=\"md-nav\" aria-label=\"Pages\">\n");
-            list(&self.nav, entries, current, out);
+            let page_lang = self.labels.nav_default.then(|| self.non_english_page_lang()).flatten();
+            out.push_str("<nav class=\"md-nav\"");
+            if page_lang.is_some() {
+                out.push_str(" lang=\"en\"");
+            }
+            out.push_str(" aria-label=\"");
+            crate::AttrValue::write_attr(self.labels.nav, out);
+            out.push_str("\">\n");
+            list(&self.nav, entries, current, page_lang, out);
             out.push_str("</nav>");
         }
 
@@ -951,12 +1310,30 @@ mod read {
             if previous.is_none() && next.is_none() {
                 return;
             }
-            out.push_str("<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n");
-            for (page, rel, label) in [(previous, "prev", "Previous"), (next, "next", "Next")] {
+            let page_lang = self.labels.pagination_default.then(|| self.non_english_page_lang()).flatten();
+            out.push_str("<nav class=\"md-pagination\"");
+            if page_lang.is_some() {
+                out.push_str(" lang=\"en\"");
+            }
+            out.push_str(" aria-label=\"");
+            crate::AttrValue::write_attr(self.labels.pagination, out);
+            out.push_str("\">\n");
+            for (page, rel, label, is_default) in [
+                (previous, "prev", self.labels.previous, self.labels.previous_default),
+                (next, "next", self.labels.next, self.labels.next_default),
+            ] {
                 let Some(page) = page else { continue };
                 out.push_str("<a href=\"");
                 crate::AttrValue::write_attr(entries[page].url.as_str(), out);
-                out.push_str(&format!("\" rel=\"{rel}\"><span>{label}</span> "));
+                out.push_str("\" rel=\"");
+                out.push_str(rel);
+                if let Some(lang) = page_lang {
+                    out.push_str("\" lang=\"");
+                    crate::AttrValue::write_attr(lang, out);
+                }
+                out.push_str(if self.tag_pagination_span_en(is_default) { "\"><span lang=\"en\">" } else { "\"><span>" });
+                crate::TextValue::write_text(label, out);
+                out.push_str("</span> ");
                 crate::TextValue::write_text(entries[page].title.as_str(), out);
                 out.push_str("</a>\n");
             }
@@ -987,11 +1364,11 @@ mod read {
     /// The site's names are read from its `src/`, as the build reads them: `global.css`, and the `<style>` of every
     /// `.html` file. The package's root is the folder's path without the folder as the manifest writes it
     /// (`hermet::markdown!` joins the two).
-    fn site_root(folder: &Markdown) -> Option<&Path> {
+    fn site_root<Lc>(folder: &Markdown<Lc>) -> Option<&Path> {
         folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/')))
     }
 
-    fn css_names(folder: &Markdown, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>, cache: &mut SiteScanCache) -> Vec<String> {
+    fn css_names<Lc>(folder: &Markdown<Lc>, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>, cache: &mut SiteScanCache) -> Vec<String> {
         use hermet_syntax::css::Scoped;
         let layout = layout.filter(|layout| !layout.classes.is_empty() || !layout.keyframes.is_empty());
         if layout.is_none() && style_keyframes.is_empty() {
@@ -1022,7 +1399,7 @@ mod read {
     /// cannot be named here. The site's are read from its `src/components/`, as the build reads them, and whether the
     /// site has modules from its `src/modules/` (the package's root is found as [`css_names`] finds it). Another
     /// folder of Markdown is not looked at: its JS is on no page of this one, so the two can name the same element.
-    fn layout_script(folder: &Markdown, layout: &hermet_syntax::markdown_layout::Layout, cache: &mut SiteScanCache) -> Result<Option<super::FolderScript>, String> {
+    fn layout_script<Lc>(folder: &Markdown<Lc>, layout: &hermet_syntax::markdown_layout::Layout, cache: &mut SiteScanCache) -> Result<Option<super::FolderScript>, String> {
         if layout.scripts.scripts.is_empty() {
             return Ok(None);
         }
@@ -1143,7 +1520,7 @@ mod read {
 
     /// Checks the root Markdown folder and any intermediate directory components written in `folder.written` without
     /// following symbolic links.
-    fn check_root(folder: &Markdown) -> Result<&Path, String> {
+    fn check_root<Lc>(folder: &Markdown<Lc>) -> Result<&Path, String> {
         let dir_trimmed = folder.dir.trim_end_matches(std::path::is_separator);
         let dir = Path::new(if dir_trimmed.is_empty() { folder.dir } else { dir_trimmed });
         let written_trimmed = folder.written.trim_end_matches(std::path::is_separator);
@@ -1173,7 +1550,7 @@ mod read {
         Ok(dir)
     }
 
-    fn check_dir_not_symlink(path: &Path, shown: &str, folder: &Markdown) -> Result<(), String> {
+    fn check_dir_not_symlink<Lc>(path: &Path, shown: &str, folder: &Markdown<Lc>) -> Result<(), String> {
         match fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(format!("{}: the folder of Markdown is not there (the path is from the package's root: {})", folder.written, folder.dir))
@@ -1507,15 +1884,15 @@ mod read {
                         w.push(&format!("<{level} id=\"c-{id}\">"));
                     }
                     Tag::BlockQuote(_) => w.push("<blockquote>\n"),
-                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre><code>"),
+                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre tabindex=\"0\"><code>"),
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => match info.split_whitespace().next() {
-                        None => w.push("<pre><code>"),
+                        None => w.push("<pre tabindex=\"0\"><code>"),
                         Some(lang) if !lang.is_empty() && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
-                            w.push(&format!("<pre><code class=\"language-{lang}\">"))
+                            w.push(&format!("<pre tabindex=\"0\"><code class=\"language-{lang}\">"))
                         }
                         Some(lang) => {
                             problems.push((line, format!("the language of a code block is letters, digits, - and _ (it becomes the class language-…): {lang}")));
-                            w.push("<pre><code>");
+                            w.push("<pre tabindex=\"0\"><code>");
                         }
                     },
                     Tag::HtmlBlock => {
@@ -1537,7 +1914,9 @@ mod read {
                     Tag::Table(alignments) => {
                         w.alignments = alignments.clone();
                         w.body_open = false;
-                        w.push("<table>\n");
+                        w.table_headers.clear();
+                        w.out.push(String::new());
+                        w.table_head_buffered = true;
                     }
                     Tag::TableHead => {
                         w.in_head = true;
@@ -1553,6 +1932,9 @@ mod read {
                         w.push("<tr>");
                     }
                     Tag::TableCell => {
+                        if w.in_head {
+                            w.table_headers.push(String::new());
+                        }
                         let class = match w.alignments.get(w.column) {
                             Some(Alignment::Left) => " class=\"align-left\"",
                             Some(Alignment::Center) => " class=\"align-center\"",
@@ -1620,14 +2002,30 @@ mod read {
                         }
                     }
                     TagEnd::Table => {
+                        if w.table_head_buffered {
+                            let buffered = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            w.push("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n");
+                            w.push(&buffered);
+                        }
                         if w.body_open {
                             w.push("</tbody>\n");
                         }
-                        w.push("</table>\n");
+                        w.push("</table></div>\n");
                     }
                     TagEnd::TableHead => {
                         w.in_head = false;
                         w.push("</tr>\n</thead>\n");
+                        if w.table_head_buffered {
+                            let thead = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            let label = table_region_label(&w.table_headers);
+                            let mut open = String::from("<div class=\"md-table\" role=\"region\" aria-label=\"");
+                            crate::escape_attr(&label, &mut open);
+                            open.push_str("\" tabindex=\"0\"><table>\n");
+                            w.push(&open);
+                            w.push(&thead);
+                        }
                     }
                     TagEnd::TableRow => w.push("</tr>\n"),
                     TagEnd::TableCell => {
@@ -1656,6 +2054,11 @@ mod read {
                 },
                 Event::Text(text) => w.text(text),
                 Event::Code(code) => {
+                    if w.in_head {
+                        if let Some(cell) = w.table_headers.last_mut() {
+                            cell.push_str(&code);
+                        }
+                    }
                     if let Some((_, _, alt)) = w.image.as_mut() {
                         alt.push_str(code);
                     } else {
@@ -1685,9 +2088,9 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n");
             for (label, n) in numbered {
-                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a>");
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
                     Some((note, _)) => note,
                     None => {
@@ -1739,6 +2142,25 @@ mod read {
         column: usize,
         in_head: bool,
         body_open: bool,
+        table_head_buffered: bool,
+        table_headers: Vec<String>,
+    }
+
+    /// Accessible name for a wrapped Markdown table region (`<div class="md-table" role="region" aria-label="…">`):
+    /// the plain text of its non-empty header cells joined by `, `, or `"Table"` when every header cell is empty.
+    fn table_region_label(headers: &[String]) -> String {
+        let mut parts = Vec::new();
+        for cell in headers {
+            let normalized: String = cell.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !normalized.is_empty() {
+                parts.push(normalized);
+            }
+        }
+        if parts.is_empty() {
+            "Table".to_string()
+        } else {
+            parts.join(", ")
+        }
     }
 
     impl Writer {
@@ -1749,6 +2171,11 @@ mod read {
         }
 
         fn text(&mut self, text: &str) {
+            if self.in_head {
+                if let Some(cell) = self.table_headers.last_mut() {
+                    cell.push_str(text);
+                }
+            }
             if let Some((_, _, alt)) = self.image.as_mut() {
                 alt.push_str(text);
                 return;
@@ -1970,14 +2397,36 @@ mod tests {
                 "<h2 id=\"c-step-2-build\">Step 2: Build</h2>\n",
                 "<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n",
                 "<blockquote>\n<p>quoted</p>\n</blockquote>\n<hr>\n",
-                "<pre><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
-                "<pre><code>indented\n</code></pre>\n",
-                "<table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
-                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
+                "<pre tabindex=\"0\"><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
+                "<pre tabindex=\"0\"><code>indented\n</code></pre>\n",
+                "<div class=\"md-table\" role=\"region\" aria-label=\"a, b, c\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
+                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
+        );
+    }
+
+    #[test]
+    fn table_region_label_from_headers() {
+        // Inline code, emphasis, and special characters are escaped in aria-label and pass TrustedHtml.
+        let html = ok("# T\n\n| `A` & *B* | \"C\" & \\<D> |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"A &amp; B, &quot;C&quot; &amp; &lt;D&gt;\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Non-ASCII headers are kept in the document's language.
+        let html = ok("# 項目\n\n| 項目 | 状態 |\n|---|---|\n| 設定 | 完了 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"項目, 状態\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Empty header cells fall back to "Table".
+        let html = ok("# Empty\n\n|   |   |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n"),
+            "{html}"
         );
     }
 
@@ -2094,7 +2543,51 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
+    }
+
+    #[test]
+    fn footnotes_mark_english_labels_and_inherit_document_lang() {
+        let dir = temp("footnotes-languages");
+        // Multi-language folder (.locales()): both English and Japanese pages keep <section> and <ol> without lang="en"
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("en/index.md", "# Docs\n\nText[^1].\n\n[^1]: Note.\n"),
+                ("ja/index.md", "# ドキュメント\n\n本文[^1]。\n\n[^1]: 脚注。\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
+        let expected_section = "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n";
+        let expected_back = "<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>";
+        for url in ["/docs/", "/ja/docs/"] {
+            let body = page(url).body();
+            let body = body.as_str();
+            assert!(body.contains(expected_section), "{body}");
+            assert!(body.contains(expected_back), "{body}");
+        }
+        // Single-language site without .locales() using a custom Japanese layout.html:
+        // <section> and <ol> inherit <html lang="ja"> while only the label element and backlink carry lang="en"
+        let ja_layout = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>{title}</title>\n{hermet:head}\n</head>\n<body>\n<main>{body}</main>\n</body>\n</html>\n";
+        let single = folder_of(
+            &dir,
+            "single-ja",
+            &[
+                ("layout.html", ja_layout),
+                ("index.md", "# 文書\n\n本文[^1]。\n\n[^1]: 脚注の本文。\n"),
+            ],
+        );
+        let read = super::read(&single, true, None).unwrap();
+        let html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(&read.pages[0])));
+        assert!(html.contains("<html lang=\"ja\">"), "{html}");
+        assert!(html.contains(expected_section), "{html}");
+        assert!(html.contains(&format!("<li id=\"c-fn:1\">\n<p>脚注の本文。 {expected_back}</p>\n</li>")), "{html}");
+        assert!(!html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\""), "{html}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2825,7 +3318,7 @@ mod tests {
         let html = crate::with_head(Some("<style>a{}</style>"), || crate::Template::to_html(&super::page(&read.pages[0])));
         assert_eq!(
             html,
-            "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>文書 | Site</title>\n<style>a{}</style>\n</head>\n<body>\n<header><nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/\" aria-current=\"page\">文書</a></li>\n</ul>\n</nav></header>\n<article><h1 id=\"c-文書\">文書</h1>\n</article>\n</body>\n</html>\n"
+            "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>文書 | Site</title>\n<style>a{}</style>\n</head>\n<body>\n<header><nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ja\">\n<li><a href=\"/\" aria-current=\"page\">文書</a></li>\n</ul>\n</nav></header>\n<article><h1 id=\"c-文書\">文書</h1>\n</article>\n</body>\n</html>\n"
         );
         // A page function of the site's own does not read it: a warning, and the build goes on
         let read = super::read(&folder, false, None).unwrap();
@@ -2902,11 +3395,11 @@ mod tests {
         let html = |url: &str| crate::Template::to_html(&super::page(page(url)));
         let ar = html("/ar/docs/zebra/");
         assert!(ar.starts_with("<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n"), "{ar}");
-        assert!(ar.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/ar/docs/zebra/\" aria-current=\"page\">حمار وحشي</a></li>\n</ul>\n</nav>"), "{ar}");
+        assert!(ar.contains("<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ar\">\n<li><a href=\"/ar/docs/zebra/\" aria-current=\"page\">حمار وحشي</a></li>\n</ul>\n</nav>"), "{ar}");
         let setup = html("/ja/docs/guide/setup/");
         assert!(setup.starts_with("<!doctype html>\n<html lang=\"ja\" dir=\"ltr\">\n"), "{setup}");
-        assert!(setup.contains("<li><a href=\"/ja/docs/\">ドキュメント</a></li>\n<li><span>guide</span>\n<ul>\n<li><a href=\"/ja/docs/guide/setup/\" aria-current=\"page\">準備</a></li>"), "{setup}");
-        assert!(setup.contains("<a href=\"/ja/docs/\" rel=\"prev\"><span>Previous</span> ドキュメント</a>"), "{setup}");
+        assert!(setup.contains("<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ja\">\n<li><a href=\"/ja/docs/\">ドキュメント</a></li>\n<li><span>guide</span>\n<ul>\n<li><a href=\"/ja/docs/guide/setup/\" aria-current=\"page\">準備</a></li>"), "{setup}");
+        assert!(setup.contains("<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n<a href=\"/ja/docs/\" rel=\"prev\" lang=\"ja\"><span lang=\"en\">Previous</span> ドキュメント</a>"), "{setup}");
         // The pages a language has not: a warning for each language, with the languages that have them
         assert_eq!(read.warnings.len(), 2, "{:?}", read.warnings);
         assert_eq!(read.warnings[0], "warning: content/ja: not in ja, and a 404 at its URL in ja: zebra.md (written in en, ar). Give .require_all_languages() to the folder to stop the build on a page missing in a language");
@@ -3110,6 +3603,311 @@ mod tests {
         for rule in rules.split('}').filter(|rule| !rule.trim().is_empty()) {
             assert!(rule.trim_start().starts_with(":where("), "{rule}");
         }
+    }
+
+    /// Localized `{nav}` and `{pagination}` labels via `Markdown::labels`, and automatic `lang="en"` fallback with
+    /// descendant `lang` resets on non-English layouts (WCAG 2.2 SC 3.1.2 / Technique H58)
+    #[test]
+    fn localized_labels_and_english_lang_fallback() {
+        let dir = temp("labels");
+        let layout = |html_tag: &str| {
+            format!(
+                "<!doctype html>\n{html_tag}\n<head>\n<title>{{title}}</title>\n{{hermet:head}}\n</head>\n<body>\n{{nav}}\n<main>{{body}}</main>\n{{pagination}}\n</body>\n</html>\n"
+            )
+        };
+        let pages = [
+            ("index.md", "+++\norder = 1\n+++\n# はじめに\n"),
+            ("guide/setup.md", "+++\norder = 2\n+++\n# 準備\n"),
+            ("next.md", "+++\norder = 3\n+++\n# 次へ\n"),
+        ];
+        let render_middle = |folder: &super::Markdown| {
+            let read = super::read(folder, true, None).unwrap();
+            let middle = read.pages.iter().find(|p| p.url() == "/guide/setup/").unwrap();
+            crate::with_head(Some(""), || crate::Template::to_html(&super::page(middle)))
+        };
+
+        // 1. Non-English layout with default English labels: lang="en" on <nav> and <span>, lang="ja" on top-level <ul> and <a>
+        let ja_default = folder_of(&dir, "ja-default", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"ja\">"))]);
+        let html = render_middle(&ja_default);
+        assert!(
+            html.contains(concat!(
+                "<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ja\">\n",
+                "<li><a href=\"/\">はじめに</a></li>\n",
+                "<li><a href=\"/next/\">次へ</a></li>\n",
+                "<li><span>guide</span>\n<ul>\n<li><a href=\"/guide/setup/\" aria-current=\"page\">準備</a></li>\n</ul>\n</li>\n",
+                "</ul>\n</nav>"
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains(concat!(
+                "<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n",
+                "<a href=\"/next/\" rel=\"prev\" lang=\"ja\"><span lang=\"en\">Previous</span> 次へ</a>\n",
+                "</nav>"
+            )),
+            "{html}"
+        );
+        // Check a middle page that has both prev and next links
+        let read = super::read(&ja_default, true, None).unwrap();
+        let next_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let next_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(next_page)));
+        assert!(
+            next_html.contains(concat!(
+                "<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n",
+                "<a href=\"/\" rel=\"prev\" lang=\"ja\"><span lang=\"en\">Previous</span> はじめに</a>\n",
+                "<a href=\"/guide/setup/\" rel=\"next\" lang=\"ja\"><span lang=\"en\">Next</span> 準備</a>\n",
+                "</nav>"
+            )),
+            "{next_html}"
+        );
+
+        // 2. Non-English layout with custom Japanese labels: no lang="en" and no descendant lang resets
+        let ja_custom = folder_of(&dir, "ja-custom", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"ja\">"))]).labels(
+            super::Labels::new()
+                .nav("ページ一覧")
+                .pagination("前後のページ")
+                .previous("前へ")
+                .next("次へ"),
+        );
+        let read = super::read(&ja_custom, true, None).unwrap();
+        let next_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let custom_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(next_page)));
+        assert!(custom_html.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{custom_html}");
+        assert!(
+            custom_html.contains(concat!(
+                "<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n",
+                "<a href=\"/\" rel=\"prev\"><span>前へ</span> はじめに</a>\n",
+                "<a href=\"/guide/setup/\" rel=\"next\"><span>次へ</span> 準備</a>\n",
+                "</nav>"
+            )),
+            "{custom_html}"
+        );
+        assert!(!custom_html.contains("lang=\"en\"") && !custom_html.contains("<ul lang=") && !custom_html.contains("rel=\"prev\" lang="), "{custom_html}");
+
+        // 3. Special characters in custom labels are escaped
+        let escaped = folder_of(&dir, "ja-escaped", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"ja\">"))]).labels(
+            super::Labels::new()
+                .nav("Pages & \"docs\"")
+                .pagination("<Prev & Next>")
+                .previous("<Prev &")
+                .next("Next>"),
+        );
+        let read = super::read(&escaped, true, None).unwrap();
+        let next_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let escaped_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(next_page)));
+        assert!(escaped_html.contains("<nav class=\"md-nav\" aria-label=\"Pages &amp; &quot;docs&quot;\">\n"), "{escaped_html}");
+        assert!(escaped_html.contains("<nav class=\"md-pagination\" aria-label=\"&lt;Prev &amp; Next&gt;\">\n"), "{escaped_html}");
+        assert!(escaped_html.contains("<span>&lt;Prev &amp;</span> はじめに</a>"), "{escaped_html}");
+        assert!(escaped_html.contains("<span>Next&gt;</span> 準備</a>"), "{escaped_html}");
+
+        // 4. English regional tags (en-GB, EN-us) count as English: unchanged output with no extra lang attributes
+        for (name, tag) in [("en-gb", "<html lang=\"en-GB\">"), ("en-us", "<html lang=\"EN-us\">")] {
+            let en = folder_of(&dir, name, &[pages[0], pages[1], pages[2], ("layout.html", &layout(tag))]);
+            let read = super::read(&en, true, None).unwrap();
+            let next_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+            let en_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(next_page)));
+            assert!(en_html.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{name}: {en_html}");
+            assert!(
+                en_html.contains(concat!(
+                    "<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n",
+                    "<a href=\"/\" rel=\"prev\"><span>Previous</span> はじめに</a>\n",
+                    "<a href=\"/guide/setup/\" rel=\"next\"><span>Next</span> 準備</a>\n",
+                    "</nav>"
+                )),
+                "{name}: {en_html}"
+            );
+        }
+
+        // 5. Missing or empty <html lang>: skip <nav lang="en"> and descendant resets, but still tag <span>Previous</span>/<span>Next</span>
+        for (name, tag) in [("no-lang", "<html>"), ("empty-lang", "<html lang=\"\">")] {
+            let unknown = folder_of(&dir, name, &[pages[0], pages[1], pages[2], ("layout.html", &layout(tag))]);
+            let read = super::read(&unknown, true, None).unwrap();
+            let next_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+            let u_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(next_page)));
+            assert!(u_html.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{name}: {u_html}");
+            assert!(
+                u_html.contains(concat!(
+                    "<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n",
+                    "<a href=\"/\" rel=\"prev\"><span lang=\"en\">Previous</span> はじめに</a>\n",
+                    "<a href=\"/guide/setup/\" rel=\"next\"><span lang=\"en\">Next</span> 準備</a>\n",
+                    "</nav>"
+                )),
+                "{name}: {u_html}"
+            );
+        }
+
+        // 6. page_lang is attribute-escaped when emitted on descendants
+        let quoted = folder_of(&dir, "quoted-lang", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang='ja\"x'>"))]);
+        let q_html = render_middle(&quoted);
+        assert!(q_html.contains("<ul lang=\"ja&quot;x\">\n"), "{q_html}");
+        assert!(q_html.contains("rel=\"prev\" lang=\"ja&quot;x\"><span lang=\"en\">Previous</span>"), "{q_html}");
+
+        // 7. Partial translation on a middle page: only `next` overridden on a Japanese layout.
+        //    Unchanged English defaults ("Pages", "Previous and next", "Previous") keep lang="en",
+        //    overridden "次へ" has no lang="en", and all article titles stay in Japanese (lang="ja").
+        let ja_partial_next = folder_of(&dir, "ja-partial-next", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"ja\">"))])
+            .labels(super::Labels::new().next("次へ"));
+        let read = super::read(&ja_partial_next, true, None).unwrap();
+        let middle_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let partial_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(middle_page)));
+        assert!(
+            partial_html.contains(concat!(
+                "<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ja\">\n",
+                "<li><a href=\"/\">はじめに</a></li>\n",
+                "<li><a href=\"/next/\" aria-current=\"page\">次へ</a></li>\n",
+                "<li><span>guide</span>\n<ul>\n<li><a href=\"/guide/setup/\">準備</a></li>\n</ul>\n</li>\n",
+                "</ul>\n</nav>"
+            )),
+            "{partial_html}"
+        );
+        assert!(
+            partial_html.contains(concat!(
+                "<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n",
+                "<a href=\"/\" rel=\"prev\" lang=\"ja\"><span lang=\"en\">Previous</span> はじめに</a>\n",
+                "<a href=\"/guide/setup/\" rel=\"next\" lang=\"ja\"><span>次へ</span> 準備</a>\n",
+                "</nav>"
+            )),
+            "{partial_html}"
+        );
+
+        // 8. Partial translation with only `pagination` overridden: no lang="en" on <nav class="md-pagination">
+        //    and no lang="ja" reset on <a>, while "Pages", "Previous", and "Next" still get lang="en".
+        let ja_partial_pag = folder_of(&dir, "ja-partial-pag", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"ja\">"))])
+            .labels(super::Labels::new().pagination("前後のページ"));
+        let read = super::read(&ja_partial_pag, true, None).unwrap();
+        let middle_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let pag_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(middle_page)));
+        assert!(pag_html.contains("<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ja\">\n"), "{pag_html}");
+        assert!(
+            pag_html.contains(concat!(
+                "<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n",
+                "<a href=\"/\" rel=\"prev\"><span lang=\"en\">Previous</span> はじめに</a>\n",
+                "<a href=\"/guide/setup/\" rel=\"next\"><span lang=\"en\">Next</span> 準備</a>\n",
+                "</nav>"
+            )),
+            "{pag_html}"
+        );
+
+        // 9. Explicit setter with text matching the English string (e.g. French "Pages") is treated as localized, not English
+        let fr_pages = folder_of(&dir, "fr-pages", &[pages[0], pages[1], pages[2], ("layout.html", &layout("<html lang=\"fr\">"))]).labels(
+            super::Labels::new()
+                .nav("Pages")
+                .pagination("Précédent et suivant")
+                .previous("Précédent")
+                .next("Suivant"),
+        );
+        let read = super::read(&fr_pages, true, None).unwrap();
+        let middle_page = read.pages.iter().find(|p| p.url() == "/next/").unwrap();
+        let fr_html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(middle_page)));
+        assert!(fr_html.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{fr_html}");
+        assert!(!fr_html.contains("lang=\"en\""), "{fr_html}");
+
+        // 10. .labels() on a folder with a page function of the site's own warns
+        let unused = super::read(&ja_custom, false, None).unwrap();
+        assert!(
+            unused.warnings.iter().any(|w| w.contains(".labels() is not used") && w.contains("hermet::markdown::page")),
+            "{:?}",
+            unused.warnings
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Multi-language folder with `.labels(|lang| match lang { ... })`: each language receives its own labels,
+    /// and a language returning `Labels::ENGLISH` on a non-English page still gets `lang="en"` fallback.
+    #[test]
+    fn per_language_labels_on_multi_language_folder() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Lang {
+            En,
+            Ja,
+            Ar,
+        }
+        impl crate::Locale for Lang {
+            const ALL: &'static [Self] = &[Lang::En, Lang::Ja, Lang::Ar];
+            const DEFAULT: Self = Lang::En;
+            fn tag(self) -> &'static str {
+                match self {
+                    Lang::En => "en",
+                    Lang::Ja => "ja",
+                    Lang::Ar => "ar",
+                }
+            }
+            fn prefix(self) -> Option<crate::Prefix> {
+                const JA: crate::Prefix = crate::Prefix::new("ja");
+                const AR: crate::Prefix = crate::Prefix::new("ar");
+                match self {
+                    Lang::En => None,
+                    Lang::Ja => Some(JA),
+                    Lang::Ar => Some(AR),
+                }
+            }
+            fn dir(self) -> crate::Dir {
+                match self {
+                    Lang::Ar => crate::Dir::Rtl,
+                    Lang::En | Lang::Ja => crate::Dir::Ltr,
+                }
+            }
+        }
+
+        let dir = temp("labels-multi");
+        let langs = [
+            super::FolderLanguage { index: 0, tag: "en", dir: "ltr", prefix: None, default: true },
+            super::FolderLanguage { index: 1, tag: "ja", dir: "ltr", prefix: Some("ja"), default: false },
+            super::FolderLanguage { index: 2, tag: "ar", dir: "rtl", prefix: Some("ar"), default: false },
+        ];
+        let files = [
+            ("en/index.md", "+++\norder = 1\n+++\n# Docs\n"),
+            ("en/setup.md", "+++\norder = 2\n+++\n# Setup\n"),
+            ("ja/index.md", "+++\norder = 1\n+++\n# ドキュメント\n"),
+            ("ja/setup.md", "+++\norder = 2\n+++\n# 準備\n"),
+            ("ar/index.md", "+++\norder = 1\n+++\n# المستندات\n"),
+            ("ar/setup.md", "+++\norder = 2\n+++\n# الإعداد\n"),
+        ];
+
+        // 1. All three languages localized via exhaustive match
+        let folder = folder_of(&dir, "all-localized", &files).at("/docs/").labels(|lang| match lang {
+            Lang::En => super::Labels::ENGLISH,
+            Lang::Ja => super::Labels::new().nav("ページ一覧").pagination("前後のページ").previous("前へ").next("次へ"),
+            Lang::Ar => super::Labels::new().nav("الصفحات").pagination("السابق والتالي").previous("السابق").next("التالي"),
+        });
+        let read = super::read(&folder, true, Some(&langs)).unwrap();
+        let render = |url: &str| {
+            let p = read.pages.iter().find(|p| p.url() == url).unwrap();
+            crate::with_head(Some(""), || crate::Template::to_html(&super::page(p)))
+        };
+
+        let en = render("/docs/setup/");
+        assert!(en.contains("<html lang=\"en\" dir=\"ltr\">"), "{en}");
+        assert!(en.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{en}");
+        assert!(en.contains("<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n<a href=\"/docs/\" rel=\"prev\"><span>Previous</span> Docs</a>\n</nav>"), "{en}");
+
+        let ja = render("/ja/docs/setup/");
+        assert!(ja.contains("<html lang=\"ja\" dir=\"ltr\">"), "{ja}");
+        assert!(ja.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{ja}");
+        assert!(ja.contains("<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n<a href=\"/ja/docs/\" rel=\"prev\"><span>前へ</span> ドキュメント</a>\n</nav>"), "{ja}");
+        assert!(ja.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ja}");
+        assert_eq!(ja.match_indices("lang=\"en\"").count(), 1, "{ja}");
+
+        let ar = render("/ar/docs/setup/");
+        assert!(ar.contains("<html lang=\"ar\" dir=\"rtl\">"), "{ar}");
+        assert!(ar.contains("<nav class=\"md-nav\" aria-label=\"الصفحات\">\n<ul>\n"), "{ar}");
+        assert!(ar.contains("<nav class=\"md-pagination\" aria-label=\"السابق والتالي\">\n<a href=\"/ar/docs/\" rel=\"prev\"><span>السابق</span> المستندات</a>\n</nav>"), "{ar}");
+        assert!(ar.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ar}");
+        assert_eq!(ar.match_indices("lang=\"en\"").count(), 1, "{ar}");
+
+        // 2. Returning Labels::ENGLISH for a non-English language still emits lang="en" fallback on that language alone
+        let partial = folder_of(&dir, "partial-localized", &files).at("/docs/").labels(|lang| match lang {
+            Lang::En => super::Labels::ENGLISH,
+            Lang::Ja => super::Labels::new().nav("ページ一覧").pagination("前後のページ").previous("前へ").next("次へ"),
+            Lang::Ar => super::Labels::ENGLISH,
+        });
+        let read = super::read(&partial, true, Some(&langs)).unwrap();
+        let ar_fallback = crate::with_head(Some(""), || crate::Template::to_html(&super::page(read.pages.iter().find(|p| p.url() == "/ar/docs/setup/").unwrap())));
+        assert!(ar_fallback.contains("<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ar\">\n"), "{ar_fallback}");
+        assert!(ar_fallback.contains("<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n<a href=\"/ar/docs/\" rel=\"prev\" lang=\"ar\"><span lang=\"en\">Previous</span> المستندات</a>\n</nav>"), "{ar_fallback}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Multiple Markdown folders under one site root with custom layout CSS and `<script>` blocks scan the site

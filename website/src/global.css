@@ -642,7 +642,8 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .bk-body code {padding:2px 5px;border-radius:4px}
 .bk-body pre {padding:19px 22px;overflow:auto;border:1px solid var(--divider);border-radius:9px;line-height:1.65;margin:20px 0 26px}
 .bk-body pre code {padding:0;font-size:1em}
-.bk-body table {display:block;overflow:auto;max-width:100%;border-collapse:collapse;line-height:1.6;margin:24px 0;font-size:15px;overflow-wrap:normal}
+.bk-body .md-table {overflow:auto;max-width:100%;margin:24px 0}
+.bk-body table {border-collapse:collapse;line-height:1.6;font-size:15px;overflow-wrap:normal}
 .bk-body th,.bk-body td {padding:12px 16px;border:1px solid var(--divider);text-align:left;vertical-align:top;min-width:7em}
 .bk-body th {background:var(--raised);font-weight:600}
 .bk-body blockquote {margin:20px 0;border-left:3px solid var(--accent);padding-left:20px;color:var(--muted)}
