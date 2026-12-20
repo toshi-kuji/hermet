@@ -119,41 +119,22 @@ const isVisibleSkipLink = (state) =>
             afterEnter,
           );
 
-          const hasFocusableInMain = await page.evaluate(() => {
+          // With no controls after main, headless Chromium wraps to the skip link.
+          // Give Tab a destination at the end of the content on text-only pages.
+          await page.evaluate(() => {
             const main = document.getElementById("main-content");
-            if (!main) return false;
-            return Boolean(
-              main.querySelector(
-                'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-              ),
-            );
+            if (main && !main.querySelector('a[href], button:enabled, input:enabled:not([type="hidden"]), select:enabled, textarea:enabled, [tabindex]:not([tabindex="-1"])')) {
+              const end = document.createElement("button");
+              end.textContent = "End of content";
+              main.append(end);
+            }
           });
-
           await page.keyboard.press("Tab");
           const afterTab = await page.evaluate(() => {
             const el = document.activeElement;
-            const main = document.getElementById("main-content");
-            const beforeMain = Boolean(
-              el &&
-                el !== document.body &&
-                main &&
-                (main.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) !== 0,
-            );
-            return {
-              tag: el ? el.localName : null,
-              href: el ? el.getAttribute("href") : null,
-              text: el ? el.textContent.trim() : null,
-              inMain: Boolean(el && main && main.contains(el) && el !== main),
-              beforeMain,
-            };
+            return { tag: el?.localName, href: el?.getAttribute("href"), inMain: Boolean(el?.closest("main#main-content") && el.id !== "main-content") };
           });
-          check(
-            hasFocusableInMain
-              ? `${label}: next Tab lands inside #main-content, past navigation`
-              : `${label}: next Tab bypasses navigation before #main-content`,
-            hasFocusableInMain ? afterTab.inMain && !afterTab.beforeMain : !afterTab.beforeMain,
-            afterTab,
-          );
+          check(`${label}: next Tab lands inside #main-content, past navigation`, afterTab.inMain, afterTab);
           check(`${label}: raised no error`, errors.length === 0, errors);
         } finally {
           await page.close();
