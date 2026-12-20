@@ -14,7 +14,7 @@
 //! pages get them here when they do not have them yet (a render program in a package of its own has no configuration).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
 };
@@ -356,11 +356,14 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         };
         pages.insert(url, html);
     }
+    let hash = registration_hash(scope);
     let all: Vec<&str> = pages.keys().map(String::as_str).collect();
-    headers = map_page_rules(&headers, &all, &|name, value| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, &registration_hash(scope))));
+    headers = map_page_rules(&headers, &all, &|name, value| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, &hash)));
 
     // The pages under the scope, and the files they need that are in the output or in the public directory
     let read = |rel: &str| fs::read(out.join(rel)).or_else(|_| fs::read(public.join(rel))).ok();
+    let current_index = HeaderIndex::new(&current_headers);
+    let headers_index = HeaderIndex::new(&headers);
     let mut stored = Stored::default();
     // Each stored page's own version, beside its URL (16 characters of a SHA-256 in hex). Kept apart from `Stored`,
     // whose `pages` is the list of URLs it has been since 0.10.0
@@ -371,7 +374,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     for (url, html) in pages.iter().filter(|(url, _)| url.starts_with(scope.as_str())) {
         let html_sum = hex(&sha256(html.as_bytes()));
         let page_version = hex(&sha256(
-            format!("page\n{url}\n{html_sum}\n{}\n{}", matching_rules(&current_headers, url), matching_rules(&headers, url)).as_bytes(),
+            format!("page\n{url}\n{html_sum}\n{}\n{}", current_index.matching(url), headers_index.matching(url)).as_bytes(),
         ))[..16]
             .to_string();
         stored.pages.push(url.clone());
@@ -491,20 +494,26 @@ pub(crate) fn share_one_version(out: &Path, headers: &str) -> Option<Shared> {
     let all: String = pages.iter().map(|(url, version)| format!("{url} {version}\n")).collect();
     let pages_version = hex(&sha256(format!("one version for the pages\n{all}").as_bytes()))[..16].to_string();
     let version = hex(&sha256(format!("{version}\none version for the pages\n{pages_version}").as_bytes()))[..16].to_string();
+    let mut page_map: HashMap<&str, &str> = HashMap::with_capacity(pages.len());
+    for (page, version) in &pages {
+        page_map.entry(page.as_str()).or_insert(version.as_str());
+    }
     // The version line of each stored page's rule, as with_version_header wrote it
-    let mut own: Option<String> = None;
+    let mut own: Option<&str> = None;
     let mut changed = 0;
-    let mut with_one = String::new();
+    let mut with_one = String::with_capacity(headers.len());
     for line in headers.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         if let Some(url) = rule_url(body) {
-            own = pages.iter().find(|(page, _)| page == url).map(|(_, version)| format!("{VERSION_HEADER}: {version}"));
-        } else if own.as_deref() == Some(body.trim()) {
-            let indent = &body[..body.len() - body.trim_start().len()];
-            with_one.push_str(&format!("{indent}{VERSION_HEADER}: {pages_version}{}", &line[body.len()..]));
-            own = None;
-            changed += 1;
-            continue;
+            own = page_map.get(url).copied();
+        } else if let Some(expected) = own {
+            if body.trim().strip_prefix(VERSION_HEADER).and_then(|rest| rest.strip_prefix(": ")) == Some(expected) {
+                let indent = &body[..body.len() - body.trim_start().len()];
+                with_one.push_str(&format!("{indent}{VERSION_HEADER}: {pages_version}{}", &line[body.len()..]));
+                own = None;
+                changed += 1;
+                continue;
+            }
         }
         with_one.push_str(line);
     }
@@ -571,23 +580,81 @@ fn rule_path(url: &str) -> &str {
     url.strip_prefix("https://").map_or(url, |rest| rest.find('/').map_or("/", |i| &rest[i..]))
 }
 
-/// The rules in `headers` that match `page_url` (exact, wildcard/`:param`, or host-qualified).
-fn matching_rules(headers: &str, page_url: &str) -> String {
-    let encoded = served_pathname(page_url);
-    let mut applies = false;
-    let mut out = String::new();
-    for line in headers.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\n', '\r']);
-        if let Some(url) = rule_url(body) {
-            let path = rule_path(url);
-            applies = path == page_url || rule_matches(path, page_url) || rule_matches(path, &encoded);
+/// Whether a `_headers` rule path contains a `*` wildcard or `:name` parameter segment (matching `rule_matches`).
+fn is_pattern_path(path: &str) -> bool {
+    path.contains('*') || path.as_bytes().windows(2).any(|w| w[0] == b':' && w[1].is_ascii_alphabetic())
+}
+
+/// Read-only index of `_headers` rule blocks, separating exact `rule_path` rules from wildcard/`:param` pattern rules
+/// while preserving original `_headers` block order when emitting matches.
+struct HeaderIndex<'a> {
+    blocks: Vec<String>,
+    exact: HashMap<&'a str, Vec<usize>>,
+    patterns: Vec<(usize, &'a str)>,
+}
+
+impl<'a> HeaderIndex<'a> {
+    fn new(headers: &'a str) -> Self {
+        let mut blocks: Vec<String> = Vec::new();
+        let mut exact: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut patterns: Vec<(usize, &'a str)> = Vec::new();
+        for line in headers.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\n', '\r']);
+            if let Some(url) = rule_url(body) {
+                let idx = blocks.len();
+                let mut block = String::with_capacity(body.len() + 1);
+                block.push_str(body);
+                block.push('\n');
+                blocks.push(block);
+                let path = rule_path(url);
+                if path.starts_with('/') && is_pattern_path(path) {
+                    patterns.push((idx, path));
+                } else {
+                    exact.entry(path).or_default().push(idx);
+                }
+            } else if let Some(current) = blocks.last_mut() {
+                current.push_str(body);
+                current.push('\n');
+            }
         }
-        if applies {
-            out.push_str(body);
-            out.push('\n');
-        }
+        Self { blocks, exact, patterns }
     }
-    out
+
+    fn matching(&self, page_url: &str) -> String {
+        let encoded = served_pathname(page_url);
+        let mut matched: Vec<usize> = Vec::new();
+        if let Some(indices) = self.exact.get(page_url) {
+            matched.extend_from_slice(indices);
+        }
+        if encoded != page_url && encoded.starts_with('/') {
+            if let Some(indices) = self.exact.get(encoded.as_str()) {
+                matched.extend_from_slice(indices);
+            }
+        }
+        for &(idx, path) in &self.patterns {
+            if path == page_url || rule_matches(path, page_url) || rule_matches(path, &encoded) {
+                matched.push(idx);
+            }
+        }
+        if matched.is_empty() {
+            return String::new();
+        }
+        if matched.len() > 1 {
+            matched.sort_unstable();
+        }
+        let cap: usize = matched.iter().map(|&idx| self.blocks[idx].len()).sum();
+        let mut out = String::with_capacity(cap);
+        for idx in matched {
+            out.push_str(&self.blocks[idx]);
+        }
+        out
+    }
+}
+
+/// The rules in `headers` that match `page_url` (exact, wildcard/`:param`, or host-qualified).
+#[cfg(test)]
+fn matching_rules(headers: &str, page_url: &str) -> String {
+    HeaderIndex::new(headers).matching(page_url)
 }
 
 /// The rules in `headers` that are not exact rules for a generated page in `pages` (asset rules and wildcard rules).
@@ -610,12 +677,13 @@ fn non_page_rules(headers: &str, pages: &BTreeMap<String, String>) -> String {
 /// `headers` with the header lines of the rules that apply to one of `pages` rewritten: `change(name, value)` gives the
 /// new value, or `None` to keep the line.
 fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> Option<String>) -> String {
+    let page_set: HashSet<&str> = pages.iter().copied().collect();
     let mut applies = false;
-    let mut out = String::new();
+    let mut out = String::with_capacity(headers.len());
     for line in headers.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         if let Some(url) = rule_url(body) {
-            applies = pages.iter().any(|page| url == *page || rule_matches(url, page));
+            applies = page_set.contains(url) || (url.starts_with('/') && is_pattern_path(url) && pages.iter().any(|page| rule_matches(url, page)));
         } else if applies && !body.trim().starts_with(['#', '!']) {
             if let Some((name, value)) = body.split_once(':') {
                 if let Some(new) = change(name.trim(), value.trim()) {
@@ -633,8 +701,12 @@ fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> 
 /// `headers` with each page's version header in the rule of each of `pages`: at the end of the rule written for
 /// exactly that URL, or in a new rule when the page has none of its own (its headers come from a pattern).
 fn with_version_header(headers: &str, pages: &[(String, String)]) -> String {
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut out = String::new();
+    let mut page_map: HashMap<&str, &str> = HashMap::with_capacity(pages.len());
+    for (page, version) in pages {
+        page_map.entry(page.as_str()).or_insert(version.as_str());
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(pages.len());
+    let mut out = String::with_capacity(headers.len() + pages.len() * 40);
     // The rule being read is one of the pages' own, and the header has not been written into it yet
     let mut open: Option<&str> = None;
     let close = |out: &mut String, open: &mut Option<&str>| {
@@ -648,10 +720,10 @@ fn with_version_header(headers: &str, pages: &[(String, String)]) -> String {
     for line in headers.split_inclusive('\n') {
         if let Some(url) = rule_url(line) {
             close(&mut out, &mut open);
-            if let Some((page, version)) = pages.iter().find(|(page, _)| page == url) {
+            if let Some(&version) = page_map.get(url) {
                 // Two rules for one URL: the header goes into the first
-                if seen.insert(page.as_str()) {
-                    open = Some(version.as_str());
+                if seen.insert(url) {
+                    open = Some(version);
                 }
             }
         }
@@ -785,6 +857,103 @@ mod tests {
         assert_eq!(with_version_header(&with, &[pair("/a/", "va")]), format!("{with}  hermet-sw-version: va\n"));
         // A rule with a host is a rule of its own, as Wrangler reads it: the page's rule ends before it
         assert_eq!(with_version_header("/a/\n  x: 1\nhttps://example.com/a/\n  y: 1\n", &[pair("/a/", "va")]), "/a/\n  x: 1\n  hermet-sw-version: va\nhttps://example.com/a/\n  y: 1\n");
+    }
+
+    #[test]
+    fn header_index_and_rule_helpers_preserve_order_hosts_encoding_and_duplicates() {
+        // Interleaved pattern, exact, host-qualified, duplicate, and percent-encoded rules
+        let headers = concat!(
+            "# leading comment ignored\r\n",
+            "/docs/*\r\n",
+            "  x-wildcard: 1\r\n",
+            "/docs/a/\n",
+            "  x-exact: first\n",
+            "/docs/:slug/\n",
+            "  x-param: 1\n",
+            "https://example.com/docs/a/\n",
+            "  x-host: 1\n",
+            "/docs/hello%20world/\n",
+            "  x-encoded: 1\n",
+            "/docs/a/\n",
+            "  x-exact: second\n",
+            "/*\n",
+            "  x-all: 1\n",
+            "/other/\n",
+            "  x-other: 1"
+        );
+        let index = HeaderIndex::new(headers);
+
+        // /docs/a/ matches /docs/*, first /docs/a/, /docs/:slug/, host-qualified /docs/a/, second /docs/a/, and /* in original order
+        let matched_a = matching_rules(headers, "/docs/a/");
+        assert_eq!(matched_a, index.matching("/docs/a/"));
+        assert_eq!(
+            matched_a,
+            concat!(
+                "/docs/*\n  x-wildcard: 1\n",
+                "/docs/a/\n  x-exact: first\n",
+                "/docs/:slug/\n  x-param: 1\n",
+                "https://example.com/docs/a/\n  x-host: 1\n",
+                "/docs/a/\n  x-exact: second\n",
+                "/*\n  x-all: 1\n",
+            )
+        );
+
+        // Percent-encoded path via served_pathname matches /docs/hello%20world/ in original order
+        assert_eq!(
+            index.matching("/docs/hello world/"),
+            concat!(
+                "/docs/*\n  x-wildcard: 1\n",
+                "/docs/:slug/\n  x-param: 1\n",
+                "/docs/hello%20world/\n  x-encoded: 1\n",
+                "/*\n  x-all: 1\n",
+            )
+        );
+
+        // /other/ (missing trailing newline in input) gets normalized with trailing newline
+        assert_eq!(index.matching("/other/"), "/*\n  x-all: 1\n/other/\n  x-other: 1\n");
+
+        // map_page_rules: rewrites exact, duplicate exact, wildcard, and :param rules matching pages,
+        // leaves non-matching exact rules and host-qualified rules untouched
+        let map_input = concat!(
+            "/docs/a/\n  content-security-policy: default-src 'none'\n",
+            "/docs/:slug/\n  content-security-policy: default-src 'none'\n",
+            "https://example.com/docs/a/\n  content-security-policy: default-src 'none'\n",
+            "/docs/a/\n  content-security-policy: default-src 'self'\n",
+            "/other/\n  content-security-policy: default-src 'none'\n",
+        );
+        let change = |name: &str, value: &str| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, HASH));
+        let mapped = map_page_rules(map_input, &["/docs/a/"], &change);
+        assert_eq!(
+            mapped,
+            concat!(
+                "/docs/a/\n  content-security-policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n",
+                "/docs/:slug/\n  content-security-policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n",
+                "https://example.com/docs/a/\n  content-security-policy: default-src 'none'\n",
+                "/docs/a/\n  content-security-policy: default-src 'self'; script-src 'self' 'sha256-X'; worker-src 'self'\n",
+                "/other/\n  content-security-policy: default-src 'none'\n",
+            )
+        );
+
+        // share_one_version: rewrites every stored page's version line, preserving host-qualified and duplicate rules
+        let (out, public) = site("share-order", CSP);
+        // Add a duplicate rule and a host-qualified rule for /docs/a/
+        let orig_headers = fs::read_to_string(out.join("_headers")).unwrap();
+        fs::write(
+            out.join("_headers"),
+            format!("{orig_headers}https://example.com/docs/a/\n  x-host: 1\n/docs/a/\n  x-dup: 1\n"),
+        )
+        .unwrap();
+        apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let staged = fs::read_to_string(out.join("_headers")).unwrap();
+        let shared = share_one_version(&out, &staged).expect("share_one_version should rewrite all stored pages");
+        assert_eq!(shared.pages, 2);
+        assert_eq!(shared.headers.matches(&format!("  {VERSION_HEADER}: {}", shared.pages_version)).count(), 2);
+        assert!(shared.headers.contains("https://example.com/docs/a/\n  x-host: 1\n"));
+        assert!(shared.headers.contains("/docs/a/\n  x-dup: 1\n"));
+        // Missing one stored page's version line returns None
+        let broken = staged.replacen(&format!("  {VERSION_HEADER}:"), "  x-other:", 1);
+        assert!(share_one_version(&out, &broken).is_none());
+        let _ = fs::remove_dir_all(out.parent().unwrap());
     }
 
     /// A finished output and a public directory: two pages under /docs/, one outside, a rule for each (as
@@ -1004,5 +1173,67 @@ mod tests {
         assert!(mark < cleanup && js[mark..cleanup].contains("failure = error;"), "{js}");
         let removal = worker_js("removed", "removed", None, &[], &Stored::default());
         assert!(removal.contains("const SCOPE = null;") && removal.contains("new Map([])"), "{removal}");
+    }
+
+    /// Synthetic site with `page_count` generated pages under `/docs/` and one `_headers` rule per page
+    /// (plus a shared `/static/*` rule in `public/_headers`), for benchmarking `apply` and `share_one_version`.
+    fn synthetic_site(name: &str, page_count: usize) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("hermet-sw-bench-{name}-{page_count}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (out, public) = (root.join("out"), root.join("public"));
+        fs::create_dir_all(public.join("static/fonts")).unwrap();
+        fs::write(public.join("static/fonts.0123456789abcdef.css"), "@font-face{font-family:x;src:url(\"/static/fonts/x.0123456789abcdef.woff2\")}").unwrap();
+        fs::write(public.join("static/fonts/x.0123456789abcdef.woff2"), "font").unwrap();
+        fs::write(public.join("_headers"), "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n").unwrap();
+
+        let body_padding = "<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt.</p>\n".repeat(40);
+        let mut headers = String::with_capacity(page_count * 180);
+        for i in 0..page_count {
+            let dir = out.join(format!("docs/p{i:04}"));
+            fs::create_dir_all(&dir).unwrap();
+            let html = format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Page {i}</title><link rel=\"stylesheet\" href=\"/static/fonts.0123456789abcdef.css\"></head><body><h1>Page {i}</h1>{body_padding}</body></html>"
+            );
+            fs::write(dir.join("index.html"), html).unwrap();
+            headers.push_str(&format!("/docs/p{i:04}/\n  content-security-policy: {CSP}\n  x-content-type-options: nosniff\n"));
+        }
+        fs::write(out.join("_headers"), headers).unwrap();
+        (out, public)
+    }
+
+    /// Reproducible release benchmark for `service_worker::apply` and `share_one_version` at 50, 100, and 500 pages
+    /// (covering both under and over the 100-rule `_headers` folding threshold).
+    /// Run: `cargo test --release -p hermet-build service_worker_scaling_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn service_worker_scaling_bench() {
+        for page_count in [50usize, 100, 500] {
+            let (out, public) = synthetic_site("scale", page_count);
+            let t0 = std::time::Instant::now();
+            let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+            let apply_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let Applied::Stores { version, pages, .. } = applied else { panic!("expected Stores") };
+            assert_eq!(pages, page_count);
+
+            let staged_headers = fs::read_to_string(out.join("_headers")).unwrap();
+            let sw_js = fs::read_to_string(out.join("sw.js")).unwrap();
+            let sample_html = fs::read_to_string(out.join("docs/p0000/index.html")).unwrap();
+
+            let t1 = std::time::Instant::now();
+            let shared = share_one_version(&out, &staged_headers).expect("share_one_version should succeed");
+            let share_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(shared.pages, page_count);
+
+            let sw_hash = &hex(&sha256(sw_js.as_bytes()))[..16];
+            let hdr_hash = &hex(&sha256(staged_headers.as_bytes()))[..16];
+            let html_hash = &hex(&sha256(sample_html.as_bytes()))[..16];
+            let shared_hdr_hash = &hex(&sha256(shared.headers.as_bytes()))[..16];
+            let shared_sw_hash = &hex(&sha256(shared.script.as_bytes()))[..16];
+
+            println!(
+                "pages={page_count:3} | apply={apply_ms:8.2} ms | share_one_version={share_ms:7.2} ms | ver={version} sw={sw_hash} hdr={hdr_hash} html={html_hash} shared_hdr={shared_hdr_hash} shared_sw={shared_sw_hash}"
+            );
+            let _ = fs::remove_dir_all(out.parent().unwrap());
+        }
     }
 }
