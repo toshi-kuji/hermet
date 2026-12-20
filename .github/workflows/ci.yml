@@ -554,7 +554,8 @@ jobs:
       # room and no other room, a message that is not of the route's type, the form whose handler sends to a room,
       # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.cjs): the Client Island
       # connects under the page's policy (connect-src 'self'), two windows on one room see each other's words and a
-      # window on another room sees none, and a connection that ends is opened again. Nothing reaches Cloudflare
+      # window on another room sees none, a connection that ends is opened again, and the message log can be focused
+      # and scrolled with the keyboard and keeps its scroll position while scrolled up. Nothing reaches Cloudflare
       - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.py, tests/browser.cjs)
         working-directory: examples/rooms
         run: |
