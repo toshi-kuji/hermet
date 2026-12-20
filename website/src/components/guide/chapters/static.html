@@ -191,9 +191,9 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 ├── index.md
 └── guide/
     ├── index.md
-    └── links.md</code></pre></x-code><h3 id="the-standard-page">The standard page</h3><p>With <code>hermet::markdown::page</code>, you write no Rust and no template for the pages. Each page is put in the standard layout: a whole document with the title and the description in <code>&lt;head&gt;</code>, a navigation of the folder's pages, the content in <code>&lt;main class="md-content"&gt;</code>, and links to the pages before and after. With no file but <code>.md</code> files in the folder, the pages are complete.</p><ul>
+    └── links.md</code></pre></x-code><h3 id="the-standard-page">The standard page</h3><p>With <code>hermet::markdown::page</code>, you write no Rust and no template for the pages. Each page is put in the standard layout: a whole document with the title and the description in <code>&lt;head&gt;</code>, a skip link (<code>&lt;a class="md-skip-link" href="#md-content" lang="en"&gt;Skip to main content&lt;/a&gt;</code>, shown on keyboard focus), a navigation of the folder's pages, the content in <code>&lt;main id="md-content" class="md-content" tabindex="-1"&gt;</code>, and links to the pages before and after. With no file but <code>.md</code> files in the folder, the pages are complete.</p><ul>
 <li><strong>The standard CSS</strong> comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, and code blocks and tables that scroll. It has no JavaScript.</li>
-<li><strong>The language:</strong> the standard layout says <code>&lt;html lang="en"&gt;</code>, and the words Hermet writes in the navigation and the links (<code>Pages</code>, <code>Previous</code>, <code>Next</code>) are English. For another language, set <code>lang</code> in a <code>layout.html</code>. The three words stay. On a site in more than one language, the folder has a folder per language, and each page says its language: see <a href="/guide/languages#markdown">A folder of Markdown in languages</a>.</li>
+<li><strong>The language:</strong> the standard layout says <code>&lt;html lang="en"&gt;</code>, and the words Hermet writes in the skip link, the navigation and the links (<code>Skip to main content</code>, <code>Pages</code>, <code>Previous</code>, <code>Next</code>) are English. For another language, set <code>lang</code> in a <code>layout.html</code> (which replaces the skip link with your own, while <code>Pages</code>, <code>Previous</code> and <code>Next</code> stay). On a site in more than one language, the folder has a folder per language, and each page says its language (the standard layout's skip link carries <code>lang="en"</code>): see <a href="/guide/languages#markdown">A folder of Markdown in languages</a>.</li>
 </ul><h3 id="style-css">The CSS of a folder: <code>style.css</code></h3><p>A <code>style.css</code> at the folder's root is the CSS of the folder's pages, and of no other page of the site. Two folders can look different (<code>content/blog/style.css</code>, <code>content/docs/style.css</code>). It works alone, with the standard layout. Its class names keep their names, as those of <code>src/global.css</code> do.</p><p>The CSS of a page is in layers, in this order, and a later layer wins:</p><x-code class="doc-code" data-file><span class="doc-file">The order</span><pre><code>@layer markdown-default, global, layout, components, pages, markdown;</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="Layers of a page of Markdown"><table>
 <thead>
 <tr>
@@ -269,13 +269,16 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 &#123;hermet:head}
 &lt;/head&gt;
 &lt;body&gt;
+&lt;a class="skip" href="#main-content"&gt;Skip to main content&lt;/a&gt;
 &lt;header class="top"&gt;&lt;x-menu&gt;&lt;button type="button"&gt;Pages&lt;/button&gt;&#123;nav}&lt;/x-menu&gt;&lt;/header&gt;
-&lt;main class="article"&gt;&#123;body}&lt;/main&gt;
+&lt;main id="main-content" class="article" tabindex="-1"&gt;&#123;body}&lt;/main&gt;
 &#123;pagination}
 &lt;/body&gt;
 &lt;/html&gt;
 
 &lt;style&gt;
+  .skip &#123; position: absolute; inset-inline-start: -9999px; }
+  .skip:focus &#123; position: static; }
   .top &#123; border-bottom: 1px solid; }
   .article h1 &#123; font-size: 2.25rem; }
 &lt;/style&gt;</code></pre></x-code><ul>
@@ -286,7 +289,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <li>A class of the <code>&lt;style&gt;</code> must be in a <code>class</code> attribute of the file. The classes Hermet writes (<code>md-nav</code>, <code>md-pagination</code>, <code>footnotes</code>) are not of the file: a rule for one of them stops the build, and goes in <code>style.css</code>. From the layout, reach the content through an element of the layout: <code>.article h1 &#123; … }</code>.</li>
 <li>Like <code>style.css</code>, the <code>&lt;style&gt;</code> cannot have <code>url(…)</code> or <code>@import</code>. Its names are checked against your site's CSS, as those of a template are: a class with the name of a class of <code>src/global.css</code> stops the build, and so does a <code>@keyframes</code> name that <code>global.css</code> or one of your templates has.</li>
 <li><strong>A <code>&lt;script&gt;</code> is the JavaScript of the folder's pages:</strong> see <a href="#layout-script">JavaScript in <code>layout.html</code></a> below.</li>
-<li>With a <code>layout.html</code>, the standard CSS is not used: the folder's <code>style.css</code> and the layout's <code>&lt;style&gt;</code> style the whole page.</li>
+<li>With a <code>layout.html</code>, the standard layout and standard CSS are not used: the layout writes its own HTML (including any skip link), and the folder's <code>style.css</code> and the layout's <code>&lt;style&gt;</code> style the whole page.</li>
 <li>A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.</li>
 </ul><h3 id="layout-script">JavaScript in <code>layout.html</code></h3><p>A <code>&lt;script&gt;</code> in <code>layout.html</code> is the JavaScript of the folder's pages. Write it as the <code>&lt;script&gt;</code> of a <a href="/guide/client">Client Island</a>: the rules are the same. You write no Rust for it.</p><x-code class="doc-code" data-file><span class="doc-file">content/layout.html (after &lt;/html&gt;)</span><pre><code>&lt;script for="x-reading-time"&gt;
 customElements.define("x-reading-time", class extends HTMLElement &#123;
@@ -434,7 +437,7 @@ pub fn page(page: &amp;MarkdownPage) -&gt; Post &#123;
 </thead>
 <tbody>
 <tr><td data-label="File"><code>src/pages/post.rs</code></td><td data-label="What it is">The page function, and the words of the links to the pages before and after</td><td data-label="Change it to">Change those words, or give the template another value: the file's description (<code>page.description()</code>), or a list of the folder's pages (<code>page.pages()</code>)</td></tr>
-<tr><td data-label="File"><code>src/pages/post.html</code></td><td data-label="What it is">The HTML of a page of the blog: a whole document, with <code>&#123;title}</code>, <code>&#123;body}</code> and <code>&#123;turn}</code> where the values go, and a <code>&lt;style&gt;</code> for these pages alone</td><td data-label="Change it to">Change the HTML around a post, and the look of the blog's pages</td></tr>
+<tr><td data-label="File"><code>src/pages/post.html</code></td><td data-label="What it is">The HTML of a page of the blog: a whole document, with a skip link, <code>&lt;header&gt;</code> navigation, <code>&lt;main&gt;</code> with <code>&#123;title}</code>, <code>&#123;body}</code> and <code>&#123;turn}</code> where the values go, and a <code>&lt;style&gt;</code> for these pages alone</td><td data-label="Change it to">Change the HTML around a post, and the look of the blog's pages</td></tr>
 <tr><td data-label="File"><code>src/pages/post_link.html</code></td><td data-label="What it is">The HTML of one link to the page before or after, with <code>&#123;href}</code>, <code>&#123;label}</code> and <code>&#123;title}</code></td><td data-label="Change it to">Change how such a link is written</td></tr>
 </tbody>
 </table></div><p>Write the three files in <code>src/pages/</code>, add <code>pub mod post;</code> to <code>src/pages/mod.rs</code>, and name the function in the manifest:</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>// before: Hermet's standard page

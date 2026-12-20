@@ -144,6 +144,8 @@ jobs:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
         run: node scripts/check-deps.cjs
+      - name: Pinned contrast pairs of the examples
+        run: node scripts/check-example-contrast.cjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
         run: cargo build --locked -p hermet-build --bin hermet-check-public
       - name: Playwright and Chromium
@@ -462,6 +464,14 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      # The shop's forms, Origin checks, and in-place "Add to cart" updates (examples/shop), in Chromium against hermet dev:
+      # PRG without JS, 403 on cross-site and same-site other-origin submits, quantity counter, JSON API add-to-cart without
+      # reloading, and the polite status live region in buy.html
+      - name: Shop - forms, Origin checks, and in-place cart updates in Chromium (tests/forms.cjs)
+        working-directory: examples/shop
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/forms.cjs http://127.0.0.1:8788
       # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
       # a library in src/modules/ (uPlot) loaded with import(), JS loaded on the first hover, keyboard focus or touch
       # (load="hover"), when its element comes on screen (load="visible") or a media query matches (load="media …"),
@@ -554,7 +564,8 @@ jobs:
       # room and no other room, a message that is not of the route's type, the form whose handler sends to a room,
       # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.cjs): the Client Island
       # connects under the page's policy (connect-src 'self'), two windows on one room see each other's words and a
-      # window on another room sees none, and a connection that ends is opened again. Nothing reaches Cloudflare
+      # window on another room sees none, a connection that ends is opened again, and the message log can be focused
+      # and scrolled with the keyboard and keeps its scroll position while scrolled up. Nothing reaches Cloudflare
       - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.py, tests/browser.cjs)
         working-directory: examples/rooms
         run: |

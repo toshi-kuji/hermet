@@ -18,6 +18,7 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     use std::process::ExitCode;
 
+    pages::book::prepare().expect("prepare the book");
     let pages = hermet::render_main(manifest::app);
     // Without the output directory, render_main has said how the program is called
     let Some(out) = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|_| pages == ExitCode::SUCCESS) else { return pages };
