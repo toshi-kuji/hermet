@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 560" lang="ja" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="560" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="17" y="33" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">同じ依頼票がもう一度届く</text>
+<text x="333" y="32" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">Queue</text>
+<path d="M36 94L36 462" stroke="var(--grey)" stroke-width="1.7" fill="none"/>
+<path d="M41 455L36 462l-5 -7" stroke="var(--grey)" stroke-width="1.7" fill="none"/>
+<circle cx="36" cy="113" r="12" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="36" y="118" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="m">1</text>
+<circle cx="95" cy="113" r="34" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(95 113) scale(1)">
+<path d="M-27 -17H27V-6a6 6 0 0 0 0 12V17H-27V6a6 6 0 0 0 0 -12Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--warm)"/>
+<path d="M-13 -12v4m0 5v4m0 5v5" stroke="var(--rust)" stroke-width="1.4" fill="none"/>
+<text x="5" y="7" font-size="20" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">7</text>
+</g>
+<text x="146" y="109" font-size="16" font-weight="700" fill="var(--ink)" text-anchor="start" class="">印刷係が受け取る</text>
+<text x="146" y="133" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">依頼票は7番</text>
+<circle cx="36" cy="223" r="12" fill="var(--bg)" stroke="var(--green)" stroke-width="1.6"/>
+<text x="36" y="228" font-size="14" font-weight="700" fill="var(--green)" text-anchor="middle" class="m">2</text>
+<path d="M65 168H328" stroke="var(--line)" stroke-width="1" fill="none"/>
+<circle cx="95" cy="223" r="34" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(95 223) scale(0.88)">
+<rect x="-20" y="-17" width="42" height="45" fill="var(--paper)" stroke="var(--ink)" rx="3" stroke-width="1.5"/>
+<rect x="-25" y="-22" width="42" height="45" fill="var(--bg)" stroke="var(--ink)" rx="3" stroke-width="1.7"/>
+<path d="M-17 -12H9M-17 -6H-4M-17 1H9M-17 8H3M-17 15H6" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<circle cx="16" cy="17" r="12" fill="var(--mint)" stroke="var(--green)" stroke-width="1.6"/>
+<path d="M10 17l4 4 8 -9" stroke="var(--green)" stroke-width="2.4" fill="none"/>
+</g>
+<text x="146" y="219" font-size="16" font-weight="700" fill="var(--green)" text-anchor="start" class="">D1</text>
+<text x="146" y="243" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">7番の行を書き込む</text>
+<circle cx="36" cy="333" r="12" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="36" y="338" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">3</text>
+<path d="M65 278H328" stroke="var(--line)" stroke-width="1" fill="none"/>
+<circle cx="95" cy="333" r="34" fill="var(--warm)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(95 333) scale(1.1)">
+<g transform="translate(0 0) scale(1)">
+<path d="M0 -13L14 11H-14Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M0 -5V2M0 6V6.3" stroke="#182438" stroke-width="2.6" fill="none"/>
+</g>
+<g transform="translate(14 -10) scale(0.65)">
+<path d="M0 -6V-13M6 -3L11 -8M8 3H15" stroke="var(--rust)" stroke-width="2" fill="none"/>
+</g>
+</g>
+<text x="146" y="329" font-size="16" font-weight="700" fill="var(--rust)" text-anchor="start" class="">ここで中断</text>
+<text x="146" y="353" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">完了が伝わらない</text>
+<circle cx="36" cy="443" r="12" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="36" y="448" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="m">4</text>
+<path d="M65 388H328" stroke="var(--line)" stroke-width="1" fill="none"/>
+<circle cx="95" cy="443" r="34" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(95 443) scale(0.87)">
+<path d="M-27 -17H27V-6a6 6 0 0 0 0 12V17H-27V6a6 6 0 0 0 0 -12Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--warm)"/>
+<path d="M-13 -12v4m0 5v4m0 5v5" stroke="var(--rust)" stroke-width="1.4" fill="none"/>
+<text x="5" y="7" font-size="20" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">7</text>
+</g>
+<g transform="translate(95 443) scale(0.82)">
+<path d="M-25 -15Q-11 -36 13 -27L22 -23M19 -31l4 9 -10 1M25 15Q11 36 -13 27L-22 23M-19 31l-4 -9 10 -1" stroke="var(--green)" stroke-width="2.2" fill="none"/>
+</g>
+<text x="146" y="439" font-size="16" font-weight="700" fill="var(--ink)" text-anchor="start" class="">キューが再配達</text>
+<text x="146" y="463" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">もう一度、同じ7番</text>
+<rect x="0" y="512" width="350" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 512H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="175.0" y="541" font-size="13" font-weight="600" fill="var(--green)" text-anchor="middle" class="">中断しても、書き込んだ7番の行は残る</text>
+</svg>

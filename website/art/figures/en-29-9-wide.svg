@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 385" lang="en" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="740" height="385" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="740" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H740" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="28" y="33" font-size="18" font-weight="700" fill="var(--ink)" text-anchor="start" class="">The same ticket arrives again</text>
+<text x="712" y="32" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">Queue</text>
+<path d="M78 240L662 240" stroke="var(--grey)" stroke-width="1.7" fill="none"/>
+<path d="M655 245L662 240l-7 -5" stroke="var(--grey)" stroke-width="1.7" fill="none"/>
+<circle cx="104" cy="240" r="12" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="104" y="245" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="m">1</text>
+<circle cx="104" cy="124" r="48" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(104 124) scale(1.32)">
+<path d="M-27 -17H27V-6a6 6 0 0 0 0 12V17H-27V6a6 6 0 0 0 0 -12Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--warm)"/>
+<path d="M-13 -12v4m0 5v4m0 5v5" stroke="var(--rust)" stroke-width="1.4" fill="none"/>
+<text x="5" y="7" font-size="20" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">7</text>
+</g>
+<text x="104" y="205" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Print handler</text>
+<text x="104" y="286" font-size="16" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">Receives ticket 7</text>
+<circle cx="281" cy="240" r="12" fill="var(--bg)" stroke="var(--green)" stroke-width="1.6"/>
+<text x="281" y="245" font-size="14" font-weight="700" fill="var(--green)" text-anchor="middle" class="m">2</text>
+<circle cx="281" cy="124" r="48" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(281 124) scale(1.16)">
+<rect x="-20" y="-17" width="42" height="45" fill="var(--paper)" stroke="var(--ink)" rx="3" stroke-width="1.5"/>
+<rect x="-25" y="-22" width="42" height="45" fill="var(--bg)" stroke="var(--ink)" rx="3" stroke-width="1.7"/>
+<path d="M-17 -12H9M-17 -6H-4M-17 1H9M-17 8H3M-17 15H6" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<circle cx="16" cy="17" r="12" fill="var(--mint)" stroke="var(--green)" stroke-width="1.6"/>
+<path d="M10 17l4 4 8 -9" stroke="var(--green)" stroke-width="2.4" fill="none"/>
+</g>
+<text x="281" y="205" font-size="17" font-weight="700" fill="var(--green)" text-anchor="middle" class="">D1</text>
+<text x="281" y="286" font-size="16" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">Writes row 7</text>
+<circle cx="458" cy="240" r="12" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="458" y="245" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">3</text>
+<circle cx="458" cy="124" r="48" fill="var(--warm)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(458 124) scale(1.45)">
+<g transform="translate(0 0) scale(1)">
+<path d="M0 -13L14 11H-14Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M0 -5V2M0 6V6.3" stroke="#182438" stroke-width="2.6" fill="none"/>
+</g>
+<g transform="translate(14 -10) scale(0.65)">
+<path d="M0 -6V-13M6 -3L11 -8M8 3H15" stroke="var(--rust)" stroke-width="2" fill="none"/>
+</g>
+</g>
+<text x="458" y="205" font-size="17" font-weight="700" fill="var(--rust)" text-anchor="middle" class="">Interrupted</text>
+<text x="458" y="286" font-size="16" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">No confirmation</text>
+<circle cx="635" cy="240" r="12" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="635" y="245" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="middle" class="m">4</text>
+<circle cx="635" cy="124" r="48" fill="var(--paper)" stroke="none" stroke-width="1.6"/>
+<g transform="translate(635 124) scale(1.12)">
+<path d="M-27 -17H27V-6a6 6 0 0 0 0 12V17H-27V6a6 6 0 0 0 0 -12Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--warm)"/>
+<path d="M-13 -12v4m0 5v4m0 5v5" stroke="var(--rust)" stroke-width="1.4" fill="none"/>
+<text x="5" y="7" font-size="20" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">7</text>
+</g>
+<g transform="translate(635 124) scale(1.1)">
+<path d="M-25 -15Q-11 -36 13 -27L22 -23M19 -31l4 9 -10 1M25 15Q11 36 -13 27L-22 23M-19 31l-4 -9 10 -1" stroke="var(--green)" stroke-width="2.2" fill="none"/>
+</g>
+<text x="635" y="205" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Queue retries</text>
+<text x="635" y="286" font-size="16" font-weight="500" fill="var(--ink)" text-anchor="middle" class="">Same ticket 7</text>
+<rect x="0" y="337" width="740" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 337H740" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="370.0" y="366" font-size="16" font-weight="600" fill="var(--green)" text-anchor="middle" class="">The interruption leaves row 7 in the database</text>
+</svg>

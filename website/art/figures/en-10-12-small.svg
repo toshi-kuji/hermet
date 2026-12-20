@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 478" lang="en" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="478" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="17" y="33" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">GET /clock</text>
+<text x="333" y="32" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">CACHE MISS</text>
+<g transform="translate(45 99) scale(0.68)">
+<rect x="-34" y="-26" width="68" height="46" fill="var(--paper)" stroke="var(--ink)" rx="4" stroke-width="2"/>
+<rect x="-29" y="-21" width="58" height="36" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<path d="M-34 20l-8 6h84l-8 -6zM-10 23h20" stroke="var(--ink)" stroke-width="1.7" fill="var(--bg)"/>
+<rect x="-22" y="-15" width="14" height="23" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.2"/>
+<path d="M-17 -9h5M-17 -6h3" stroke="#182438" stroke-width="1.2" fill="none"/>
+<path d="M-1 -11h20M-1 -5h16M-1 1h21M-1 7h10" stroke="var(--grey)" stroke-width="1.7" fill="none"/>
+</g>
+<text x="45" y="147" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Browser</text>
+<path d="M45 159V413" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
+<g transform="translate(126 99) scale(0.38)">
+<rect x="-51" y="-41" width="102" height="94" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-56" y="-46" width="112" height="6" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="2"/>
+<rect x="-43" y="-34" width="86" height="20" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.5"/>
+<text x="0" y="-20" font-size="12" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">HIDAMARI</text>
+<rect x="-39" y="6" width="36" height="47" fill="var(--bg)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-33" y="14" width="23" height="23" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="1.4"/>
+<path d="M-31 42h19M-26 25l6 -6M-24 30l6 -6M-7 36v5" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<rect x="4" y="7" width="39" height="37" fill="var(--mint)" stroke="var(--ink)" rx="0" stroke-width="1.7"/>
+<path d="M8 40V28h6v12M17 40V23h6v17M27 26l6 -2l5 14l-6 2z" stroke="var(--ink)" stroke-width="1.45" fill="#ff9828"/>
+<path d="M6 40H41M28 29l5 -2" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<path d="M-54 -12h12L-49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-42 -12h12L-35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-30 -12h12L-21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-18 -12h12L-7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-6 -12h12L7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M6 -12h12L21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M18 -12h12L35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M30 -12h12L49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M42 -12h12L63 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-63 5h126M-54 -12h108" stroke="var(--ink)" stroke-width="1.8" fill="none"/>
+<path d="M-51 -35h-24v15M-73 -28l8 -7" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<rect x="-84" y="-24" width="23" height="20" fill="#ff9828" stroke="var(--ink)" rx="2" stroke-width="1.7"/>
+<path d="M-80 -18q4 -2 7 1q3 -3 8 -1v9q-5 -2 -8 0q-3 -2 -7 0zM-73 -17v8" stroke="#182438" stroke-width="1.1" fill="#fff"/>
+<g transform="translate(72 43) scale(1)">
+<path d="M-7 -4q-14 -5 -10 -15q10 2 11 13M-3 -6q-8 -21 0 -24q10 9 1 23M0 -5q4 -16 14 -16Q17 -10 0 -5" stroke="var(--ink)" stroke-width="1.6" fill="var(--mint)"/>
+<path d="M-14 -6H9L6 10H-10Z" stroke="var(--ink)" stroke-width="1.6" fill="var(--warm)"/>
+<path d="M-14 -2H9M3 2v4" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+</g>
+<text x="126" y="147" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Gate</text>
+<path d="M126 159V413" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
+<g transform="translate(208 99) scale(0.77)">
+<path d="M-30 23V-13L-21 -24H21L30 -13V23Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--paper)"/>
+<rect x="-30" y="-13" width="60" height="36" fill="var(--mint)" stroke="var(--ink)" rx="2" stroke-width="1.8"/>
+<rect x="-26" y="-10" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="-7" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<rect x="-26" y="6" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="9" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<path d="M-36 23H37M-22 -19H22" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+</g>
+<text x="208" y="147" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Edge cache</text>
+<path d="M208 159V413" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
+<g transform="translate(303 99) scale(0.39)">
+<rect x="-54" y="-18" width="102" height="59" fill="var(--paper)" stroke="var(--ink)" rx="7" stroke-width="2"/>
+<rect x="-39" y="-52" width="72" height="39" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="2"/>
+<path d="M-27 -40h31M-27 -34h46M-27 -28h41" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<rect x="-61" y="-14" width="115" height="54" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="2"/>
+<rect x="-44" y="-22" width="82" height="6" fill="var(--ink)" stroke="var(--ink)" rx="2" stroke-width="1"/>
+<circle cx="41" cy="-3" r="3" fill="#ff9828" stroke="var(--ink)" stroke-width="1.3"/>
+<path d="M-52 -3h12M-35 -3h4" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+<rect x="-48" y="8" width="88" height="22" fill="var(--ink)" stroke="var(--ink)" rx="3" stroke-width="1"/>
+<path d="M-35 15H29L39 54H-51Z" stroke="var(--ink)" stroke-width="2" fill="var(--paper)"/>
+<path d="M-23 24h15l-2 18h-18Z" stroke="var(--ink)" stroke-width="1.45" fill="#ff9828"/>
+<path d="M-1 25h19M-1 30h24M-1 35h19M-1 40h25" stroke="var(--grey)" stroke-width="1.5" fill="none"/>
+<rect x="42" y="45" width="38" height="9" fill="var(--paper)" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M49 45v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<rect x="46" y="36" width="38" height="9" fill="#ff9828" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M53 36v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<rect x="42" y="27" width="38" height="9" fill="var(--bg)" stroke="var(--ink)" rx="2" stroke-width="1.6"/>
+<path d="M49 27v9m5 -5h14" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<g transform="translate(55 -34) scale(1)">
+<path d="M0 -6V-13M6 -3L11 -8M8 3H15" stroke="var(--rust)" stroke-width="2" fill="none"/>
+</g>
+<path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+</g>
+<text x="303" y="147" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Renderer</text>
+<path d="M303 159V413" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
+<path d="M48 186L122 186" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<path d="M115 191L122 186l-7 -5" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<circle cx="85" cy="186" r="11" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="85" y="191" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">1</text>
+<text x="140" y="191" font-size="13" font-weight="500" fill="var(--rust)" text-anchor="start" class="">GET /clock</text>
+<path d="M129 228L204 228" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<path d="M197 233L204 228l-7 -5" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<circle cx="167" cy="228" r="11" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="167" y="233" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">2</text>
+<text x="222" y="233" font-size="13" font-weight="500" fill="var(--rust)" text-anchor="start" class="">Lookup</text>
+<path d="M211 270L299 270" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<path d="M292 275L299 270l-7 -5" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<circle cx="255" cy="270" r="11" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="255" y="275" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">3</text>
+<rect x="54" y="260" width="148" height="20" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<text x="194" y="275" font-size="13" font-weight="500" fill="var(--rust)" text-anchor="end" class="">Cache miss</text>
+<circle cx="303" cy="312" r="11" fill="var(--bg)" stroke="var(--rust)" stroke-width="1.6"/>
+<text x="303" y="317" font-size="14" font-weight="700" fill="var(--rust)" text-anchor="middle" class="m">4</text>
+<rect x="65" y="299" width="222" height="26" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<text x="281" y="317" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="end" class="">Read clock · clock::load</text>
+<path d="M300 354L130 354" stroke="var(--green)" stroke-width="2" fill="none"/>
+<path d="M137 349L130 354l7 5" stroke="var(--green)" stroke-width="2" fill="none"/>
+<circle cx="255.5" cy="354" r="11" fill="var(--bg)" stroke="var(--green)" stroke-width="1.6"/>
+<text x="255.5" y="359" font-size="14" font-weight="700" fill="var(--green)" text-anchor="middle" class="m">5</text>
+<rect x="204" y="350" width="8" height="8" fill="var(--green)" stroke="none" rx="1" stroke-width="1"/>
+<rect x="14" y="343" width="102" height="22" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<text x="114" y="359" font-size="13" font-weight="500" fill="var(--green)" text-anchor="end" class="">Save for 60 s</text>
+<path d="M123 396L49 396" stroke="var(--green)" stroke-width="2" fill="none"/>
+<path d="M56 391L49 396l7 5" stroke="var(--green)" stroke-width="2" fill="none"/>
+<circle cx="85" cy="396" r="11" fill="var(--bg)" stroke="var(--green)" stroke-width="1.6"/>
+<text x="85" y="401" font-size="14" font-weight="700" fill="var(--green)" text-anchor="middle" class="m">6</text>
+<rect x="135" y="386" width="214" height="20" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<text x="140" y="401" font-size="13" font-weight="500" fill="var(--green)" text-anchor="start" class="">private, no-store</text>
+<rect x="0" y="430" width="350" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 430H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="175.0" y="459" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Renderer builds the HTML. The edge saves a copy.</text>
+</svg>

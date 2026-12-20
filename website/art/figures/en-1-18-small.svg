@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 606" lang="en" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="606" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="52" width="350" height="554" fill="url(#dots)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="17" y="33" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Caching the whole page</text>
+<text x="333" y="32" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">/books/1</text>
+<g transform="translate(108 87) scale(0.68)">
+<circle cx="0" cy="0" r="28" fill="var(--mint)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--mint)"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-13 -5Q-20 -22 -4 -22Q8 -25 12 -18Q18 -14 13 -5L7 -13Q0 -6 -9 -9L-12 -5" stroke="var(--ink)" stroke-width="1.5" fill="var(--ink)"/>
+<path d="M-11 -4h8v3q0 5 -8 1ZM3 -4h8v4q-8 4 -8 -1ZM-3 -3h6" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+<path d="M-11 15l4 8M10 15l-4 8" stroke="var(--ink)" stroke-width="1.1" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<text x="191" y="93" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Tanaka</text>
+<g transform="translate(43.0 116) scale(1)">
+<g transform="translate(0 0) scale(1)">
+<rect x="0" y="0" width="264" height="160" fill="var(--bg)" stroke="var(--ink)" rx="9" stroke-width="1.5"/>
+<path d="M0 29H264" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<circle cx="13" cy="15" r="2.2" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="21" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="29" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="142.0" y="19" font-size="12" font-weight="500" fill="var(--grey)" text-anchor="middle" class="m">/books/1</text>
+</g>
+<rect x="10" y="39" width="244" height="33" fill="var(--paper)" stroke="var(--line)" rx="6" stroke-width="1.4"/>
+<text x="20" y="61" font-size="15" font-weight="650" fill="var(--ink)" text-anchor="start" class="">Hello, Tanaka</text>
+<g transform="translate(191 46) scale(0.9)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<circle cx="231" cy="55" r="11" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<text x="231" y="60" font-size="14" font-weight="700" fill="#182438" text-anchor="middle" class="">2</text>
+<g transform="translate(23 83) scale(1)">
+<g transform="translate(0 0) scale(0.92)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="64" y="22" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Rust for Beginners</text>
+<text x="64" y="46" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">¥2,800</text>
+<path d="M64 60H157" stroke="var(--line)" stroke-width="3" fill="none"/>
+</g>
+</g>
+<text x="175" y="299" font-size="14" font-weight="600" fill="var(--green)" text-anchor="middle" class="">Save Tanaka’s page</text>
+<g transform="translate(108 335) scale(0.68)">
+<circle cx="0" cy="0" r="28" fill="var(--warm)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-21 -7 -15 -15Q-13 -23 -4 -21Q3 -26 8 -21Q20 -22 14 -6L12 -3L8 -14Q2 -6 -9 -9Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--ink)"/>
+<path d="M-8 12Q0 23 8 12" stroke="var(--ink)" stroke-width="1.25" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<text x="191" y="341" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Suzuki</text>
+<g transform="translate(43.0 364) scale(1)">
+<g transform="translate(0 0) scale(1)">
+<rect x="0" y="0" width="264" height="160" fill="var(--bg)" stroke="var(--ink)" rx="9" stroke-width="1.5"/>
+<path d="M0 29H264" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<circle cx="13" cy="15" r="2.2" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="21" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="29" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="142.0" y="19" font-size="12" font-weight="500" fill="var(--grey)" text-anchor="middle" class="m">/books/1</text>
+</g>
+<rect x="10" y="39" width="244" height="33" fill="var(--warm)" stroke="var(--rust)" rx="6" stroke-width="1.4"/>
+<text x="20" y="61" font-size="15" font-weight="650" fill="var(--rust)" text-anchor="start" class="">Hello, Tanaka</text>
+<g transform="translate(191 46) scale(0.9)">
+<path d="M0 1h4l3 13h13l3 -10H5M9 9h11" stroke="var(--ink)" stroke-width="1.9" fill="none"/>
+<circle cx="9" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="18" cy="18" r="1.9" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<circle cx="231" cy="55" r="11" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<text x="231" y="60" font-size="14" font-weight="700" fill="#182438" text-anchor="middle" class="">2</text>
+<g transform="translate(23 83) scale(1)">
+<g transform="translate(0 0) scale(0.92)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="64" y="22" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Rust for Beginners</text>
+<text x="64" y="46" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">¥2,800</text>
+<path d="M64 60H157" stroke="var(--line)" stroke-width="3" fill="none"/>
+</g>
+</g>
+<text x="175" y="547" font-size="14" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">Send the saved page to Suzuki</text>
+<path d="M23 192L23 443" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<path d="M28 436L23 443l-5 -7" stroke="var(--rust)" stroke-width="2" fill="none"/>
+<rect x="0" y="558" width="350" height="48" fill="var(--warm)" stroke="none" rx="0" stroke-width="1"/>
+<g transform="translate(36.0 582) scale(1)">
+<path d="M0 -13L14 11H-14Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M0 -5V2M0 6V6.3" stroke="#182438" stroke-width="2.6" fill="none"/>
+</g>
+<text x="191.0" y="588" font-size="13" font-weight="650" fill="var(--rust)" text-anchor="middle" class="">Suzuki sees Tanaka’s name and cart</text>
+</svg>

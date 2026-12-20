@@ -49,7 +49,10 @@ assert.match(japanese, / lang="ja"/);
 assert.match(japanese, / hreflang="ja"/);
 
 const diagrams = fs.readFileSync(path.join(__dirname, "../src/pages/book/diagrams.txt"), "utf8").trim().split(/\s+/);
-const illustrated = ["1-20", "1-21", "1-22"];
+const illustrated = [
+  "1-11", "1-18", "1-19", "1-20", "1-21", "1-22",
+  "10-12", "10-13", "11-5", "13-3", "29-9", "33-3", "34-1",
+];
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
   const seen = new Set();
   const image = "og-book-" + lang + ".png";
@@ -122,6 +125,10 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         assert.ok(!seen.has(file), "duplicate figure " + file);
         seen.add(file);
         const svg = read("figures/" + file);
+        if (/-(wide|small)\.svg$/.test(file)) {
+          const source = fs.readFileSync(path.join(__dirname, "../art/figures", file), "utf8");
+          assert.equal(svg, source, file + " artwork in the rendered site");
+        }
         assert.ok(svg.includes(`lang="${lang}"`), file);
         assert.match(svg, /prefers-color-scheme:\s*dark/, file);
         assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bhref=/i, file);
