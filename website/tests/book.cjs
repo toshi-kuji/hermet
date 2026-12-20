@@ -12,8 +12,14 @@ assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")
 for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"]) {
   assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
 }
-assert.ok(read("guide.html").includes('href="/book/"'), "guide.html links to /book/");
-assert.ok(read("guide.html").includes('href="/ja/book/"'), "guide.html links to /ja/book/");
+// The header also links to the book. Only count links inside the new note.
+const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
+const note = read("guide.html").match(/<p\b[^>]*\bdata-book-note\b[^>]*>.*?<\/p>/s)?.[0];
+assert.ok(note, "Guide book note");
+assert.deepEqual(hrefs(note), ["/book/", "/ja/book/"]);
+const japanese = note.match(/<a\b[^>]*href="\/ja\/book\/"[^>]*>/)?.[0];
+assert.match(japanese, / lang="ja"/);
+assert.match(japanese, / hreflang="ja"/);
 
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
   const image = "og-book-" + lang + ".png";
@@ -56,15 +62,32 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.ok(html.includes(`href="${root}#contents"`), url);
     if (index === 0) {
       assert.ok(html.includes('id="contents"'));
-      for (const vol of ["vol-1", "vol-2", "vol-3"]) {
-        assert.ok(html.includes(`id="${vol}"`), url + " " + vol);
-      }
-      assert.ok(html.includes(`href="${root}appendices/k/"`), url + " appendix k shortcut");
-      assert.ok(html.includes('href="/guide"'), url + " guide shortcut");
+      // The regular contents already link to Appendix K.
+      const routes = html.match(/<nav class="bk-routes"[^>]*>.*?<\/nav>/s)?.[0];
+      assert.ok(routes, url + " reading routes");
+      assert.deepEqual(hrefs(routes), [
+        urls[1], "#vol-2", root + "appendices/k/", root + "chapter-10/10-01/",
+        root + "chapter-02/02-01/", "/guide",
+      ], url + " reading routes");
+
+      // The volume headings belong before Parts 1, 4 and 7. Appendices stand alone.
+      const outline = Array.from(html.matchAll(/id="(vol-\d+)"|<h([34])\b/g), m => m[1] || "h" + m[2]);
+      assert.deepEqual(outline, [
+        "vol-1", "h3", "h4", "h4", "h4",
+        "vol-2", "h3", "h4", "h4", "h4",
+        "vol-3", "h3", "h4", "h4", "h4", "h3",
+      ], url + " volume and part headings");
       assert.ok(html.includes(`class="bk-button" href="${urls[1]}"`));
       const links = Array.from(html.matchAll(/class="bk-section" href="([^"]+)"/g), m => m[1]);
       assert.deepEqual(links, urls.slice(1));
     } else {
+      if (page === "appendices/k/" || page === "chapter-01/01-01/") {
+        const body = html.match(/<article>.*?<\/article>/s)?.[0];
+        assert.ok(body, url);
+        for (const target of ["chapter-10/10-01/", "chapter-02/02-01/"]) {
+          assert.ok(hrefs(body).includes(root + target), url + " shortcut to " + target);
+        }
+      }
       assert.ok(html.includes(`href="${url}" aria-current="page"`), url);
       for (const [rel, target] of [["prev", urls[index - 1]], ["next", urls[index + 1]]]) {
         const link = html.match(new RegExp(`href="([^"]+)" rel="${rel}"`));
