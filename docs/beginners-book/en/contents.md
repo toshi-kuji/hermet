@@ -2,6 +2,8 @@
 
 **Hermet v0.13.0** · In Section 2-7 you’ll first run the one-page site made by `hermet new`, then use the [bookstore practice files](../practice/src). Keep the `practice` folder with both editions of the book.
 
+This book is for readers learning Rust, Cloudflare, or web back-ends step by step. If you already build web apps with Rust and want a shorter path, try the [Hermet Guide](https://hermet.build/guide). You can read the book at your own pace: **Volume 1 (Parts 1–3, Chapters 1–13)** covers serving pages and Hermet’s three display modes (Chapters 1–4 already reach your first deploy); **Volume 2 (Parts 4–6, Chapters 14–28)** finishes forms, storage, and login as a complete foundation for a web app; **Volume 3 (Parts 7–9, Chapters 29–40)** adds optional advanced features (pick any chapter in Part 7), capstones, and operations. Experienced developers can start with [Appendix K](appendices/k.md) and Chapters 10–13.
+
 ## Part 1 — Publish your first website
 
 ### Chapter 1 — What can you build with Hermet?

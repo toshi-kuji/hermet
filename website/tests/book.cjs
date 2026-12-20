@@ -12,6 +12,8 @@ assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")
 for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"]) {
   assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
 }
+assert.ok(read("guide.html").includes('href="/book/"'), "guide.html links to /book/");
+assert.ok(read("guide.html").includes('href="/ja/book/"'), "guide.html links to /ja/book/");
 
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
   const image = "og-book-" + lang + ".png";
@@ -54,6 +56,11 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.ok(html.includes(`href="${root}#contents"`), url);
     if (index === 0) {
       assert.ok(html.includes('id="contents"'));
+      for (const vol of ["vol-1", "vol-2", "vol-3"]) {
+        assert.ok(html.includes(`id="${vol}"`), url + " " + vol);
+      }
+      assert.ok(html.includes(`href="${root}appendices/k/"`), url + " appendix k shortcut");
+      assert.ok(html.includes('href="/guide"'), url + " guide shortcut");
       assert.ok(html.includes(`class="bk-button" href="${urls[1]}"`));
       const links = Array.from(html.matchAll(/class="bk-section" href="([^"]+)"/g), m => m[1]);
       assert.deepEqual(links, urls.slice(1));

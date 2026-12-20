@@ -35,10 +35,29 @@ struct Cover {
     line2: &'static str,
     contents: &'static str,
     stats: &'static str,
+    routes_label: &'static str,
+    route1_label: &'static str,
+    route1_title: &'static str,
+    route1_desc: &'static str,
+    route2_label: &'static str,
+    route2_title: &'static str,
+    route2_desc: &'static str,
+    route3_label: &'static str,
+    route3_title: &'static str,
+    route3_k: &'static str,
+    route3_guide: &'static str,
+    appendix_k: Url,
     toc: Markup,
 }
 hermet::template!(Cover, "pages/cover.html");
+struct Volume {
+    id: &'static str,
+    label: &'static str,
+    summary: &'static str,
+}
+hermet::template!(Volume, "pages/volume.html");
 struct Part {
+    volume: Markup,
     number: String,
     title: String,
     chapters: Markup,
@@ -146,8 +165,26 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
     let main = if cover {
         let mut offset = 0;
         let mut ch = 0;
-        let toc = Markup::each(outline.split("\n## ").skip(1).map(|part| {
+        let toc = Markup::each(outline.split("\n## ").skip(1).enumerate().map(|(idx, part)| {
             let (number, title) = split(part.lines().next().unwrap());
+            let volume = match idx {
+                0 => Some(Volume {
+                    id: "vol-1",
+                    label: tr("Volume 1 · Chapters 1–13", "第1巻・第1〜13章"),
+                    summary: tr("Publish your first site and learn Hermet’s three display modes", "公開までと3つの表示方法"),
+                }),
+                3 => Some(Volume {
+                    id: "vol-2",
+                    label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
+                    summary: tr("Forms, storage, and login — a complete web app foundation", "入力・DB・認証（ここまでで土台が完成）"),
+                }),
+                6 => Some(Volume {
+                    id: "vol-3",
+                    label: tr("Volume 3 · Chapters 29–40", "第3巻・第29〜40章"),
+                    summary: tr("Optional advanced features (Part 7), capstones, and operations", "応用機能（選択式）・総合演習・運用"),
+                }),
+                _ => None,
+            };
             let chapters = if number.is_empty() {
                 list(&entries[offset..])
             } else {
@@ -165,6 +202,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
                 }))
             };
             Part {
+                volume: Markup::each(volume),
                 number: number.into(),
                 title: title.into(),
                 chapters,
@@ -179,6 +217,18 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             line2: tr("web development in Rust", "Web開発入門"),
             contents,
             stats: tr("40 chapters · 13 appendices", "全40章・付録13編"),
+            routes_label: tr("Choose a starting point", "読み始め方の目安"),
+            route1_label: tr("New to Rust or web", "はじめての方"),
+            route1_title: tr("Chapters 1–4 first", "まずは第1〜4章"),
+            route1_desc: tr("Go from zero to publishing a live site online.", "環境構築からインターネット公開まで通します。"),
+            route2_label: tr("Full web app", "実用アプリまで"),
+            route2_title: tr("Through Chapter 28", "第2巻（第28章）で一区切り"),
+            route2_desc: tr("Forms, D1/KV/R2, and auth. Part 7 is pick-and-choose.", "入力・DB・認証まで完成。第7部は選択式です。"),
+            route3_label: tr("Experienced?", "経験者の方"),
+            route3_title: tr("Take a shorter path", "全体像から先に読む"),
+            route3_k: tr("Appendix K → Ch 10–13", "付録K → 第10〜13章"),
+            route3_guide: tr("Hermet Guide", "Hermet ガイド"),
+            appendix_k: url(&format!("{home}appendices/k/")),
             toc,
         })
     } else {
