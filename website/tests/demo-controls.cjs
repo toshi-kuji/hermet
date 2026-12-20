@@ -443,8 +443,14 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion hand-start /: answers 200", res !== null && res.status() === 200, res && res.status());
-        await page.evaluate(() => customElements.whenDefined("x-stage"));
-        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
+        // Enter the lazy loader's 200px margin without triggering the stage's autoplay observer.
+        await page.locator("#cache x-stage").evaluate(stage => {
+          window.scrollBy({ top: stage.getBoundingClientRect().top - innerHeight - 80, behavior: "instant" });
+        });
+        await page.waitForFunction(() => {
+          const stage = document.querySelector("#cache x-stage");
+          return stage.dataset.ready && stage.querySelector("x-island-demo").dataset.ready;
+        }, null, { timeout: 5000 });
 
         const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
         const beforeStart = await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").dataset.state);
