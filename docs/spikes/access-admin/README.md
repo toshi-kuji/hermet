@@ -6,7 +6,11 @@ This standalone experiment adds no Hermet API. It separates two questions.
 Can Rust read the identity for this request? Can another Worker call a named
 Rust handler without giving it an HTTP route?
 
-## Results
+See the [follow-up edge measurements](edge.md) for the signed-in and
+service token tests. **With Static Assets attached the tested Worker lost
+Access context even on a dynamic path.**
+
+## Initial results
 
 | Environment | Request | Observed |
 | --- | --- | --- |
@@ -81,17 +85,16 @@ bindings and same-Worker calls through `ctx.exports`. Enforce authorization
 before sending a narrowly defined operation. Never proxy arbitrary public
 requests to the binding.
 
-## Remaining checks before accepting the boundary
+## Decision after the edge checks
 
-- Compare direct Worker Access and hostname/path Access on disposable routes
-  with a signed-in browser, a signed-out browser, WARP and a service token.
-  Record field presence and status only. Include static HTML and files.
-- Repeat public route checks on a custom hostname and a version preview.
-  Disabling previews did not exercise a live preview. Verify a binding that
-  omits the entrypoint reaches only the default handler and check an unbound
-  caller. Keep #389 implementation on hold until these checks pass.
-- Repeat with the actual Hermet packaging and development server before
-  shipping. No settings on existing Workers or Access applications were changed.
+- Keep #136 fail-closed. An Access login can succeed while the Worker sees
+  no identity. Resolve the Static Assets case before committing to a
+  context-only API. WARP remains untested on a registered device.
+- The named fetch transport for #389 passed the routing checks. This alone
+  does not authorize operations. Keep the identity boundary and per-operation
+  authorization as prerequisites for real admin operations.
+- Repeat with actual Hermet packaging and the development server before
+  shipping.
 
 ## Reproduce locally
 
