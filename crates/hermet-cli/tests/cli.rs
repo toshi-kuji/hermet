@@ -582,9 +582,9 @@ fn hermet_new_takes_a_template_by_name() {
 
     // i18n: the languages, the page and the folder of each language; todo: the page and its Client Island. Each checks
     // as it is, and is the same files in the current folder
-    let i18n = ["Cargo.toml", "src/lang.rs", "src/manifest.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_language.html", "content/en/index.md", "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md"];
+    let i18n = ["Cargo.toml", "src/lang.rs", "src/manifest.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_current.html", "src/pages/article_language.html", "content/en/index.md", "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md"];
     let todo = ["Cargo.toml", "src/manifest.rs", "src/components/mod.rs", "src/components/todo.html", "src/pages/home.rs", "src/pages/home.html"];
-    for (template, project, count, last, files) in [("i18n", "my-guide", 20, "src/lang.rs", &i18n[..]), ("todo", "my-list", 15, "src/components/todo.html", &todo[..])] {
+    for (template, project, count, last, files) in [("i18n", "my-guide", 21, "src/lang.rs", &i18n[..]), ("todo", "my-list", 15, "src/components/todo.html", &todo[..])] {
         let (code, out, err) = hermet(&["new", project, "--template", template, "--hermet-path", repo], &dir);
         assert_eq!(code, Some(0), "{err}");
         assert!(out.starts_with(&format!("Created {project} ({count} files).\n")) && out.lines().last().unwrap().contains(last), "{out}");
@@ -631,7 +631,7 @@ fn update_keeps_what_the_owner_changed_in_a_site_made_from_a_template() {
     fs::write(site.join("src/lang.rs"), lang.replace("次の記事：", "次へ：")).unwrap();
     fs::write(site.join("content/ja/translate.md"), "+++\ntitle = \"記事を翻訳する\"\norder = 2\n+++\n\n# 記事を翻訳する\n").unwrap();
     let html = fs::read_to_string(site.join("src/pages/article.html")).unwrap();
-    fs::write(site.join("src/pages/article.html"), html.replace("<main>", "<main class=\"wide\">")).unwrap();
+    fs::write(site.join("src/pages/article.html"), html.replace("<main class=\"main\" id=\"main-content\" tabindex=\"-1\">", "<main class=\"main wide\" id=\"main-content\" tabindex=\"-1\">")).unwrap();
     let agents = fs::read_to_string(site.join("AGENTS.md")).unwrap();
     fs::write(site.join("AGENTS.md"), format!("{agents}\n## This site\n\n- The Japanese words are reviewed by the owner.\n")).unwrap();
     // The site at an older version

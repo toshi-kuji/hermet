@@ -1148,6 +1148,9 @@ fn the_blog_template_builds_as_it_is_made() {
     assert!(index.contains("<title>Blog</title>") && index.contains("<li><a href=\"/blog/first-post/\">A first post</a></li>") && index.contains("<li><a href=\"/blog/second-post/\">A second post</a></li>"), "{index}");
     assert!(index.contains("<a href=\"/blog/first-post/\">Next: A first post</a>") && !index.contains("Previous: "), "{index}");
     // A post: its title, the site's CSS and the page's own, the way back, and the pages before and after
+    for page_html in [&index, &first, &second] {
+        assert!(page_html.contains("href=\"#main-content\">Skip to main content</a>\n<header ") && page_html.contains("<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main ") && page_html.contains("id=\"main-content\" tabindex=\"-1\">\n"), "{page_html}");
+    }
     assert!(first.contains("<title>A first post</title>") && first.contains("<h1 id=\"c-a-first-post\">A first post</h1>") && first.contains("<a href=\"/\">Home</a>"), "{first}");
     assert!(first.contains("<a href=\"/blog/\">Previous: Blog</a>") && first.contains("<a href=\"/blog/second-post/\">Next: A second post</a>"), "{first}");
     assert!(first.contains("body{margin:0;") && first.contains("{display:flex;") && !first.contains("<script") && !first.contains("md-nav"), "{first}");
@@ -1181,7 +1184,7 @@ fn the_i18n_template_builds_as_it_is_made() {
     }
     let (printed, base, repo) = new_site_here("handbook", &["--template", "i18n"]);
     let site = base.join("handbook");
-    assert!(printed.contains("Created the project handbook in the current folder (20 files).") && printed.contains("src/lang.rs") && !printed.contains("cd "), "{printed}");
+    assert!(printed.contains("Created the project handbook in the current folder (21 files).") && printed.contains("src/lang.rs") && !printed.contains("cd "), "{printed}");
     let run = |script: &str, log: &str| {
         let log = base.join(log);
         let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
@@ -1209,18 +1212,21 @@ fn the_i18n_template_builds_as_it_is_made() {
     let (en, en_two, en_only) = (page("index.html"), page("two-languages/index.html"), page("translate/index.html"));
     let (ja, ja_two) = (page("ja/index.html"), page("ja/two-languages/index.html"));
     // Each page says its language, and names its lists in it
-    for (html, lang, pages, turn) in [(&en, "en", "Pages", "Previous and next article"), (&en_two, "en", "Pages", "Previous and next article"), (&en_only, "en", "Pages", "Previous and next article"), (&ja, "ja", "ページ一覧", "前後の記事"), (&ja_two, "ja", "ページ一覧", "前後の記事")] {
+    for (html, lang, skip, pages, turn) in [(&en, "en", "Skip to main content", "Pages", "Previous and next article"), (&en_two, "en", "Skip to main content", "Pages", "Previous and next article"), (&en_only, "en", "Skip to main content", "Pages", "Previous and next article"), (&ja, "ja", "本文へスキップ", "ページ一覧", "前後の記事"), (&ja_two, "ja", "本文へスキップ", "ページ一覧", "前後の記事")] {
         assert!(html.contains(&format!("<html lang=\"{lang}\" dir=\"ltr\">")), "{html}");
+        assert!(html.contains(&format!("href=\"#main-content\">{skip}</a>\n<header ")) && html.contains("</header>\n<main ") && html.contains("id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
         assert!(html.contains(&format!("aria-label=\"{pages}\">")) && html.contains(&format!("aria-label=\"{turn}\">")), "{html}");
+        assert!(!html.contains("aria-current=\"false\""), "{html}");
         // The site's CSS and the page's own, and no script and nothing of the standard page
         assert!(html.contains("body{margin:0;") && html.contains("{display:flex;") && !html.contains("<script") && !html.contains("md-nav"), "{html}");
     }
     assert!(en.contains("<title>Home</title>") && en.contains("<h1 id=\"c-hello-hermet\">Hello, Hermet!</h1>") && ja.contains("<title>ホーム</title>") && ja.contains("こんにちは、Hermet！</h1>"), "{en}{ja}");
-    // The list of pages is the pages of the page's language: three in English, two in Japanese
-    let listed = "<a href=\"/\">Home</a>\n<a href=\"/two-languages/\">How this site is in two languages</a>\n<a href=\"/translate/\">Translate an article</a>\n</nav>";
-    assert!(en.contains(listed) && en_two.contains(listed) && en_only.contains(listed), "{en}");
-    let listed = "<a href=\"/ja/\">ホーム</a>\n<a href=\"/ja/two-languages/\">このサイトを2つの言語で作るしくみ</a>\n</nav>";
-    assert!(ja.contains(listed) && ja_two.contains(listed) && !ja.contains("translate"), "{ja}");
+    // The list of pages is the pages of the page's language: three in English, two in Japanese, with aria-current="page" only on the active page
+    assert!(en.contains("<a href=\"/\" aria-current=\"page\">Home</a>\n<a href=\"/two-languages/\">How this site is in two languages</a>\n<a href=\"/translate/\">Translate an article</a>\n</nav>"), "{en}");
+    assert!(en_two.contains("<a href=\"/\">Home</a>\n<a href=\"/two-languages/\" aria-current=\"page\">How this site is in two languages</a>\n<a href=\"/translate/\">Translate an article</a>\n</nav>"), "{en_two}");
+    assert!(en_only.contains("<a href=\"/\">Home</a>\n<a href=\"/two-languages/\">How this site is in two languages</a>\n<a href=\"/translate/\" aria-current=\"page\">Translate an article</a>\n</nav>"), "{en_only}");
+    assert!(ja.contains("<a href=\"/ja/\" aria-current=\"page\">ホーム</a>\n<a href=\"/ja/two-languages/\">このサイトを2つの言語で作るしくみ</a>\n</nav>") && !ja.contains("translate"), "{ja}");
+    assert!(ja_two.contains("<a href=\"/ja/\">ホーム</a>\n<a href=\"/ja/two-languages/\" aria-current=\"page\">このサイトを2つの言語で作るしくみ</a>\n</nav>"), "{ja_two}");
     // The links to the pages before and after, in the page's language, with none past an end
     assert!(en.contains("<a href=\"/two-languages/\">Next article: How this site is in two languages</a>") && !en.contains("Previous article: "), "{en}");
     assert!(en_two.contains("<a href=\"/\">Previous article: Home</a>") && en_two.contains("<a href=\"/translate/\">Next article: Translate an article</a>"), "{en_two}");
@@ -1253,6 +1259,7 @@ fn the_i18n_template_builds_as_it_is_made() {
     assert!(en_only.contains("<a href=\"/ja/translate/\" lang=\"ja\" hreflang=\"ja\">日本語</a>") && ja_only.contains("<a href=\"/translate/\" lang=\"en\" hreflang=\"en\">English</a>"), "{en_only}{ja_only}");
     assert!(ja_only.contains("<html lang=\"ja\" dir=\"ltr\">") && ja_only.contains("<title>記事を翻訳する</title>") && ja_only.contains("<a href=\"/ja/two-languages/\">前の記事：このサイトを2つの言語で作るしくみ</a>") && ja_only.contains("<a href=\"/ja/\">最初のページ</a>"), "{ja_only}");
     assert!(ja.contains("<a href=\"/ja/translate/\">記事を翻訳する</a>\n</nav>"), "{ja}");
+    assert!(ja_only.contains("<a href=\"/ja/translate/\" aria-current=\"page\">記事を翻訳する</a>\n</nav>"), "{ja_only}");
     // The builds wrote nothing into what the owner changed
     assert_eq!(fs::read_to_string(site.join("src/lang.rs")).unwrap(), changed);
     assert_eq!(fs::read_to_string(site.join("content/ja/translate.md")).unwrap(), translation);
@@ -1368,7 +1375,9 @@ fn the_docs_template_builds_as_it_is_made() {
     assert!(first.contains("<a href=\"/about/\">how this site is made, and how to change it</a>") && first.contains("<a href=\"/about/\" rel=\"next\"><span>Next</span> How this site is made</a>"), "{first}");
     assert!(second.contains("<title>How this site is made</title>") && second.contains("<li><a href=\"/about/\" aria-current=\"page\">How this site is made</a></li>") && second.contains("<a href=\"/\" rel=\"prev\"><span>Previous</span> pages</a>"), "{second}");
     // The standard layout and the standard CSS: the folder has no file to change them
-    assert!(first.contains("@layer markdown-default {") && first.contains("<main class=\"md-content\">") && !first.contains("<script"), "{first}");
+    let skip = "<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>";
+    assert!(first.contains("@layer markdown-default {") && first.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\">") && !first.contains("<script"), "{first}");
+    assert!(first.find(skip).is_some_and(|at| first.find("<nav class=\"md-nav\"").is_some_and(|nav_at| at < nav_at)), "{first}");
 
     // What the second page says to do, done as it is written there. Its fenced blocks, in order: a file with the
     // block of information at its top, a style.css, a layout.html
@@ -1386,7 +1395,7 @@ fn the_docs_template_builds_as_it_is_made() {
     let added = page("guide/install/index.html");
     // The new page at the address the table gives, with the title of its block; the layout of the example around
     // it; the CSS of the example, and no standard CSS (a folder with a layout.html has none)
-    assert!(added.contains("<title>Install</title>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main class=\"md-content\"><h1 id=\"c-install\">Install</h1>"), "{added}");
+    assert!(added.contains("<title>Install</title>") && added.contains("<a class=\"md-skip-link\" href=\"#md-content\">Skip to main content</a>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\"><h1 id=\"c-install\">Install</h1>"), "{added}");
     assert!(added.contains("max-width:50rem") && !added.contains("@layer markdown-default {"), "{added}");
     // After the two pages the site came with: guide/ has no index.md, so it has no order and stands after the pages
     // that have one. The `order = 3` of the block is the page's place among the pages of guide/
