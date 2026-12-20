@@ -991,6 +991,9 @@ pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec
     out
 }
 
+/// Maximum number of statements per D1 batch in `--mark-applied` (including `CREATE_HISTORY` when needed).
+pub(crate) const MARK_APPLIED_BATCH_LIMIT: usize = 100;
+
 /// The request body that applies one file: a batch of its SQL and the record of it, as two elements (D1 applies a batch
 /// together or not at all). The record's values are parameters.
 pub(crate) fn apply_body(m: &Migration) -> String {
@@ -1000,6 +1003,47 @@ pub(crate) fn apply_body(m: &Migration) -> String {
         json_string(&format!("INSERT INTO {HISTORY} (name, sha256) VALUES (?1, ?2)")),
         json_string(&m.name),
         json_string(&m.sha256)
+    )
+}
+
+/// The request body for a `--mark-applied` batch: optionally `CREATE_HISTORY` followed by parameterized
+/// `INSERT` statements for `migrations`.
+pub(crate) fn mark_applied_body(create_history: bool, migrations: &[Migration]) -> String {
+    let insert_sql = json_string(&format!("INSERT INTO {HISTORY} (name, sha256) VALUES (?1, ?2)"));
+    let mut items = Vec::with_capacity(usize::from(create_history) + migrations.len());
+    if create_history {
+        items.push(format!("{{\"sql\":{}}}", json_string(CREATE_HISTORY)));
+    }
+    for m in migrations {
+        items.push(format!("{{\"sql\":{insert_sql},\"params\":[{},{}]}}", json_string(&m.name), json_string(&m.sha256)));
+    }
+    format!("{{\"batch\":[{}]}}", items.join(","))
+}
+
+/// Splits `pending` into chunks so that each `--mark-applied` batch contains at most `limit` statements
+/// (including `CREATE_HISTORY` in the first batch when `!has_history`).
+fn mark_applied_chunks<'a>(pending: &'a [Migration], has_history: bool, limit: usize) -> Vec<(bool, &'a [Migration])> {
+    assert!(limit >= 2 || has_history, "batch limit must allow CREATE_HISTORY and at least one INSERT");
+    let mut chunks = Vec::new();
+    let mut rest = pending;
+    let mut need_create = !has_history;
+    while !rest.is_empty() {
+        let max_inserts = if need_create { limit - 1 } else { limit };
+        let take = rest.len().min(max_inserts);
+        let (head, tail) = rest.split_at(take);
+        chunks.push((need_create, head));
+        need_create = false;
+        rest = tail;
+    }
+    chunks
+}
+
+/// The request body that looks up a single migration record by name.
+fn read_history_entry_body(name: &str) -> String {
+    format!(
+        "{{\"sql\":{},\"params\":[{}]}}",
+        json_string(&format!("SELECT name, sha256 FROM {HISTORY} WHERE name = ?1")),
+        json_string(name)
     )
 }
 
@@ -1110,19 +1154,17 @@ fn mark_applied(api: &Api, db: &str, files: &[Migration], plan: &Plan, has_histo
         println!("Plan: {} file(s) to record as applied, without running them. Nothing was written", plan.pending.len());
         return Ok(ExitCode::SUCCESS);
     }
-    if !has_history {
-        if let Err(why) = query(api, db, CREATE_HISTORY) {
-            println!("Failed: creating the history table {HISTORY} ({why}). Nothing was recorded");
-            return Ok(ExitCode::from(1));
-        }
-    }
-    for (i, m) in plan.pending.iter().enumerate() {
-        let body = format!("{{\"sql\":{},\"params\":[{},{}]}}", json_string(&format!("INSERT INTO {HISTORY} (name, sha256) VALUES (?1, ?2)")), json_string(&m.name), json_string(&m.sha256));
+    let mut recorded_count = 0;
+    for (create_history, chunk) in mark_applied_chunks(&plan.pending, has_history, MARK_APPLIED_BATCH_LIMIT) {
+        let body = mark_applied_body(create_history, chunk);
         if let Err(failure) = send(api, db, &body) {
-            println!("Failed: recording {} ({}). {} file(s) were recorded before it; run the command again to see what is left", m.name, failure.text(), i);
+            println!("Failed: recording {} ({}). {} file(s) were recorded before it; run the command again to see what is left", chunk[0].name, failure.text(), recorded_count);
             return Ok(ExitCode::from(1));
         }
-        println!("  recorded as applied (not run): {}", m.name);
+        for m in chunk {
+            println!("  recorded as applied (not run): {}", m.name);
+        }
+        recorded_count += chunk.len();
     }
     println!("Recorded {} file(s)", plan.pending.len());
     Ok(ExitCode::SUCCESS)
@@ -1146,6 +1188,13 @@ fn read_history(api: &Api, db: &str) -> Result<Vec<(String, String)>, String> {
         .iter()
         .filter_map(|r| Some((r.get("name")?.str()?.to_string(), r.get("sha256")?.str()?.to_string())))
         .collect())
+}
+
+fn read_history_entry(api: &Api, db: &str, name: &str) -> Result<Option<(String, String)>, String> {
+    let results = send(api, db, &read_history_entry_body(name)).map_err(|f| f.text().to_string())?;
+    Ok(rows(&results)
+        .iter()
+        .find_map(|r| Some((r.get("name")?.str()?.to_string(), r.get("sha256")?.str()?.to_string()))))
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
@@ -1269,11 +1318,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     for (i, m) in plan.pending.iter().enumerate() {
         let left = total - i - 1;
         match send(&api, &db, &apply_body(m)) {
-            Ok(_) => {}
+            Ok(_) => println!("  applied: {}", m.name),
             Err(failure) => {
-                // Read the history again: a lost answer may hide a batch that was applied
-                match read_history(&api, &db) {
-                    Ok(r) if r.iter().any(|(name, sha)| *name == m.name && *sha == m.sha256) => {
+                // Look up only this migration in the history: a lost answer may hide a batch that was applied
+                match read_history_entry(&api, &db, &m.name) {
+                    Ok(Some((name, sha))) if name == m.name && sha == m.sha256 => {
                         println!("  applied: {} (the answer was lost: {}; its record is in {HISTORY})", m.name, failure.text());
                         continue;
                     }
@@ -1294,18 +1343,6 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding} --plan once the database answers, before anything else", m.name, failure.text());
                     }
                 }
-                return Ok(ExitCode::from(1));
-            }
-        }
-        // The record must be there (the batch had it); read it back before the next file
-        match read_history(&api, &db) {
-            Ok(r) if r.iter().any(|(name, sha)| *name == m.name && *sha == m.sha256) => println!("  applied: {}", m.name),
-            Ok(_) => {
-                println!("Failed: {} was accepted, but its record is not in {HISTORY}. Stopped before the {left} file(s) after it", m.name);
-                return Ok(ExitCode::from(1));
-            }
-            Err(why) => {
-                println!("Failed: {} was accepted, but the history could not be read back ({why}). Run the command again: a recorded file is skipped", m.name);
                 return Ok(ExitCode::from(1));
             }
         }
@@ -1784,6 +1821,51 @@ mod tests {
         // such a file whole)
         let b = m(2, "0002_b.sql", "CREATE TABLE b (x); /* never closed");
         assert!(apply_body(&b).contains("/* never closed\"},{\"sql\":\"INSERT INTO hermet_d1_migrations"), "{}", apply_body(&b));
+    }
+
+    #[test]
+    fn mark_applied_batches_include_create_history_when_needed_and_chunk_at_limit() {
+        let a = m(1, "0001_a.sql", "CREATE TABLE a (x);\n");
+        let b = m(2, "0002_b.sql", "CREATE TABLE b (x);\n");
+        let with_create = mark_applied_body(true, &[a.clone(), b.clone()]);
+        assert_eq!(
+            with_create,
+            format!(
+                "{{\"batch\":[{{\"sql\":{}}},{{\"sql\":\"INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)\",\"params\":[\"0001_a.sql\",\"{}\"]}},{{\"sql\":\"INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)\",\"params\":[\"0002_b.sql\",\"{}\"]}}]}}",
+                json_string(CREATE_HISTORY),
+                a.sha256,
+                b.sha256
+            )
+        );
+        let without_create = mark_applied_body(false, &[a.clone()]);
+        assert_eq!(
+            without_create,
+            format!(
+                "{{\"batch\":[{{\"sql\":\"INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)\",\"params\":[\"0001_a.sql\",\"{}\"]}}]}}",
+                a.sha256
+            )
+        );
+
+        let many: Vec<Migration> = (1..=100).map(|i| m(i, &format!("{i:04}_m.sql"), "SELECT 1;")).collect();
+        // Without existing history: CREATE_HISTORY takes 1 slot in the first batch (99 inserts + 1 create = 100), then 1 insert
+        let chunks = mark_applied_chunks(&many, false, MARK_APPLIED_BATCH_LIMIT);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!((chunks[0].0, chunks[0].1.len()), (true, 99));
+        assert_eq!((chunks[1].0, chunks[1].1.len()), (false, 1));
+        // With existing history: all 100 inserts fit in 1 batch
+        let chunks = mark_applied_chunks(&many, true, MARK_APPLIED_BATCH_LIMIT);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!((chunks[0].0, chunks[0].1.len()), (false, 100));
+        // Empty pending list yields no chunks
+        assert!(mark_applied_chunks(&[], false, MARK_APPLIED_BATCH_LIMIT).is_empty());
+    }
+
+    #[test]
+    fn history_entry_lookup_is_parameterized_by_name() {
+        assert_eq!(
+            read_history_entry_body("0005_lost.sql"),
+            "{\"sql\":\"SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1\",\"params\":[\"0005_lost.sql\"]}"
+        );
     }
 
     #[test]
