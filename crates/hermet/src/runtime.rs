@@ -7854,7 +7854,7 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let mut body = match postprocess_owned_html(
+    let (mut body, styles_mask) = match postprocess_owned_html(
         page.html,
         &registered,
         crate::head(),
@@ -7863,7 +7863,7 @@ async fn invalid_response(
         None,
     ) {
         // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
-        Ok(body) => body,
+        Ok(out) => out,
         Err(problem) => {
             console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
             return plain(500, "Internal Server Error");
@@ -7925,7 +7925,7 @@ async fn invalid_response(
     let mut seen = if page_styles.is_empty() {
         Vec::new()
     } else {
-        hermet_syntax::decode_styles_mask(&hermet_syntax::present_styles_mask(&body, page_styles), page_styles.len())
+        hermet_syntax::decode_styles_mask(&styles_mask, page_styles.len())
     };
     for fragment in &fragments {
         if let Some(deduped) = hermet_syntax::dedup_fragment_styles(fragment, page_styles, &mut seen) {
@@ -8875,7 +8875,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
             // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
             // the element: the others are taken out of its head here, so the cached page is without them
-            let html = match postprocess_owned_html(
+            let (html, styles_mask) = match postprocess_owned_html(
                 html,
                 &registered,
                 crate::head(),
@@ -8883,13 +8883,12 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                 app.core.generated.page_styles,
                 canonical.as_deref(),
             ) {
-                Ok(html) => html,
+                Ok(out) => out,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
                     return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
                 }
             };
-            let styles_mask = hermet_syntax::present_styles_mask(&html, app.core.generated.page_styles);
             let res = renderer_response(200, &page.cache.cache_control(), html, &tags)?;
             if !styles_mask.is_empty() {
                 res.headers().set(RENDERER_STYLES_HEADER, &styles_mask)?;
@@ -8909,8 +8908,9 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
     }
 }
 
-/// Runs [`hermet_syntax::postprocess_rendered_html`] on an owned HTML buffer, reusing its allocation
+/// Runs [`hermet_syntax::postprocess_rendered_html_with_styles`] on an owned HTML buffer, reusing its allocation
 /// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
+/// Returns `(html, styles_mask)` where `styles_mask` is the hex bitset of `styles` retained in `{hermet:head}`.
 fn postprocess_owned_html(
     mut html: String,
     registered: &[&str],
@@ -8918,21 +8918,26 @@ fn postprocess_owned_html(
     scripts: &[hermet_syntax::ElementScript],
     styles: &[hermet_syntax::PageStyle],
     canonical: Option<&str>,
-) -> std::result::Result<String, String> {
-    let owned_or_len = match hermet_syntax::postprocess_rendered_html(&html, registered, head, scripts, styles, canonical)? {
-        std::borrow::Cow::Borrowed(borrowed) => {
-            debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
-            Err(borrowed.len())
-        }
-        std::borrow::Cow::Owned(owned) => Ok(owned),
+) -> std::result::Result<(String, String), String> {
+    let (owned_or_len, styles_mask) = {
+        let out = hermet_syntax::postprocess_rendered_html_with_styles(&html, registered, head, scripts, styles, canonical)?;
+        let owned_or_len = match out.html {
+            std::borrow::Cow::Borrowed(borrowed) => {
+                debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
+                Err(borrowed.len())
+            }
+            std::borrow::Cow::Owned(owned) => Ok(owned),
+        };
+        (owned_or_len, out.styles_mask)
     };
-    Ok(match owned_or_len {
+    let html = match owned_or_len {
         Ok(owned) => owned,
         Err(len) => {
             html.truncate(len);
             html
         }
-    })
+    };
+    Ok((html, styles_mask))
 }
 
 fn renderer_message(message: &str) -> String {
@@ -9601,17 +9606,19 @@ mod tests {
         let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
         let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
         let original_ptr = original.as_ptr();
-        let out = postprocess_owned_html(original, &[], head, &[], &[], None).unwrap();
+        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None).unwrap();
         assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
         assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
+        assert!(mask.is_empty());
 
         // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
         let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
-        let out = postprocess_owned_html(with_canon, &[], head, &[], &[], Some("https://example.com/")).unwrap();
+        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], Some("https://example.com/")).unwrap();
         assert_eq!(
             out,
             format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
         );
+        assert!(mask.is_empty());
 
         // Validation errors are propagated
         let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
@@ -9731,11 +9738,10 @@ mod tests {
         let raw_shell = format!(
             "<!doctype html><html><head>{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let shell = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
+        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
         assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
 
         // Renderer encodes which styles remained in <head> (card=0, hero=2).
-        let mask = hermet_syntax::present_styles_mask(&shell, STYLES);
         let seen = hermet_syntax::decode_styles_mask(&mask, STYLES.len());
         assert_eq!(seen, vec![true, false, true]);
 
@@ -9765,6 +9771,43 @@ mod tests {
         assert!(out_a.starts_with(BADGE), "island a should prepend missing badge sheet: {out_a}");
         assert!(!out_a.contains(CARD), "island a must not re-link card already in <head>: {out_a}");
         assert!(out_b.starts_with("<hermet-patch for=\"b\""), "island b must skip badge (from island a) and hero (in <head>): {out_b}");
+
+        // Comment cases in <head>:
+        // 1. <!-- </head> --> before real stylesheet links must not truncate detection (so CARD/HERO are not re-emitted).
+        // 2. <!-- {BADGE} --> inside <head> must not count BADGE as present (so island "a" still emits BADGE once).
+        let commented_shell = format!(
+            "<!doctype html><html><head><!-- </head> --><!-- {BADGE} -->{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
+        );
+        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
+        let seen2 = hermet_syntax::decode_styles_mask(&mask2, STYLES.len());
+        assert_eq!(seen2, vec![true, false, true]);
+        let raw_patches2: PatchStream = Box::pin(stream::iter(vec![
+            Ok(format!(
+                "{}<hermet-patch for=\"a\" hidden>{frag_a}<hermet-end></hermet-end></hermet-patch>\n",
+                hermet_syntax::fragment_styles(frag_a, STYLES)
+            )
+            .into_bytes()),
+            Ok(format!(
+                "{}<hermet-patch for=\"b\" hidden>{frag_b}<hermet-end></hermet-end></hermet-patch>\n",
+                hermet_syntax::fragment_styles(frag_b, STYLES)
+            )
+            .into_bytes()),
+        ]));
+        let mut deduped2 = dedup_patch_styles(raw_patches2, STYLES, seen2);
+        let mut streamed = String::new();
+        while let std::task::Poll::Ready(Some(item)) = deduped2.as_mut().poll_next(&mut cx) {
+            streamed.push_str(&String::from_utf8(item.unwrap()).unwrap());
+        }
+        // Streamed fragments must emit only BADGE once (and never re-emit CARD or HERO).
+        assert_eq!(streamed.matches(CARD).count(), 0, "CARD already in <head> must not be re-emitted: {streamed}");
+        assert_eq!(streamed.matches(HERO).count(), 0, "HERO already in <head> must not be re-emitted: {streamed}");
+        assert_eq!(streamed.matches(BADGE).count(), 1, "BADGE must be emitted exactly once across streamed fragments: {streamed}");
+        // Across the full response (excluding HTML comments), each required stylesheet appears exactly once.
+        let uncommented_shell = shell2.replace(&format!("<!-- {BADGE} -->"), "").replace("<!-- </head> -->", "");
+        let full_active = format!("{uncommented_shell}{streamed}");
+        for sheet in [BASE, CARD, BADGE, HERO] {
+            assert_eq!(full_active.matches(sheet).count(), 1, "expected exactly one active {sheet} in:\n{full_active}");
+        }
     }
 
     #[test]

@@ -342,6 +342,13 @@ pub fn is_document(html: &str) -> bool {
     find_tag(&lower, "<body", head_close).is_some()
 }
 
+/// Result of [`postprocess_rendered_html_with_styles`]: the post-processed HTML and a lowercase hex bitset
+/// of [`PageStyle`] entries retained in `{hermet:head}` (empty when none are retained).
+pub struct PostprocessedHtml<'a> {
+    pub html: std::borrow::Cow<'a, str>,
+    pub styles_mask: String,
+}
+
 /// Single-pass HTML post-processing for rendered pages (SSR cache misses, 422 form responses, and static prerendering).
 ///
 /// Replaces chaining [`check_rendered_html`], [`drop_unused_scripts`], and [`insert_canonical`] with one forward byte scan
@@ -350,7 +357,7 @@ pub fn is_document(html: &str) -> bool {
 /// - Cuts everything at and after the last `</body>` outside comments, `<script>`/`<style>` bodies, and attribute values.
 /// - Checks `data-island` placeholders outside `<template>` against `registered`.
 /// - Checks `{hermet:head}` (`head`) appears once inside `<head>…</head>`, before `<body>`, and outside unclosed `<template>`/`<noscript>`.
-/// - Drops unused [`ElementScript`] tags from `{hermet:head}` based on start tags across both normal markup and `<template>` bodies.
+/// - Drops unused [`ElementScript`] tags and [`PageStyle`] links from `{hermet:head}` based on start tags across both normal markup and `<template>` bodies.
 /// - When `canonical` is `Some(url)`, checks `<head>…</head>` exists outside `<template>` without an existing `<link rel="canonical">`
 ///   and inserts `<link rel="canonical" href="…">` right before `</head>`.
 /// - Returns `Cow::Borrowed` of the cut slice directly when no edits apply.
@@ -362,6 +369,20 @@ pub fn postprocess_rendered_html<'a>(
     styles: &[PageStyle],
     canonical: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
+    postprocess_rendered_html_with_styles(html, registered, head, scripts, styles, canonical).map(|out| out.html)
+}
+
+/// Like [`postprocess_rendered_html`], and also returns the lowercase hex bitset of [`PageStyle`] entries
+/// actually retained in `{hermet:head}` (empty when none are retained) so the Gate can deduplicate
+/// streamed Server Island stylesheets without a second scan of `<head>`.
+pub fn postprocess_rendered_html_with_styles<'a>(
+    html: &'a str,
+    registered: &[&str],
+    head: &str,
+    scripts: &[ElementScript],
+    styles: &[PageStyle],
+    canonical: Option<&str>,
+) -> Result<PostprocessedHtml<'a>, String> {
     use std::borrow::Cow;
 
     let b = html.as_bytes();
@@ -663,8 +684,9 @@ pub fn postprocess_rendered_html<'a>(
         None => None,
     };
 
-    // 4. Prune unused ElementScript and PageStyle tags from {hermet:head}
+    // 4. Prune unused ElementScript and PageStyle tags from {hermet:head} and record retained PageStyle links
     let mut pruned_head: Option<String> = None;
+    let mut retained_style_bytes: Vec<u8> = Vec::new();
     if head_pos.is_some() && (track_scripts || track_styles) {
         if track_scripts {
             for (idx, script) in scripts.iter().enumerate() {
@@ -679,12 +701,17 @@ pub fn postprocess_rendered_html<'a>(
         }
         if track_styles {
             for (idx, style) in styles.iter().enumerate() {
+                let tag = style.head_tag();
                 if style_first_used_pos[idx] >= cut_end {
                     let current = pruned_head.get_or_insert_with(|| head.to_string());
-                    let tag = style.head_tag();
                     if let Some(pos) = current.find(tag) {
                         current.replace_range(pos..pos + tag.len(), "");
                     }
+                } else if !tag.is_empty() && head.contains(tag) {
+                    if retained_style_bytes.is_empty() {
+                        retained_style_bytes.resize(styles.len().div_ceil(8), 0u8);
+                    }
+                    retained_style_bytes[idx / 8] |= 1 << (idx % 8);
                 }
             }
         }
@@ -692,16 +719,17 @@ pub fn postprocess_rendered_html<'a>(
             pruned_head = None;
         }
     }
+    let styles_mask = if retained_style_bytes.is_empty() { String::new() } else { hex(&retained_style_bytes) };
 
     // 5. Single-pass output assembly (or return the cut slice directly when no edits apply)
-    match (head_pos.zip(pruned_head), canon_insert) {
-        (None, None) => Ok(Cow::Borrowed(cut_html)),
+    let html = match (head_pos.zip(pruned_head), canon_insert) {
+        (None, None) => Cow::Borrowed(cut_html),
         (Some((at, page_head)), None) => {
             let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len());
             out.push_str(&cut_html[..at]);
             out.push_str(&page_head);
             out.push_str(&cut_html[at + head.len()..]);
-            Ok(Cow::Owned(out))
+            Cow::Owned(out)
         }
         (None, Some((close, url))) => {
             let mut out = String::with_capacity(cut_html.len() + url.len() + 40);
@@ -710,7 +738,7 @@ pub fn postprocess_rendered_html<'a>(
             escape_xml(url, "&#39;", &mut out);
             out.push_str("\">");
             out.push_str(&cut_html[close..]);
-            Ok(Cow::Owned(out))
+            Cow::Owned(out)
         }
         (Some((at, page_head)), Some((close, url))) => {
             let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + url.len() + 40);
@@ -722,16 +750,17 @@ pub fn postprocess_rendered_html<'a>(
                 escape_xml(url, "&#39;", &mut out);
                 out.push_str("\">");
                 out.push_str(&cut_html[close..]);
+                Cow::Owned(out)
             } else {
                 // Fallback if head somehow spanned across canon_head_close
                 out.push_str(&cut_html[..at]);
                 out.push_str(&page_head);
                 out.push_str(&cut_html[at + head.len()..]);
-                return insert_canonical(&out, url).map(Cow::Owned);
+                Cow::Owned(insert_canonical(&out, url)?)
             }
-            Ok(Cow::Owned(out))
         }
-    }
+    };
+    Ok(PostprocessedHtml { html, styles_mask })
 }
 
 /// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `from` where the name ends (`name_ends`).
@@ -1194,30 +1223,7 @@ pub fn fragment_styles(html: &str, styles: &[PageStyle]) -> String {
     styles.iter().filter(|s| s.used_in(&used)).map(PageStyle::late_tag).collect()
 }
 
-/// Encodes which [`PageStyle`] tags are present in the `<head>` of `html` as a compact lowercase hex bitset
-/// (empty string when none are present). Used by the Renderer to inform the Gate which stylesheets are already
-/// linked so Server Island fragments do not re-link them out of order.
-pub fn present_styles_mask(html: &str, styles: &[PageStyle]) -> String {
-    if styles.is_empty() {
-        return String::new();
-    }
-    let head_end = find_end_tag_ci(html.as_bytes(), b"head", 0).unwrap_or(html.len());
-    let head_slice = &html[..head_end];
-    let mut bytes = vec![0u8; styles.len().div_ceil(8)];
-    let mut any = false;
-    for (idx, style) in styles.iter().enumerate() {
-        if head_slice.contains(style.head_tag()) {
-            bytes[idx / 8] |= 1 << (idx % 8);
-            any = true;
-        }
-    }
-    if !any {
-        return String::new();
-    }
-    hex(&bytes)
-}
-
-/// Decodes a hex bitset produced by [`present_styles_mask`] into a `Vec<bool>` of length `len`.
+/// Decodes a hex bitset produced by [`postprocess_rendered_html_with_styles`] into a `Vec<bool>` of length `len`.
 pub fn decode_styles_mask(mask: &str, len: usize) -> Vec<bool> {
     let mut out = vec![false; len];
     let b = mask.as_bytes();
@@ -3257,8 +3263,8 @@ mod tests {
     #[test]
     fn scoped_stylesheets_are_pruned_per_page_and_injected_for_fragments() {
         use super::{
-            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list, postprocess_rendered_html,
-            present_styles_mask, stylesheet_link, PageStyle,
+            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list,
+            postprocess_rendered_html_with_styles, stylesheet_link, PageStyle,
         };
 
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
@@ -3272,26 +3278,39 @@ mod tests {
 
         // Plain page keeps only base stylesheet
         let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
-        let pruned_plain = postprocess_rendered_html(&plain, &[], &head, &[], &styles, None).unwrap();
+        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
+        let pruned_plain = res_plain.html;
         assert!(pruned_plain.contains(&base), "{pruned_plain}");
         assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
         assert!(!pruned_plain.contains(&hero_tag), "{pruned_plain}");
-        assert_eq!(present_styles_mask(&pruned_plain, &styles), "");
+        assert_eq!(res_plain.styles_mask, "");
 
         // Page using card class (even inside <template>) keeps base + card, drops hero
         let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
-        let pruned_card = postprocess_rendered_html(&with_card, &[], &head, &[], &styles, None).unwrap();
+        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None).unwrap();
+        let pruned_card = res_card.html;
         assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
-        let mask_card = present_styles_mask(&pruned_card, &styles);
+        let mask_card = res_card.styles_mask;
         assert_eq!(decode_styles_mask(&mask_card, styles.len()), vec![true, false]);
 
         // Page using both returns Cow::Borrowed on zero-edit fast path
         let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
-        let kept_both = postprocess_rendered_html(&with_both, &[], &head, &[], &styles, None).unwrap();
+        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None).unwrap();
+        let kept_both = res_both.html;
         assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
         assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
-        let mask_both = present_styles_mask(&kept_both, &styles);
-        assert_eq!(decode_styles_mask(&mask_both, styles.len()), vec![true, true]);
+        assert_eq!(decode_styles_mask(&res_both.styles_mask, styles.len()), vec![true, true]);
+
+        // Commented </head> before {hermet:head} must not stop detection of real links retained in <head>
+        let commented_head_close = format!("<!doctype html><html><head><!-- </head> -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
+        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None).unwrap();
+        assert!(res_comment_close.html.contains(&card_tag) && !res_comment_close.html.contains(&hero_tag));
+        assert_eq!(decode_styles_mask(&res_comment_close.styles_mask, styles.len()), vec![true, false]);
+
+        // Commented stylesheet <link> in <head> must not be counted as present when pruned from {hermet:head}
+        let commented_link = format!("<!doctype html><html><head><!-- {hero_tag} -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
+        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None).unwrap();
+        assert_eq!(decode_styles_mask(&res_comment_link.styles_mask, styles.len()), vec![true, false]);
 
         // Deferred prerender list round-trips
         let list = page_styles_list(&styles);
