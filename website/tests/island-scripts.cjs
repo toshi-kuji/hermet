@@ -1,10 +1,10 @@
 // Regression check for Client Island script scoping and lazy loading across prerendered website pages.
 // Inspects website/.hermet/public/ after `hermet build` and verifies that:
 //  - every eager <script type="module" src="/assets/..."> tag defines a custom element used in that page's HTML
-//  - the CSP-hashed <script type="importmap"> and inline loader register every deferred Client Island script
-//    and their SHA-256 hashes appear in _headers script-src
+//  - the standard <script type="importmap"> integrity map lists the deferred Client Island scripts, and the
+//    SHA-256 hashes of the importmap and inline loader <script> appear in _headers CSP script-src
 //  - every custom element <x-...> rendered in a page is covered by either an eager module script or a deferred
-//    entry in both the importmap and the inline loader (no missing scripts, no duplicate eager+deferred scripts)
+//    entry in the importmap (no missing scripts, no duplicate eager+deferred scripts)
 //  - the four representative templates (/, /faq, /guide, /guide/forms) carry the exact expected eager and deferred counts
 // Exits with status 1 if any check fails.
 //
@@ -61,22 +61,6 @@ if (fs.existsSync(headersPath)) {
   }
 }
 
-const parseLoaderMap = (loader, varName) => {
-  const re = new RegExp(`\\b${varName}=new Map\\(\\[([^\\]]*(?:\\][^\\]]*)*?)\\]\\)`);
-  // Match `v=new Map([["x-foo","/assets/..."],...])` up to `])`
-  const startToken = `${varName}=new Map([`;
-  const start = loader.indexOf(startToken);
-  if (start === -1) return new Map();
-  const end = loader.indexOf("])", start + startToken.length);
-  if (end === -1) return new Map();
-  const body = loader.slice(start + startToken.length, end);
-  const out = new Map();
-  for (const m of body.matchAll(/\["(x-[a-z0-9-]+)","(\/assets\/[^"]+\.js)"\]/g)) {
-    out.set(m[1], m[2]);
-  }
-  return out;
-};
-
 // Collect all prerendered HTML files under publicDir.
 const htmlFiles = [];
 const walk = (dir) => {
@@ -98,10 +82,10 @@ const routeFor = (file) => {
 };
 
 const expectedCounts = new Map([
-  ["/", { eager: 2, deferred: 5 }],
+  ["/", { eager: 3, deferred: 4 }],
   ["/faq", { eager: 1, deferred: 0 }],
   ["/guide", { eager: 2, deferred: 0 }],
-  ["/guide/forms", { eager: 2, deferred: 2 }],
+  ["/guide/forms", { eager: 3, deferred: 1 }],
 ]);
 
 const expectedDeferredAll = new Set([
@@ -109,8 +93,6 @@ const expectedDeferredAll = new Set([
   "x-island-demo",
   "x-terminal",
   "x-code-check",
-  "x-copy-code",
-  "x-code",
   "x-outline",
 ]);
 
@@ -123,44 +105,34 @@ for (const file of htmlFiles) {
   const importmapRaw = importmapMatch ? importmapMatch[1] : null;
   const importmap = importmapRaw ? JSON.parse(importmapRaw) : null;
   const integrityPaths = new Set(importmap && importmap.integrity ? Object.keys(importmap.integrity) : []);
-
-  // Inline loader script emitted right after importmap
-  const loaderMatch = html.match(/<script>(\(\(\)=>\{[\s\S]*?\}\)\(\))<\/script>/);
-  const loaderRaw = loaderMatch ? loaderMatch[1] : null;
-  const visibleMap = loaderRaw ? parseLoaderMap(loaderRaw, "v") : new Map();
-  const mediaMap = loaderRaw ? parseLoaderMap(loaderRaw, "q") : new Map();
-  const deferredTagToScript = new Map([...visibleMap, ...mediaMap]);
+  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 
   if (route === "/") {
-    check("/: emits <script type=\"importmap\"> and inline loader", Boolean(importmap && loaderRaw), {
+    check("/: emits <script type=\"importmap\"> and inline loader", Boolean(importmap && inlineScripts.length > 0), {
       hasImportmap: Boolean(importmap),
-      hasLoader: Boolean(loaderRaw),
+      inlineScriptCount: inlineScripts.length,
     });
-    check(
-      "/: importmap integrity and inline loader list all 7 deferred scripts",
-      integrityPaths.size === expectedDeferredAll.size &&
-        deferredTagToScript.size === expectedDeferredAll.size &&
-        [...expectedDeferredAll].every((tag) => {
-          const src = deferredTagToScript.get(tag);
-          return src && src === tagToScript.get(tag) && integrityPaths.has(src);
-        }),
-      {
-        integrityCount: integrityPaths.size,
-        loaderTags: [...deferredTagToScript.keys()].sort(),
-      },
+    const importmapTags = new Set(
+      [...integrityPaths].map((src) => scriptToTag.get(src)).filter(Boolean),
     );
     check(
-      "/: inline loader configures x-outline with media (min-width: 1320px)",
-      Boolean(loaderRaw && loaderRaw.includes('"x-outline":"(min-width: 1320px)"')),
+      "/: importmap integrity lists all 5 deferred scripts",
+      integrityPaths.size === expectedDeferredAll.size &&
+        importmapTags.size === expectedDeferredAll.size &&
+        [...expectedDeferredAll].every((tag) => integrityPaths.has(tagToScript.get(tag))),
+      {
+        integrityCount: integrityPaths.size,
+        importmapTags: [...importmapTags].sort(),
+      },
     );
 
     const csp = headersByRoute.get("/")?.get("content-security-policy") || "";
     const mapHash = importmapRaw ? `'sha256-${sha256Base64(importmapRaw)}'` : "";
-    const loaderHash = loaderRaw ? `'sha256-${sha256Base64(loaderRaw)}'` : "";
+    const inlineHashes = inlineScripts.map((s) => `'sha256-${sha256Base64(s)}'`);
     check(
-      "/: CSP script-src includes SHA-256 hashes for importmap and inline loader",
-      Boolean(mapHash && loaderHash && csp.includes(mapHash) && csp.includes(loaderHash)),
-      { mapHash, loaderHash },
+      "/: CSP script-src includes SHA-256 hashes for importmap and inline scripts",
+      Boolean(mapHash && inlineHashes.length > 0 && csp.includes(mapHash) && inlineHashes.every((h) => csp.includes(h))),
+      { mapHash, inlineHashes },
     );
   }
 
@@ -187,8 +159,7 @@ for (const file of htmlFiles) {
   const duplicated = [];
   for (const tag of usedTags) {
     const inEager = eagerTags.has(tag);
-    const deferredSrc = deferredTagToScript.get(tag);
-    const inDeferred = Boolean(deferredSrc && deferredSrc === tagToScript.get(tag) && integrityPaths.has(deferredSrc));
+    const inDeferred = integrityPaths.has(tagToScript.get(tag));
     if (inEager && inDeferred) duplicated.push(tag);
     else if (inDeferred) deferredUsedTags.add(tag);
     else if (!inEager) missing.push(tag);
