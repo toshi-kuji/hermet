@@ -8,7 +8,7 @@
 //! concludes; D1's own all-or-nothing batches were checked on a real database.
 //!
 //! 1. An empty database: --plan writes nothing (not even the history table); then every file in number order, each as one
-//!    batch of its SQL and its record, each record read back
+//!    batch of its SQL and its record, each record read back by name
 //! 2. Run again: nothing applied and nothing written
 //! 3. A file that fails: the files after it are not sent, and running again after fixing it applies it and the rest
 //! 4. A lost answer: the history shows the file was applied, and the command goes on; a lost answer and an unreadable
@@ -20,6 +20,7 @@
 #![cfg(unix)]
 
 use std::{
+    collections::VecDeque,
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -28,12 +29,25 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use hermet_build::json::Json;
+
 const DB: &str = "11111111-2222-3333-4444-555555555555";
+
+enum MarkBatchFail {
+    /// D1 refuses the batch (rolled back; nothing committed)
+    Refuse,
+    /// D1 commits the batch, then the HTTP response is dropped
+    LoseAfterCommit,
+}
 
 #[derive(Default)]
 struct State {
-    /// Every request's SQL, in order (a batch as `<file SQL> || <record SQL>`)
+    /// Every request's SQL, in order (a batch as `<file SQL> || <record SQL>` or `BATCH ...`)
     queries: Vec<String>,
+    /// Number of statements in each `--mark-applied` batch request received
+    mark_batch_sizes: Vec<usize>,
+    /// Optional per-call failure injection for `--mark-applied` batches (popped in order)
+    mark_batch_fails: VecDeque<Option<MarkBatchFail>>,
     /// Whether the history table exists, and its rows: (name, sha256)
     created: bool,
     history: Vec<(String, String)>,
@@ -90,7 +104,13 @@ impl Mock {
     }
 
     fn clear_log(&self) {
-        self.state.lock().unwrap().queries.clear();
+        let mut s = self.state.lock().unwrap();
+        s.queries.clear();
+        s.mark_batch_sizes.clear();
+    }
+
+    fn mark_batch_sizes(&self) -> Vec<usize> {
+        self.state.lock().unwrap().mark_batch_sizes.clone()
     }
 
     /// The requests that write (everything but reads)
@@ -99,26 +119,64 @@ impl Mock {
     }
 }
 
-/// Unescapes a JSON string's content (only `\"`, `\\` and `\n`: enough for these files)
-fn unescape(t: &str) -> String {
-    t.replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
-}
-
 fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
     let ok = |results: &str| Answer::Json(format!("{{\"success\":true,\"errors\":[],\"result\":[{{\"results\":[{results}],\"success\":true}}]}}"));
     if !path.ends_with(&format!("/accounts/acct123/d1/database/{DB}/query")) {
         return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"unexpected path\"}],\"result\":null}".to_string());
     }
+    let req = Json::parse(body).unwrap_or_else(|| panic!("invalid JSON request body: {body}"));
     let mut s = state.lock().unwrap();
-    if let Some(batch) = body.strip_prefix("{\"batch\":[{\"sql\":\"") {
-        // [{"sql": file}, {"sql": record, "params": [name, sha]}]
-        let (file, rest) = batch.split_once("\"},{\"sql\":\"").unwrap();
-        let (record, params) = rest.split_once("\",\"params\":[\"").unwrap();
-        let values: Vec<&str> = params.split('"').collect();
-        let (name, sha) = (values[0].to_string(), values[2].to_string());
-        let file = unescape(file);
+    let insert_sql = "INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)";
+    if let Some(batch) = req.get("batch").map(Json::list) {
+        let is_mark_batch = !batch.is_empty()
+            && batch.iter().enumerate().all(|(i, item)| {
+                let sql = item.get("sql").and_then(Json::str).unwrap_or_default();
+                sql == insert_sql || (i == 0 && sql.starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations"))
+            });
+        if is_mark_batch {
+            let mut parts = Vec::with_capacity(batch.len());
+            let mut will_create = false;
+            let mut records = Vec::new();
+            for item in batch {
+                let sql = item.get("sql").and_then(Json::str).unwrap();
+                if sql.starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations") {
+                    will_create = true;
+                    parts.push("CREATE TABLE IF NOT EXISTS hermet_d1_migrations".to_string());
+                } else {
+                    assert_eq!(sql, insert_sql);
+                    let params: Vec<&str> = item.get("params").map(Json::list).unwrap_or_default().iter().filter_map(Json::str).collect();
+                    assert_eq!(params.len(), 2, "expected [name, sha256] params, got {params:?}");
+                    parts.push(format!("RECORD {}", params[0]));
+                    records.push((params[0].to_string(), params[1].to_string()));
+                }
+            }
+            s.queries.push(format!("BATCH {}", parts.join(" || ")));
+            s.mark_batch_sizes.push(batch.len());
+            let injected = s.mark_batch_fails.pop_front().flatten();
+            if matches!(injected, Some(MarkBatchFail::Refuse)) {
+                return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7500,\"message\":\"injected mark batch failure\"}],\"result\":null}".to_string());
+            }
+            if will_create {
+                s.created = true;
+            }
+            for (name, sha) in records {
+                assert!(!s.history.iter().any(|(existing, _)| existing == &name), "duplicate primary key in hermet_d1_migrations: {name}");
+                s.history.push((name, sha));
+            }
+            if matches!(injected, Some(MarkBatchFail::LoseAfterCommit)) {
+                return Answer::Lost;
+            }
+            return ok("");
+        }
+        // Normal apply batch: [{"sql": file}, {"sql": record, "params": [name, sha]}]
+        assert_eq!(batch.len(), 2, "expected 2-element apply batch, got {body}");
+        let file = batch[0].get("sql").and_then(Json::str).unwrap().to_string();
+        let record = batch[1].get("sql").and_then(Json::str).unwrap();
+        let params: Vec<&str> = batch[1].get("params").map(Json::list).unwrap_or_default().iter().filter_map(Json::str).collect();
+        assert_eq!(record, insert_sql);
+        assert_eq!(params.len(), 2, "expected [name, sha256] params, got {params:?}");
+        let (name, sha) = (params[0].to_string(), params[1].to_string());
         s.queries.push(format!("{file} || {record}"));
-        assert_eq!(record, "INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)");
         if file.contains("FAIL_HERE") {
             return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7500,\"message\":\"no such table: nope: SQLITE_ERROR\"}],\"result\":null}".to_string());
         }
@@ -136,14 +194,29 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
         }
         return ok("");
     }
-    // A record alone (--mark-applied): {"sql": record, "params": [name, sha]}
-    if let Some(params) = body.strip_prefix("{\"sql\":\"INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)\",\"params\":[\"") {
-        let values: Vec<&str> = params.split('"').collect();
-        s.queries.push(format!("RECORD {}", values[0]));
-        s.history.push((values[0].to_string(), values[2].to_string()));
+    let sql = req.get("sql").and_then(Json::str).unwrap_or(body).to_string();
+    let params: Vec<&str> = req.get("params").map(Json::list).unwrap_or_default().iter().filter_map(Json::str).collect();
+    if sql == insert_sql {
+        let name = params.first().copied().unwrap_or_default();
+        s.queries.push(format!("UNBATCHED_RECORD {name}"));
+        s.history.push((name.to_string(), params.get(1).copied().unwrap_or_default().to_string()));
         return ok("");
     }
-    let sql = unescape(body.strip_prefix("{\"sql\":\"").and_then(|b| b.strip_suffix("\"}")).unwrap_or(body));
+    if sql == "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1" {
+        assert_eq!(params.len(), 1, "expected [name] param, got {params:?}");
+        let target = params[0];
+        s.queries.push(format!("{sql} [{target}]"));
+        if s.broken {
+            return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7999,\"message\":\"internal error\"}],\"result\":null}".to_string());
+        }
+        let rows: Vec<String> = s
+            .history
+            .iter()
+            .filter(|(n, _)| n == target)
+            .map(|(n, h)| format!("{{\"name\":\"{n}\",\"sha256\":\"{h}\"}}"))
+            .collect();
+        return ok(&rows.join(","));
+    }
     s.queries.push(sql.clone());
     if sql.starts_with("SELECT name, sql FROM sqlite_master") {
         let rows: Vec<String> = s.schema.iter().map(|(n, d)| format!("{{\"name\":\"{n}\",\"sql\":\"{}\"}}", d.replace('\\', "\\\\").replace('"', "\\\""))).collect();
@@ -273,11 +346,13 @@ fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should(
     let q = mock.queries();
     assert!(q[0].starts_with("SELECT name FROM sqlite_master"), "{q:?}");
     assert!(q[1].starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations"), "{q:?}");
-    // Each file is one batch with its record (an element of its own), and its record is read back before the next file
+    // Each file is one batch with its record (an element of its own), and its record is read back by name before the next file
     assert_eq!(q[2], "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)");
-    assert!(q[3].starts_with("SELECT name, sha256 FROM hermet_d1_migrations"), "{}", q[3]);
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0001_items.sql]");
     assert!(q[4].starts_with("ALTER TABLE items ADD COLUMN note") && q[4].ends_with("-- no final semicolon || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)"), "{}", q[4]);
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0002_items_note.sql]");
     assert_eq!(q.len(), 6, "{q:?}");
+    assert!(!q.iter().any(|x| x.contains("ORDER BY name")), "unexpected full-table history read: {q:?}");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
 
     // 2. Run again: nothing to apply, nothing written
@@ -306,37 +381,56 @@ fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should(
     assert!(out.contains("Failed: 0003_bad.sql (D1 refused it: HTTP 200: no such table: nope: SQLITE_ERROR (7500)). It was not applied"), "{out}");
     assert!(out.contains("neither were the 1 file(s) after it"), "{out}");
     assert!(!mock.queries().iter().any(|q| q.contains("after_bad")), "0004 was sent: {:?}", mock.queries());
+    // Error recovery queries only the single failed migration row by name
+    let q = mock.queries();
+    assert_eq!(q.len(), 4, "{q:?}");
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0003_bad.sql]");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
-    // Fixed, run again: 0003 and 0004, once each
+    // Fixed, run again: 0003 and 0004, once each, with targeted single-row read-backs (no extra full-table scan)
     fs::write(dir.join("0003_bad.sql"), "CREATE TABLE ok_part (x);\n").unwrap();
+    mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("applied: 0003_bad.sql") && out.contains("applied: 0004_after.sql"), "{out}");
+    let q = mock.queries();
+    assert_eq!(q.len(), 6, "expected 2 startup reads + 2 apply batches + 2 targeted read-backs: {q:?}");
+    assert_eq!(q.iter().filter(|x| x.contains("ORDER BY name")).count(), 1, "{q:?}");
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0003_bad.sql]");
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0004_after.sql]");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql", "0003_bad.sql", "0004_after.sql"]);
 
-    // 4. The answer is lost after the batch was applied: the history says so, and the next file follows
+    // 4. The answer is lost after the batch was applied: targeted lookup finds the record, and the next file follows
     fs::write(dir.join("0005_lost.sql"), "CREATE TABLE lost (x); -- LOSE_ANSWER\n").unwrap();
     fs::write(dir.join("0006_next.sql"), "CREATE TABLE next_one (x);\n").unwrap();
+    mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("applied: 0005_lost.sql (the answer was lost") && out.contains("applied: 0006_next.sql"), "{out}");
+    let q = mock.queries();
+    assert_eq!(q.len(), 6, "expected 2 startup reads + 0005 batch + targeted lookup + 0006 batch + targeted read-back: {q:?}");
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0005_lost.sql]");
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0006_next.sql]");
     assert_eq!(mock.applied().iter().filter(|n| *n == "0005_lost.sql").count(), 1);
     // Lost, and the history cannot be read: the result is unknown
     fs::write(dir.join("0007_unknown.sql"), "CREATE TABLE unknown (x); -- LOSE_ALL\n").unwrap();
+    mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("Failed: 0007_unknown.sql") && out.contains("The result is unknown: run hermet d1 migrate APP_DB --plan"), "{out}");
+    assert_eq!(mock.queries().last().map(String::as_str), Some("SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0007_unknown.sql]"));
     mock.state.lock().unwrap().broken = false;
     fs::remove_file(dir.join("0007_unknown.sql")).unwrap();
     // Lost, and no record yet (D1 may still be applying it): unknown as well, not "not applied"
     fs::write(dir.join("0007_pending.sql"), "CREATE TABLE pending (x); -- LOSE_PENDING\n").unwrap();
     fs::write(dir.join("0008_after_pending.sql"), "CREATE TABLE after_pending (x);\n").unwrap();
+    mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("Failed: 0007_pending.sql (no answer:") && out.contains("There is no record of it yet, but D1 may still be applying it"), "{out}");
     assert!(out.contains("The result is unknown: run hermet d1 migrate APP_DB --plan before anything else") && out.contains("The 1 file(s) after it were not sent"), "{out}");
     assert!(!out.contains("It was not applied"), "{out}");
     assert!(!mock.queries().iter().any(|q| q.contains("after_pending")), "0008 was sent: {:?}", mock.queries());
+    assert_eq!(mock.queries().last().map(String::as_str), Some("SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0007_pending.sql]"));
     // D1 finishes it: --plan shows it applied, and the next run goes on from the file after it
     {
         let mut s = mock.state.lock().unwrap();
@@ -394,13 +488,15 @@ fn files_are_marked_as_applied_only_when_the_database_already_has_what_they_crea
     assert!(out.contains("Plan: 2 file(s) to record as applied, without running them. Nothing was written"), "{out}");
     assert!(mock.writes().is_empty(), "{:?}", mock.writes());
 
-    // 3. Recorded: the history table and the two records, and none of the files' SQL
+    // 3. Recorded in a single batched write: CREATE_HISTORY + both records, and none of the files' SQL
     mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("recorded as applied (not run): 0001_items.sql") && out.contains("Recorded 2 file(s)"), "{out}");
+    assert!(out.contains("recorded as applied (not run): 0001_items.sql") && out.contains("recorded as applied (not run): 0002_rows.sql") && out.contains("Recorded 2 file(s)"), "{out}");
     let writes = mock.writes();
-    assert!(writes.len() == 3 && writes[0].starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations") && writes[1] == "RECORD 0001_items.sql" && writes[2] == "RECORD 0002_rows.sql", "{writes:?}");
+    assert_eq!(writes, ["BATCH CREATE TABLE IF NOT EXISTS hermet_d1_migrations || RECORD 0001_items.sql || RECORD 0002_rows.sql"]);
+    assert_eq!(mock.mark_batch_sizes(), [3]);
+    assert!(!mock.queries().iter().any(|q| q.starts_with("UNBATCHED_RECORD")), "{:?}", mock.queries());
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_rows.sql"]);
 
     // 3b. Files after those: a table one file makes and a later one drops, a table a later file alters, an index on the
@@ -420,6 +516,7 @@ fn files_are_marked_as_applied_only_when_the_database_already_has_what_they_crea
         out.contains("0003_drafts.sql: 1 definition(s) the same in the database (kept); 1 altered by a later statement: in the database, definition not compared (notes); 2 dropped by a later statement, and gone (drafts, drafts_id)"),
         "{out}"
     );
+    assert_eq!(mock.writes(), ["BATCH RECORD 0003_drafts.sql || RECORD 0004_changes.sql"]);
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_rows.sql", "0003_drafts.sql", "0004_changes.sql"]);
 
     // 3c. A table a later file alters must still be in the database, with the column that file adds. A database
@@ -596,5 +693,84 @@ fn nothing_is_sent_for_an_unknown_binding_a_local_database_or_a_misnamed_file() 
     let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--check", "--mark-applied"]);
     assert_eq!(code, Some(2), "{out}");
     assert!(out.contains("--check and --mark-applied cannot be used together") && mock.queries().is_empty(), "{out}");
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}
+
+/// `--mark-applied` chunks large migration sets at 100 statements per batch (including `CREATE_HISTORY` in the first
+/// batch) and stays idempotent when retried after a refused or dropped batch.
+#[test]
+fn mark_applied_chunks_large_batches_and_retries_without_duplicates() {
+    let (site, repo) = site("mark-chunk");
+    let dir = site.join("db/migrations/APP_DB");
+    fs::write(dir.join("0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY);\n").unwrap();
+    for i in 2..=105 {
+        fs::write(dir.join(format!("{i:04}_row.sql")), format!("INSERT INTO items (id) VALUES ({i});\n")).unwrap();
+    }
+    let mock = Mock::start();
+    mock.state.lock().unwrap().schema = vec![("items".to_string(), "CREATE TABLE items (id INTEGER PRIMARY KEY)".to_string())];
+    let migrate = || hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mark-applied"]);
+
+    // 0. If the first batch (with CREATE_HISTORY) is refused, report the table creation and chunk range
+    mock.state.lock().unwrap().mark_batch_fails.push_back(Some(MarkBatchFail::Refuse));
+    let (code, out) = migrate();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("Failed: creating the history table hermet_d1_migrations and recording 0001_items.sql to 0099_row.sql") && out.contains("Nothing was recorded"),
+        "{out}"
+    );
+    assert!(mock.applied().is_empty());
+
+    // 1. First batch succeeds (CREATE_HISTORY + 99 INSERTs = 100 statements); second batch is refused
+    mock.clear_log();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.mark_batch_fails.push_back(None);
+        s.mark_batch_fails.push_back(Some(MarkBatchFail::Refuse));
+    }
+    let (code, out) = migrate();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("Failed: recording 0100_row.sql to 0105_row.sql")
+            && out.contains("The chunk (0100_row.sql to 0105_row.sql) was not recorded")
+            && out.contains("99 file(s) were recorded before it"),
+        "{out}"
+    );
+    assert_eq!(mock.writes().len(), 2);
+    assert_eq!(mock.mark_batch_sizes(), [100, 6]);
+    assert_eq!(mock.applied().len(), 99);
+
+    // 2. Retry records only the remaining 6 files in 1 batch (no CREATE_HISTORY, no duplicates)
+    mock.clear_log();
+    let (code, out) = migrate();
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("recorded as applied (not run): 0100_row.sql") && out.contains("recorded as applied (not run): 0105_row.sql") && out.contains("Recorded 6 file(s)"), "{out}");
+    assert_eq!(mock.writes().len(), 1);
+    assert_eq!(mock.mark_batch_sizes(), [6]);
+    assert!(!mock.writes()[0].contains("CREATE TABLE"), "{:?}", mock.writes());
+    assert_eq!(mock.applied().len(), 105);
+
+    // 3. Dropped response after commit: add 2 more files, lose the batch answer after commit, then re-run
+    fs::write(dir.join("0106_row.sql"), "INSERT INTO items (id) VALUES (106);\n").unwrap();
+    fs::write(dir.join("0107_row.sql"), "INSERT INTO items (id) VALUES (107);\n").unwrap();
+    mock.clear_log();
+    mock.state.lock().unwrap().mark_batch_fails.push_back(Some(MarkBatchFail::LoseAfterCommit));
+    let (code, out) = migrate();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("Failed: recording 0106_row.sql to 0107_row.sql (no answer:")
+            && out.contains("The result of the chunk (0106_row.sql to 0107_row.sql) is unknown")
+            && out.contains("0 file(s) were recorded before it"),
+        "{out}"
+    );
+    assert_eq!(mock.applied().len(), 107);
+
+    // Add 1 more file and retry: 0106 and 0107 are already recorded, so only 0108 is sent
+    fs::write(dir.join("0108_row.sql"), "INSERT INTO items (id) VALUES (108);\n").unwrap();
+    mock.clear_log();
+    let (code, out) = migrate();
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("recorded as applied (not run): 0108_row.sql") && out.contains("Recorded 1 file(s)"), "{out}");
+    assert_eq!(mock.writes(), ["BATCH RECORD 0108_row.sql"]);
+    assert_eq!(mock.applied().len(), 108);
     let _ = fs::remove_dir_all(site.parent().unwrap());
 }
