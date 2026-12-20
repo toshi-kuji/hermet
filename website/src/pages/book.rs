@@ -274,10 +274,7 @@ pub fn prepare() -> std::io::Result<()> {
         fs::create_dir_all(&out)?;
         let toc = fs::read_to_string(root.join("contents.md"))?;
         let title = toc.lines().next().unwrap().trim_start_matches("# ");
-        fs::write(
-            out.join("index.md"),
-            format!("+++\ntitle = {title:?}\norder = 0\n+++\n"),
-        )?;
+        fs::write(out.join("index.md"), manuscript(title, 0, ""))?;
         for (i, line) in toc.lines().filter(|l| l.starts_with("- [")).enumerate() {
             let name = line.split_once("](").unwrap().1.split(')').next().unwrap();
             assert!(name.ends_with(".md") && !name.contains("..") && !name.starts_with('/'));
@@ -296,40 +293,87 @@ pub fn prepare() -> std::io::Result<()> {
                 "](../../practice/src)",
                 "](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
             );
-            // In print headings, <h1> and Vec<Book> are literal text.
-            let mut fence = None;
-            let body = body
-                .split_inclusive('\n')
-                .map(|line| {
-                    let trimmed = line.trim_start();
-                    if let Some(marker) = fence {
-                        if trimmed.trim_end() == marker {
-                            fence = None;
-                        }
-                    } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                        fence = Some(&trimmed[..trimmed.chars().take_while(|&c| c == '`' || c == '~').count()]);
-                    } else if line.starts_with("### ") || line.starts_with("#### ") {
-                        let mut result = String::new();
-                        let mut code = false;
-                        for c in line[1..].chars() {
-                            if c == '`' {
-                                code = !code;
-                            }
-                            if c == '<' && !code {
-                                result.push_str("&lt;");
-                            } else {
-                                result.push(c);
-                            }
-                        }
-                        return result;
-                    }
-                    line.to_owned()
-                })
-                .collect::<String>();
+            let body = adapt_headings(&body);
             let path = out.join(name);
             fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, format!("+++\ntitle = {title:?}\norder = {}\n+++\n{body}", i + 1))?;
+            fs::write(path, manuscript(&title, i + 1, &body))?;
         }
     }
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn manuscript(title: &str, order: usize, body: &str) -> String {
+    let title = toml::Value::String(title.into());
+    format!("+++\ntitle = {title}\norder = {order}\n+++\n{body}")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn adapt_headings(body: &str) -> String {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+
+    // Promote print headings by one level. In headings, <h1> and Vec<Book>
+    // are literal text. Copy code spans and everything outside headings verbatim.
+    let mut out = String::with_capacity(body.len());
+    let mut cursor = 0;
+    let mut heading = false;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H3 | HeadingLevel::H4,
+                ..
+            }) => {
+                out.push_str(&body[cursor..range.start]);
+                cursor = range.start + 1; // drop the first '#'
+                heading = true;
+            }
+            Event::Code(_) if heading => {
+                out.push_str(&body[cursor..range.start].replace('<', "&lt;"));
+                cursor = range.end;
+                out.push_str(&body[range]);
+            }
+            Event::End(TagEnd::Heading(_)) if heading => {
+                out.push_str(&body[cursor..range.end].replace('<', "&lt;"));
+                cursor = range.end;
+                heading = false;
+            }
+            _ => {}
+        }
+    }
+    out.push_str(&body[cursor..]);
+    out
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_longer_closing_fence_ends_the_example() {
+        for marker in ["```", "~~~"] {
+            let example = format!("{marker}markdown\n### <inside>\n{marker}{marker}\n");
+            assert_eq!(
+                adapt_headings(&format!("{example}### <outside>\n")),
+                format!("{example}## &lt;outside>\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn heading_code_spans_keep_literal_angle_brackets() {
+        assert_eq!(
+            adapt_headings("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n"),
+            "### Vec&lt;T> and ``a ` <T>`` and ``<U>`` and `<V>` then &lt;W>\n",
+        );
+    }
+
+    #[test]
+    fn titles_round_trip_through_toml() {
+        let title = "書店 \"Cafe\u{301}\" \\ Rust\u{200b}";
+        let page = manuscript(title, 7, "Body");
+        let front = page.strip_prefix("+++\n").unwrap().strip_suffix("+++\nBody").unwrap();
+        let table: toml::Table = toml::from_str(front).unwrap();
+        assert_eq!(table["title"].as_str(), Some(title));
+        assert_eq!(table["order"].as_integer(), Some(7));
+    }
 }

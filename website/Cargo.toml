@@ -32,6 +32,11 @@ hermet = { path = "../crates/hermet", features = ["markdown", "locales"] }
 # The same commit of workers-rs as the crates use (the root Cargo.toml)
 worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }
 
+# Prepare the book with the same Markdown and TOML parsers as Hermet.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+toml = "1.2"
+
 [build-dependencies]
 hermet-build = { path = "../crates/hermet-build" }
 # cloudflare.rs is compiled into build.rs and uses this

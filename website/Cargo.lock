@@ -202,6 +202,8 @@ dependencies = [
  "hermet",
  "hermet-build",
  "hermet-config",
+ "pulldown-cmark",
+ "toml",
  "worker",
 ]
 
