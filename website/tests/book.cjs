@@ -23,6 +23,13 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
   assert.ok(sections.length > 0);
   const pages = ["", ...sections];
   const urls = pages.map(page => root + page);
+  // In 5-6 the headings teach the spellings &lt;, &gt; and &amp; themselves.
+  const escaping = read(root + "chapter-05/05-06/index.html");
+  const references = Array.from(escaping.matchAll(/<h2\b[^>]*>(.*?)<\/h2>/gs), heading =>
+    Array.from(heading[1].matchAll(/<code>(&amp;(?:lt|gt|amp);)<\/code>/g), code => code[1])
+  ).filter(group => group.length);
+  assert.deepEqual(references, [["&amp;lt;", "&amp;gt;", "&amp;amp;"], ["&amp;lt;"]], root + "chapter-05/05-06/");
+
   for (const [index, page] of pages.entries()) {
     const url = urls[index];
     const html = read(url + "index.html");
