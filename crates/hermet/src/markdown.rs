@@ -2692,9 +2692,13 @@ mod tests {
         let home = html("/docs/");
         assert!(home.contains("aria-label=\"Previous and next\">\n<a href=\"/docs/zebra/\" rel=\"next\"><span>Next</span> Zebra &amp; co</a>\n</nav>"), "{home}");
         assert!(html("/docs/api/one/").contains("aria-label=\"Previous and next\">\n<a href=\"/docs/about/\" rel=\"prev\"><span>Previous</span> About</a>\n</nav>"));
-        // The standard layout: the title and the description, escaped, and the content in <main>
+        // The standard layout: the title and the description, escaped, a skip link before {nav}, and the content in <main>
         assert!(home.starts_with("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Home</title>\n<meta name=\"description\" content=\"Where &lt;it&gt; starts\">\n"), "{home}");
-        assert!(home.contains("<main class=\"md-content\">\n<h1 id=\"c-welcome\">Welcome</h1>\n\n</main>"), "{home}");
+        let skip = "<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>";
+        let skip_at = home.find(skip).expect("skip link missing");
+        let nav_at = home.find("<nav class=\"md-nav\"").expect("nav missing");
+        assert!(skip_at < nav_at, "{home}");
+        assert!(home.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\">\n<h1 id=\"c-welcome\">Welcome</h1>\n\n</main>"), "{home}");
         assert!(html("/docs/zebra/").contains("<title>Zebra &amp; co</title>\n<meta name=\"description\" content=\"\">"));
 
         // When guide/deep gets an index.md, its entry is a link with that file's title
@@ -3086,6 +3090,12 @@ mod tests {
         let plain = folder_of(&dir, "plain", &[("layout.html", layout), ("index.md", "# Docs\n")]);
         let why = super::read(&plain, true, None).err().unwrap();
         assert!(why.contains("\n  plain/layout.html:2: {hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only"), "{why}");
+        // The standard layout on a site with languages marks the English skip link with lang="en"
+        let standard = folder_of(&dir, "standard", &[("en/index.md", "# Docs\n"), ("ar/index.md", "# وثائق\n")]);
+        let read = super::read(&standard, true, Some(&LANGUAGES)).unwrap();
+        let ar = crate::with_head(Some(""), || crate::Template::to_html(&super::page(&read.pages[1])));
+        assert!(ar.starts_with("<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n"), "{ar}");
+        assert!(ar.contains("<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>"), "{ar}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

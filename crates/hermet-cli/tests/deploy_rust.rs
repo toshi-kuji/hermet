@@ -1368,7 +1368,9 @@ fn the_docs_template_builds_as_it_is_made() {
     assert!(first.contains("<a href=\"/about/\">how this site is made, and how to change it</a>") && first.contains("<a href=\"/about/\" rel=\"next\"><span>Next</span> How this site is made</a>"), "{first}");
     assert!(second.contains("<title>How this site is made</title>") && second.contains("<li><a href=\"/about/\" aria-current=\"page\">How this site is made</a></li>") && second.contains("<a href=\"/\" rel=\"prev\"><span>Previous</span> pages</a>"), "{second}");
     // The standard layout and the standard CSS: the folder has no file to change them
-    assert!(first.contains("@layer markdown-default {") && first.contains("<main class=\"md-content\">") && !first.contains("<script"), "{first}");
+    let skip = "<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>";
+    assert!(first.contains("@layer markdown-default {") && first.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\">") && !first.contains("<script"), "{first}");
+    assert!(first.find(skip).is_some_and(|at| first.find("<nav class=\"md-nav\"").is_some_and(|nav_at| at < nav_at)), "{first}");
 
     // What the second page says to do, done as it is written there. Its fenced blocks, in order: a file with the
     // block of information at its top, a style.css, a layout.html
@@ -1386,7 +1388,7 @@ fn the_docs_template_builds_as_it_is_made() {
     let added = page("guide/install/index.html");
     // The new page at the address the table gives, with the title of its block; the layout of the example around
     // it; the CSS of the example, and no standard CSS (a folder with a layout.html has none)
-    assert!(added.contains("<title>Install</title>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main class=\"md-content\"><h1 id=\"c-install\">Install</h1>"), "{added}");
+    assert!(added.contains("<title>Install</title>") && added.contains("<a class=\"md-skip-link\" href=\"#md-content\">Skip to main content</a>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\"><h1 id=\"c-install\">Install</h1>"), "{added}");
     assert!(added.contains("max-width:50rem") && !added.contains("@layer markdown-default {"), "{added}");
     // After the two pages the site came with: guide/ has no index.md, so it has no order and stands after the pages
     // that have one. The `order = 3` of the block is the page's place among the pages of guide/

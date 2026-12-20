@@ -1363,9 +1363,9 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
   Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml. A site made by `hermet new` has that rest already, and `hermet new my-docs --template docs` makes a site with all of it, the feature and a folder of two pages ([The `docs` template](#the-docs-template-a-site-of-markdown-pages)).
 
-  - **The standard page** (`hermet::markdown::page`): the site writes no Rust and no template for its pages. Each page is put in the standard layout, a whole document with the title and the description in `<head>`, a navigation of the folder's pages (`{nav}`, below), the content in `<main class="md-content">`, and links to the pages before and after (`{pagination}`). With no file but `.md` files in the folder, the pages are complete.
+  - **The standard page** (`hermet::markdown::page`): the site writes no Rust and no template for its pages. Each page is put in the standard layout, a whole document with the title and the description in `<head>`, a skip link (`<a class="md-skip-link" href="#md-content" lang="en">Skip to main content</a>`, shown on keyboard focus), a navigation of the folder's pages (`{nav}`, below), the content in `<main id="md-content" class="md-content" tabindex="-1">`, and links to the pages before and after (`{pagination}`). With no file but `.md` files in the folder, the pages are complete.
     - **The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, code blocks and tables that scroll, footnotes and quotes. No JavaScript. Its selectors have no specificity (each is inside `:where()`), and it is in the first layer of the page (below).
-    - **The language.** On a site without languages, the standard layout says `<html lang="en">`; a site in another language sets `lang` in a `layout.html`. On a site with languages, it says the language of each page ([A folder of Markdown](#serving-a-site-in-its-languages)). The words Hermet writes in `{nav}` and `{pagination}` (`Pages`, `Previous`, `Next`) are English in both.
+    - **The language.** On a site without languages, the standard layout says `<html lang="en">`; a site in another language sets `lang` in a `layout.html`. On a site with languages, it says the language of each page ([A folder of Markdown](#serving-a-site-in-its-languages)). The words Hermet writes in the standard layout, `{nav}` and `{pagination}` (`Skip to main content`, `Pages`, `Previous`, `Next`) are English in both; the skip link carries `lang="en"`.
   - **`style.css`** at the folder's root is the CSS of the folder's pages, and of no other page of the site: two folders can look different (`content/blog/style.css`, `content/docs/style.css`). It works alone, with the standard layout, and it also applies to the pages of a page function of the site's own. Its class names keep their names, as those of `src/global.css` do.
     - It cannot have `url(…)`, `@import`, `@charset` or `@namespace`: each stops the build, with the file and the line. A font or an image is named in `src/global.css`, which reads it from `static/`. What a comment or a string holds is not read.
     - **A `@keyframes` of `style.css` cannot have the name of one in another file on the same pages.** A `@keyframes` of `style.css` with the name of one in `src/global.css`, in a template of the site, or in the folder's own `layout.html` stops the build: the names are not renamed, and the second would take the place of the first on the folder's pages. The name is compared as the browser reads it: `appear`, `"appear"` and the one after `@KEYFRAMES` are one name, and `APPEAR` is another. Another folder of Markdown can have the same name: its CSS is on other pages. The check is between files: a second `@keyframes` of a name in `style.css` itself takes the place of the first, as CSS has it. A class is another matter: a class of `global.css` written in `style.css` changes that class on the folder's pages, which is what the file is for.
@@ -1415,13 +1415,16 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     {hermet:head}
     </head>
     <body>
+    <a class="skip" href="#main-content">Skip to main content</a>
     <header class="top"><x-menu><button type="button">Pages</button>{nav}</x-menu></header>
-    <main class="article">{body}</main>
+    <main id="main-content" class="article" tabindex="-1">{body}</main>
     {pagination}
     </body>
     </html>
 
     <style>
+      .skip { position: absolute; inset-inline-start: -9999px; }
+      .skip:focus { position: static; }
       .top { border-bottom: 1px solid; }
       .article h1 { font-size: 2.25rem; }
     </style>
@@ -1469,7 +1472,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
       });
       </script>
       ```
-    - With a `layout.html`, the standard CSS is not used: the folder's `style.css` and the layout's `<style>` style the whole page.
+    - With a `layout.html`, the standard layout and standard CSS are not used: the layout writes its own HTML (including any skip link), and the folder's `style.css` and the layout's `<style>` style the whole page.
     - A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.
   - **The HTML of `{nav}` and `{pagination}`** is fixed (elements and class names), so that a site's CSS can rely on it:
 
@@ -2512,7 +2515,7 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   - The URL of a page is its path in its language's folder, at `.at(…)`, with the language's prefix: `ja/setup.md` is `/ja/docs/setup/`.
   - **A translation is the file at the same path in each language's folder**: `en/setup.md` and `ja/setup.md`, or `en/setup/index.md` and `ja/setup/index.md`. `en/setup.md` and `ja/setup/index.md` would be one page (`/docs/setup/`) from two paths, and they stop the build, with both files named.
   - Each page is written in its language: the standard layout's `<html lang dir>`, `{hermet:lang}` and `{hermet:dir}`, and `{hermet:lang-field}` in the template of a page function of the site's own. A `layout.html` writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`; on a site without languages the two stop the build, as in a template.
-  - The list of pages (`pages()`), the pages before and after (`previous()`, `next()`), `{nav}` and `{pagination}` are those of the page's language. The words Hermet writes in `{nav}` and `{pagination}` (`Pages`, `Previous`, `Next`) stay English.
+  - The list of pages (`pages()`), the pages before and after (`previous()`, `next()`), `{nav}` and `{pagination}` are those of the page's language. The words Hermet writes in the standard layout, `{nav}` and `{pagination}` (`Skip to main content`, `Pages`, `Previous`, `Next`) stay English; the skip link carries `lang="en"`.
   - A page function of the site's own takes `&MarkdownPage<Lang>`. `page.locale()` is the page's language, and `page.url_in(Lang::Ja)` is the URL of the same file in another language (`Some("/ja/docs/setup/")`), or `None` when that language has no such file: for a link to the page in another language. It is worked out at build time, and the Worker keeps nothing of it.
   - **A page missing in a language** (`setup.md` in `en/`, and not in `ja/`) is not generated in that language: its URL there is a 404. A page that is a draft in a language (`draft = true`) is missing there too. The build writes a warning that names the file and the languages it is written in, and says which ones are drafts. `hermet::markdown!("content/docs").at("/docs/").require_all_languages()` makes a missing page stop the build instead, with what to do: write the file, or publish the draft. On a site without languages the setting does nothing, and the build says so with a warning.
   - **Links**: a relative link (`setup.md`, `../guide/setup.md#install`) is to a page of the same language. One to a file the language does not have stops the build, and the message gives the page's URL in a language that has it; one that leaves the language's folder (`../en/setup.md`) stops it too. To link to a page in another language, write its URL (`/ja/docs/setup/`): a link by its path is checked against the pages of every language. On a site with a prefix on every language, a link to a heading by the path without a language (`/docs/setup/#install`) stops the build, and the message gives the URL in a language whose page has that heading (`/en/docs/setup/#install`): the visitor is sent to the page in a language chosen for them, and its headings are that language's. The path alone (`/docs/setup/`) is a link to the page in the visitor's language.
