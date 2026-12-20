@@ -3,12 +3,20 @@
 
 use hermet::{Result, RouteParams};
 
+use crate::components::PageView;
+
 pub struct Help {
     title: &'static str,
     lead: &'static str,
     body: &'static str,
 }
 hermet::template!(Help, "pages/help.html");
+
+impl PageView for Help {
+    fn title(&self) -> String {
+        self.title.to_string()
+    }
+}
 
 /// The topics: the last path segment, the title, the lead and the body
 const TOPICS: [(&str, &str, &str, &str); 2] = [

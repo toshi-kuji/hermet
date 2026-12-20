@@ -21,7 +21,8 @@ let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };
 
 (async () => {
-  const browser = await chromium.launch();
+  const launchOpts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
+  const browser = await chromium.launch(launchOpts);
   const open = async (url) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
@@ -32,6 +33,106 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
     return { page, errors, policy: res.headers()["content-security-policy"] || "" };
   };
   const style = (page, selector, property) => page.evaluate(([s, p]) => { const e = document.querySelector(s); return e ? getComputedStyle(e)[p] : null; }, [selector, property]);
+  const checkSkipLink = async (url, { hasFocusableInMain, bypassedSelector }) => {
+    const { page, errors } = await open(url);
+    try {
+      const atRest = await page.evaluate(() => {
+        const a = document.querySelector('a.hm-skip-link[href="#main-content"]');
+        if (!a) return null;
+        const s = getComputedStyle(a);
+        const r = a.getBoundingClientRect();
+        return { clipPath: s.clipPath, width: r.width, height: r.height };
+      });
+      check(
+        `${url}: "Skip to main content" is visually hidden before Tab`,
+        atRest !== null && atRest.clipPath !== "none" && atRest.width <= 1 && atRest.height <= 1,
+        atRest,
+      );
+
+      await page.keyboard.press("Tab");
+      const firstTab = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return {
+          tag: el.localName,
+          href: el.getAttribute("href"),
+          text: el.textContent.trim(),
+          clipPath: s.clipPath,
+          display: s.display,
+          visibility: s.visibility,
+          opacity: parseFloat(s.opacity),
+          width: r.width,
+          height: r.height,
+          inViewport: r.top >= 0 && r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+          unobscured: hit !== null && (hit === el || el.contains(hit)),
+        };
+      });
+      check(
+        `${url}: first Tab focuses "Skip to main content" and makes it visible on screen`,
+        firstTab !== null &&
+          firstTab.tag === "a" &&
+          firstTab.href === "#main-content" &&
+          firstTab.text === "Skip to main content" &&
+          firstTab.clipPath === "none" &&
+          firstTab.display !== "none" &&
+          firstTab.visibility === "visible" &&
+          firstTab.opacity > 0 &&
+          firstTab.width > 1 &&
+          firstTab.height > 1 &&
+          firstTab.inViewport &&
+          firstTab.unobscured,
+        firstTab,
+      );
+
+      await page.keyboard.press("Enter");
+      const afterEnter = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el ? { tag: el.localName, id: el.id, tabIndex: el.getAttribute("tabindex"), hash: location.hash } : null;
+      });
+      check(
+        `${url}: Enter moves focus to <main id="main-content" tabindex="-1">`,
+        afterEnter !== null &&
+          afterEnter.tag === "main" &&
+          afterEnter.id === "main-content" &&
+          afterEnter.tabIndex === "-1" &&
+          afterEnter.hash === "#main-content",
+        afterEnter,
+      );
+
+      await page.keyboard.press("Tab");
+      const afterTab = await page.evaluate((sel) => {
+        const el = document.activeElement;
+        const main = document.getElementById("main-content");
+        const bypassed = document.querySelector(sel);
+        const afterMain = Boolean(
+          el && main && (main.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        );
+        return {
+          tag: el ? el.localName : null,
+          href: el ? el.getAttribute("href") : null,
+          text: el ? el.textContent.trim() : null,
+          inMain: Boolean(el && main && main.contains(el) && el !== main),
+          inBypassed: Boolean(el && bypassed && bypassed.contains(el)),
+          afterMain,
+        };
+      }, bypassedSelector);
+      check(
+        hasFocusableInMain
+          ? `${url}: next Tab lands inside #main-content, past ${bypassedSelector}`
+          : `${url}: next Tab bypasses ${bypassedSelector} and moves past #main-content`,
+        hasFocusableInMain
+          ? afterTab.inMain && !afterTab.inBypassed
+          : !afterTab.inBypassed && afterTab.afterMain,
+        afterTab,
+      );
+      check(`${url}: skip-link flow raised no error`, errors.length === 0, errors);
+    } finally {
+      await page.close();
+    }
+  };
 
   // The pages of the folder with a layout.html: every one of them
   let layoutUrl = "";
@@ -89,6 +190,14 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
     errors.length = 0;
     check(`${url}: the page raised no error`, errors.length === 0, errors);
     await page.close();
+  }
+
+  // Keyboard skip-link checks across /blog/* and /docs/*
+  for (const [url, hasFocusableInMain] of [["/blog/", true], ["/blog/first-post/", false], ["/blog/second-post/", false]]) {
+    await checkSkipLink(url, { hasFocusableInMain, bypassedSelector: "header" });
+  }
+  for (const url of ["/docs/", "/docs/writing/"]) {
+    await checkSkipLink(url, { hasFocusableInMain: true, bypassedSelector: 'nav[aria-label="Pages"]' });
   }
 
   await browser.close();

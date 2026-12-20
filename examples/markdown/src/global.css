@@ -6,3 +6,28 @@
 .align-center { text-align: center; }
 .align-right { text-align: right; }
 .footnotes { font-size: .875rem; border-top: 1px solid #ddd; }
+/* SkipLink: visually hidden until keyboard focus */
+.hm-skip-link {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.hm-skip-link:focus,
+.hm-skip-link:focus-visible {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  z-index: 1000;
+  display: inline-flex; align-items: center;
+  width: auto; height: auto; min-height: 36px;
+  padding: 0 16px;
+  overflow: visible; clip-path: none;
+  border-radius: 6px;
+  background: #141a2a; color: #ffffff;
+  font: 600 15px/1 system-ui, sans-serif;
+  text-decoration: none; white-space: nowrap;
+  outline: 2px solid #141a2a;
+  outline-offset: 2px;
+}
+main[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}

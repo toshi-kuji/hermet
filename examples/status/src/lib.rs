@@ -20,6 +20,7 @@
 //! `hermet build` runs for the help pages (it walks the manifest and calls the `load` of each page declared with
 //! `.prerender()` or `.prerender_each(…)`), and for the tests of `source` (which read a saved copy of the status JSON).
 
+pub mod components;
 pub mod pages;
 pub mod source;
 

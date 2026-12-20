@@ -74,6 +74,15 @@ const home = page("/docs/");
 check("the title from the block at the top is the page's <title>", home.includes("<title>Markdown sample | Hermet Markdown sample</title>"));
 check("the description from the block at the top is the page's <meta>", home.includes('<meta name="description" content="Pages made from a folder of Markdown at build time">'));
 check("the page names its canonical URL", home.includes('<link rel="canonical" href="https://markdown.example/docs/">'));
+check(
+  "every docs page renders the skip link before nav and #main-content on <main>",
+  URLS.every((url) => {
+    const p = page(url);
+    const skip = p.indexOf('<a class="hm-skip-link" href="#main-content">Skip to main content</a>');
+    const navIdx = p.indexOf("<nav ");
+    return skip !== -1 && navIdx !== -1 && skip < navIdx && /<main id="main-content" class="doc_[0-9a-f]{6}" tabindex="-1">/.test(p);
+  }),
+);
 const writing = page("/docs/writing/");
 check("without a title at the top, the first heading is the title", writing.includes("<title>Writing a page | Hermet Markdown sample</title>"));
 const nav = [...writing.matchAll(/<li><a href="([^"]*)" aria-current="([^"]*)">/g)].map((m) => `${m[1]} ${m[2]}`);
@@ -117,6 +126,20 @@ check(
 );
 const post = page("/blog/first-post/");
 check("layout.html takes the place of the standard layout", post.includes("HERMET_MARKDOWN_BLOG_LAYOUT") && post.includes("<title>A first post | Hermet Markdown sample blog</title>") && !page("/notes/").includes("HERMET_MARKDOWN_BLOG_LAYOUT"));
+check(
+  "every blog page renders the skip link before header and <main id=\"main-content\" tabindex=\"-1\"> around <article>",
+  BLOG.every((url) => {
+    const p = page(url);
+    const skip = p.indexOf('<a class="hm-skip-link" href="#main-content">Skip to main content</a>');
+    const headerIdx = p.indexOf("<header ");
+    return (
+      skip !== -1 &&
+      headerIdx !== -1 &&
+      skip < headerIdx &&
+      /<main id="main-content" tabindex="-1">\s*<article class="post_[0-9a-f]{6}">[\s\S]*?<\/article>\s*<\/main>/.test(p)
+    );
+  }),
+);
 check("{nav} and {pagination} in layout.html, in the folder's order", post.includes('<li><a href="/blog/first-post/" aria-current="page">A first post</a></li>\n<li><a href="/blog/second-post/">A second post</a></li>') && post.includes('<a href="/blog/" rel="prev"><span>Previous</span> Blog</a>\n<a href="/blog/second-post/" rel="next"><span>Next</span> A second post</a>'), post);
 
 // 4. The CSS and the policy of each page
@@ -218,17 +241,21 @@ try {
   check("a style.css in a subfolder", r.all.includes("content/blog/drafts/style.css: layout.html and style.css are read at the folder's root only (content/blog/style.css)"), r.all.slice(-2000));
   fs.rmSync(path.join(blog, "drafts"), { recursive: true, force: true });
   fs.writeFileSync(path.join(blog, "style.css"), '@import "other.css";\n' + kept["style.css"]);
-  fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("{pagination}", "{sidebar}").replace("{hermet:head}\n", "").replace("</body>\n</html>", "</body>\n{pagination}\n</html>"));
+  const mutatedSecond = kept["layout.html"].replace("{pagination}", "{sidebar}").replace("{hermet:head}\n", "").replace("</body>\n</html>", "</body>\n{pagination}\n</html>");
+  const sidebarLine = mutatedSecond.split("\n").findIndex((line) => line.includes("{sidebar}")) + 1;
+  const afterBodyLine = mutatedSecond.split("\n").findIndex((line) => line.includes("{pagination}")) + 1;
+  fs.writeFileSync(path.join(blog, "layout.html"), mutatedSecond);
   const second = build();
-  check("a value layout.html does not have, with its file and line", second.status !== 0 && second.all.includes("content/blog/layout.html:18: {sidebar} is not a value of layout.html. Its values are {title}, {description}, {body}, {nav}, {pagination} and {hermet:head}"), second.all.slice(-2000));
+  check("a value layout.html does not have, with its file and line", second.status !== 0 && second.all.includes(`content/blog/layout.html:${sidebarLine}: {sidebar} is not a value of layout.html. Its values are {title}, {description}, {body}, {nav}, {pagination} and {hermet:head}`), second.all.slice(-2000));
   check("a layout.html without {hermet:head}", second.all.includes("content/blog/layout.html: {hermet:head} is missing: write it once"), second.all.slice(-2000));
-  check("a value after </body>, which would be in no page", second.all.includes("content/blog/layout.html:21: {pagination} is after </body>, and a page ends at </body>"), second.all.slice(-2000));
+  check("a value after </body>, which would be in no page", second.all.includes(`content/blog/layout.html:${afterBodyLine}: {pagination} is after </body>, and a page ends at </body>`), second.all.slice(-2000));
   check("@import in style.css, with its file and line", second.all.includes("content/blog/style.css:1: @import is not allowed"), second.all.slice(-2000));
   // A rule in the <style> of layout.html for a class Hermet writes: the class is not of the file
   fs.writeFileSync(path.join(blog, "style.css"), kept["style.css"]);
+  const styleLine = kept["layout.html"].split("\n").findIndex((line) => line.startsWith("<style>")) + 1;
   fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("  .colophon {", "  .md-nav a { color: red; }\n  .colophon {"));
   const third = build();
-  check("a class the file does not have in the <style> of layout.html, and where its rule goes", third.status !== 0 && third.all.includes("content/blog/layout.html:24: the CSS class .md-nav does not appear in any class attribute in this file") && third.all.includes("write their rules in the folder's style.css"), third.all.slice(-2000));
+  check("a class the file does not have in the <style> of layout.html, and where its rule goes", third.status !== 0 && third.all.includes(`content/blog/layout.html:${styleLine}: the CSS class .md-nav does not appear in any class attribute in this file`) && third.all.includes("write their rules in the folder's style.css"), third.all.slice(-2000));
   // A class of the layout's <style> with the name of a class of src/global.css: the check of the site's templates
   // And a @keyframes of the folder's style.css with the name of one of its layout.html: both are on the same pages.
   // The name is compared as a browser reads it, so @KEYFRAMES and a name in quotes are no way around the check

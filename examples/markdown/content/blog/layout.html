@@ -8,14 +8,17 @@
 {hermet:head}
 </head>
 <body>
+<a class="hm-skip-link" href="#main-content">Skip to main content</a>
 <header class="masthead">
 <p><a href="/">Hermet Markdown sample</a></p>
 <x-menu><button type="button" aria-expanded="true">Pages</button>{nav}</x-menu>
 </header>
+<main id="main-content" tabindex="-1">
 <article class="post">
 {body}
 <p><x-reading-time></x-reading-time></p>
 </article>
+</main>
 {pagination}
 <footer class="colophon">HERMET_MARKDOWN_BLOG_LAYOUT: this page is in content/blog/layout.html.</footer>
 </body>
