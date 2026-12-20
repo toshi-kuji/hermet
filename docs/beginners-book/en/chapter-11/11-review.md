@@ -6,15 +6,17 @@ Aki wants to display three pieces of information together on the story-time noti
 - The time the visitor opened this page
 - The ticket number for the participating child
 
-When combining all three on a single page, let’s review which layer should generate each piece.
+When combining all three on a single page, ask three questions to decide which layer should generate each piece.
 
 ### Where each of the three items belongs (shared HTML, Server Island, authorization)
 
-The three items belong in different layers depending on sharing scope and authorization needs:
+1. Can every visitor see the same value?
+2. Does it need to change on every request?
+3. Do you need to check who may see it?
 
-- **Location (by the window upstairs)**: Shared by all visitors and rarely changes, so place it in the Renderer’s cached shared HTML (like the top line of `/clock`).
-- **Time the visitor opened the page**: Must update on every request but needs no user identification, so generate it per request in a Gate Server Island (like the bottom line of `/clock`).
-- **Child’s ticket number**: Running per request is not enough on its own—you must also add authorization checks inside the Server Island to verify who is allowed to see which number. Never put any visitor’s name or ticket number into the shared HTML placeholder, because raw response text reaches every browser even after client-side replacement.
+- **Location (by the window upstairs)**: Every visitor sees the same value and it does not change on each request, so place it in the Renderer’s cached shared HTML (like the top line of `/clock`).
+- **Time the visitor opened the page**: It needs to change on every request, but no user check is needed, so generate it per request in a Gate Server Island (like the bottom line of `/clock`).
+- **Child’s ticket number**: Each child has a different ticket number, so keep it out of shared HTML. Running a Server Island on every request does not establish whether the visitor may see that number. Check authorization inside the Server Island before returning it. Never put anyone’s name or ticket number in the shared placeholder. Every browser receives the original HTML, even if JavaScript later replaces the placeholder.
 
 ### What to verify and where to look in developer tools
 
