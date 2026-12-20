@@ -147,6 +147,7 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
         files: files.leak(),
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
+        page_styles: generated.page_styles,
     })))
 }
 
@@ -208,6 +209,7 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
         files: files.leak(),
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
+        page_styles: generated.page_styles,
     }));
     Ok((generated, own))
 }
@@ -245,6 +247,8 @@ fn write_file(out: &std::path::Path, path: &str, body: &str) -> Result<(), Strin
 pub(crate) struct PrerenderWriter<'a> {
     out: &'a std::path::Path,
     scripts_list: Option<std::path::PathBuf>,
+    styles_list: Option<std::path::PathBuf>,
+    styles_written: bool,
     headers: Option<std::io::BufWriter<std::fs::File>>,
     scripts: Option<std::io::BufWriter<std::fs::File>>,
     written_files: std::collections::HashMap<&'static str, &'static str>,
@@ -256,13 +260,17 @@ impl<'a> PrerenderWriter<'a> {
     /// Neither `out/_headers` nor `scripts_list` is created until the first page is written.
     pub(crate) fn new(out: &'a std::path::Path) -> Self {
         let list = std::env::var_os(hermet_syntax::PAGE_SCRIPTS_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
-        Self::with_scripts_list(out, list)
+        let mut writer = Self::with_scripts_list(out, list);
+        writer.styles_list = std::env::var_os(hermet_syntax::PAGE_STYLES_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
+        writer
     }
 
     fn with_scripts_list(out: &'a std::path::Path, scripts_list: Option<std::path::PathBuf>) -> Self {
         Self {
             out,
             scripts_list,
+            styles_list: None,
+            styles_written: false,
             headers: None,
             scripts: None,
             written_files: std::collections::HashMap::new(),
@@ -297,7 +305,8 @@ impl<'a> PrerenderWriter<'a> {
         // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
         // insert the canonical URL, and append the closing tags the Gate streams
         let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
-        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, canonical)
+        let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
+        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, page_styles, canonical)
             .map_err(|why| format!("{path}: {why}"))?;
         // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
         // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
@@ -316,6 +325,12 @@ impl<'a> PrerenderWriter<'a> {
                 }
             };
             writer.write_all(hermet_syntax::page_scripts_lines(&named, own).as_bytes()).map_err(io)?;
+        }
+        // The stylesheet list is site-wide. Assemble needs it once, even for many pages.
+        if let Some(list) = self.styles_list.as_deref().filter(|_| !self.styles_written) {
+            std::fs::write(list, hermet_syntax::page_styles_list(generated.page_styles))
+                .map_err(|e| format!("cannot write {}: {e}", list.display()))?;
+            self.styles_written = true;
         }
         self.write_files(generated)?;
         let html = format!("{body}{TAIL}");
@@ -447,12 +462,13 @@ pub(crate) fn write_sitemap_files(out: &std::path::Path, files: &[(String, Strin
 /// folder of Markdown's `layout.html` ([`with_folder`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
-    let list = std::env::var_os(hermet_syntax::PAGE_SCRIPTS_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
-    write_html_with(out, generated, own, path, html, canonical, list.as_deref())
+    let mut writer = PrerenderWriter::new(out);
+    writer.write_html(generated, own, path, html, canonical)?;
+    writer.finish()
 }
 
 /// [`write_html`], with the file static generation asked the scripts list to be written to (`scripts_list`), if it did.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn write_html_with(out: &std::path::Path, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>, scripts_list: Option<&std::path::Path>) -> Result<(), String> {
     let mut writer = PrerenderWriter::with_scripts_list(out, scripts_list.map(std::path::Path::to_path_buf));
     writer.write_html(generated, own, path, html, canonical)?;
@@ -646,7 +662,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-field-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
         let why = write_prerendered(&out, &generated, "/contact", &WithField).unwrap_err();
         assert!(why.starts_with("/contact: a template writes {hermet:lang-field} where no page's language is known"), "{why}");
         assert!(!out.join("contact.html").exists());
@@ -671,7 +687,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -690,7 +706,7 @@ mod tests {
         // Under static generation (Issue #75): the list of the scripts that are for certain elements goes to the file it
         // named, for the step after the assembly, and the page is written whole
         static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
-        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None };
+        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
         let list = out.join("page-scripts");
         write_html_with(&out, &with_scripts, &[], "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
@@ -723,7 +739,7 @@ mod tests {
     #[test]
     fn two_folders_with_the_same_js_each_keep_their_own_loading() {
         use hermet_syntax::client::Loading;
-        static SITE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+        static SITE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
         let body = "customElements.define(\"x-menu\", class extends HTMLElement {});";
         let script = |elements: &[&str]| crate::markdown::FolderScript { body: body.to_string(), loading: Loading { elements: elements.iter().map(|name| name.to_string()).collect(), when: None } };
         let (path, integrity) = hermet_syntax::folder_script_asset(body);
@@ -776,7 +792,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         const HEAD: &str = "<script type=\"module\" src=\"/assets/search.0123456789abcdef.js\" integrity=\"sha256-S\"></script>";
-        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "", websocket_classes: None };
+        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "", websocket_classes: None, page_styles: &[] };
         let index = "export const pages = [\"a\"];";
         let with = built_modules(&generated, &[("search-index", index)]).unwrap();
         let (path, integrity) = hermet_syntax::module_asset("search-index", index);
@@ -821,7 +837,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -868,7 +884,7 @@ mod tests {
         }
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// .prerender_each_dated(paths): a URL with .modified(date) has <lastmod> in sitemap.xml, one without has none, as
     /// the URLs of .prerender() and .prerender_each(paths). A date in another form stops the generation, also where
@@ -1330,6 +1346,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            page_styles: &[],
             page_scripts: &[],
             files: &ASSETS,
             html_key: "",
@@ -1369,6 +1386,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            page_styles: &[],
             page_scripts: &SCRIPTS,
             files: &ASSETS,
             html_key: "",
@@ -1422,6 +1440,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            page_styles: &[],
             page_scripts: &[],
             files: &[("/assets/shared.js", "export const v = 1;")],
             html_key: "",
@@ -1433,6 +1452,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            page_styles: &[],
             page_scripts: &[],
             files: &[("/assets/shared.js", "export const v = 2;")],
             html_key: "",
@@ -1444,6 +1464,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            page_styles: &[],
             page_scripts: &[],
             files: &[("assets/shared.js", "export const v = 2;")],
             html_key: "",

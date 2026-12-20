@@ -128,6 +128,227 @@ pub fn name_problems(files: &[(String, Scoped)], global: Option<&str>) -> Vec<St
     problems
 }
 
+/// One template's scoped stylesheet, wrapped in its `@layer <layer> { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedStyleSheet {
+    /// Path relative to `src/` (e.g. `"components/site_header.html"`).
+    pub rel: String,
+    /// Layer name (`"layout"`, `"components"`, or `"pages"`).
+    pub layer: &'static str,
+    /// Wrapped CSS: `@layer <layer> {\n<minified>\n}\n`.
+    pub css: String,
+    /// Renamed local class tokens produced by [`local_class_name`] (deterministic sorted order).
+    pub classes: Vec<String>,
+}
+
+/// The site's CSS split into a shared base stylesheet (`@layer` order + `global.css`)
+/// and per-template scoped stylesheets in deterministic layer and path order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitSiteCss {
+    /// `@layer global, layout, components, pages;\n` plus `@layer global {\n...\n}\n` (when `global.css` is non-empty).
+    pub base: String,
+    /// Per-template scoped stylesheets ordered by layer (`layout`, `components`, `pages`) and path (`rel`).
+    pub scoped: Vec<ScopedStyleSheet>,
+}
+
+/// Splits the site's CSS into a shared base stylesheet and per-template scoped stylesheets.
+/// Runs the exact same validation as [`site_css`] (`check_global` and `name_problems`), preserves
+/// `@layer global, layout, components, pages;` in `base`, keeps all `@keyframes` rules in `base`
+/// (since `@keyframes` names are site-wide and can be referenced across files), and emits each
+/// non-empty template stylesheet in deterministic layer (`layout`, `components`, `pages`) and path order.
+pub fn split_site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<SplitSiteCss, String> {
+    if let Some(g) = global {
+        check_global(g).map_err(|e| format!("global.css: {e}"))?;
+    }
+    let problems = name_problems(files, global);
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let mut base = String::from("@layer global, layout, components, pages;\n");
+    if let Some(g) = global {
+        let g = minify(g);
+        if !g.is_empty() {
+            base.push_str(&format!("@layer global {{\n{g}\n}}\n"));
+        }
+    }
+    let mut scoped = Vec::new();
+    for layer in ["layout", "components", "pages"] {
+        let mut list: Vec<&(String, Scoped)> = files.iter().filter(|(rel, s)| layer_of(rel) == layer && !s.css.is_empty()).collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut layer_keyframes = String::new();
+        for (rel, s) in list {
+            let scoped_source = if s.keyframes.is_empty() {
+                std::borrow::Cow::Borrowed(s.css.as_str())
+            } else {
+                let (without_kf, kf_only) = extract_keyframes(&s.css);
+                let kf_min = minify(&kf_only);
+                if !kf_min.is_empty() {
+                    layer_keyframes.push_str(&kf_min);
+                }
+                std::borrow::Cow::Owned(without_kf)
+            };
+            let body = minify(&scoped_source);
+            if body.is_empty() {
+                continue;
+            }
+            let css = format!("@layer {layer} {{\n{body}\n}}\n");
+            let classes = s.classes.iter().map(|c| local_class_name(rel, c)).collect();
+            scoped.push(ScopedStyleSheet { rel: rel.clone(), layer, css, classes });
+        }
+        if !layer_keyframes.is_empty() {
+            base.push_str(&format!("@layer {layer} {{\n{layer_keyframes}\n}}\n"));
+        }
+    }
+    Ok(SplitSiteCss { base, scoped })
+}
+
+/// Splits validated template CSS into `(without_keyframes, keyframes_only)`, preserving any
+/// enclosing `@media`, `@supports`, or `@container` wrappers around `@keyframes`.
+fn extract_keyframes(css: &str) -> (String, String) {
+    let mut rest = String::new();
+    let mut kf = String::new();
+    split_keyframes_items(css, &mut rest, &mut kf);
+    (rest, kf)
+}
+
+fn split_keyframes_items(css: &str, rest: &mut String, kf: &mut String) {
+    let b = css.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    while i < n {
+        // Skip ASCII whitespace and /* ... */ comments
+        loop {
+            while i < n && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+                i = css[i + 2..].find("*/").map_or(n, |p| i + 2 + p + 2);
+                continue;
+            }
+            break;
+        }
+        if i >= n {
+            break;
+        }
+        let item_start = i;
+        let Some(open) = find_top_level_open_brace(css, i) else {
+            rest.push_str(&css[item_start..]);
+            break;
+        };
+        let Some(close) = find_matching_close_brace(css, open) else {
+            rest.push_str(&css[item_start..]);
+            break;
+        };
+        let prelude = css[item_start..open].trim();
+        let inner = &css[open + 1..close];
+        if starts_with_at_keyword(prelude, "keyframes") {
+            kf.push_str(&css[item_start..=close]);
+            kf.push('\n');
+        } else if starts_with_at_keyword(prelude, "media")
+            || starts_with_at_keyword(prelude, "supports")
+            || starts_with_at_keyword(prelude, "container")
+        {
+            let mut inner_rest = String::new();
+            let mut inner_kf = String::new();
+            split_keyframes_items(inner, &mut inner_rest, &mut inner_kf);
+            if !inner_rest.is_empty() {
+                rest.push_str(prelude);
+                rest.push('{');
+                rest.push_str(&inner_rest);
+                rest.push_str("}\n");
+            }
+            if !inner_kf.is_empty() {
+                kf.push_str(prelude);
+                kf.push('{');
+                kf.push_str(&inner_kf);
+                kf.push_str("}\n");
+            }
+        } else {
+            rest.push_str(&css[item_start..=close]);
+            rest.push('\n');
+        }
+        i = close + 1;
+    }
+}
+
+fn starts_with_at_keyword(prelude: &str, keyword: &str) -> bool {
+    let Some(after_at) = prelude.strip_prefix('@') else { return false };
+    if after_at.len() < keyword.len() || !after_at[..keyword.len()].eq_ignore_ascii_case(keyword) {
+        return false;
+    }
+    after_at.as_bytes().get(keyword.len()).is_some_and(|c| c.is_ascii_whitespace() || *c == b'(')
+}
+
+fn find_top_level_open_brace(css: &str, mut i: usize) -> Option<usize> {
+    let b = css.as_bytes();
+    let n = b.len();
+    while i < n {
+        match b[i] {
+            b'{' => return Some(i),
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < n {
+                    if b[i] == b'\\' {
+                        i = (i + 2).min(n);
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if i + 1 < n && b[i + 1] == b'*' => {
+                i = css[i + 2..].find("*/").map_or(n, |p| i + 2 + p + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find_matching_close_brace(css: &str, open: usize) -> Option<usize> {
+    let b = css.as_bytes();
+    let n = b.len();
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < n {
+        match b[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < n {
+                    if b[i] == b'\\' {
+                        i = (i + 2).min(n);
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if i + 1 < n && b[i + 1] == b'*' => {
+                i = css[i + 2..].find("*/").map_or(n, |p| i + 2 + p + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 /// Combines the site's CSS into one file. `files` is (path relative to `src/`, conversion result). `global` is the content of `global.css`.
 /// Layers are ordered `@layer global, layout, components, pages;`, and the layer is decided from the path (`layer_of`).
 /// Within a layer, files are ordered by path. A local class with the same name as a `global.css` class, overlapping `@keyframes` names,
@@ -2405,5 +2626,75 @@ mod tests {
         assert!(css.contains(".hm-on-accent :focus-visible{outline-color:var(--on-accent)}"), "{css}");
         assert!(css.contains("max-width:calc(100% - 2rem)"), "{css}");
         assert!(css.contains(">h1{color:var(--accent)}"), "{css}");
+    }
+
+    #[test]
+    fn split_site_css_separates_base_and_layer_ordered_scoped_entries() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![
+            f("pages/Z.html", "<style>.z{color:purple}</style><div class=\"z\"></div>"),
+            f("components/Card.html", "<style>.card{padding:1rem}</style><div class=\"card\"></div>"),
+            f("components/Layout.html", "<style>.frame{max-width:60rem}</style><div class=\"frame\"></div>"),
+            f("pages/A.html", "<style>.a{color:red}</style><div class=\"a\"></div>"),
+        ];
+        let global = "body { margin: 0; }";
+        let split = split_site_css(&files, Some(global)).unwrap();
+        assert_eq!(split.base, "@layer global, layout, components, pages;\n@layer global {\nbody{margin:0}\n}\n");
+        let order: Vec<(&str, &str)> = split.scoped.iter().map(|s| (s.layer, s.rel.as_str())).collect();
+        assert_eq!(
+            order,
+            vec![
+                ("layout", "components/Layout.html"),
+                ("components", "components/Card.html"),
+                ("pages", "pages/A.html"),
+                ("pages", "pages/Z.html"),
+            ]
+        );
+        assert_eq!(split.scoped[0].classes, vec![local_class_name("components/Layout.html", "frame")]);
+        assert!(split.scoped[0].css.starts_with("@layer layout {\n."));
+        assert_eq!(split.scoped[1].classes, vec![local_class_name("components/Card.html", "card")]);
+        assert!(split.scoped[1].css.starts_with("@layer components {\n."));
+        assert_eq!(split.scoped[2].classes, vec![local_class_name("pages/A.html", "a")]);
+        assert!(split.scoped[2].css.starts_with("@layer pages {\n."));
+
+        // Editing a component style leaves base completely unchanged
+        let mut edited = files.clone();
+        edited[1] = f("components/Card.html", "<style>.card{padding:2rem;border:1px solid}</style><div class=\"card\"></div>");
+        let split2 = split_site_css(&edited, Some(global)).unwrap();
+        assert_eq!(split2.base, split.base);
+        assert_ne!(split2.scoped[1].css, split.scoped[1].css);
+        assert_eq!(split2.scoped[0].css, split.scoped[0].css);
+        assert_eq!(split2.scoped[2].css, split.scoped[2].css);
+
+        // Collision checks still run in split_site_css
+        let clash = vec![f("components/Btn.html", "<style>.btn{color:red}</style><button class=\"btn\"></button>")];
+        assert!(split_site_css(&clash, Some(".btn{color:blue}")).unwrap_err().contains(".btn"));
+    }
+
+    #[test]
+    fn split_site_css_keeps_keyframes_in_base_sheet() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![
+            // Component with both a class rule and @keyframes (top-level + inside @media)
+            f(
+                "components/Spinner.html",
+                "<style>@keyframes spin{from{transform:rotate(0)}to{transform:rotate(1turn)}} @media (prefers-reduced-motion: no-preference){@keyframes pulse{to{opacity:.5}} .spinner{animation:spin 1s}} .spinner::before{content:\"}\"}</style><div class=\"spinner\"></div>",
+            ),
+            // Keyframes-only component (no class rules) should live entirely in base and emit no scoped sheet
+            f("components/Anim.html", "<style>@keyframes fade{from{opacity:0}to{opacity:1}}</style><p>hi</p>"),
+        ];
+        let split = split_site_css(&files, Some(".other{animation:spin 2s}")).unwrap();
+        // All @keyframes are hoisted into base under @layer components so any page/file can use them
+        assert!(split.base.contains("@keyframes spin{"), "base missing spin: {}", split.base);
+        assert!(split.base.contains("@media (prefers-reduced-motion:no-preference){@keyframes pulse{"), "base missing media pulse: {}", split.base);
+        assert!(split.base.contains("@keyframes fade{"), "base missing fade: {}", split.base);
+        assert!(!split.base.contains("spinner_"), "scoped class rule must not move into base: {}", split.base);
+
+        // Only Spinner.html produces a scoped stylesheet, and it contains no @keyframes
+        assert_eq!(split.scoped.len(), 1, "{:?}", split.scoped);
+        assert_eq!(split.scoped[0].rel, "components/Spinner.html");
+        assert!(!split.scoped[0].css.contains("@keyframes"), "scoped sheet must not duplicate @keyframes: {}", split.scoped[0].css);
+        assert!(split.scoped[0].css.contains("animation:spin 1s"), "scoped class rule kept: {}", split.scoped[0].css);
+        assert!(split.scoped[0].css.contains("content:\"}\""), "brace inside string preserved: {}", split.scoped[0].css);
     }
 }

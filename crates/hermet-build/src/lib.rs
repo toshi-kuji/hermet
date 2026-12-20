@@ -248,7 +248,7 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
-const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None }";
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None, page_styles: &[] }";
 
 /// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
 /// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
@@ -1232,13 +1232,14 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     };
 
     // Where the site's CSS goes: checked up front too, with or without CSS
-    let css_file = match css_external_from(&manifest) {
-        Ok(external) => external,
+    let css_mode = match css_mode_from(&manifest) {
+        Ok(mode) => mode,
         Err(e) => {
             problems.push(Diagnostic::new("site.css", "Cargo.toml", e).key("package.metadata.hermet.css"));
-            false
+            SiteCssMode::Inline
         }
     };
+    let css_file = css_mode != SiteCssMode::Inline;
 
     let (statics, static_hashes): (Vec<StaticFile>, Vec<[u8; 32]>) = match collect_static_with_hashes(root) {
         Ok(found) => found.into_iter().unzip(),
@@ -1509,7 +1510,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     if problems.iter().any(|d| d.code == "site.unreadable") {
         return Err(problems);
     }
-    let site = match collect_site_css_from(root, &extracted_templates, &statics, font_css != FontCss::Inline) {
+    let site = match collect_site_css_from(root, &extracted_templates, &statics, font_css != FontCss::Inline, css_mode) {
         Ok(site) => site,
         Err(e) => {
             problems.extend(split_problems("css.invalid", "src", &e));
@@ -1526,23 +1527,52 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // The HTML parser converts CRLF and lone CR inside <style> and <script> to LF before comparing with the CSP hash.
     // So the same LF-normalized string is used for both the output and the hash (2026-11-18, fixed after review feedback.
     // With global.css saved with CRLF, the hash did not match and the whole site's CSS was refused by the CSP)
-    let site_css = site.css.as_deref().map(normalize_newlines);
-    if let Some(css) = &site_css {
+    let mut scoped_style_meta: Vec<(Vec<String>, String, String)> = Vec::new();
+    let mut has_site_css = false;
+    if css_mode == SiteCssMode::Split {
+        if let Some(split) = &site.split {
+            let base_css = normalize_newlines(&split.base);
+            assert!(!base_css.to_ascii_lowercase().contains("</style"), "hermet: CSS containing the text </style cannot be written inside <style>");
+            let mut style_assets = Vec::with_capacity(1 + split.scoped.len());
+            style_assets.push(asset("site", &base_css, Kind::Style));
+            for entry in &split.scoped {
+                let css = normalize_newlines(&entry.css);
+                assert!(!css.to_ascii_lowercase().contains("</style"), "hermet: CSS containing the text </style cannot be written inside <style>");
+                let out = asset(&scoped_style_stem(&entry.rel), &css, Kind::Style);
+                if !entry.classes.is_empty() {
+                    scoped_style_meta.push((entry.classes.clone(), out.path.clone(), out.integrity.clone()));
+                }
+                style_assets.push(out);
+            }
+            has_site_css = !style_assets.is_empty();
+            let at = usize::from(assets.first().is_some_and(|a| a.kind == Kind::Inline));
+            assets.splice(at..at, style_assets);
+        }
+    } else if let Some(css) = &site.css {
+        // Inline (D39) and external modes keep a single stylesheet (one <style> with one CSP hash, or one /assets/site.<hash>.css file).
+        let css = normalize_newlines(css);
         assert!(!css.to_ascii_lowercase().contains("</style"), "hermet: CSS containing the text </style cannot be written inside <style>");
+        has_site_css = true;
         let at = usize::from(assets.first().is_some_and(|a| a.kind == Kind::Inline));
-        assets.insert(at, asset("site", css, Kind::Style));
+        assets.insert(at, asset("site", &css, Kind::Style));
     }
     // <style> kept inside Shadow DOM is emitted as written in the template, but the browser normalizes to LF before comparing, so the hash of the LF-normalized contents is listed
-    // The site's CSS in a file of its own (css = "external") is allowed by 'self', below, not by a hash
-    let hashes: BTreeSet<String> = site_css.iter().filter(|_| !css_file).cloned().chain(site.inline_styles.iter().map(|s| normalize_newlines(s))).map(|s| base64(&sha256(s.as_bytes()))).collect();
+    // The site's CSS in files of their own (css = "external") is allowed by 'self', below, not by hashes
+    let hashes: BTreeSet<String> = assets
+        .iter()
+        .filter(|a| a.kind == Kind::Style && !css_file)
+        .map(|a| a.body.clone())
+        .chain(site.inline_styles.iter().map(|s| normalize_newlines(s)))
+        .map(|s| base64(&sha256(s.as_bytes())))
+        .collect();
     let style_src: Vec<String> = hashes.iter().map(|h| format!("'sha256-{h}'")).collect();
     let mut head = String::new();
     let mut script_src = Vec::new();
     // When @font-face is in a separate file, load it under a hashed name and add 'self' to style-src
-    // (external stylesheets cannot be allowed by hash. static/ cannot hold CSS, so this build-generated file is the only same-site CSS)
+    // (external stylesheets cannot be allowed by hash. static/ cannot hold CSS, so these build-generated files are the only same-site CSS)
     let font_link = site.font_css.as_deref().map(font_css_url);
     let mut style_src = style_src;
-    if font_link.is_some() || (css_file && site_css.is_some()) {
+    if font_link.is_some() || (css_file && has_site_css) {
         style_src.insert(0, "'self'".to_string());
     }
     // The import map (Issue #53), for a site with modules: the name a Client Island imports, the URL it is served at, and
@@ -1574,6 +1604,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             import_map_written = true;
         }
     };
+    let mut font_link_written = false;
     for a in &assets {
         if a.kind == Kind::Module {
             write_import_map(&mut head, &mut script_src);
@@ -1581,20 +1612,22 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         match a.kind {
             // style-src allows it by the hash of these contents
             Kind::Style => {
-                if let Some(url) = &font_link {
-                    // Even with deferred, on a site where Hermet emits no JS (script-src is 'none'), load it normally without adding a script
-                    if font_css == FontCss::Deferred && has_js {
-                        let loader = font_css_loader(url);
-                        head.push_str(&format!("<link rel=\"preload\" as=\"style\" href=\"{url}\"><script>{loader}</script><noscript><link rel=\"stylesheet\" href=\"{url}\"></noscript>"));
-                        script_src.push(format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))));
-                    } else {
-                        head.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\">"));
+                if !font_link_written {
+                    font_link_written = true;
+                    if let Some(url) = &font_link {
+                        // Even with deferred, on a site where Hermet emits no JS (script-src is 'none'), load it normally without adding a script
+                        if font_css == FontCss::Deferred && has_js {
+                            let loader = font_css_loader(url);
+                            head.push_str(&format!("<link rel=\"preload\" as=\"style\" href=\"{url}\"><script>{loader}</script><noscript><link rel=\"stylesheet\" href=\"{url}\"></noscript>"));
+                            script_src.push(format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))));
+                        } else {
+                            head.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\">"));
+                        }
                     }
                 }
                 if css_file {
-                    // css = "external" (Issue #127): one file for every page, under a name with the hash of its contents.
-                    // The browser checks the file against the integrity; the policy allows it with 'self'
-                    head.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\" integrity=\"sha256-{}\">", a.path, a.integrity));
+                    // css = "external": hashed stylesheets with SRI integrity; policy allows them with 'self'
+                    head.push_str(&hermet_syntax::stylesheet_link(&a.path, &a.integrity));
                 } else {
                     head.push_str(&format!("<style>{}</style>", a.body))
                 }
@@ -1675,6 +1708,15 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         .iter()
         .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", a.path, a.integrity)))
         .collect();
+    // Per-template scoped stylesheets (external mode): the Renderer (or static generation after assemble) drops unused ones from
+    // {hermet:head}, and the Gate prepends any needed by a streamed Server Island fragment. The shared base stylesheet is never listed here.
+    let page_styles: Vec<String> = scoped_style_meta
+        .iter()
+        .map(|(classes, path, integrity)| {
+            let tag = hermet_syntax::stylesheet_link(path, integrity);
+            format!("::hermet::PageStyle {{ classes: &{classes:?}, tag: {tag:?} }}")
+        })
+        .collect();
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     // With css = "external" the site's CSS is one more file (/assets/site.<hash>.css)
@@ -1694,7 +1736,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         .collect();
     let html_key = html_key(&head, &csp, public_origin.as_deref(), served, template_hashes);
     let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {} }}",
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {}, page_styles: &[{}] }}",
         page_scripts.join(", "),
         carried.join(", "),
         // The reference is what puts the code that tells the record into the Worker: written only where the classes
@@ -1703,7 +1745,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             [Some(true), _] => "Some(&::hermet::WEBSOCKET_CLASSES)",
             [_, Some(true)] => "Some(&::hermet::REVOCATION_RECORD)",
             _ => "None",
-        }
+        },
+        page_styles.join(", "),
     );
     Ok(GeneratedParts { code, island_js: files, statics, fixed, font_css: site.font_css })
 }
@@ -1812,6 +1855,8 @@ fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
 pub struct SiteCss {
     /// The combined CSS (with `@layer`). `None` if there is neither a Light DOM `<style>` nor `global.css`
     pub css: Option<String>,
+    /// The site's CSS split into the shared base stylesheet (`@layer` order + `global.css`) and per-template scoped stylesheets.
+    pub split: Option<hermet_syntax::css::SplitSiteCss>,
     /// Contents of the `<style>` kept in the HTML (inside Declarative Shadow DOM). Covered by CSP hashes
     pub inline_styles: Vec<String>,
     /// Its contents when `@font-face` alone goes into a separate file (`HERMET_FONT_CSS=external`).
@@ -1887,23 +1932,40 @@ fn font_css_mode_from(manifest: &SiteManifest) -> Result<FontCss, String> {
     }
 }
 
-/// Whether the site's CSS goes into a file of its own (`/assets/site.<hash>.css`, loaded with `<link rel="stylesheet">`)
-/// instead of a `<style>` in every page: `css = "external"` in `[package.metadata.hermet]` in the site's Cargo.toml
-/// (default `"inline"`; Issue #127). For a site with many generated pages, which would carry the same CSS in every file.
-/// An unknown value stops the build.
-pub fn css_external(root: &Path) -> Result<bool, String> {
-    css_external_from(&SiteManifest::load(root))
+/// How the site's CSS is emitted (`[package.metadata.hermet] css` in Cargo.toml; default `"inline"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteCssMode {
+    /// Default: one `<style>` in every page (single CSP hash, zero extra requests).
+    Inline,
+    /// One content-hashed file (`/assets/site.<hash>.css`) that every page links to (Issue #127).
+    External,
+    /// Opt-in: shared base file (`/assets/site.<hash>.css` with `@layer` order, `global.css`, and `@keyframes`)
+    /// plus per-template `/assets/style-<slug>.<hash>.css` pruned per page and injected for Server Islands.
+    Split,
 }
 
-fn css_external_from(manifest: &SiteManifest) -> Result<bool, String> {
+/// Reads `[package.metadata.hermet] css` from the site's Cargo.toml (`"inline"`, `"external"`, or `"split"`).
+/// An unknown value stops the build.
+pub fn css_mode(root: &Path) -> Result<SiteCssMode, String> {
+    css_mode_from(&SiteManifest::load(root))
+}
+
+fn css_mode_from(manifest: &SiteManifest) -> Result<SiteCssMode, String> {
     let from = "[package.metadata.hermet] css in Cargo.toml";
     match manifest.setting("css")? {
-        None => Ok(false),
-        Some(toml::Value::String(v)) if v == "inline" => Ok(false),
-        Some(toml::Value::String(v)) if v == "external" => Ok(true),
-        Some(toml::Value::String(v)) => Err(format!("{from} must be \"inline\" or \"external\": {v}")),
+        None => Ok(SiteCssMode::Inline),
+        Some(toml::Value::String(v)) if v == "inline" => Ok(SiteCssMode::Inline),
+        Some(toml::Value::String(v)) if v == "external" => Ok(SiteCssMode::External),
+        Some(toml::Value::String(v)) if v == "split" => Ok(SiteCssMode::Split),
+        Some(toml::Value::String(v)) => Err(format!("{from} must be \"inline\", \"external\", or \"split\": {v}")),
         Some(other) => Err(format!("{from} must be a string: {other}")),
     }
+}
+
+/// Whether the site's CSS goes into external file(s) (`css = "external"` or `css = "split"`)
+/// instead of a `<style>` in every page.
+pub fn css_external(root: &Path) -> Result<bool, String> {
+    Ok(css_mode(root)? != SiteCssMode::Inline)
 }
 
 /// Whether `@font-face` goes in a separate file (`external` or `deferred`).
@@ -2056,7 +2118,7 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
         build_counters::inc_html_parse();
         extracted_templates.push((rel, hermet_syntax::extract_scripts_mapped(&src)));
     }
-    collect_site_css_with(root, &extracted_templates, None, None)
+    collect_site_css_with(root, &extracted_templates, None, None, None)
 }
 
 fn collect_site_css_from(
@@ -2064,8 +2126,9 @@ fn collect_site_css_from(
     extracted_templates: &[(String, hermet_syntax::Extracted)],
     statics: &[StaticFile],
     font_css_external: bool,
+    css_mode: SiteCssMode,
 ) -> Result<SiteCss, String> {
-    collect_site_css_with(root, extracted_templates, Some(statics), Some(font_css_external))
+    collect_site_css_with(root, extracted_templates, Some(statics), Some(font_css_external), Some(css_mode))
 }
 
 fn collect_site_css_with(
@@ -2073,6 +2136,7 @@ fn collect_site_css_with(
     extracted_templates: &[(String, hermet_syntax::Extracted)],
     statics_in: Option<&[StaticFile]>,
     font_css_external_in: Option<bool>,
+    css_mode_in: Option<SiteCssMode>,
 ) -> Result<SiteCss, String> {
     #[cfg(test)]
     build_counters::inc_css_collect_pass();
@@ -2146,14 +2210,29 @@ fn collect_site_css_with(
         None => (None, None),
     };
     if global.is_none() && scoped.iter().all(|(_, s)| s.css.is_empty()) {
-        return Ok(SiteCss { css: None, inline_styles, font_css });
+        return Ok(SiteCss { css: None, split: None, inline_styles, font_css });
     }
-    let css = site_css(&scoped, global.as_deref())?;
-    // Nothing leaves the build with a url() that is not a served file of static/
-    if let Some(u) = hermet_syntax::css::static_urls(&css)?.into_iter().find(|u| !u.path.starts_with("/static/")) {
-        return Err(format!("url({:?}) is not a file in static/", u.path));
+    let css_mode = match css_mode_in {
+        Some(mode) => mode,
+        None => css_mode(root)?,
+    };
+    if css_mode == SiteCssMode::Split {
+        let split = hermet_syntax::css::split_site_css(&scoped, global.as_deref())?;
+        // Nothing leaves the build with a url() that is not a served file of static/
+        for piece in std::iter::once(split.base.as_str()).chain(split.scoped.iter().map(|s| s.css.as_str())) {
+            if let Some(u) = hermet_syntax::css::static_urls(piece)?.into_iter().find(|u| !u.path.starts_with("/static/")) {
+                return Err(format!("url({:?}) is not a file in static/", u.path));
+            }
+        }
+        Ok(SiteCss { css: None, split: Some(split), inline_styles, font_css })
+    } else {
+        let css = site_css(&scoped, global.as_deref())?;
+        // Nothing leaves the build with a url() that is not a served file of static/
+        if let Some(u) = hermet_syntax::css::static_urls(&css)?.into_iter().find(|u| !u.path.starts_with("/static/")) {
+            return Err(format!("url({:?}) is not a file in static/", u.path));
+        }
+        Ok(SiteCss { css: Some(css), split: None, inline_styles, font_css })
     }
-    Ok(SiteCss { css: Some(css), inline_styles, font_css })
 }
 
 #[cfg(test)]
@@ -2245,6 +2324,15 @@ enum Kind {
     Inline,
     /// The site's CSS (written directly in <head> as a <style>; not served)
     Style,
+}
+
+fn scoped_style_stem(rel: &str) -> String {
+    let stem = rel.strip_suffix(".html").unwrap_or(rel);
+    let slug: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    format!("style-{slug}")
 }
 
 fn asset(stem: &str, body: &str, kind: Kind) -> AssetOut {
@@ -3325,8 +3413,9 @@ binding = "HERMET_WORKER_VERSION"
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// css = "external" (Issue #127): the site's CSS is one file, /assets/site.<hash>.css, that every page links to; the
-    /// policy allows it with 'self' in place of the hash. The default, and "inline", keep the <style> a site had before
+    /// css = "external" (Issue #127): the site's CSS is one file, /assets/site.<hash>.css, that every page links to;
+    /// css = "split" (opt-in): shared base (/assets/site.<hash>.css) + per-template scoped files pruned per page;
+    /// the policy allows external files with 'self' in place of the hash. Default and "inline" keep one <style>.
     #[test]
     fn the_sites_css_goes_into_one_file_when_asked() {
         let root = std::env::temp_dir().join(format!("hermet-css-file-{}", std::process::id()));
@@ -3338,44 +3427,76 @@ binding = "HERMET_WORKER_VERSION"
         };
         let cargo = |setting: &str| put("Cargo.toml", &format!("[package]\nname = \"x\"\n[package.metadata.hermet]\n{setting}\n"));
         put("src/global.css", "body{margin:0}\r\n");
-        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p class=\"a\">x</p></body></html><style>.a{color:red}</style>");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p class=\"a\">x</p></body></html><style>@keyframes pop{to{opacity:1}}.a{color:red}</style>");
         put("src/components/menu.html", "<x-menu><template shadowrootmode=\"open\"><style>:host{display:block}</style><slot></slot></template></x-menu>");
         let parts = |site: Site| try_generate_parts(&root, site, ConfigSource::Unavailable).unwrap();
         cargo("");
         let (GeneratedParts { code: inline, island_js: no_files, .. }, _) = parts(Site::Worker);
         assert!(inline.contains("<style>") && !inline.contains("rel=\\\"stylesheet\\\"") && !inline.contains("style-src 'self'") && no_files.is_empty(), "{inline}");
+        assert!(inline.contains("page_styles: &[]"), "inline does not populate page_styles: {inline}");
         cargo("css = \"inline\"");
         assert_eq!(parts(Site::Worker).0.code, inline);
+
+        // css = "external": one content-hashed file /assets/site.<hash>.css, page_styles stays empty
         cargo("css = \"external\"");
-        let (GeneratedParts { code, island_js: files, .. }, _) = parts(Site::Worker);
-        // The file: the same CSS the <style> held (line breaks as LF), named by its hash
-        let css = collect_site_css(&root).unwrap().css.map(|c| normalize_newlines(&c)).unwrap();
-        let (path, integrity) = (format!("/assets/site.{}.css", &hex(&sha256(css.as_bytes()))[..16]), base64(&sha256(css.as_bytes())));
-        assert_eq!(files, [(path.clone(), css.clone())]);
-        assert!(inline.contains(&format!("head: {:?}", format!("<style>{css}</style>"))), "the same CSS as inline: {inline}");
-        assert!(code.contains(&format!("head: \"<link rel=\\\"stylesheet\\\" href=\\\"{path}\\\" integrity=\\\"sha256-{integrity}\\\">\"")), "{code}");
-        // The policy: 'self' for the file; the hash of the <style> kept inside the Shadow DOM stays, the site CSS's hash goes
+        let (GeneratedParts { code: ext_code, island_js: ext_files, .. }, _) = parts(Site::Worker);
+        let ext_css = normalize_newlines(&collect_site_css(&root).unwrap().css.unwrap());
+        let (ext_path, ext_integrity) = (format!("/assets/site.{}.css", &hex(&sha256(ext_css.as_bytes()))[..16]), base64(&sha256(ext_css.as_bytes())));
+        assert_eq!(ext_files, [(ext_path.clone(), ext_css.clone())]);
+        assert!(inline.contains(&format!("head: {:?}", format!("<style>{ext_css}</style>"))), "the same CSS as inline: {inline}");
+        assert!(ext_code.contains(&format!("head: \"<link rel=\\\"stylesheet\\\" href=\\\"{ext_path}\\\" integrity=\\\"sha256-{ext_integrity}\\\">\"")), "{ext_code}");
+        assert!(ext_code.contains("page_styles: &[]"), "external keeps single file with empty page_styles: {ext_code}");
         let shadow = base64(&sha256(b":host{display:block}"));
+        assert!(ext_code.contains(&format!("style-src 'self' 'sha256-{shadow}';")), "{ext_code}");
+        assert!(inline.contains(&format!("'sha256-{ext_integrity}'")) && !ext_code.contains(&format!("'sha256-{ext_integrity}'")), "{ext_code}");
+        assert!(ext_code.contains("files: &[], html_key: "), "{ext_code}");
+        let (GeneratedParts { code: ext_carried, .. }, _) = parts(Site::Static);
+        assert!(ext_carried.contains(&format!("files: &[({ext_path:?}, {ext_css:?})], html_key: ")), "{ext_carried}");
+
+        // css = "split": shared base (/assets/site.<hash>.css, with @keyframes) + per-template scoped CSS (/assets/style-pages-a.<hash>.css)
+        cargo("css = \"split\"");
+        let (GeneratedParts { code, island_js: files, .. }, _) = parts(Site::Worker);
+        let split = collect_site_css(&root).unwrap().split.unwrap();
+        let base_css = normalize_newlines(&split.base);
+        let scoped_css = normalize_newlines(&split.scoped[0].css);
+        assert!(base_css.contains("@keyframes pop{"), "@keyframes stays in base sheet: {base_css}");
+        assert!(!scoped_css.contains("@keyframes"), "scoped sheet does not carry @keyframes: {scoped_css}");
+        let (base_path, base_integrity) = (format!("/assets/site.{}.css", &hex(&sha256(base_css.as_bytes()))[..16]), base64(&sha256(base_css.as_bytes())));
+        let (scoped_path, scoped_integrity) = (format!("/assets/style-pages-a.{}.css", &hex(&sha256(scoped_css.as_bytes()))[..16]), base64(&sha256(scoped_css.as_bytes())));
+        assert_eq!(files, [(base_path.clone(), base_css.clone()), (scoped_path.clone(), scoped_css.clone())]);
+        let expected_head = format!(
+            "<link rel=\"stylesheet\" href=\"{base_path}\" integrity=\"sha256-{base_integrity}\"><link rel=\"stylesheet\" href=\"{scoped_path}\" integrity=\"sha256-{scoped_integrity}\">"
+        );
+        assert!(code.contains(&format!("head: {expected_head:?}")), "{code}");
+        assert!(code.contains("page_styles: &[::hermet::PageStyle { classes: &[\"a_"), "{code}");
+        assert!(!code.contains(&format!("page_styles: &[::hermet::PageStyle {{ classes: &[], tag: \"<link rel=\\\"stylesheet\\\" href=\\\"{base_path}")), "{code}");
+        // Editing the template's scoped rule leaves the shared base stylesheet hash unchanged
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p class=\"a\">x</p></body></html><style>@keyframes pop{to{opacity:1}}.a{color:blue}</style>");
+        let (GeneratedParts { island_js: edited_files, .. }, _) = parts(Site::Worker);
+        assert_eq!(edited_files[0], (base_path.clone(), base_css.clone()), "base stylesheet hash must not change on component/page style edit");
+        assert_ne!(edited_files[1].0, scoped_path, "edited template stylesheet hash must update");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p class=\"a\">x</p></body></html><style>@keyframes pop{to{opacity:1}}.a{color:red}</style>");
         assert!(code.contains(&format!("style-src 'self' 'sha256-{shadow}';")), "{code}");
-        assert!(inline.contains(&format!("'sha256-{integrity}'")) && !code.contains(&format!("'sha256-{integrity}'")), "{code}");
-        // A Worker site's build writes the file; a render package carries it, with its JS
         assert!(code.contains("files: &[], html_key: "), "{code}");
         let (GeneratedParts { code: carried, .. }, _) = parts(Site::Static);
-        assert!(carried.contains(&format!("files: &[({path:?}, {css:?})], html_key: ")), "{carried}");
+        assert!(carried.contains(&format!("files: &[({base_path:?}, {base_css:?}), ({scoped_path:?}, {scoped_css:?})], html_key: ")), "{carried}");
+
         // An unknown value stops the build, with or without CSS
         cargo("css = \"file\"");
         let codes = |site: Site| try_generate_parts(&root, site, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
         let found = codes(Site::Worker);
-        assert!(found.len() == 1 && found[0].0 == "site.css" && found[0].1.contains("must be \"inline\" or \"external\": file"), "{found:?}");
+        assert!(found.len() == 1 && found[0].0 == "site.css" && found[0].1.contains("must be \"inline\", \"external\", or \"split\": file"), "{found:?}");
         cargo("css = true");
         assert!(codes(Site::Static)[0].1.contains("must be a string"));
         // A site without CSS: nothing to link, and no 'self'
-        cargo("css = \"external\"");
-        fs::remove_file(root.join("src/global.css")).unwrap();
-        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p>x</p></body></html>");
-        fs::remove_file(root.join("src/components/menu.html")).unwrap();
-        let (GeneratedParts { code: none, island_js: files, .. }, _) = parts(Site::Worker);
-        assert!(none.contains("head: \"\"") && none.contains("style-src 'none'") && files.is_empty(), "{none}");
+        for mode in ["external", "split"] {
+            cargo(&format!("css = \"{mode}\""));
+            let _ = fs::remove_file(root.join("src/global.css"));
+            put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p>x</p></body></html>");
+            let _ = fs::remove_file(root.join("src/components/menu.html"));
+            let (GeneratedParts { code: none, island_js: files, .. }, _) = parts(Site::Worker);
+            assert!(none.contains("head: \"\"") && none.contains("style-src 'none'") && files.is_empty(), "{mode}: {none}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3860,7 +3981,8 @@ binding = "HERMET_WORKER_VERSION"
 
     #[test]
     fn site_css_is_one_inline_style() {
-        // The combined CSS is emitted as one <style> in {hermet:head}. style-src is its hash ('self' is not used). It is not among the served assets
+        // In inline mode (D39), the site's CSS goes into a single <style> block in {hermet:head}.
+        // style-src lists its hash and the Shadow DOM <style> hash ('self' is not used). It is not among the served assets.
         let code = generate_site(
             "inline-css",
             &[
@@ -3876,10 +3998,11 @@ binding = "HERMET_WORKER_VERSION"
         assert!(!code.contains("text/css"), "CSS is not served: {code}");
         let style_src = code.split("style-src ").nth(1).unwrap().split(';').next().unwrap();
         assert!(!style_src.contains("'self'"), "{style_src}");
-        assert_eq!(style_src.split(' ').count(), 2, "the emitted CSS and the <style> inside Shadow DOM: {style_src}");
+        assert_eq!(style_src.split(' ').count(), 2, "the site's CSS and the <style> inside Shadow DOM: {style_src}");
         assert!(code.contains(&css_hash(":host{display:block}")), "the hash of the <style> inside Shadow DOM is kept too: {code}");
         let css = head.split("<style>").nth(1).unwrap().split("</style>").next().unwrap().replace("\\n", "\n").replace("\\\"", "\"");
         assert!(code.contains(&css_hash(&css)), "hash of the emitted CSS: {code}");
+        assert!(code.contains("page_styles: &[]"), "inline mode does not split into page_styles: {code}");
     }
 
     #[test]

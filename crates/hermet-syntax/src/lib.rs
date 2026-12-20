@@ -342,6 +342,13 @@ pub fn is_document(html: &str) -> bool {
     find_tag(&lower, "<body", head_close).is_some()
 }
 
+/// Result of [`postprocess_rendered_html_with_styles`]: the post-processed HTML and a lowercase hex bitset
+/// of [`PageStyle`] entries retained in `{hermet:head}` (empty when none are retained).
+pub struct PostprocessedHtml<'a> {
+    pub html: std::borrow::Cow<'a, str>,
+    pub styles_mask: String,
+}
+
 /// Single-pass HTML post-processing for rendered pages (SSR cache misses, 422 form responses, and static prerendering).
 ///
 /// Replaces chaining [`check_rendered_html`], [`drop_unused_scripts`], and [`insert_canonical`] with one forward byte scan
@@ -350,7 +357,7 @@ pub fn is_document(html: &str) -> bool {
 /// - Cuts everything at and after the last `</body>` outside comments, `<script>`/`<style>` bodies, and attribute values.
 /// - Checks `data-island` placeholders outside `<template>` against `registered`.
 /// - Checks `{hermet:head}` (`head`) appears once inside `<head>…</head>`, before `<body>`, and outside unclosed `<template>`/`<noscript>`.
-/// - Drops unused [`ElementScript`] tags from `{hermet:head}` based on start tags across both normal markup and `<template>` bodies.
+/// - Drops unused [`ElementScript`] tags and [`PageStyle`] links from `{hermet:head}` based on start tags across both normal markup and `<template>` bodies.
 /// - When `canonical` is `Some(url)`, checks `<head>…</head>` exists outside `<template>` without an existing `<link rel="canonical">`
 ///   and inserts `<link rel="canonical" href="…">` right before `</head>`.
 /// - Returns `Cow::Borrowed` of the cut slice directly when no edits apply.
@@ -359,8 +366,23 @@ pub fn postprocess_rendered_html<'a>(
     registered: &[&str],
     head: &str,
     scripts: &[ElementScript],
+    styles: &[PageStyle],
     canonical: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
+    postprocess_rendered_html_with_styles(html, registered, head, scripts, styles, canonical).map(|out| out.html)
+}
+
+/// Like [`postprocess_rendered_html`], and also returns the lowercase hex bitset of [`PageStyle`] entries
+/// actually retained in `{hermet:head}` (empty when none are retained) so the Gate can deduplicate
+/// streamed Server Island stylesheets without a second scan of `<head>`.
+pub fn postprocess_rendered_html_with_styles<'a>(
+    html: &'a str,
+    registered: &[&str],
+    head: &str,
+    scripts: &[ElementScript],
+    styles: &[PageStyle],
+    canonical: Option<&str>,
+) -> Result<PostprocessedHtml<'a>, String> {
     use std::borrow::Cow;
 
     let b = html.as_bytes();
@@ -391,6 +413,11 @@ pub fn postprocess_rendered_html<'a>(
     let track_scripts = !head.is_empty() && !scripts.is_empty();
     let mut first_used_pos: Vec<usize> = if track_scripts { vec![usize::MAX; scripts.len()] } else { Vec::new() };
     let mut remaining_scripts = if track_scripts { scripts.len() } else { 0 };
+
+    // Collect scoped style uses with the same scanner as used_class_tokens, including classes in templates.
+    let track_styles = !head.is_empty() && !styles.is_empty();
+    let mut style_first_used_pos: Vec<usize> = if track_styles { vec![usize::MAX; styles.len()] } else { Vec::new() };
+    let mut remaining_styles = if track_styles { styles.len() } else { 0 };
 
     let mut cur_tag_start = 0usize;
     let mut want_data_island = false;
@@ -469,6 +496,19 @@ pub fn postprocess_rendered_html<'a>(
                     }
                 }
                 Some(val) => {
+                    if remaining_styles > 0 && name.eq_ignore_ascii_case("class") {
+                        for token in html[val.clone()].split_ascii_whitespace() {
+                            for (idx, style) in styles.iter().enumerate() {
+                                if style_first_used_pos[idx] == usize::MAX && style.classes.contains(&token) {
+                                    style_first_used_pos[idx] = cur_tag_start;
+                                    remaining_styles -= 1;
+                                }
+                            }
+                            if remaining_styles == 0 {
+                                break;
+                            }
+                        }
+                    }
                     if want_data_island && name.eq_ignore_ascii_case("data-island") {
                         islands.push((cur_tag_start, &html[val.clone()]));
                     }
@@ -568,15 +608,34 @@ pub fn postprocess_rendered_html<'a>(
         None => None,
     };
 
-    // 4. Prune unused ElementScript tags from {hermet:head}
+    // 4. Prune unused ElementScript and PageStyle tags from {hermet:head} and record retained PageStyle links
     let mut pruned_head: Option<String> = None;
-    if head_pos.is_some() && track_scripts {
-        for (idx, script) in scripts.iter().enumerate() {
-            if first_used_pos[idx] >= cut_end {
-                let current = pruned_head.get_or_insert_with(|| head.to_string());
-                let tag = script.head_tag();
-                if let Some(pos) = current.find(&tag) {
-                    current.replace_range(pos..pos + tag.len(), "");
+    let mut retained_style_bytes: Vec<u8> = Vec::new();
+    if head_pos.is_some() && (track_scripts || track_styles) {
+        if track_scripts {
+            for (idx, script) in scripts.iter().enumerate() {
+                if first_used_pos[idx] >= cut_end {
+                    let current = pruned_head.get_or_insert_with(|| head.to_string());
+                    let tag = script.head_tag();
+                    if let Some(pos) = current.find(&tag) {
+                        current.replace_range(pos..pos + tag.len(), "");
+                    }
+                }
+            }
+        }
+        if track_styles {
+            for (idx, style) in styles.iter().enumerate() {
+                let tag = style.head_tag();
+                if style_first_used_pos[idx] >= cut_end {
+                    let current = pruned_head.get_or_insert_with(|| head.to_string());
+                    if let Some(pos) = current.find(tag) {
+                        current.replace_range(pos..pos + tag.len(), "");
+                    }
+                } else if !tag.is_empty() && head.contains(tag) {
+                    if retained_style_bytes.is_empty() {
+                        retained_style_bytes.resize(styles.len().div_ceil(8), 0u8);
+                    }
+                    retained_style_bytes[idx / 8] |= 1 << (idx % 8);
                 }
             }
         }
@@ -584,16 +643,17 @@ pub fn postprocess_rendered_html<'a>(
             pruned_head = None;
         }
     }
+    let styles_mask = if retained_style_bytes.is_empty() { String::new() } else { hex(&retained_style_bytes) };
 
     // 5. Single-pass output assembly (or return the cut slice directly when no edits apply)
-    match (head_pos.zip(pruned_head), canon_insert) {
-        (None, None) => Ok(Cow::Borrowed(cut_html)),
+    let html = match (head_pos.zip(pruned_head), canon_insert) {
+        (None, None) => Cow::Borrowed(cut_html),
         (Some((at, page_head)), None) => {
             let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len());
             out.push_str(&cut_html[..at]);
             out.push_str(&page_head);
             out.push_str(&cut_html[at + head.len()..]);
-            Ok(Cow::Owned(out))
+            Cow::Owned(out)
         }
         (None, Some((close, url))) => {
             let mut out = String::with_capacity(cut_html.len() + url.len() + 40);
@@ -602,7 +662,7 @@ pub fn postprocess_rendered_html<'a>(
             escape_xml(url, "&#39;", &mut out);
             out.push_str("\">");
             out.push_str(&cut_html[close..]);
-            Ok(Cow::Owned(out))
+            Cow::Owned(out)
         }
         (Some((at, page_head)), Some((close, url))) => {
             let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + url.len() + 40);
@@ -614,16 +674,17 @@ pub fn postprocess_rendered_html<'a>(
                 escape_xml(url, "&#39;", &mut out);
                 out.push_str("\">");
                 out.push_str(&cut_html[close..]);
+                Cow::Owned(out)
             } else {
                 // Fallback if head somehow spanned across canon_head_close
                 out.push_str(&cut_html[..at]);
                 out.push_str(&page_head);
                 out.push_str(&cut_html[at + head.len()..]);
-                return insert_canonical(&out, url).map(Cow::Owned);
+                Cow::Owned(insert_canonical(&out, url)?)
             }
-            Ok(Cow::Owned(out))
         }
-    }
+    };
+    Ok(PostprocessedHtml { html, styles_mask })
 }
 
 /// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `from` where the name ends (`name_ends`).
@@ -1204,6 +1265,198 @@ pub fn fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
         }
         out
     })
+}
+
+/// A scoped template stylesheet that is only needed on pages containing one of its renamed local classes.
+/// Mirrors [`ElementScript`]: the Renderer (or static generation after `assemble`) drops unused ones from
+/// `{hermet:head}`, and the Gate prepends any needed by a streamed Server Island fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageStyle<'a> {
+    /// Renamed local class tokens produced by [`css::local_class_name`].
+    pub classes: &'a [&'a str],
+    /// The exact HTML tag emitted into `{hermet:head}` (`<link rel="stylesheet" ...>` in external mode or `<style>...</style>` in inline mode).
+    pub tag: &'a str,
+}
+
+impl PageStyle<'_> {
+    /// The tag emitted into `{hermet:head}` (either `<link rel="stylesheet" ...>` or `<style>...</style>`).
+    pub fn head_tag(&self) -> &str {
+        self.tag
+    }
+
+    /// The tag prepended ahead of a Server Island fragment that uses one of this stylesheet's classes.
+    pub fn late_tag(&self) -> &str {
+        self.tag
+    }
+
+    /// Whether `classes` (collected from `class` attributes of some HTML) contains any of this stylesheet's local classes.
+    fn used_in(&self, classes: &std::collections::HashSet<&str>) -> bool {
+        self.classes.iter().any(|name| classes.contains(name))
+    }
+}
+
+/// An external stylesheet `<link>` in `{hermet:head}`: a hashed URL with its SRI integrity.
+pub fn stylesheet_link(href: &str, integrity: &str) -> String {
+    format!("<link rel=\"stylesheet\" href=\"{href}\" integrity=\"sha256-{integrity}\">")
+}
+
+/// Collects all ASCII-whitespace-separated class tokens from `class` attributes in `html`.
+/// Skips comments, `<script>` bodies, and `<style>` bodies (so inline `<style>` tags in `<head>` never match
+/// their own selectors), while descending into `<template>` bodies (for Client Island templates and DSD).
+fn used_class_tokens(html: &str) -> std::collections::HashSet<&str> {
+    let mut tokens = std::collections::HashSet::new();
+    scan_html(html, |event| {
+        if let HtmlEvent::Attr { name, value: Some(value) } = event {
+            if name.eq_ignore_ascii_case("class") {
+                tokens.extend(html[value].split_ascii_whitespace());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    tokens
+}
+
+/// The environment variable static generation gives the render program: the file to write the site's [`PageStyle`]s
+/// to ([`page_styles_list`]). With it set, the render program leaves every scoped stylesheet in the pages it writes,
+/// and static generation drops the unused ones after the `assemble` step ([`drop_listed_styles`]), matching [`PAGE_SCRIPTS_ENV`].
+pub const PAGE_STYLES_ENV: &str = "HERMET_PRERENDER_STYLES";
+
+fn escape_list_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_list_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Serializes [`PageStyle`]s as text, one per line: space-separated renamed local classes, a tab, and the escaped tag.
+/// Read back by [`drop_listed_styles`].
+pub fn page_styles_list(styles: &[PageStyle]) -> String {
+    styles
+        .iter()
+        .map(|s| format!("{}\t{}\n", s.classes.join(" "), escape_list_field(s.tag)))
+        .collect()
+}
+
+/// For a finished page and a list written by [`page_styles_list`], drops each listed scoped
+/// stylesheet tag whose renamed local classes do not appear in `html`. Returns `None` when nothing is dropped.
+pub fn drop_listed_styles(html: &str, list: &str) -> Option<String> {
+    let mut used = None;
+    let mut page = None::<String>;
+    for line in list.lines() {
+        let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+        let tag = unescape_list_field(escaped_tag);
+        if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
+            continue;
+        }
+        let used = used.get_or_insert_with(|| used_class_tokens(html));
+        if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+            page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+        }
+    }
+    page
+}
+
+/// The scoped stylesheets a Server Island's fragment needs: the [`PageStyle`]s whose renamed local classes appear
+/// in `html`, emitted ahead of the fragment. Mirrors [`fragment_scripts`].
+pub fn fragment_styles(html: &str, styles: &[PageStyle]) -> String {
+    if styles.is_empty() {
+        return String::new();
+    }
+    let used = used_class_tokens(html);
+    styles.iter().filter(|s| s.used_in(&used)).map(PageStyle::late_tag).collect()
+}
+
+/// Decodes a hex bitset produced by [`postprocess_rendered_html_with_styles`] into a `Vec<bool>` of length `len`.
+pub fn decode_styles_mask(mask: &str, len: usize) -> Vec<bool> {
+    let mut out = vec![false; len];
+    let b = mask.as_bytes();
+    let hex_val = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    for (byte_idx, pair) in b.chunks_exact(2).enumerate() {
+        let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) else { continue };
+        let byte = (hi << 4) | lo;
+        for bit in 0..8 {
+            let idx = byte_idx * 8 + bit;
+            if idx >= len {
+                return out;
+            }
+            if (byte & (1 << bit)) != 0 {
+                out[idx] = true;
+            }
+        }
+    }
+    out
+}
+
+/// Strips any leading [`PageStyle::late_tag`] tags from a Server Island patch that are already marked in `seen`,
+/// and marks any newly kept stylesheet tags in `seen`. Returns `None` when nothing is stripped.
+pub fn dedup_fragment_styles(patch: &str, styles: &[PageStyle], seen: &mut [bool]) -> Option<String> {
+    if styles.is_empty() || patch.is_empty() {
+        return None;
+    }
+    let mut rest = patch;
+    let mut start_idx = 0;
+    let mut kept = String::new();
+    let mut dropped = false;
+    loop {
+        let matched = styles[start_idx..]
+            .iter()
+            .enumerate()
+            .find(|(_, s)| !s.late_tag().is_empty() && rest.starts_with(s.late_tag()));
+        let Some((rel, style)) = matched else { break };
+        let idx = start_idx + rel;
+        let tag = style.late_tag();
+        rest = &rest[tag.len()..];
+        start_idx = idx + 1;
+        if seen.get(idx).copied().unwrap_or(false) {
+            dropped = true;
+        } else {
+            if let Some(slot) = seen.get_mut(idx) {
+                *slot = true;
+            }
+            kept.push_str(tag);
+        }
+    }
+    if dropped {
+        kept.push_str(rest);
+        Some(kept)
+    } else {
+        None
+    }
 }
 
 /// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
@@ -3324,6 +3577,89 @@ mod tests {
     }
 
     #[test]
+    fn scoped_stylesheets_are_pruned_per_page_and_injected_for_fragments() {
+        use super::{
+            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list,
+            postprocess_rendered_html_with_styles, stylesheet_link, PageStyle,
+        };
+
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/style-components-card.1111111111111111.css", "CARD=");
+        let hero_tag = stylesheet_link("/assets/style-pages-hero.2222222222222222.css", "HERO=");
+        let card = PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag };
+        let hero = PageStyle { classes: &["hero_abcdef"], tag: &hero_tag };
+        let styles = [card, hero];
+        let head = format!("{base}{card_tag}{hero_tag}");
+        let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+
+        // Plain page keeps only base stylesheet
+        let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
+        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
+        let pruned_plain = res_plain.html;
+        assert!(pruned_plain.contains(&base), "{pruned_plain}");
+        assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
+        assert!(!pruned_plain.contains(&hero_tag), "{pruned_plain}");
+        assert_eq!(res_plain.styles_mask, "");
+
+        // Page using card class (even inside <template>) keeps base + card, drops hero
+        let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
+        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None).unwrap();
+        let pruned_card = res_card.html;
+        assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
+        let mask_card = res_card.styles_mask;
+        assert_eq!(decode_styles_mask(&mask_card, styles.len()), vec![true, false]);
+
+        // Page using both returns Cow::Borrowed on zero-edit fast path
+        let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
+        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None).unwrap();
+        let kept_both = res_both.html;
+        assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
+        assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
+        assert_eq!(decode_styles_mask(&res_both.styles_mask, styles.len()), vec![true, true]);
+
+        // Commented </head> before {hermet:head} must not stop detection of real links retained in <head>
+        let commented_head_close = format!("<!doctype html><html><head><!-- </head> -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
+        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None).unwrap();
+        assert!(res_comment_close.html.contains(&card_tag) && !res_comment_close.html.contains(&hero_tag));
+        assert_eq!(decode_styles_mask(&res_comment_close.styles_mask, styles.len()), vec![true, false]);
+
+        // Commented stylesheet <link> in <head> must not be counted as present when pruned from {hermet:head}
+        let commented_link = format!("<!doctype html><html><head><!-- {hero_tag} -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
+        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None).unwrap();
+        assert_eq!(decode_styles_mask(&res_comment_link.styles_mask, styles.len()), vec![true, false]);
+
+        // Deferred prerender list round-trips
+        let list = page_styles_list(&styles);
+        assert_eq!(drop_listed_styles(&plain, &list).unwrap(), format!("{pruned_plain}</body></html>"));
+        assert_eq!(drop_listed_styles(&with_card, &list).unwrap(), format!("{pruned_card}</body></html>"));
+        assert_eq!(drop_listed_styles(&with_both, &list), None);
+
+        // Server Island fragment injection and deduplication against <head> + earlier fragments
+        assert_eq!(fragment_styles("<p>plain</p>", &styles), "");
+        assert_eq!(fragment_styles("<section class=\"card_123456\">x</section>", &styles), card_tag);
+        let both_tags = fragment_styles("<div class=\"hero_abcdef\"><span class=\"card_title_789abc\"></span></div>", &styles);
+        assert_eq!(both_tags, format!("{card_tag}{hero_tag}"));
+
+        // If <head> already has card_tag, dedup_fragment_styles strips card_tag and keeps only hero_tag
+        let mut seen = decode_styles_mask(&mask_card, styles.len());
+        let patch1 = format!("{both_tags}<hermet-patch for=\"a\"></hermet-patch>");
+        assert_eq!(
+            dedup_fragment_styles(&patch1, &styles, &mut seen),
+            Some(format!("{hero_tag}<hermet-patch for=\"a\"></hermet-patch>"))
+        );
+        // A second fragment needing hero_tag also skips it now that seen[1] is true
+        let patch2 = format!("{hero_tag}<hermet-patch for=\"b\"></hermet-patch>");
+        assert_eq!(
+            dedup_fragment_styles(&patch2, &styles, &mut seen),
+            Some("<hermet-patch for=\"b\"></hermet-patch>".to_string())
+        );
+        // Zero-copy fast path when nothing is already seen
+        let mut fresh = vec![false; styles.len()];
+        assert_eq!(dedup_fragment_styles(&patch2, &styles, &mut fresh), None);
+        assert_eq!(fresh, vec![false, true]);
+    }
+
+    #[test]
     fn canonical_goes_last_in_head_once() {
         let page = "<!doctype html><html><head><title>a</title></head><body><p>x</p>";
         assert_eq!(insert_canonical(page, "https://example.com/a?b=1&c=\"2\"").unwrap(), "<!doctype html><html><head><title>a</title><link rel=\"canonical\" href=\"https://example.com/a?b=1&amp;c=&quot;2&quot;\"></head><body><p>x</p>");
@@ -4316,7 +4652,7 @@ mod tests {
         canonical: Option<&str>,
     ) {
         let legacy = legacy_postprocess(html, registered, head, scripts, canonical);
-        let single = postprocess_rendered_html(html, registered, head, scripts, canonical).map(|c| c.into_owned());
+        let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical).map(|c| c.into_owned());
         assert_eq!(single, legacy, "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}");
     }
 
@@ -4455,7 +4791,7 @@ mod tests {
 
         // Zero-edit fast path returns Cow::Borrowed directly without allocating
         let no_edit = format!("<!doctype html><html><head>{head}</head><body><x-chart></x-chart><x-menu></x-menu></body></html>");
-        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, None).unwrap();
+        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None).unwrap();
         assert!(matches!(res, std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed when no edits apply");
         assert_eq!(&*res, &no_edit[..no_edit.find("</body>").unwrap()]);
     }
@@ -4478,7 +4814,7 @@ mod tests {
             let page = build_representative_page(target, &head);
             // Verify parity before timing
             let expected = legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap();
-            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, canonical).unwrap();
+            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap();
             assert_eq!(actual.as_ref(), expected.as_str());
 
             let t_legacy = std::time::Instant::now();
@@ -4489,7 +4825,7 @@ mod tests {
 
             let t_single = std::time::Instant::now();
             for _ in 0..iters {
-                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, canonical).unwrap());
+                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap());
             }
             let single_us = t_single.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
 
