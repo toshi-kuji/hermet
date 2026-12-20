@@ -277,6 +277,23 @@ const isVisibleSkipLink = (state, href, text) =>
         await page.close();
       }
     }
+    // On narrow Book pages the focusable region itself must scroll.
+    for (const path of ["/book/chapter-01/01-01/", "/ja/book/chapter-01/01-01/"]) {
+      const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
+      try {
+        await page.goto(base + path);
+        const region = page.locator(".bk-body .md-table").first();
+        await region.waitFor({ state: "visible", timeout: 5000 });
+        for (let i = 0; i < 30 && !(await region.evaluate(el => el === document.activeElement)); i++) {
+          await page.keyboard.press("Tab");
+        }
+        check(path + " Tab reaches the table region", await region.evaluate(el => el === document.activeElement));
+        await page.keyboard.press("ArrowRight");
+        await page.waitForFunction(() => document.querySelector(".bk-body .md-table").scrollLeft > 0, null, { timeout: 3000 });
+      } finally {
+        await page.close();
+      }
+    }
   } finally {
     await browser.close();
   }
