@@ -395,12 +395,14 @@ pub(crate) struct FolderScript {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use read::read;
+#[allow(unused_imports)]
+pub(crate) use read::{read, read_with_cache, SiteScanCache};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod read {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+    use std::ops::Range;
     use std::path::{Component, Path, PathBuf};
 
     use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -420,9 +422,83 @@ mod read {
     /// The keys of the block at the top of a file.
     const KEYS: &str = "title, description, order, draft";
 
+    /// Cached site template scan per site root (`src/**/*.html`, `src/global.css`, `src/components/`, and
+    /// `src/modules/`), reused across Markdown folders within one static generation run.
+    #[derive(Default)]
+    pub(crate) struct SiteScanCache {
+        roots: BTreeMap<PathBuf, SiteScan>,
+        #[cfg(test)]
+        scans: usize,
+    }
+
+    struct SiteScan {
+        /// Lightweight CSS name records (empty `html`, `css`, and `inline_styles`) for `src/**/*.html`
+        scoped: Vec<(String, hermet_syntax::css::Scoped)>,
+        /// Contents of `src/global.css`, if present
+        global: Option<String>,
+        /// Client Island scripts from `src/components/**/*.html` and `src/modules/` presence
+        scripts: hermet_syntax::client::Scripts,
+    }
+
+    impl SiteScanCache {
+        #[cfg(test)]
+        pub(super) fn scans(&self) -> usize {
+            self.scans
+        }
+
+        fn get_or_scan(&mut self, root: &Path) -> &SiteScan {
+            if !self.roots.contains_key(root) {
+                let scan = scan_site(root);
+                #[cfg(test)]
+                {
+                    self.scans += 1;
+                }
+                self.roots.insert(root.to_path_buf(), scan);
+            }
+            self.roots.get(root).expect("site scan inserted")
+        }
+    }
+
+    /// Walks `src/` once, reads each `.html` file once, extracts scripts once per file, and builds both the
+    /// lightweight CSS name records and the site's Client Island `Scripts`.
+    fn scan_site(root: &Path) -> SiteScan {
+        use hermet_syntax::css::Scoped;
+        let src = root.join("src");
+        let components = src.join("components");
+        // A hidden entry (.gitkeep) is not a module, as for the build
+        let has_modules = fs::read_dir(src.join("modules")).into_iter().flatten().flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
+        let mut scripts = hermet_syntax::client::Scripts::new(has_modules);
+        let mut files = Vec::new();
+        site_html(&src, &mut files);
+        files.sort();
+        let mut scoped = Vec::new();
+        for file in files {
+            // A file the build could not read, or whose <script> it refused, stopped the build before this program ran
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let extracted = hermet_syntax::extract_scripts_mapped(&text);
+            let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+            if let Ok(found) = hermet_syntax::css::scope_file(&rel, &extracted.html) {
+                scoped.push((rel, Scoped { html: String::new(), css: String::new(), classes: found.classes, keyframes: found.keyframes, inline_styles: Vec::new() }));
+            }
+            if file.starts_with(&components) {
+                let script_rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+                let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let _ = scripts.read(&script_rel, &name, &extracted);
+            }
+        }
+        let global = fs::read_to_string(src.join("global.css")).ok();
+        SiteScan { scoped, global, scripts }
+    }
+
     /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
     /// the file (and the line, where there is one).
+    #[allow(dead_code)]
     pub(crate) fn read(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
+        read_with_cache(folder, standard, languages, &mut SiteScanCache::default())
+    }
+
+    /// Like [`read`], reusing `cache` for site template scans across multiple Markdown folders under the same root.
+    pub(crate) fn read_with_cache(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>, cache: &mut SiteScanCache) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
         let mut warnings = Vec::new();
         if let Err(why) = check_at(folder.at) {
@@ -502,8 +578,8 @@ mod read {
             (None, _) => standard_layout(languages.is_some()),
         };
         let (css, style_keyframes) = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
-        problems.extend(css_names(folder, own_names.as_ref(), style_keyframes));
-        let script = match own_names.as_ref().map(|layout| layout_script(folder, layout)) {
+        problems.extend(css_names(folder, own_names.as_ref(), style_keyframes, cache));
+        let script = match own_names.as_ref().map(|layout| layout_script(folder, layout, cache)) {
             Some(Ok(script)) => script,
             Some(Err(problem)) => {
                 problems.push(problem);
@@ -753,6 +829,8 @@ mod read {
         nav: Vec<Node>,
         /// The pages in the order of `{nav}`, top to bottom: indexes into the folder's list
         order: Vec<usize>,
+        /// The position of each page (by index into the folder's list) in `order`, for O(1) pagination lookup
+        order_pos: Vec<Option<usize>>,
     }
 
     /// An entry of `{nav}`: a page, or a subfolder with the pages in it.
@@ -818,7 +896,13 @@ mod read {
             }
             let mut order = Vec::new();
             walk(&nav, &mut order);
-            Standard { layout, nav, order }
+            let mut order_pos = vec![None; entries.len()];
+            for (pos, &page) in order.iter().enumerate() {
+                if let Some(slot) = order_pos.get_mut(page) {
+                    slot.get_or_insert(pos);
+                }
+            }
+            Standard { layout, nav, order, order_pos }
         }
 
         /// `{nav}`: the folder's pages as nested lists that follow its subfolders, with the page being read marked.
@@ -858,7 +942,7 @@ mod read {
         /// `{pagination}`: the links to the pages before and after, in the order of `{nav}`. Nothing for a folder of
         /// one page. The elements and the class name are fixed, as those of `{nav}` are.
         pub(super) fn write_pagination(&self, entries: &[MarkdownEntry], current: usize, out: &mut String) {
-            let Some(at) = self.order.iter().position(|page| *page == current) else { return };
+            let Some(at) = self.order_pos.get(current).copied().flatten() else { return };
             let previous = at.checked_sub(1).map(|i| self.order[i]);
             let next = self.order.get(at + 1).copied();
             if previous.is_none() && next.is_none() {
@@ -900,29 +984,21 @@ mod read {
     /// The site's names are read from its `src/`, as the build reads them: `global.css`, and the `<style>` of every
     /// `.html` file. The package's root is the folder's path without the folder as the manifest writes it
     /// (`hermet::markdown!` joins the two).
-    fn css_names(folder: &Markdown, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>) -> Vec<String> {
+    fn site_root(folder: &Markdown) -> Option<&Path> {
+        folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/')))
+    }
+
+    fn css_names(folder: &Markdown, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>, cache: &mut SiteScanCache) -> Vec<String> {
         use hermet_syntax::css::Scoped;
         let layout = layout.filter(|layout| !layout.classes.is_empty() || !layout.keyframes.is_empty());
         if layout.is_none() && style_keyframes.is_empty() {
             return Vec::new();
         }
-        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+        let Some(root) = site_root(folder) else {
             return vec![format!("{}: the names of the folder's CSS cannot be checked against the site's CSS: the site's src/ is not found from {}", folder.written, folder.dir)];
         };
-        let src = root.join("src");
-        let mut files = Vec::new();
-        site_html(&src, &mut files);
-        files.sort();
-        let mut scoped = Vec::new();
-        for file in files {
-            let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-            // A file the build could not read stopped the build before this program ran
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            if let Ok(found) = hermet_syntax::css::scope_file(&rel, &hermet_syntax::extract_scripts_mapped(&text).html) {
-                scoped.push((rel, found));
-            }
-        }
-        let global = fs::read_to_string(src.join("global.css")).ok();
+        let scan = cache.get_or_scan(root);
+        let mut scoped = scan.scoped.clone();
         // The folder's two files last, the layout before style.css: a name two files have is reported for the second
         let names = |classes: BTreeSet<String>, keyframes: BTreeSet<String>| Scoped { html: String::new(), css: String::new(), classes, keyframes, inline_styles: Vec::new() };
         let own = [format!("{}/layout.html", folder.written), format!("{}/style.css", folder.written)];
@@ -932,7 +1008,7 @@ mod read {
         if !style_keyframes.is_empty() {
             scoped.push((own[1].clone(), names(BTreeSet::new(), style_keyframes)));
         }
-        hermet_syntax::css::name_problems(&scoped, global.as_deref()).into_iter().filter(|problem| own.iter().any(|rel| problem.contains(rel.as_str()))).collect()
+        hermet_syntax::css::name_problems(&scoped, scan.global.as_deref()).into_iter().filter(|problem| own.iter().any(|rel| problem.contains(rel.as_str()))).collect()
     }
 
     /// The `<script>` of the folder's `layout.html`, read as the `<script>` of a Client Island of the site is
@@ -943,29 +1019,16 @@ mod read {
     /// cannot be named here. The site's are read from its `src/components/`, as the build reads them, and whether the
     /// site has modules from its `src/modules/` (the package's root is found as [`css_names`] finds it). Another
     /// folder of Markdown is not looked at: its JS is on no page of this one, so the two can name the same element.
-    fn layout_script(folder: &Markdown, layout: &hermet_syntax::markdown_layout::Layout) -> Result<Option<super::FolderScript>, String> {
+    fn layout_script(folder: &Markdown, layout: &hermet_syntax::markdown_layout::Layout, cache: &mut SiteScanCache) -> Result<Option<super::FolderScript>, String> {
         if layout.scripts.scripts.is_empty() {
             return Ok(None);
         }
         let shown = format!("{}/layout.html", folder.written);
-        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+        let Some(root) = site_root(folder) else {
             return Err(format!("{shown}: the <script> cannot be read beside the site's Client Islands: the site's src/ is not found from {}", folder.dir));
         };
-        let src = root.join("src");
-        // A hidden entry (.gitkeep) is not a module, as for the build
-        let has_modules = fs::read_dir(src.join("modules")).into_iter().flatten().flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
-        let mut site = hermet_syntax::client::Scripts::new(has_modules);
-        let mut files = Vec::new();
-        site_html(&src.join("components"), &mut files);
-        files.sort();
-        for file in files {
-            let rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-            let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-            // A file the build could not read, or whose <script> it refused, stopped the build before this program ran
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            let _ = site.read(&rel, &name, &hermet_syntax::extract_scripts_mapped(&text));
-        }
-        match site.read_beside(&layout.scripts) {
+        let scan = cache.get_or_scan(root);
+        match scan.scripts.read_beside(&layout.scripts) {
             Ok(read) => Ok(read.map(|(body, loading)| super::FolderScript { body: body.to_string(), loading })),
             Err(problem) => {
                 // The line of the <script>: the second one, when the problem is that there are two
@@ -1194,6 +1257,8 @@ mod read {
         lines_before: usize,
         /// The ids of the headings, in order (without the `c-` prefix)
         ids: Vec<String>,
+        /// Parsed Markdown events and byte ranges for non-draft files (empty for drafts)
+        events: Vec<(Event<'static>, Range<usize>)>,
     }
 
     type Problems = Vec<(usize, String)>;
@@ -1233,7 +1298,7 @@ mod read {
             problems.extend(found);
             std::mem::take(&mut problems)
         })?;
-        let (ids, first_h1) = headings(body);
+        let (ids, first_h1, events) = parse_body(body, !info.draft);
         let title = match info.title.or(first_h1) {
             Some(title) => title,
             // A draft is not generated: nothing of it is asked but its block at the top
@@ -1246,7 +1311,7 @@ mod read {
         if !problems.is_empty() {
             return Err(problems);
         }
-        Ok(Source { rel: rel.to_string(), url, path: bare, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids })
+        Ok(Source { rel: rel.to_string(), url, path: bare, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids, events })
     }
 
     /// The block at the top (between a first line `+++` and the next line `+++`), the text after it, and how many
@@ -1309,18 +1374,20 @@ mod read {
         }
     }
 
-    /// The ids of the headings, in order, and the text of the first `#` heading.
-    fn headings(body: &str) -> (Vec<String>, Option<String>) {
+    /// Parses the Markdown body once: returns the ids of the headings in order, the text of the first `#` heading,
+    /// and (when `keep_events` is true) the owned event stream with byte ranges for [`convert`].
+    pub(super) fn parse_body(body: &str, keep_events: bool) -> (Vec<String>, Option<String>, Vec<(Event<'static>, Range<usize>)>) {
         let mut ids = Vec::new();
         let mut used = BTreeSet::new();
         let mut first_h1 = None;
         let mut text: Option<(HeadingLevel, String)> = None;
-        for event in Parser::new_ext(body, options()) {
-            match event {
-                Event::Start(Tag::Heading { level, .. }) => text = Some((level, String::new())),
+        let mut events = Vec::new();
+        for (event, range) in Parser::new_ext(body, options()).into_offset_iter() {
+            match &event {
+                Event::Start(Tag::Heading { level, .. }) => text = Some((*level, String::new())),
                 Event::Text(t) | Event::Code(t) => {
                     if let Some((_, s)) = text.as_mut() {
-                        s.push_str(&t);
+                        s.push_str(t);
                     }
                 }
                 Event::SoftBreak | Event::HardBreak => {
@@ -1338,8 +1405,11 @@ mod read {
                 }
                 _ => {}
             }
+            if keep_events {
+                events.push((event.into_static(), range));
+            }
         }
-        (ids, first_h1)
+        (ids, first_h1, events)
     }
 
     /// The id of a heading, from its text: lowercase; a space is `-`; ASCII punctuation other than `-` and `_` is left
@@ -1404,11 +1474,11 @@ mod read {
         let mut w = Writer { out: vec![String::new()], ..Writer::default() };
         let mut headings = source.ids.iter();
         let mut in_html_block = false;
-        for (event, range) in Parser::new_ext(&source.body, options()).into_offset_iter() {
+        for (event, range) in &source.events {
             let line = line_of(range.start);
             // The parser can also produce controls from character references. Check decoded text
             // before escaping it, while the source position is still available.
-            let value = match &event {
+            let value = match event {
                 Event::Text(value) | Event::Code(value) => Some(value),
                 Event::Start(Tag::Link { title, .. } | Tag::Image { title, .. }) => Some(title),
                 _ => None,
@@ -1447,10 +1517,10 @@ mod read {
                     },
                     Tag::HtmlBlock => {
                         in_html_block = true;
-                        problems.push((line, html_refused(&source.body[range])));
+                        problems.push((line, html_refused(&source.body[range.clone()])));
                     }
                     Tag::List(Some(1)) => w.push("<ol>\n"),
-                    Tag::List(Some(start)) if start <= 9999 => w.push(&format!("<ol start=\"{start}\">\n")),
+                    Tag::List(Some(start)) if *start <= 9999 => w.push(&format!("<ol start=\"{start}\">\n")),
                     Tag::List(Some(start)) => {
                         problems.push((line, format!("a numbered list starts at 9999 at most: {start}")));
                         w.push("<ol>\n");
@@ -1462,7 +1532,7 @@ mod read {
                         w.defining = Some((label.to_string(), line));
                     }
                     Tag::Table(alignments) => {
-                        w.alignments = alignments;
+                        w.alignments = alignments.clone();
                         w.body_open = false;
                         w.push("<table>\n");
                     }
@@ -1494,7 +1564,7 @@ mod read {
                     // A link in the text of an image is text of its alt, as CommonMark has it: it leads nowhere
                     Tag::Link { .. } if w.image.is_some() => {}
                     Tag::Link { dest_url, title, .. } => {
-                        let href = match link(&dest_url, source, site) {
+                        let href = match link(dest_url, source, site) {
                             Ok(href) => href,
                             Err(why) => {
                                 problems.push((line, why));
@@ -1504,7 +1574,7 @@ mod read {
                         let mut tag = format!("<a href=\"{href}\"");
                         if !title.is_empty() {
                             tag.push_str(" title=\"");
-                            crate::escape_attr(&title, &mut tag);
+                            crate::escape_attr(title, &mut tag);
                             tag.push('"');
                         }
                         tag.push('>');
@@ -1514,7 +1584,7 @@ mod read {
                         // and its file is not shown
                     Tag::Image { .. } if w.image.is_some() => w.inner_images += 1,
                     Tag::Image { dest_url, title, .. } => {
-                        let src = url_attribute(&dest_url);
+                        let src = url_attribute(dest_url);
                         let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&src) {
                             src
                         } else {
@@ -1581,18 +1651,18 @@ mod read {
                     }
                     _ => {}
                 },
-                Event::Text(text) => w.text(&text),
+                Event::Text(text) => w.text(text),
                 Event::Code(code) => {
                     if let Some((_, _, alt)) = w.image.as_mut() {
-                        alt.push_str(&code);
+                        alt.push_str(code);
                     } else {
                         let mut html = String::from("<code>");
-                        crate::escape_text(&code, &mut html);
+                        crate::escape_text(code, &mut html);
                         html.push_str("</code>");
                         w.push(&html);
                     }
                 }
-                Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(&html))),
+                Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(html))),
                 Event::FootnoteReference(label) => {
                     let next = w.numbers.len() + 1;
                     let n = *w.numbers.entry(UniCase::new(label.to_string())).or_insert(next);
@@ -3027,6 +3097,203 @@ mod tests {
         for rule in rules.split('}').filter(|rule| !rule.trim().is_empty()) {
             assert!(rule.trim_start().starts_with(":where("), "{rule}");
         }
+    }
+
+    /// Multiple Markdown folders under one site root with custom layout CSS and `<script>` blocks scan the site
+    /// templates lazily and only once per site root.
+    #[test]
+    fn site_scan_cache_scans_site_root_once_across_folders() {
+        let dir = temp("site-scan-cache");
+        for (file, text) in [
+            ("src/global.css", ".global-box { color: black; }\n@keyframes global-spin { from { opacity: 0; } to { opacity: 1; } }\n"),
+            ("src/pages/home.html", "<!doctype html><html><head><title>Home</title></head><body><div class=\"home-card\">hi</div></body></html>\n<style>\n.home-card { color: red; }\n@keyframes page-fade { from { opacity: 0; } to { opacity: 1; } }\n</style>\n"),
+            ("src/components/menu.html", "<x-menu class=\"menu\"><slot></slot></x-menu>\n<style>\n.menu { display: flex; }\n@keyframes comp-slide { from { opacity: 0; } to { opacity: 1; } }\n</style>\n<script for=\"x-menu\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>\n"),
+            ("src/modules/helper.js", "export const ok = 1;\n"),
+        ] {
+            let full = dir.join(file);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+
+        let mut cache = super::SiteScanCache::default();
+
+        // A folder that needs neither CSS name checks nor layout script checks does not trigger a site scan
+        let plain = folder_of(&dir, "plain", &[("index.md", "# Plain\n")]).at("/plain/");
+        assert!(super::read_with_cache(&plain, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 0);
+
+        // Multiple folders under the same site root with custom layout CSS, style.css keyframes, and <script> blocks
+        // scan the site templates only once.
+        let layout_for = |cls: &str, kf: &str, el: &str| {
+            format!(
+                "<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"{cls}\">{{body}}</main></body></html>\n\
+<style>\n.{cls} {{ color: blue; }}\n@keyframes {kf} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"{el}\">customElements.define(\"{el}\", class extends HTMLElement {{}});</script>\n"
+            )
+        };
+        let f1 = folder_of(&dir, "sec1", &[("index.md", "# One\n"), ("layout.html", &layout_for("sec1", "kf-one", "x-one")), ("style.css", "@keyframes s-one { from { opacity: 0; } to { opacity: 1; } }\n")]).at("/sec1/");
+        let f2 = folder_of(&dir, "sec2", &[("index.md", "# Two\n"), ("layout.html", &layout_for("sec2", "kf-two", "x-two")), ("style.css", "@keyframes s-two { from { opacity: 0; } to { opacity: 1; } }\n")]).at("/sec2/");
+        let f3 = folder_of(&dir, "sec3", &[("index.md", "# Three\n"), ("layout.html", &layout_for("sec3", "kf-three", "x-three"))]).at("/sec3/");
+        assert!(super::read_with_cache(&f1, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+        assert!(super::read_with_cache(&f2, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+        assert!(super::read_with_cache(&f3, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+
+        // Validation against cached site templates still reports CSS class, @keyframes, and <script for="..."> conflicts
+        let bad = folder_of(
+            &dir,
+            "bad",
+            &[
+                ("index.md", "# Bad\n"),
+                ("layout.html", &layout_for("global-box", "page-fade", "x-menu")),
+                ("style.css", "@keyframes comp-slide { from { opacity: 0; } to { opacity: 1; } }\n"),
+            ],
+        )
+        .at("/bad/");
+        let why = super::read_with_cache(&bad, true, None, &mut cache).err().unwrap();
+        assert_eq!(cache.scans(), 1);
+        assert!(why.contains("bad/layout.html: the local class .global-box has the same name as a class in global.css"), "{why}");
+        assert!(why.contains("bad/layout.html: @keyframes page-fade has the same name as one in pages/home.html"), "{why}");
+        assert!(why.contains("bad/style.css: @keyframes comp-slide has the same name as one in components/menu.html"), "{why}");
+        assert!(why.contains("bad/layout.html:6: for=\"x-menu\" is also on the <script> of src/components/menu.html"), "{why}");
+
+        // A different site root gets its own cache entry
+        let other_dir = temp("site-scan-cache-other");
+        let other = folder_of(&other_dir, "sec", &[("index.md", "# Other\n"), ("layout.html", &layout_for("other", "kf-other", "x-other"))]).at("/other/");
+        assert!(super::read_with_cache(&other, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 2);
+
+        // End-to-end App::write_prerendered with multiple folders under one site root
+        let out = dir.join("out");
+        let app = crate::App::new(&WITH_STYLE_SRC)
+            .markdown(plain, super::page)
+            .markdown(f1, super::page)
+            .markdown(f2, super::page)
+            .markdown(f3, super::page);
+        assert_eq!(crate::with_head(Some(""), || app.write_prerendered(&out)), Ok(4));
+        assert!(out.join("sec1/index.html").exists());
+        assert!(out.join("sec2/index.html").exists());
+        assert!(out.join("sec3/index.html").exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other_dir).unwrap();
+    }
+
+    /// Standard::write_pagination resolves previous and next links in `{nav}` order via `order_pos` for
+    /// single-page, multi-page, and nested-folder layouts.
+    #[test]
+    fn standard_pagination_matches_nav_order_for_single_multi_and_nested_folders() {
+        let dir = temp("pagination-index");
+        let pagination_of = |page: &crate::MarkdownPage| -> Option<String> {
+            let html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(page)));
+            let start = html.find("<nav class=\"md-pagination\"")?;
+            let end = html[start..].find("</nav>")? + "</nav>".len();
+            Some(html[start..start + end].to_string())
+        };
+
+        // 1. Single-page folder: no pagination element
+        let single = folder_of(&dir, "single", &[("index.md", "# Only\n")]).at("/single/");
+        let read = super::read(&single, true, None).unwrap();
+        assert_eq!(read.pages.len(), 1);
+        assert_eq!(pagination_of(&read.pages[0]), None);
+
+        // 2. Multi-page flat folder with mixed `order` and URL sorting
+        let multi = folder_of(
+            &dir,
+            "multi",
+            &[
+                ("index.md", "# Home\n"),
+                ("b.md", "+++\norder = 1\n+++\n# First\n"),
+                ("a.md", "+++\norder = 2\n+++\n# Second\n"),
+                ("c.md", "# Third\n"),
+            ],
+        )
+        .at("/multi/");
+        let read = super::read(&multi, true, None).unwrap();
+        // Nav order: index.md (/multi/), b.md (/multi/b/), a.md (/multi/a/), c.md (/multi/c/)
+        let expected_multi: &[(&str, Option<&str>, Option<&str>)] = &[
+            ("/multi/", None, Some("<a href=\"/multi/b/\" rel=\"next\"><span>Next</span> First</a>")),
+            ("/multi/b/", Some("<a href=\"/multi/\" rel=\"prev\"><span>Previous</span> Home</a>"), Some("<a href=\"/multi/a/\" rel=\"next\"><span>Next</span> Second</a>")),
+            ("/multi/a/", Some("<a href=\"/multi/b/\" rel=\"prev\"><span>Previous</span> First</a>"), Some("<a href=\"/multi/c/\" rel=\"next\"><span>Next</span> Third</a>")),
+            ("/multi/c/", Some("<a href=\"/multi/a/\" rel=\"prev\"><span>Previous</span> Second</a>"), None),
+        ];
+        for (url, prev, next) in expected_multi {
+            let page = read.pages.iter().find(|p| p.url() == *url).unwrap();
+            let nav = pagination_of(page).unwrap();
+            match prev {
+                Some(link) => assert!(nav.contains(link), "{url}: {nav}"),
+                None => assert!(!nav.contains("rel=\"prev\""), "{url}: {nav}"),
+            }
+            match next {
+                Some(link) => assert!(nav.contains(link), "{url}: {nav}"),
+                None => assert!(!nav.contains("rel=\"next\""), "{url}: {nav}"),
+            }
+        }
+
+        // 3. Nested-folder layout: root index, ordered subfolder with index.md, unordered subfolder without index.md,
+        // and root page
+        let nested = folder_of(
+            &dir,
+            "nested",
+            &[
+                ("index.md", "# Docs\n"),
+                ("guide/index.md", "+++\norder = 1\n+++\n# Guide\n"),
+                ("guide/install.md", "+++\norder = 1\n+++\n# Install\n"),
+                ("guide/usage.md", "+++\norder = 2\n+++\n# Usage\n"),
+                ("about.md", "# About\n"),
+                ("ref/api.md", "# API\n"),
+                ("ref/cli.md", "# CLI\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&nested, true, None).unwrap();
+        // Nav order:
+        // /docs/ -> /docs/guide/ -> /docs/guide/install/ -> /docs/guide/usage/ -> /docs/about/ -> /docs/ref/api/ -> /docs/ref/cli/
+        let nav_order = [
+            ("/docs/", "Docs"),
+            ("/docs/guide/", "Guide"),
+            ("/docs/guide/install/", "Install"),
+            ("/docs/guide/usage/", "Usage"),
+            ("/docs/about/", "About"),
+            ("/docs/ref/api/", "API"),
+            ("/docs/ref/cli/", "CLI"),
+        ];
+        for (i, (url, _)) in nav_order.iter().enumerate() {
+            let page = read.pages.iter().find(|p| p.url() == *url).unwrap();
+            let nav = pagination_of(page).unwrap();
+            if i == 0 {
+                assert!(!nav.contains("rel=\"prev\""), "{url}: {nav}");
+            } else {
+                let (prev_url, prev_title) = nav_order[i - 1];
+                let expected = format!("<a href=\"{prev_url}\" rel=\"prev\"><span>Previous</span> {prev_title}</a>");
+                assert!(nav.contains(&expected), "{url}: expected {expected} in {nav}");
+            }
+            if i + 1 == nav_order.len() {
+                assert!(!nav.contains("rel=\"next\""), "{url}: {nav}");
+            } else {
+                let (next_url, next_title) = nav_order[i + 1];
+                let expected = format!("<a href=\"{next_url}\" rel=\"next\"><span>Next</span> {next_title}</a>");
+                assert!(nav.contains(&expected), "{url}: expected {expected} in {nav}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Draft files do not retain parsed event streams, while published files parse heading IDs, first H1, and events in
+    /// one pass.
+    #[test]
+    fn parse_body_skips_events_for_drafts() {
+        let body = "# Main Title\n\nParagraph with `code`.\n\n## Details\n";
+        let (ids_draft, h1_draft, events_draft) = super::read::parse_body(body, false);
+        let (ids_pub, h1_pub, events_pub) = super::read::parse_body(body, true);
+        assert_eq!(ids_draft, vec!["main-title", "details"]);
+        assert_eq!(h1_draft.as_deref(), Some("Main Title"));
+        assert!(events_draft.is_empty());
+        assert_eq!(ids_pub, ids_draft);
+        assert_eq!(h1_pub, h1_draft);
+        assert!(!events_pub.is_empty());
     }
 
     pub(super) fn sha(text: &str) -> String {
