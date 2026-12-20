@@ -106,6 +106,15 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
           assert.ok(hrefs(body).includes(root + target), url + " link to " + target);
         }
       }
+      if (page === "chapter-04/04-review/") {
+        const target = root + "chapter-04/04-07/";
+        const id = lang === "ja"
+          ? "c-コラム-実際に公開する人へ"
+          : "c-sidebar-—-for-the-person-who-actually-publishes";
+        const links = hrefs(body).filter(href => href.startsWith(target));
+        assert.deepEqual(links.map(decodeURIComponent), [target + "#" + id], url + " deployment sidebar");
+        assert.ok(read(target + "index.html").includes(`id="${id}"`), target + " deployment sidebar heading");
+      }
       assert.ok(html.includes(`href="${url}" aria-current="page"`), url);
       for (const [rel, target] of [["prev", urls[index - 1]], ["next", urls[index + 1]]]) {
         const link = html.match(new RegExp(`href="([^"]+)" rel="${rel}"`));
