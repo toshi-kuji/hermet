@@ -5090,7 +5090,7 @@ pub(crate) struct AppCore {
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
 pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What is shown in place of a failed or timed-out Island (plan 8.1).
-const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
+const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#;
 
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
@@ -9632,17 +9632,17 @@ mod tests {
         assert_eq!(patches.len(), 2);
         let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
-        assert_eq!(ISLAND_FAILED, r#"<p role="alert">Could not load.</p>"#);
-        assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
-        assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(ISLAND_FAILED, r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#);
+        assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
     }
 
     #[test]
     fn island_outcome_html_emits_alert_for_error_and_timeout() {
         assert_eq!(island_outcome_html(Some(Ok(Some("<p>ok</p>".to_string())))), Some("<p>ok</p>".to_string()));
         assert_eq!(island_outcome_html(Some(Ok(None))), None);
-        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
-        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
+        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
+        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
     }
 
     #[test]
