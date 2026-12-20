@@ -2,10 +2,10 @@
 # Same shape as .github/actions/setup in learn-workers-rs. The difference is that Hermet's tools are built from this repository's source
 # (cargo build with target/ cached, not cargo install, so a commit that changes Hermet gets the new tools directly).
 name: hermet-tools
-description: Installs Rust and the Hermet tools. With tools set to build, also worker-build and hermet-check-public. fhl only when fhl is true
+description: Installs Rust, the wasm32 target and the selected tools. Installs fhl only when requested.
 inputs:
   tools:
-    description: "build (all build and check tools) or deploy (hermet only, for hermet deploy --no-build)"
+    description: "build (all tools), deploy (hermet only) or worker-build (worker-build only, for tests that build their own CLI)"
     required: false
     default: build
   fhl:
@@ -38,7 +38,7 @@ runs:
         rustup default stable
 
     - name: Cache (build)
-      if: inputs.tools == 'build'
+      if: inputs.tools == 'build' || inputs.tools == 'worker-build'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -65,17 +65,23 @@ runs:
 
     # Head of workers-rs PR #1079, which Hermet relies on. worker-build 0.9.0 from crates.io does not emit the Renderer entrypoint,
     # so always install from this commit (same as worker in [workspace.dependencies] of Cargo.toml)
-    - name: worker-build and the static generation and check tools
-      if: inputs.tools == 'build'
+    - name: worker-build
+      if: inputs.tools == 'build' || inputs.tools == 'worker-build'
       shell: bash
       run: |
         command -v worker-build || cargo install --git https://github.com/cloudflare/workers-rs \
           --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked
+
+    - name: hermet-check-public
+      if: inputs.tools == 'build'
+      shell: bash
+      run: |
         cargo build --locked -p hermet-build --bin hermet-check-public
         echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
 
     # The Hermet CLI (the hermet command, for check and deploy). A separate workspace
     - name: hermet
+      if: inputs.tools != 'worker-build'
       shell: bash
       run: |
         cargo build --locked --release --manifest-path crates/hermet-cli/Cargo.toml
