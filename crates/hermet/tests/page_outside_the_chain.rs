@@ -4,7 +4,7 @@
 
 use hermet::{App, Cache, Generated, Page, Result, TrustedHtml};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
 struct Whole {
     body: TrustedHtml,

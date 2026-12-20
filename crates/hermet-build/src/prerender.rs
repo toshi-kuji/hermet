@@ -299,13 +299,22 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // 2-3. Native rendering (the site's program writes the HTML and _headers rules to the temporary directory)
     (opts.progress)(&format!("2-3. rendering natively (cargo run --locked -p {package})"));
     let argv = ["cargo", "run", "--locked", "-p", package, "--"].map(String::from).into_iter().chain([out.to_string_lossy().to_string()]).collect::<Vec<_>>();
-    // The render program leaves every Client Island script in the pages and writes the list of the ones that are for
-    // certain elements (<script for="x-…">) to this file: the unused ones are taken out after the assembly, below
+    // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
+    // to these files: the unused ones are taken out after the assembly, below
     let scripts_list = staging.join("page-scripts");
+    let styles_list = staging.join("page-styles");
     // The render program writes the record of the languages each URL of a list was written in here, when the site needs
     // one (#302)
     let langs_record = staging.join("langs-record");
-    let render_env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain([(hermet_syntax::PAGE_SCRIPTS_ENV, scripts_list.as_os_str()), (hermet_syntax::langs_record::ENV, langs_record.as_os_str())]).collect();
+    let render_env: Vec<(&str, &std::ffi::OsStr)> = mode
+        .iter()
+        .copied()
+        .chain([
+            (hermet_syntax::PAGE_SCRIPTS_ENV, scripts_list.as_os_str()),
+            (hermet_syntax::PAGE_STYLES_ENV, styles_list.as_os_str()),
+            (hermet_syntax::langs_record::ENV, langs_record.as_os_str()),
+        ])
+        .collect();
     command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
 
     // 4. Assemble the site
@@ -315,10 +324,14 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
         command(root, assemble, &env, Some(lock)).map_err(at(Step::Assemble))?;
     }
 
-    // The pages are finished: each keeps the scripts of the elements it has now, the ones the assembly put in included
-    // (Issue #75). No file: the render program is built with a hermet that does not write one, and took them out itself
+    // The pages are finished: each keeps the scripts of the elements it has now and the scoped stylesheets whose
+    // local classes it renders, the ones the assembly put in included (Issue #75). No file: the render program is
+    // built with a hermet that does not write one, and took them out itself
     if let Ok(list) = fs::read_to_string(&scripts_list) {
         drop_unused_scripts(&out, &list).map_err(at(Step::Assemble))?;
+    }
+    if let Ok(list) = fs::read_to_string(&styles_list) {
+        drop_unused_styles(&out, &list).map_err(at(Step::Assemble))?;
     }
 
     // The JS a render package wrote with its pages (Issue #125) is served as the JS the site's build writes
@@ -457,6 +470,26 @@ fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
         let file = out.join(rel);
         let Ok(html) = fs::read_to_string(&file) else { continue };
         if let Some(page) = listed.drop_unused(rel, &html) {
+            fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes out of every HTML file under `out` the scoped stylesheets of `list` ([`hermet_syntax::page_styles_list`])
+/// whose renamed local classes the page does not use. A file that is not UTF-8 is left for the checks to report.
+fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
+    if list.is_empty() {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    if walk(out, out, &mut files).is_err() {
+        return Ok(());
+    }
+    for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
+        let file = out.join(rel);
+        let Ok(html) = fs::read_to_string(&file) else { continue };
+        if let Some(page) = hermet_syntax::drop_listed_styles(&html, list) {
             fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
@@ -2047,6 +2080,33 @@ mod tests {
         let problems = reflect_with(&out, &public, true).unwrap_err();
         let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).filter(|m| m.contains("folded")).collect();
         assert_eq!(said, ["The 120 page rules under /q/ were not folded into /q/:p/. /q/7/ differs from the other pages in content-security-policy."], "{problems:?}");
+    }
+
+    #[test]
+    fn a_page_loses_unused_scoped_stylesheets_after_assemble() {
+        use hermet_syntax::{page_styles_list, stylesheet_link, PageStyle};
+        let out = tmp("styles-of-pages");
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/style-components-card.1111111111111111.css", "CARD=");
+        let hero_tag = "<style>@layer pages {\n.hero_abcdef{color:red}\n}\n</style>";
+        let list = page_styles_list(&[
+            PageStyle { classes: &["card_123456"], tag: &card_tag },
+            PageStyle { classes: &["hero_abcdef"], tag: hero_tag },
+        ]);
+        let page = |body: &str| format!("<!doctype html><html><head>{base}{card_tag}{hero_tag}</head><body>{body}</body></html>\n");
+        write(&out.join("index.html"), &page("<div class=\"hero_abcdef\"></div>"));
+        write(&out.join("assembled.html"), &page("<section class=\"card_123456\"></section>"));
+        write(&out.join("plain.html"), &page("<p>plain</p>"));
+
+        drop_unused_styles(&out, &list).unwrap();
+
+        let home = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(home.contains(&base) && !home.contains(&card_tag) && home.contains(hero_tag), "{home}");
+        let assembled = fs::read_to_string(out.join("assembled.html")).unwrap();
+        assert!(assembled.contains(&base) && assembled.contains(&card_tag) && !assembled.contains(hero_tag), "{assembled}");
+        let plain = fs::read_to_string(out.join("plain.html")).unwrap();
+        assert!(plain.contains(&base) && !plain.contains(&card_tag) && !plain.contains(hero_tag), "{plain}");
+        let _ = fs::remove_dir_all(&out);
     }
 
     /// After the assembly, a page loses the scripts whose elements it does not have: the site's, listed for every page,

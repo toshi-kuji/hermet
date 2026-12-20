@@ -2455,7 +2455,7 @@ mod tests {
         assert_eq!(member.expires_at(3600), 0);
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// A route is registered with the macro: the value for `App::websocket`, and what the build reads.
     #[test]

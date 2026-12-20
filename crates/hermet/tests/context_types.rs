@@ -6,7 +6,7 @@
 
 use hermet::{context, App, Cache, GetDeps, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
 const REGULAR: Member = Member::new("regular");
 

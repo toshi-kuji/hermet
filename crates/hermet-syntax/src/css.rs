@@ -128,6 +128,65 @@ pub fn name_problems(files: &[(String, Scoped)], global: Option<&str>) -> Vec<St
     problems
 }
 
+/// One template's scoped stylesheet, wrapped in its `@layer <layer> { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedStyleSheet {
+    /// Path relative to `src/` (e.g. `"components/site_header.html"`).
+    pub rel: String,
+    /// Layer name (`"layout"`, `"components"`, or `"pages"`).
+    pub layer: &'static str,
+    /// Wrapped CSS: `@layer <layer> {\n<minified>\n}\n`.
+    pub css: String,
+    /// Renamed local class tokens produced by [`local_class_name`] (deterministic sorted order).
+    pub classes: Vec<String>,
+}
+
+/// The site's CSS split into a shared base stylesheet (`@layer` order + `global.css`)
+/// and per-template scoped stylesheets in deterministic layer and path order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitSiteCss {
+    /// `@layer global, layout, components, pages;\n` plus `@layer global {\n...\n}\n` (when `global.css` is non-empty).
+    pub base: String,
+    /// Per-template scoped stylesheets ordered by layer (`layout`, `components`, `pages`) and path (`rel`).
+    pub scoped: Vec<ScopedStyleSheet>,
+}
+
+/// Splits the site's CSS into a shared base stylesheet and per-template scoped stylesheets.
+/// Runs the exact same validation as [`site_css`] (`check_global` and `name_problems`), preserves
+/// `@layer global, layout, components, pages;` in `base`, and emits each non-empty template stylesheet
+/// in deterministic layer (`layout`, `components`, `pages`) and path order.
+pub fn split_site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<SplitSiteCss, String> {
+    if let Some(g) = global {
+        check_global(g).map_err(|e| format!("global.css: {e}"))?;
+    }
+    let problems = name_problems(files, global);
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let mut base = String::from("@layer global, layout, components, pages;\n");
+    if let Some(g) = global {
+        let g = minify(g);
+        if !g.is_empty() {
+            base.push_str(&format!("@layer global {{\n{g}\n}}\n"));
+        }
+    }
+    let mut scoped = Vec::new();
+    for layer in ["layout", "components", "pages"] {
+        let mut list: Vec<&(String, Scoped)> = files.iter().filter(|(rel, s)| layer_of(rel) == layer && !s.css.is_empty()).collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        for (rel, s) in list {
+            let body = minify(&s.css);
+            if body.is_empty() {
+                continue;
+            }
+            let css = format!("@layer {layer} {{\n{body}\n}}\n");
+            let classes = s.classes.iter().map(|c| local_class_name(rel, c)).collect();
+            scoped.push(ScopedStyleSheet { rel: rel.clone(), layer, css, classes });
+        }
+    }
+    Ok(SplitSiteCss { base, scoped })
+}
+
 /// Combines the site's CSS into one file. `files` is (path relative to `src/`, conversion result). `global` is the content of `global.css`.
 /// Layers are ordered `@layer global, layout, components, pages;`, and the layer is decided from the path (`layer_of`).
 /// Within a layer, files are ordered by path. A local class with the same name as a `global.css` class, overlapping `@keyframes` names,
@@ -2405,5 +2464,48 @@ mod tests {
         assert!(css.contains(".hm-on-accent :focus-visible{outline-color:var(--on-accent)}"), "{css}");
         assert!(css.contains("max-width:calc(100% - 2rem)"), "{css}");
         assert!(css.contains(">h1{color:var(--accent)}"), "{css}");
+    }
+
+    #[test]
+    fn split_site_css_separates_base_and_layer_ordered_scoped_entries() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![
+            f("pages/Z.html", "<style>.z{color:purple}</style><div class=\"z\"></div>"),
+            f("components/Card.html", "<style>.card{padding:1rem}</style><div class=\"card\"></div>"),
+            f("components/Layout.html", "<style>.frame{max-width:60rem}</style><div class=\"frame\"></div>"),
+            f("pages/A.html", "<style>.a{color:red}</style><div class=\"a\"></div>"),
+        ];
+        let global = "body { margin: 0; }";
+        let split = split_site_css(&files, Some(global)).unwrap();
+        assert_eq!(split.base, "@layer global, layout, components, pages;\n@layer global {\nbody{margin:0}\n}\n");
+        let order: Vec<(&str, &str)> = split.scoped.iter().map(|s| (s.layer, s.rel.as_str())).collect();
+        assert_eq!(
+            order,
+            vec![
+                ("layout", "components/Layout.html"),
+                ("components", "components/Card.html"),
+                ("pages", "pages/A.html"),
+                ("pages", "pages/Z.html"),
+            ]
+        );
+        assert_eq!(split.scoped[0].classes, vec![local_class_name("components/Layout.html", "frame")]);
+        assert!(split.scoped[0].css.starts_with("@layer layout {\n."));
+        assert_eq!(split.scoped[1].classes, vec![local_class_name("components/Card.html", "card")]);
+        assert!(split.scoped[1].css.starts_with("@layer components {\n."));
+        assert_eq!(split.scoped[2].classes, vec![local_class_name("pages/A.html", "a")]);
+        assert!(split.scoped[2].css.starts_with("@layer pages {\n."));
+
+        // Editing a component style leaves base completely unchanged
+        let mut edited = files.clone();
+        edited[1] = f("components/Card.html", "<style>.card{padding:2rem;border:1px solid}</style><div class=\"card\"></div>");
+        let split2 = split_site_css(&edited, Some(global)).unwrap();
+        assert_eq!(split2.base, split.base);
+        assert_ne!(split2.scoped[1].css, split.scoped[1].css);
+        assert_eq!(split2.scoped[0].css, split.scoped[0].css);
+        assert_eq!(split2.scoped[2].css, split.scoped[2].css);
+
+        // Collision checks still run in split_site_css
+        let clash = vec![f("components/Btn.html", "<style>.btn{color:red}</style><button class=\"btn\"></button>")];
+        assert!(split_site_css(&clash, Some(".btn{color:blue}")).unwrap_err().contains(".btn"));
     }
 }

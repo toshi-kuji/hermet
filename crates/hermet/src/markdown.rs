@@ -2242,7 +2242,7 @@ mod tests {
         Ok(Wrapped("home".into()))
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// The render program writes the pages of the folder after the manifest's own, with their canonical URLs and in
     /// sitemap.xml; a page of the folder at a URL another route answers stops it
@@ -2296,7 +2296,7 @@ mod tests {
         Ok(WithHead("plain".into()))
     }
 
-    static WITH_STYLE_SRC: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'none'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static WITH_STYLE_SRC: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'none'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// A folder in a temporary directory, with these files: what `hermet::markdown!` gives for it
     fn folder_of(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> crate::Markdown {
@@ -2411,7 +2411,7 @@ mod tests {
         let menu = crate::ElementScript { elements: &["x-menu"], src: "/assets/menu.2.js", integrity: "MMM=" };
         let site_head: &'static str = format!("<script type=\"importmap\">{map}</script>{}", menu.head_tag()).leak();
         let site_csp: &'static str = format!("default-src 'none'; script-src {} 'sha256-CCC=' 'sha256-MMM='; style-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'", hash(map)).leak();
-        let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated { head: site_head, csp: site_csp, form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: vec![menu].leak(), files: &[], html_key: "", websocket_classes: None }));
+        let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated { head: site_head, csp: site_csp, form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: vec![menu].leak(), files: &[], html_key: "", websocket_classes: None, page_styles: &[] }));
 
         let layout = |body: &str, script: &str| format!("<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body>{body}</body></html>\n{script}\n");
         let toc = "\ncustomElements.define(\"x-toc\", class extends HTMLElement {});\n";
@@ -2544,7 +2544,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    static WITH_CSS_FILE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static WITH_CSS_FILE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// On a site whose own CSS is a file (css = "external"), the CSS of a folder is a file too: written once with the
     /// pages, linked with its integrity before the site's CSS, under the policy the site had

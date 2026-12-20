@@ -6984,6 +6984,7 @@ fn spawn_islands(
     lang: crate::locale::IslandLang,
     timeout: std::time::Duration,
     page_scripts: &'static [hermet_syntax::ElementScript<'static>],
+    page_styles: &'static [hermet_syntax::PageStyle<'static>],
     t0: u64,
 ) -> FuturesUnordered<Boxed<Result<Vec<u8>>>> {
     let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
@@ -7020,11 +7021,13 @@ fn spawn_islands(
             };
             // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
             let ended = now_ms().saturating_sub(t0);
-            // The JS of a Client Island that names its element (<script for="x-…">) goes ahead of a fragment that has
-            // the element: the page's head was written without knowing what this Island would return
+            // The JS of a Client Island that names its element (<script for="x-…">) and any scoped template stylesheet
+            // whose renamed local classes appear in this fragment go ahead of it: the page's head was written without
+            // knowing what this Island would return
+            let styles = hermet_syntax::fragment_styles(&html, page_styles);
             let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
             Ok(format!(
-                "{scripts}<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
+                "{styles}{scripts}<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
             )
             .into_bytes())
         }));
@@ -7033,13 +7036,19 @@ fn spawn_islands(
 }
 
 /// Fallback patches emitted before `TAIL` when an overlapped session KV read fails on a `200` page.
-fn failed_island_patches(islands: &[Island], page_scripts: &[hermet_syntax::ElementScript], elapsed: u64) -> Vec<Result<Vec<u8>>> {
+fn failed_island_patches(
+    islands: &[Island],
+    page_scripts: &[hermet_syntax::ElementScript],
+    page_styles: &[hermet_syntax::PageStyle],
+    elapsed: u64,
+) -> Vec<Result<Vec<u8>>> {
+    let styles = hermet_syntax::fragment_styles(ISLAND_FAILED, page_styles);
     let scripts = hermet_syntax::fragment_scripts(ISLAND_FAILED, page_scripts);
     islands
         .iter()
         .map(|island| {
             Ok(format!(
-                "{scripts}<hermet-patch for=\"{}\" data-ms=\"{elapsed}-{elapsed}\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n",
+                "{styles}{scripts}<hermet-patch for=\"{}\" data-ms=\"{elapsed}-{elapsed}\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n",
                 island.name
             )
             .into_bytes())
@@ -7492,6 +7501,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                     island_lang(app, &path),
                     app.core.island_timeout,
                     app.core.generated.page_scripts,
+                    app.core.generated.page_styles,
                     t0,
                 )
             };
@@ -7558,6 +7568,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let islands_for_err = islands.clone();
             let timeout = app.core.island_timeout;
             let page_scripts = app.core.generated.page_scripts;
+            let page_styles = app.core.generated.page_styles;
             let lang = island_lang(app, &path);
 
             let sessions_cfg = app.core.sessions.clone();
@@ -7586,12 +7597,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                         lang,
                         timeout,
                         page_scripts,
+                        page_styles,
                         t0,
                     )
                 },
                 move |e, elapsed| {
                     console_error!("session: {e}");
-                    failed_island_patches(&islands_for_err, page_scripts, elapsed)
+                    failed_island_patches(&islands_for_err, page_scripts, page_styles, elapsed)
                 },
                 now_ms,
                 t0,
@@ -7801,7 +7813,14 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let mut body = match postprocess_owned_html(page.html, &registered, crate::head(), app.core.generated.page_scripts, None) {
+    let mut body = match postprocess_owned_html(
+        page.html,
+        &registered,
+        crate::head(),
+        app.core.generated.page_scripts,
+        app.core.generated.page_styles,
+        None,
+    ) {
         // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(body) => body,
         Err(problem) => {
@@ -7818,6 +7837,7 @@ async fn invalid_response(
     let t0 = now_ms();
     let timeout = app.core.island_timeout;
     let page_scripts = app.core.generated.page_scripts;
+    let page_styles = app.core.generated.page_styles;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
         // The language the page was written in: the form's, for a handler that takes it (context::Form<Lang>). Its
@@ -7853,8 +7873,9 @@ async fn invalid_response(
             let Some(html) = island_outcome_html(outcome) else {
                 return String::new();
             };
+            let styles = hermet_syntax::fragment_styles(&html, page_styles);
             let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
-            format!("{scripts}<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
+            format!("{styles}{scripts}<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
         }
     }))
     .await;
@@ -8809,6 +8830,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                 &registered,
                 crate::head(),
                 app.core.generated.page_scripts,
+                app.core.generated.page_styles,
                 canonical.as_deref(),
             ) {
                 Ok(html) => html,
@@ -8839,9 +8861,10 @@ fn postprocess_owned_html(
     registered: &[&str],
     head: &str,
     scripts: &[hermet_syntax::ElementScript],
+    styles: &[hermet_syntax::PageStyle],
     canonical: Option<&str>,
 ) -> std::result::Result<String, String> {
-    let owned_or_len = match hermet_syntax::postprocess_rendered_html(&html, registered, head, scripts, canonical)? {
+    let owned_or_len = match hermet_syntax::postprocess_rendered_html(&html, registered, head, scripts, styles, canonical)? {
         std::borrow::Cow::Borrowed(borrowed) => {
             debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
             Err(borrowed.len())
@@ -8901,7 +8924,7 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
     /// The Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
     /// reads it by, with the version of the check; the check's path is one the Gate never serves (it starts with `/__hermet/`,
@@ -8986,7 +9009,7 @@ mod tests {
     #[test]
     fn the_two_classes_tell_the_record_without_a_route() {
         static WITH_CLASSES: crate::Generated =
-            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES) };
+            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES), page_styles: &[] };
         assert!(App::new(&WITH_CLASSES).core.websocket_hooks.is_some());
         assert!(App::new(&GENERATED).core.websocket_hooks.is_none());
     }
@@ -9523,13 +9546,13 @@ mod tests {
         let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
         let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
         let original_ptr = original.as_ptr();
-        let out = postprocess_owned_html(original, &[], head, &[], None).unwrap();
+        let out = postprocess_owned_html(original, &[], head, &[], &[], None).unwrap();
         assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
         assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
 
         // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
         let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
-        let out = postprocess_owned_html(with_canon, &[], head, &[], Some("https://example.com/")).unwrap();
+        let out = postprocess_owned_html(with_canon, &[], head, &[], &[], Some("https://example.com/")).unwrap();
         assert_eq!(
             out,
             format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
@@ -9537,7 +9560,7 @@ mod tests {
 
         // Validation errors are propagated
         let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
-        assert!(postprocess_owned_html(missing_head, &[], head, &[], None).is_err());
+        assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None).is_err());
     }
 
     #[test]
@@ -9628,7 +9651,7 @@ mod tests {
         registry.add("cart", handler);
         registry.add("recent", handler);
 
-        let patches = failed_island_patches(&registry.islands, &[], 42);
+        let patches = failed_island_patches(&registry.islands, &[], &[], 42);
         assert_eq!(patches.len(), 2);
         let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
@@ -9762,7 +9785,7 @@ mod tests {
                 |_session| panic!("spawn should not be called when session lookup fails"),
                 move |e, elapsed| {
                     logged_for_err.borrow_mut().push(e.to_string());
-                    failed_island_patches(&islands_for_err, &[], elapsed)
+                    failed_island_patches(&islands_for_err, &[], &[], elapsed)
                 },
                 clock,
                 100,
@@ -11157,7 +11180,7 @@ mod tests {
         /// load reads and its template writes. The default language without a prefix needs no record
         #[test]
         fn a_generated_page_is_written_in_the_language_of_each_url() {
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
             let out = out_dir("written");
             let record = out.join("record.bin");
             let app = __erase_app(
@@ -11298,7 +11321,7 @@ mod tests {
             let why = written("/ja/", "out-ja").unwrap_err();
             assert!(why.starts_with("/ja/: a page of the Markdown of content (en/index.md), and it is at /ja, the path of the language ja"), "{why}");
             // The sitemap has each page in each language it is in, and no URL of a page missing in a language or a draft there
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
             let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
             let hooks = app.core.locales.expect("a site with languages has its hooks");
             let out = dir.join("out-sitemap");
@@ -11883,7 +11906,7 @@ mod tests {
 
         #[test]
         fn the_key_of_a_kept_page_holds_the_declaration() {
-            static KEYED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "0123456789abcdef0123456789abcdef", websocket_classes: None };
+            static KEYED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "0123456789abcdef0123456789abcdef", websocket_classes: None, page_styles: &[] };
             let without = App::new(&KEYED);
             let with = App::new(&KEYED).locales::<Lang>();
             assert_eq!(without.core.html_key, "0123456789abcdef0123456789abcdef");

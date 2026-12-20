@@ -111,9 +111,13 @@ pub struct Generated {
     /// connections of a route the manifest no longer has. `None` in every other build, whose Worker carries none of
     /// that code
     pub websocket_classes: Option<&'static WebSocketClasses>,
+    /// Per-template scoped stylesheets loaded only on pages containing one of their renamed local classes: the
+    /// Renderer (or static generation after `assemble`) drops the others from a page's `<head>`, and the Gate
+    /// prepends any needed by a streamed Server Island fragment. The shared base stylesheet is not listed here.
+    pub page_styles: &'static [PageStyle<'static>],
 }
 
-pub use hermet_syntax::ElementScript;
+pub use hermet_syntax::{ElementScript, PageStyle};
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{built_html, built_modules};
 /// For HTML a site converts at build time (Markdown, for example), before [`built_html`]: the `id`s a converter wrote
