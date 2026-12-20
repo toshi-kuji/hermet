@@ -16,6 +16,10 @@
 <td data-label="Status">A file's folder (<code>src/pages/</code> or <code>src/components/</code>) decides its role. For files with the old names (<code>.page.html</code>, <code>.server.html</code>, <code>.client.html</code>, <code>src/islands/</code>), the build stops and shows where HTML files belong.</td>
 </tr>
 <tr>
+<td data-label="Item">Page types in 0.13.0</td>
+<td data-label="Status">Language support is opt-in. If a test builds a page on its own and Rust cannot infer its language type, write <code>let page: Page = Page::at("/", load).until_deploy();</code>. Passing the page to <code>App::page</code> normally supplies the type.</td>
+</tr>
+<tr>
 <td data-label="Item">Static generation</td>
 <td data-label="Status">Your Rust render program runs at build time. Node.js and Wrangler are not needed.</td>
 </tr>
