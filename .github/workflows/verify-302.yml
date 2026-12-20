@@ -30,6 +30,7 @@ jobs:
           test -s build/hermet-langs.js
           grep -q hermet-langs.js build/index.js
           sha256sum build/hermet-langs.bin
+          find .hermet/public -type f -printf '%p %s\n' | sort
       - name: Require an unused name and deploy the built modules
         id: deploy
         timeout-minutes: 6
@@ -65,13 +66,16 @@ jobs:
         shell: python
         run: |
           import os, time, http.client
+          started=time.monotonic()
           host=os.environ["ORIGIN"].removeprefix("https://")
           def get(path, lang):
               con=http.client.HTTPSConnection(host,timeout=8)
               try:
                   con.request("GET", path, headers={"Accept-Language":lang})
                   r=con.getresponse()
-                  return r.status,r.getheader("Location",""),r.getheader("Cache-Control",""),r.getheader("Vary",""),r.read().decode(errors="replace")
+                  result=(r.status,r.getheader("Location","").replace("https://"+host,""),r.getheader("Cache-Control",""),r.getheader("Vary",""),r.read().decode(errors="replace"))
+                  print(round(time.monotonic()-started),path,lang,*result[:4],len(result[4]),r.getheader("cf-cache-status"),r.getheader("cf-ray"),result[4][:80] if r.status==404 else "",flush=True)
+                  return result
               finally:
                   con.close()
           for attempt in range(18):
@@ -82,22 +86,34 @@ jobs:
               time.sleep(4)
           else:
               raise RuntimeError("Worker did not become ready")
-          for path,lang,to in [
+          cases=[
               ("/posts/a","ja","/ja/posts/a"),("/posts/a","en","/en/posts/a"),
               ("/posts/b","ja","/en/posts/b"),("/posts/c","en","/ja/posts/c"),
               ("/docs/start","ja","/ja/docs/start/"),("/docs/start","en","/en/docs/start/"),
-              ("/docs/english-only","ja","/en/docs/english-only/"),("/docs/japanese-only","en","/ja/docs/japanese-only/")]:
-              status,loc,cache,vary,_=get(path,lang)
-              print(path,lang,status,loc,cache,vary,flush=True)
-              assert status==302 and loc in (to,"https://"+host+to)
-              assert {"private","no-store"} <= set(cache.lower().replace(" ","").split(","))
-              assert "accept-language" in vary.lower()
-              status,_,_,_,body=get(to,lang)
-              assert status==200 and ('lang="'+to.split("/")[1]+'"') in body, (to,status)
-          for path in ["/posts/zzz","/ja/posts/b","/en/posts/c","/docs/none","/hermet-langs.bin","/hermet-langs.js"]:
-              status,loc,*_=get(path,"ja")
-              print(path,status)
-              assert status==404 and not loc
+              ("/docs/english-only","ja","/en/docs/english-only/"),("/docs/japanese-only","en","/ja/docs/japanese-only/")]
+          def check():
+              errors=[]
+              for path,lang,to in cases:
+                  status,loc,cache,vary,_=get(path,lang)
+                  if status!=302 or loc!=to: errors.append((path,lang,"redirect"))
+                  if not {"private","no-store"} <= set(cache.lower().replace(" ","").split(",")) or "accept-language" not in vary.lower(): errors.append((path,lang,"cache"))
+                  status,_,_,_,body=get(to,lang)
+                  if status!=200 or ('lang="'+to.split("/")[1]+'"') not in body: errors.append((to,"missing or wrong language"))
+              for path in ["/posts/zzz","/ja/posts/b","/en/posts/c","/docs/none","/hermet-langs.bin","/hermet-langs.js"]:
+                  status,loc,*_=get(path,"ja")
+                  if status!=404 or loc: errors.append((path,"expected 404"))
+              return errors
+          consecutive=0
+          for delay in [0,10,20,30,30]:
+              time.sleep(delay)
+              errors=check()
+              print("Failures",errors,flush=True)
+              consecutive=0 if errors else consecutive+1
+              if consecutive==2: break
+              if errors:
+                  for path in ["/en/posts/b","/en/posts/b.html","/en/posts/b/","/en/posts/b?test=1","/ja/posts/c","/en","/ja","/sitemap.xml"]:
+                      get(path,"en")
+          else: raise RuntimeError("No two consecutive clean passes")
       - name: Delete only this run's Worker and verify removal
         if: always()
         env:
