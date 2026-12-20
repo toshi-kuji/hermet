@@ -17,7 +17,8 @@
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
@@ -33,6 +34,12 @@ use crate::{
 const MAX_ASSET_SIZE: u64 = 25 * 1024 * 1024;
 /// Maximum number of asset groups uploaded in parallel.
 const MAX_UPLOAD_CONCURRENCY: usize = 4;
+/// Maximum number of worker threads used when hashing public files for the manifest.
+const MAX_HASH_CONCURRENCY: usize = 8;
+/// Raw bytes read per chunk when streaming a file into base64 + BLAKE3 (must be a multiple of 3).
+const HASH_CHUNK_BYTES: usize = 48 * 1024;
+/// Base64 bytes produced for a full `HASH_CHUNK_BYTES` chunk.
+const HASH_B64_BYTES: usize = (HASH_CHUNK_BYTES / 3) * 4;
 /// Files not sent (directly under the public directory)
 const META_FILES: [&str; 3] = ["_headers", "_redirects", ".assetsignore"];
 
@@ -60,6 +67,76 @@ pub(crate) fn hash(contents: &[u8], extension: &str) -> String {
     base64_and_hash(contents, extension).1
 }
 
+/// Encodes `input` as standard base64 into `out` and returns the number of bytes written.
+/// `out` must be at least `input.len().div_ceil(3) * 4` bytes long.
+fn encode_base64_chunk(input: &[u8], out: &mut [u8]) -> usize {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut pos = 0;
+    let (chunks, rem) = input.as_chunks::<3>();
+    for &[b0, b1, b2] in chunks {
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out[pos] = T[((n >> 18) & 63) as usize];
+        out[pos + 1] = T[((n >> 12) & 63) as usize];
+        out[pos + 2] = T[((n >> 6) & 63) as usize];
+        out[pos + 3] = T[(n & 63) as usize];
+        pos += 4;
+    }
+    if !rem.is_empty() {
+        let b0 = rem[0] as u32;
+        let b1 = if rem.len() > 1 { rem[1] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8);
+        out[pos] = T[((n >> 18) & 63) as usize];
+        out[pos + 1] = T[((n >> 12) & 63) as usize];
+        out[pos + 2] = if rem.len() > 1 { T[((n >> 6) & 63) as usize] } else { b'=' };
+        out[pos + 3] = b'=';
+        pos += 4;
+    }
+    pos
+}
+
+/// Streams bytes from `reader` in fixed 3-byte-aligned chunks, base64-encodes each chunk into `b64_buf`,
+/// feeds the encoded bytes into `blake3::Hasher`, and appends `extension` before finalizing the first 32 hex digits.
+fn hash_reader<R: Read>(mut reader: R, extension: &str, raw_buf: &mut [u8], b64_buf: &mut [u8]) -> io::Result<String> {
+    debug_assert!(!raw_buf.is_empty() && raw_buf.len().is_multiple_of(3));
+    debug_assert!(b64_buf.len() >= (raw_buf.len() / 3) * 4);
+
+    let mut hasher = blake3::Hasher::new();
+    let mut carry = 0usize;
+    loop {
+        let n = match reader.read(&mut raw_buf[carry..]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            if carry > 0 {
+                let encoded_len = encode_base64_chunk(&raw_buf[..carry], b64_buf);
+                hasher.update(&b64_buf[..encoded_len]);
+            }
+            break;
+        }
+        let total = carry + n;
+        let full = total - (total % 3);
+        if full > 0 {
+            let encoded_len = encode_base64_chunk(&raw_buf[..full], b64_buf);
+            hasher.update(&b64_buf[..encoded_len]);
+        }
+        let rem = total - full;
+        if rem > 0 {
+            raw_buf.copy_within(full..total, 0);
+        }
+        carry = rem;
+    }
+    hasher.update(extension.as_bytes());
+    Ok(hasher.finalize().to_hex()[..32].to_string())
+}
+
+/// Computes the Wrangler-compatible hash for the file at `path` using fixed caller-supplied buffers.
+fn hash_file(path: &Path, extension: &str, raw_buf: &mut [u8], b64_buf: &mut [u8]) -> io::Result<String> {
+    let file = fs::File::open(path)?;
+    hash_reader(file, extension, raw_buf, b64_buf)
+}
+
 /// File type, looked up by extension in the same table as Wrangler (`mime_table.rs`, generated from the mime table bundled in the pinned Wrangler).
 /// text/ types get a charset (same as Wrangler's getContentType).
 /// Unknown extensions and files without an extension give `None` (sent as `application/null`, as Wrangler does; Cloudflare then serves them
@@ -69,6 +146,12 @@ pub(crate) fn content_type(path: &str) -> Option<String> {
     let at = crate::mime_table::MIME_TABLE.binary_search_by(|(e, _)| (*e).cmp(ext.as_str())).ok()?;
     let t = crate::mime_table::MIME_TABLE[at].1;
     Some(if t.starts_with("text/") && !t.contains("charset") { format!("{t}; charset=utf-8") } else { t.to_string() })
+}
+
+struct PendingAsset {
+    full_path: PathBuf,
+    rel: String,
+    size: u64,
 }
 
 /// The list of files in the public directory (in path order). `.assetsignore` is not supported yet (stops if present).
@@ -81,13 +164,18 @@ pub(crate) fn manifest(dir: &Path) -> Result<Vec<Entry>, String> {
     if dir.join(".assetsignore").exists() {
         return Err(format!("{} contains .assetsignore. hermet deploy does not support .assetsignore yet", dir.display()));
     }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out)?;
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    let max_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(MAX_HASH_CONCURRENCY);
+    let mut out = hash_pending_files(&files, max_workers, |file, raw_buf, b64_buf| {
+        let ext = file.full_path.extension().and_then(|x| x.to_str()).unwrap_or("");
+        hash_file(&file.full_path, ext, raw_buf, b64_buf).map_err(|e| format!("cannot read {}: {e}", file.rel))
+    })?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) -> Result<(), String> {
+fn walk(root: &Path, dir: &Path, out: &mut Vec<PendingAsset>) -> Result<(), String> {
     for e in fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
         let e = e.map_err(|e| e.to_string())?;
         let path = e.path();
@@ -112,11 +200,74 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) -> Result<(), String> {
         if meta.len() > MAX_ASSET_SIZE {
             return Err(format!("{rel} is {} bytes. A public file can be at most 25 MiB", meta.len()));
         }
-        let contents = fs::read(&path).map_err(|e| format!("cannot read {rel}: {e}"))?;
-        let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
-        out.push(Entry { path: format!("/{rel}"), hash: hash(&contents, ext), size: meta.len() });
+        out.push(PendingAsset { full_path: path, rel, size: meta.len() });
     }
     Ok(())
+}
+
+fn hash_pending_files<F>(files: &[PendingAsset], max_workers: usize, hash_one: F) -> Result<Vec<Entry>, String>
+where
+    F: Fn(&PendingAsset, &mut [u8], &mut [u8]) -> Result<String, String> + Sync,
+{
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = files.len().min(max_workers);
+    if files.len() == 1 || workers <= 1 {
+        let mut raw_buf = vec![0u8; HASH_CHUNK_BYTES];
+        let mut b64_buf = vec![0u8; HASH_B64_BYTES];
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            let digest = hash_one(file, &mut raw_buf, &mut b64_buf)?;
+            out.push(Entry { path: format!("/{}", file.rel), hash: digest, size: file.size });
+        }
+        return Ok(out);
+    }
+
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let entries: Mutex<Vec<Entry>> = Mutex::new(Vec::with_capacity(files.len()));
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let mut raw_buf = vec![0u8; HASH_CHUNK_BYTES];
+                let mut b64_buf = vec![0u8; HASH_B64_BYTES];
+                let mut local = Vec::new();
+                loop {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(file) = files.get(idx) else {
+                        break;
+                    };
+                    match hash_one(file, &mut raw_buf, &mut b64_buf) {
+                        Ok(digest) => {
+                            local.push(Entry { path: format!("/{}", file.rel), hash: digest, size: file.size });
+                        }
+                        Err(err) => {
+                            failed.store(true, Ordering::Release);
+                            let mut slot = first_err.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if !local.is_empty() && !failed.load(Ordering::Acquire) {
+                    entries.lock().unwrap().extend(local);
+                }
+            });
+        }
+    });
+
+    if let Some(err) = first_err.into_inner().unwrap() {
+        return Err(err);
+    }
+    Ok(entries.into_inner().unwrap())
 }
 
 /// Turns the list into the body of the upload-session API call: `{"manifest":{"/path":{"hash":"…","size":n}}}`.
@@ -707,6 +858,187 @@ mod tests {
         assert!(err.contains("/a.txt changed after it was checked"), "{err}");
         let mutated_b64 = hermet_syntax::base64(b"mutated-a");
         assert!(uploaded_bodies.lock().unwrap().iter().all(|b| !b.contains(&mutated_b64)), "mutated file content must never be sent");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `Read` wrapper that returns at most `max_chunk` bytes per call to exercise carry-over across short reads.
+    struct ShortReader<'a> {
+        data: &'a [u8],
+        max_chunk: usize,
+    }
+
+    impl Read for ShortReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.data.len().min(buf.len()).min(self.max_chunk);
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn streaming_hash_matches_hash_across_sizes_and_short_reads() {
+        let mut raw_buf = vec![0u8; HASH_CHUNK_BYTES];
+        let mut b64_buf = vec![0u8; HASH_B64_BYTES];
+
+        // Empty input with and without extension
+        for ext in ["", "txt", "html"] {
+            let streamed = hash_reader(io::Cursor::new(b"".as_slice()), ext, &mut raw_buf, &mut b64_buf).unwrap();
+            assert_eq!(streamed, hash(b"", ext), "empty ext={ext}");
+        }
+
+        // Every length 1..=64 bytes, with both full reads and adversarial short reads (1, 2, 5, 7 bytes)
+        for len in 1..=64usize {
+            let bytes: Vec<u8> = (0..len).map(|i| ((i * 37 + 13) & 0xff) as u8).collect();
+            for ext in ["", "js"] {
+                let expected = hash(&bytes, ext);
+                let streamed = hash_reader(io::Cursor::new(bytes.as_slice()), ext, &mut raw_buf, &mut b64_buf).unwrap();
+                assert_eq!(streamed, expected, "len={len} ext={ext}");
+                for step in [1, 2, 5, 7] {
+                    let short = hash_reader(ShortReader { data: &bytes, max_chunk: step }, ext, &mut raw_buf, &mut b64_buf).unwrap();
+                    assert_eq!(short, expected, "short read len={len} step={step} ext={ext}");
+                }
+            }
+        }
+
+        // Multi-chunk inputs larger than HASH_CHUNK_BYTES (200 KiB + 0, 1, 2 bytes so len % 3 covers 0, 1, 2)
+        let base = 200 * 1024;
+        for rem in 0..3usize {
+            let len = base - (base % 3) + rem;
+            assert_eq!(len % 3, rem);
+            let bytes: Vec<u8> = (0..len).map(|i| ((i * 29 + rem * 7) & 0xff) as u8).collect();
+            for ext in ["", "wasm"] {
+                let expected = hash(&bytes, ext);
+                let streamed = hash_reader(io::Cursor::new(bytes.as_slice()), ext, &mut raw_buf, &mut b64_buf).unwrap();
+                assert_eq!(streamed, expected, "multi-chunk len={len} rem={rem} ext={ext}");
+                // Also verify with a small 9-byte raw buffer to force many chunk boundaries
+                let mut tiny_raw = [0u8; 9];
+                let mut tiny_b64 = [0u8; 12];
+                let short = hash_reader(ShortReader { data: &bytes, max_chunk: 5 }, ext, &mut tiny_raw, &mut tiny_b64).unwrap();
+                assert_eq!(short, expected, "multi-chunk short read len={len} rem={rem} ext={ext}");
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_hashes_multi_file_tree_deterministically() {
+        let mut owned: Vec<(String, Vec<u8>)> = Vec::new();
+        owned.push(("_headers".to_string(), b"/*\n  X-Test: 1\n".to_vec()));
+        owned.push(("_redirects".to_string(), b"/old /new 301\n".to_vec()));
+        owned.push(("empty".to_string(), Vec::new()));
+        for i in 0..20usize {
+            let subdir = match i % 3 {
+                0 => format!("assets/chunk-{i:02}.js"),
+                1 => format!("img/nested/pic-{i:02}.png"),
+                _ => format!("pages/p{i:02}.html"),
+            };
+            // Mix small, boundary, and multi-chunk (> 48 KiB) payloads
+            let len = if i == 0 {
+                HASH_CHUNK_BYTES + 1
+            } else if i == 1 {
+                HASH_CHUNK_BYTES * 2 + 2
+            } else {
+                i * 19 + (i % 3)
+            };
+            let data: Vec<u8> = (0..len).map(|j| ((i * 53 + j * 11) & 0xff) as u8).collect();
+            owned.push((subdir, data));
+        }
+
+        let refs: Vec<(&str, &[u8])> = owned.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+        let dir = temp_public_dir("multi-tree", &refs);
+
+        let mut expected: Vec<Entry> = owned
+            .iter()
+            .filter(|(rel, _)| !META_FILES.contains(&rel.as_str()))
+            .map(|(rel, data)| {
+                let ext = Path::new(rel).extension().and_then(|x| x.to_str()).unwrap_or("");
+                Entry { path: format!("/{rel}"), hash: hash(data, ext), size: data.len() as u64 }
+            })
+            .collect();
+        expected.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let actual = manifest(&dir).unwrap();
+        assert_eq!(actual, expected);
+        assert!(actual.windows(2).all(|w| w[0].path < w[1].path));
+
+        // Repeated calls produce identical sorted manifests
+        assert_eq!(manifest(&dir).unwrap(), actual);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_propagates_read_error_and_fails_fast() {
+        use std::time::Duration;
+
+        // 1. Verify worker pool fails fast and stops pulling queued files on error.
+        let pending: Vec<PendingAsset> = (0..24)
+            .map(|i| PendingAsset { full_path: PathBuf::from(format!("f{i:02}.txt")), rel: format!("f{i:02}.txt"), size: 10 })
+            .collect();
+        let started = AtomicUsize::new(0);
+        let err = hash_pending_files(&pending, 4, |file, _, _| {
+            let n = started.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Err(format!("cannot read {}: simulated failure", file.rel))
+            } else {
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(hash(b"ok", "txt"))
+            }
+        })
+        .unwrap_err();
+        assert!(err.contains("cannot read") && err.contains("simulated failure"), "{err}");
+        let count = started.load(Ordering::SeqCst);
+        assert!(count < pending.len(), "expected fail-fast to stop queued files, started {count} of {}", pending.len());
+
+        // 2. End-to-end check on Unix (non-root) that manifest surfaces an unreadable file with the exact error prefix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_public_dir("unreadable", &[("a.txt", b"alpha"), ("b.txt", b"beta"), ("c.txt", b"gamma")]);
+            let locked = dir.join("b.txt");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            // Skip assertion only if running as root where mode 000 is still readable
+            if fs::File::open(&locked).is_err() {
+                let err = manifest(&dir).unwrap_err();
+                assert!(err.starts_with("cannot read b.txt:"), "{err}");
+            }
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_manifest_64mb() {
+        use std::time::Instant;
+
+        const FILE_COUNT: usize = 64;
+        const FILE_SIZE: usize = 1024 * 1024;
+        let dir = std::env::temp_dir().join(format!("hermet-assets-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut payload = vec![0u8; FILE_SIZE];
+        for i in 0..FILE_COUNT {
+            for (j, b) in payload.iter_mut().enumerate() {
+                *b = ((i * 31 + j * 17) & 0xff) as u8;
+            }
+            fs::write(dir.join(format!("asset-{i:02}.bin")), &payload).unwrap();
+        }
+
+        // Warmup
+        let warm = manifest(&dir).unwrap();
+        assert_eq!(warm.len(), FILE_COUNT);
+
+        let mut samples_ms = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let entries = manifest(&dir).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(entries.len(), FILE_COUNT);
+            samples_ms.push(elapsed.as_secs_f64() * 1000.0);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median = samples_ms[samples_ms.len() / 2];
+        println!("bench_manifest_64mb: samples_ms={samples_ms:.2?} median_ms={median:.2}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

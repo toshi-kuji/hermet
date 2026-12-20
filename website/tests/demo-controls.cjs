@@ -75,6 +75,7 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("reduced-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
         await page.evaluate(() => customElements.whenDefined("x-island-demo"));
 
@@ -319,6 +320,9 @@ const readBars = (page) =>
         );
 
         // Fallback when data-label is omitted on [data-play]
+        await page.locator("#rust x-stage").scrollIntoViewIfNeeded();
+        await page.evaluate(() => customElements.whenDefined("x-terminal"));
+        await page.waitForFunction(() => document.querySelector("#rust x-terminal")?.dataset.ready === "1");
         const terminalPlay = page.locator("#rust x-stage [data-play]");
         await terminalPlay.evaluate((b) => b.removeAttribute("data-label"));
         await terminalPlay.click();
@@ -351,11 +355,10 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
-        await page.evaluate(() => customElements.whenDefined("x-stage"));
-        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
-
         const islandStage = page.locator("#cache x-stage");
         await islandStage.scrollIntoViewIfNeeded();
+        await page.evaluate(() => customElements.whenDefined("x-stage"));
+        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
         await page.waitForFunction(
           () => document.querySelector("#cache x-stage [data-play]").dataset.state === "playing",
           { timeout: 5000 },
