@@ -4,7 +4,12 @@
     {counter}
     <button type="submit">Add to cart</button>
   </form>
+  <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-cart-status></p>
 </x-buy>
+<style>
+  /* Visually hidden text kept available to assistive technology */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+</style>
 <script type="module">
 // Sends "Add to cart" without reloading the page (plan 9.1). A Client Island inside the Renderer.
 // It posts to the site's own JSON API, announces the returned count with cart:changed, and the cart-count Island (x-cart) updates itself.
@@ -14,13 +19,15 @@ customElements.define("x-buy", class extends HTMLElement {
     if (this.dataset.ready) return;
     this.dataset.ready = "1";
     const form = this.querySelector("form");
+    const status = this.querySelector("[data-cart-status]");
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(form);
+      const qty = Number(data.get("qty") || 1);
       const res = await fetch("/api/cart", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ product_id: data.get("product_id"), qty: Number(data.get("qty") || 1) }),
+        body: JSON.stringify({ product_id: data.get("product_id"), qty }),
       }).catch(() => null);
       // If refused (a guest, a 503 during maintenance, and so on) or the response is not JSON, resubmit as a form (this navigates)
       if (!res || !res.ok || res.redirected || !(res.headers.get("content-type") || "").startsWith("application/json")) {
@@ -29,6 +36,11 @@ customElements.define("x-buy", class extends HTMLElement {
       }
       const { count } = await res.json();
       form.reset(); // resets the quantity counter to 1
+      if (status) {
+        const added = qty === 1 ? "1 item" : `${qty} items`;
+        const total = count === 1 ? "1 item" : `${count} items`;
+        status.textContent = `Added ${added} to cart. ${total} in cart.`;
+      }
       document.dispatchEvent(new CustomEvent("cart:changed", { detail: { count } }));
     });
   }

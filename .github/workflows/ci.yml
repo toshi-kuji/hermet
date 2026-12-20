@@ -464,6 +464,14 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      # The shop's forms, Origin checks, and in-place "Add to cart" updates (examples/shop), in Chromium against hermet dev:
+      # PRG without JS, 403 on cross-site and same-site other-origin submits, quantity counter, JSON API add-to-cart without
+      # reloading, and the polite status live region in buy.html
+      - name: Shop - forms, Origin checks, and in-place cart updates in Chromium (tests/forms.cjs)
+        working-directory: examples/shop
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/forms.cjs http://127.0.0.1:8788
       # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
       # a library in src/modules/ (uPlot) loaded with import(), JS loaded on the first hover, keyboard focus or touch
       # (load="hover"), when its element comes on screen (load="visible") or a media query matches (load="media …"),

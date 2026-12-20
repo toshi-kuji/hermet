@@ -66,6 +66,17 @@ async function attack(context, from) {
   // A browser with JS: add with quantity 3 (+ twice). The page is not reloaded; it sends through the JSON API
   await page.goto(base + "/products/1");
   const beforeQty = await count();
+  const statusBefore = await page.evaluate(() => {
+    const status = document.querySelector("[data-cart-status]");
+    return {
+      statusCount: document.querySelectorAll('[role="status"]').length,
+      cartLiveCount: document.querySelectorAll('x-cart[role="status"], x-cart[aria-live], x-cart [role="status"], x-cart [aria-live]').length,
+      role: status?.getAttribute("role"),
+      ariaLive: status?.getAttribute("aria-live"),
+      ariaAtomic: status?.getAttribute("aria-atomic"),
+      text: status?.textContent,
+    };
+  });
   await page.evaluate(() => { window.__stayed = true; }); // a marker that disappears on reload
   await page.click('x-counter button[data-step="1"]');
   await page.click('x-counter button[data-step="1"]');
@@ -79,6 +90,7 @@ async function attack(context, from) {
     cartText: document.querySelector('[data-island="cart"] [data-count-text]').textContent,
     header: Number(document.querySelector("[data-header-count]").dataset.headerCount),
     headerText: document.querySelector('[data-island="header"] [data-count-text]').textContent,
+    statusText: document.querySelector("[data-cart-status]")?.textContent,
   }));
   const afterQty = inPlace.cart;
 
@@ -138,6 +150,7 @@ async function attack(context, from) {
     [`Another origin (127.0.0.1:9100) is also 403 (Sec-Fetch-Site: ${sameSite.site})`, sameSite.status === 403 && sameSite.site === (local ? "same-site" : "cross-site")],
     [`With JS, the quantity counter's value is sent through the API, and that many are added (${qtyBody})`, JSON.parse(qtyBody || "{}").qty === 3 && beforeQty === afterTwo && afterQty === afterTwo + 3],
     ["The page is not reloaded, and the cart and header counts update in place", inPlace.stayed && inPlace.cartText === String(afterQty) && inPlace.header === afterQty && inPlace.headerText === String(afterQty)],
+    ["A single polite status live region starts empty and announces the added quantity and new count", statusBefore.statusCount === 1 && statusBefore.cartLiveCount === 0 && statusBefore.role === "status" && statusBefore.ariaLive === "polite" && statusBefore.ariaAtomic === "true" && statusBefore.text === "" && inPlace.statusText === `Added 3 items to cart. ${afterQty} items in cart.`],
     ["After adding, the counter goes back to 1", counterAfter === "1"],
     ["The \"Add to cart\" JS starts after the cart Island arrives (the form is visible before that)", order.form < order.cart && order.cart <= order.buy],
     ["A quantity outside 1 to 9 is 400, and the count does not change", badQty.every((s) => s === 400) && afterBad === afterQty],
@@ -145,7 +158,7 @@ async function attack(context, from) {
     ["fetch() on the site's own page can call the JSON API", api.status === 200 && api.body.count === afterQty + 1 && afterApi === afterQty + 1],
   ];
   console.log(`url: ${base}`);
-  console.log(JSON.stringify({ order, start, afterOne, afterTwo, formStatuses, qtyBody, beforeQty, inPlace, afterQty, counterAfter, badQty, afterBad, crossSite, sameSite, afterAttacks, api, afterApi }));
+  console.log(JSON.stringify({ order, start, afterOne, afterTwo, formStatuses, qtyBody, beforeQty, statusBefore, inPlace, afterQty, counterAfter, badQty, afterBad, crossSite, sameSite, afterAttacks, api, afterApi }));
   let ok = true;
   for (const [name, pass] of checks) { console.log(`${pass ? "OK  " : "NG  "} ${name}`); ok &&= pass; }
   process.exit(ok ? 0 : 1);
