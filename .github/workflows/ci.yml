@@ -572,6 +572,33 @@ jobs:
         run: |
           hermet build --mode default
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8805 /classes default node tests/logout.cjs http://127.0.0.1:8805
+      # Keyboard skip links across the multi-page samples (scripts/check-skip-links.cjs): hidden until Tab,
+      # visible and unobscured on first Tab, Enter moves focus to #main-content, and the next Tab bypasses header/nav
+      - name: Shop - skip links in Chromium (scripts/check-skip-links.cjs)
+        working-directory: examples/shop
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-skip-links.cjs http://127.0.0.1:8788 /products /products/1 /about /login /cart
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fonts
+          key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
+      - name: Law - skip links in Chromium (scripts/check-skip-links.cjs)
+        working-directory: examples/law
+        run: |
+          sh tools/fonts.sh "$RUNNER_TEMP/fonts/noto-serif-jp.tgz"
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node ../../scripts/check-skip-links.cjs http://127.0.0.1:8789 /laws /law/kenpo /law/kenpo/1 /login'
+      - name: Knowledge base - skip links in Chromium, light and dark (scripts/check-skip-links.cjs)
+        working-directory: examples/knowledge-base
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh tests/local.sh sh -c 'node ../../scripts/check-skip-links.cjs --dark "$KB_BASE" / /articles/purging-by-tag /tags/cache /login'
+      - name: Status demo - skip links in Chromium, light and dark (scripts/check-skip-links.cjs)
+        working-directory: examples/status
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8792 / default node ../../scripts/check-skip-links.cjs --dark http://127.0.0.1:8792 / /help/reading/ /help/updates/ /status /status/live
 
   generator:
     name: The static generator, and hermet dev's stand-ins for Cloudflare's services (public files, R2, D1, KV, Rate Limiting)

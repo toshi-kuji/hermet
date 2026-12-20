@@ -38,12 +38,12 @@ body {
 a { color: var(--accent); text-underline-offset: 3px; }
 a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* SkipLink: visually hidden until keyboard focus */
-.hm-skip-link {
+.skip-link {
   position: fixed; top: 0; left: 0; width: 1px; height: 1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-.hm-skip-link:focus,
-.hm-skip-link:focus-visible {
+.skip-link:focus,
+.skip-link:focus-visible {
   position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + 12px);
   left: calc(env(safe-area-inset-left, 0px) + 12px);

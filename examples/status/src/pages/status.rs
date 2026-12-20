@@ -1,10 +1,10 @@
 //! The status pages. `/status` (cached) and `/status/live` (never stale) show the same data with the same Load; only
 //! their cache setting in the manifest differs.
 
-use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
+use hermet::Markup;
+use hermet::{Result, RouteParams, Shared, Url};
 
 use crate::bindings::{NOTICES, STATUS_DB};
-use crate::components::{framed, PageView};
 use crate::source::{group, label, JoinedRow, Notice, SNAPSHOTS_SQL};
 
 pub struct Status {
@@ -17,20 +17,6 @@ pub struct Status {
     history: Markup,
 }
 hermet::template!(Status, "pages/status.html");
-
-impl PageView for Status {
-    fn title(&self) -> String {
-        self.heading.to_string()
-    }
-}
-
-pub fn page() -> PageBody {
-    framed(PageBody::new(load))
-}
-
-pub fn live_page() -> PageBody {
-    framed(PageBody::new(load_live))
-}
 
 /// One service of the latest snapshot
 pub struct ServiceRow {

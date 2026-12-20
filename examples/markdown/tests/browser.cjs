@@ -21,8 +21,7 @@ let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };
 
 (async () => {
-  const launchOpts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
-  const browser = await chromium.launch(launchOpts);
+  const browser = await chromium.launch();
   const open = async (url) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
@@ -37,7 +36,7 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
     const { page, errors } = await open(url);
     try {
       const atRest = await page.evaluate(() => {
-        const a = document.querySelector('a.hm-skip-link[href="#main-content"]');
+        const a = document.querySelector('a.skip-link[href="#main-content"]');
         if (!a) return null;
         const s = getComputedStyle(a);
         const r = a.getBoundingClientRect();

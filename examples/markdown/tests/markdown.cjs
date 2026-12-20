@@ -78,7 +78,7 @@ check(
   "every docs page renders the skip link before nav and #main-content on <main>",
   URLS.every((url) => {
     const p = page(url);
-    const skip = p.indexOf('<a class="hm-skip-link" href="#main-content">Skip to main content</a>');
+    const skip = p.indexOf('<a class="skip-link" href="#main-content">Skip to main content</a>');
     const navIdx = p.indexOf("<nav ");
     return skip !== -1 && navIdx !== -1 && skip < navIdx && /<main id="main-content" class="doc_[0-9a-f]{6}" tabindex="-1">/.test(p);
   }),
@@ -130,7 +130,7 @@ check(
   "every blog page renders the skip link before header and <main id=\"main-content\" tabindex=\"-1\"> around <article>",
   BLOG.every((url) => {
     const p = page(url);
-    const skip = p.indexOf('<a class="hm-skip-link" href="#main-content">Skip to main content</a>');
+    const skip = p.indexOf('<a class="skip-link" href="#main-content">Skip to main content</a>');
     const headerIdx = p.indexOf("<header ");
     return (
       skip !== -1 &&

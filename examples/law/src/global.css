@@ -135,12 +135,12 @@ form button { font: 15px system-ui, sans-serif; padding: 4px 14px; border: 1px s
 input[type=text] { font: inherit; padding: 4px 8px; border: 1px solid #c9c3b4; border-radius: 6px; }
 .links { margin: 0; padding-left: 1.2em; }
 /* SkipLink: visually hidden until keyboard focus */
-.hm-skip-link {
+.skip-link {
   position: fixed; top: 0; left: 0; width: 1px; height: 1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-.hm-skip-link:focus,
-.hm-skip-link:focus-visible {
+.skip-link:focus,
+.skip-link:focus-visible {
   position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + 12px);
   left: calc(env(safe-area-inset-left, 0px) + 12px);
