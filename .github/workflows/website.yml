@@ -62,10 +62,12 @@ permissions:
   contents: read
   actions: read
 
-# One publication at a time; a run that is publishing is not cancelled
+# A new PR build supersedes the previous build for that PR. Give a manual
+# rerun its own group so it cannot cancel a newer commit or be cancelled by it.
+# Keep pushes and publications on main serialized, including calls from Release.
 concurrency:
-  group: website-${{ github.ref }}
-  cancel-in-progress: false
+  group: website-${{ github.ref }}${{ github.event_name == 'pull_request' && github.run_attempt > 1 && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   CARGO_TERM_COLOR: always
