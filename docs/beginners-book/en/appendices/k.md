@@ -189,3 +189,5 @@ Two visitors opening the same URL can use identical files and shared HTML up to 
 You can see `cache-control: private, no-store` and `x-hermet-renderer-cache: HIT` together and have both be correct. The first applies to the response sent to this person. The Gate always adds it to Hermet page responses. The second records what happened to the shared part used inside that response. Look at the second header to see whether that part came from a cached copy.
 
 When you get stuck, add one question to “Which page is it?” Are you looking into a prepared file, shared HTML, a component for this person, or the display after it’s all in place? Even at the same URL, you can choose where to look by first choosing the part you want to understand.
+
+To see these roles in action, continue with [Chapters 10–13](../chapter-10/10-01.md). If you want to run the examples, complete the [Chapter 2 setup](../chapter-02/02-01.md) first.

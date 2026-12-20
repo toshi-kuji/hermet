@@ -30,6 +30,7 @@
       <h1 class="title">Getting started</h1>
       <p class="lead">Hermet is a framework for building websites in Rust that run on Cloudflare Workers. In this guide, you first create a small site, view it in a browser, and change one piece of text. You can read the steps for deploying, and features such as login, when you need them.</p>
       <p class="begin"><a class="hm-button" href="{start}">Start reading</a></p>
+      <p class="book-note" data-book-note>New to Rust or Cloudflare? Start with the <a href="/book/" target="_blank" rel="noopener">Beginner’s Book</a> (<a href="/ja/book/" lang="ja" hreflang="ja" target="_blank" rel="noopener">日本語</a>) for a step-by-step walkthrough.</p>
     </div>
     <div>
       <p class="parts-lead">When you build a page, you can combine the following parts.</p>
@@ -51,6 +52,8 @@
 .title { font: var(--text-headline); font-size: var(--fluid-headline); letter-spacing: -.03em; margin: var(--space-16) 0 var(--space-24); color: var(--accent-ink); text-wrap: balance; }
 .lead { max-width: 34em; font-size: 20px; line-height: 1.6; color: var(--muted); }
 .begin { margin-top: var(--space-32); }
+.book-note { margin-top: var(--space-16); max-width: 34em; font-size: 14px; line-height: 1.6; color: var(--muted); }
+.book-note a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
 .parts-lead { margin-bottom: var(--space-16); font-size: 15px; line-height: 1.7; color: var(--muted); }
 .parts { margin: 0; list-style: none; display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: var(--radius-panel); }
 .part { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; padding: 12px var(--space-24); }

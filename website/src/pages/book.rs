@@ -35,15 +35,43 @@ struct Cover {
     line2: &'static str,
     contents: &'static str,
     stats: &'static str,
+    routes_label: &'static str,
+    route1_label: &'static str,
+    route1_title: &'static str,
+    route1_desc: &'static str,
+    route2_label: &'static str,
+    route2_title: &'static str,
+    route2_desc: &'static str,
+    route3_label: &'static str,
+    route3_title: &'static str,
+    route3_k: &'static str,
+    route3_guide: &'static str,
+    route3_chapters: &'static str,
+    route3_setup: &'static str,
+    appendix_k: Url,
+    chapter_10: Url,
+    chapter_2: Url,
     toc: Markup,
 }
 hermet::template!(Cover, "pages/cover.html");
+struct Volume {
+    id: &'static str,
+    label: &'static str,
+    summary: &'static str,
+}
+hermet::template!(Volume, "pages/volume.html");
 struct Part {
+    volume: Markup,
     number: String,
     title: String,
     chapters: Markup,
 }
 hermet::template!(Part, "pages/part.html");
+struct Appendices {
+    title: String,
+    list: Markup,
+}
+hermet::template!(Appendices, "pages/appendices.html");
 struct Chapter {
     number: String,
     title: String,
@@ -139,36 +167,60 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         }))
     };
     let description = tr(
-        "Build a bookstore from the first line of HTML to a live site on Cloudflare. Learn Rust along the way.",
-        "ひだまり書店のサイトを作りながら、Rustを学びます。最初のHTMLから、Cloudflareでの公開まで。",
+        "Build a bookstore website, learn Rust along the way, and prepare to deploy on Cloudflare.",
+        "ひだまり書店のサイトを作りながら、Rustを学びます。最初のHTMLから、Cloudflareでの公開準備まで。",
     );
     let cover = home == p.url();
     let main = if cover {
         let mut offset = 0;
         let mut ch = 0;
-        let toc = Markup::each(outline.split("\n## ").skip(1).map(|part| {
+        let toc = Markup::each(outline.split("\n## ").skip(1).enumerate().map(|(idx, part)| {
             let (number, title) = split(part.lines().next().unwrap());
-            let chapters = if number.is_empty() {
-                list(&entries[offset..])
-            } else {
-                Markup::each(part.split("\n### ").skip(1).map(|chapter| {
-                    ch += 1;
-                    let n = chapter.lines().filter(|l| l.starts_with("- [")).count();
-                    let rows = list(&entries[offset..offset + n]);
-                    offset += n;
-                    Chapter {
-                        number: format!("{ch:02}"),
-                        title: split(chapter.lines().next().unwrap()).1.into(),
-                        count: if ja { format!("{n}節") } else { format!("{n} sections") },
-                        list: rows,
-                    }
-                }))
+            let volume = match idx {
+                0 => Some(Volume {
+                    id: "vol-1",
+                    label: tr("Volume 1 · Chapters 1–13", "第1巻・第1〜13章"),
+                    summary: tr("Prepare your site for deployment and learn Hermet’s three display modes.", "公開の準備と、三つの表示方法を学びます。"),
+                }),
+                3 => Some(Volume {
+                    id: "vol-2",
+                    label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
+                    summary: tr(
+                        "Test forms, storage, and login locally. Before going live with member data, review Chapters 38 and 40.",
+                        "フォーム、データ保存、ログインを手元で検証します。会員情報を扱うサイトを公開する前に、第38章と第40章を確認してください。",
+                    ),
+                }),
+                6 => Some(Volume {
+                    id: "vol-3",
+                    label: tr("Volume 3 · Chapters 29–40", "第3巻・第29〜40章"),
+                    summary: tr("Choose topics in Part 7, then explore projects and operations.", "第7部の応用機能は必要な章を選べます。第8部は総合演習、第9部は運用です。"),
+                }),
+                _ => None,
             };
-            Part {
+            if number.is_empty() {
+                return Markup::of(&Appendices {
+                    title: title.into(),
+                    list: list(&entries[offset..]),
+                });
+            }
+            let chapters = Markup::each(part.split("\n### ").skip(1).map(|chapter| {
+                ch += 1;
+                let n = chapter.lines().filter(|l| l.starts_with("- [")).count();
+                let rows = list(&entries[offset..offset + n]);
+                offset += n;
+                Chapter {
+                    number: format!("{ch:02}"),
+                    title: split(chapter.lines().next().unwrap()).1.into(),
+                    count: if ja { format!("{n}節") } else { format!("{n} sections") },
+                    list: rows,
+                }
+            }));
+            Markup::of(&Part {
+                volume: Markup::each(volume),
                 number: number.into(),
                 title: title.into(),
                 chapters,
-            }
+            })
         }));
         Markup::of(&Cover {
             illustration: hermet::static_url!("img/hidamari.svg"),
@@ -179,6 +231,22 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             line2: tr("web development in Rust", "Web開発入門"),
             contents,
             stats: tr("40 chapters · 13 appendices", "全40章・付録13編"),
+            routes_label: tr("Choose a reading goal", "目的に合わせて読む"),
+            route1_label: tr("Chapters 1–4", "第1〜4章"),
+            route1_title: tr("Build your first site", "最初のサイトを作る"),
+            route1_desc: tr("Run your site locally and learn how to prepare for deployment.", "手元でサイトを動かし、公開前の確認をします。"),
+            route2_label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
+            route2_title: tr("Build a web app", "Webアプリを作る"),
+            route2_desc: tr("Add forms, store data, and let members sign in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
+            route3_label: tr("For experienced Rust web developers", "RustでのWeb開発経験がある方へ"),
+            route3_title: tr("Understand how Hermet works", "Hermetの仕組みを知る"),
+            route3_k: tr("Appendix K", "付録K"),
+            route3_chapters: tr("Chapters 10–13", "第10〜13章"),
+            route3_setup: tr("Exercise setup (Chapter 2)", "実習の準備（第2章）"),
+            route3_guide: tr("Hermet Guide", "Hermet ガイド（英語）"),
+            appendix_k: url(&format!("{home}appendices/k/")),
+            chapter_10: url(&format!("{home}chapter-10/10-01/")),
+            chapter_2: url(&format!("{home}chapter-02/02-01/")),
             toc,
         })
     } else {

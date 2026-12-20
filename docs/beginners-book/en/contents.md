@@ -2,6 +2,14 @@
 
 **Hermet v0.13.0** · In Section 2-7 you’ll first run the one-page site made by `hermet new`, then use the [bookstore practice files](../practice/src). Keep the `practice` folder with both editions of the book.
 
+Follow the book step by step to learn Rust and web development with Cloudflare.
+
+- **Volume 1 (Parts 1–3, Chapters 1–13).** Build your first site locally and prepare for deployment in Chapters 1–4. Then learn how Hermet displays shared, personalized, and interactive content.
+- **Volume 2 (Parts 4–6, Chapters 14–28).** Build and test forms, storage, and login locally. Review Chapters 38 and 40 before going live with member data.
+- **Volume 3 (Parts 7–9, Chapters 29–40).** Pick the topics you need in Part 7. Parts 8 and 9 cover projects and operations.
+
+If you already build web apps in Rust, try the [Hermet Guide](https://hermet.build/guide) for a short overview or read [Appendix K](appendices/k.md) followed by [Chapters 10–13](chapter-10/10-01.md). For the exercises, complete the [Chapter 2 setup](chapter-02/02-01.md) first.
+
 ## Part 1 — Publish your first website
 
 ### Chapter 1 — What can you build with Hermet?
