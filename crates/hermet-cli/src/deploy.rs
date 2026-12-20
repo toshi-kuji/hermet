@@ -212,9 +212,20 @@ fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
 /// Said when a command stops before it has called Cloudflare.
 pub(crate) const NO_API: &str = "No Cloudflare API was called";
 
-/// Runs the site's build: worker-build, or static generation. `false` if it failed (the reason is printed, ending with `stopped`).
+/// Whether `artifacts` should run [`prerender::diagnose_public`] on `.hermet/public`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicCheck {
+    /// Validate `.hermet/public` (used for `Build::WorkerBuild` and `--no-build`).
+    Run,
+    /// Skip `diagnose_public` because `Build::Prerender` just validated and atomically published `.hermet/public`.
+    AlreadyValidated,
+}
+
+/// Runs the site's build: worker-build, or static generation. `None` if it failed (the reason is printed, ending with `stopped`).
+/// On success, reports whether `.hermet/public` still needs `diagnose_public` ([`PublicCheck::Run`] for `worker-build`,
+/// [`PublicCheck::AlreadyValidated`] for static generation).
 /// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
-fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, stopped: &str) -> Result<bool, String> {
+fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, stopped: &str) -> Result<Option<PublicCheck>, String> {
     match target::build_command(&me.table)? {
         // Build: run worker-build and its arguments without a shell
         Build::WorkerBuild(argv) => {
@@ -230,8 +241,9 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
             let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
-                return Ok(false);
+                return Ok(None);
             }
+            Ok(Some(PublicCheck::Run))
         }
         // Static generation: call the generator itself (build, render, assemble, check the final HTML, apply). No other process is started for it
         Build::Prerender => {
@@ -246,11 +258,11 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
                 for f in &failures {
                     println!("  - {}", f.message);
                 }
-                return Ok(false);
+                return Ok(None);
             }
+            Ok(Some(PublicCheck::AlreadyValidated))
         }
     }
-    Ok(true)
 }
 
 /// What a deploy sends, read from the site folder.
@@ -272,19 +284,21 @@ impl Artifacts {
     }
 }
 
-/// Checks the public directory and reads what is to be sent. `None` if something is wrong or missing (the reason is printed,
+/// Checks the public directory (when `public_check` is [`PublicCheck::Run`]) and reads what is to be sent. `None` if something is wrong or missing (the reason is printed,
 /// ending with `stopped`). Nothing is written anywhere.
-fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result<Option<Artifacts>, String> {
-    // Public files: with [assets], check the whole public directory and build the list to send
+fn artifacts(dir: &Path, me: &Resolved, no_build: bool, public_check: PublicCheck, stopped: &str) -> Result<Option<Artifacts>, String> {
+    // Public files: with [assets], check the whole public directory (unless static generation just validated it) and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
     let public = if me.has_assets() {
-        let problems = prerender::diagnose_public(&public_dir);
-        if !problems.is_empty() {
-            for d in &problems {
-                println!("error [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+        if public_check == PublicCheck::Run {
+            let problems = prerender::diagnose_public(&public_dir);
+            if !problems.is_empty() {
+                for d in &problems {
+                    println!("error [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+                }
+                println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
+                return Ok(None);
             }
-            println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
-            return Ok(None);
         }
         let entries = match assets::manifest(&public_dir) {
             Ok(e) => e,
@@ -423,7 +437,7 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsup
         return Ok(None);
     }
     let found = if no_build {
-        let Some(found) = artifacts(dir, &me, true, STOPPED)? else {
+        let Some(found) = artifacts(dir, &me, true, PublicCheck::Run, STOPPED)? else {
             return Ok(None);
         };
         if let Err(why) = found.record(&mode, &me).check(dir) {
@@ -434,10 +448,10 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsup
         found
     } else {
         record::remove(dir)?;
-        if !run_build(dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+        let Some(public_check) = run_build(dir, &me, worker_build.as_deref(), &mode, STOPPED)? else {
             return Ok(None);
-        }
-        let Some(found) = artifacts(dir, &me, false, STOPPED)? else {
+        };
+        let Some(found) = artifacts(dir, &me, false, public_check, STOPPED)? else {
             return Ok(None);
         };
         if !manifest_checked(dir, &me, &found, STOPPED)? {
@@ -465,10 +479,10 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     };
     // From here until the record is written again, what is in the site folder is not one finished build's output
     record::remove(&dir)?;
-    if !run_build(&dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+    let Some(public_check) = run_build(&dir, &me, worker_build.as_deref(), &mode, STOPPED)? else {
         return Ok(ExitCode::from(1));
-    }
-    let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
+    };
+    let Some(built) = artifacts(&dir, &me, false, public_check, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
     if !manifest_checked(&dir, &me, &built, STOPPED)? {
@@ -503,7 +517,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let (api, Artifacts { public: asset_entries, modules, main_module }) = if no_build {
         // The artifacts in place are read and checked against the build record before the account is looked up: if they
         // are not one build's output for this mode and configuration, no API is called at all
-        let Some(found) = artifacts(&dir, &me, true, NOTHING_WRITTEN)? else {
+        let Some(found) = artifacts(&dir, &me, true, PublicCheck::Run, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
         };
         if let Err(why) = found.record(&mode, &me).check(&dir) {
@@ -521,10 +535,10 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         };
         record::remove(&dir)?;
-        if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
+        let Some(public_check) = run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
-        }
-        let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
+        };
+        let Some(built) = artifacts(&dir, &me, false, public_check, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
         };
         if !manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? {
@@ -2117,5 +2131,54 @@ mod tests {
         assert_eq!(sub, None);
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
         assert_eq!(subdomain_calls.load(Ordering::SeqCst), 0, "expected /workers/subdomain not to be called when workers_dev is false");
+    }
+
+    #[test]
+    fn artifacts_skips_diagnose_public_only_when_already_validated() {
+        let dir = std::env::temp_dir().join(format!("hermet-deploy-artifacts-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let public = dir.join(PUBLIC_DIR);
+        let worker_dir = dir.join("build/worker");
+        fs::create_dir_all(&public).unwrap();
+        fs::create_dir_all(&worker_dir).unwrap();
+        fs::write(worker_dir.join("shim.mjs"), "export default { fetch() { return new Response('ok'); } };\n").unwrap();
+        // Intentionally invalid HTML (no CSP in _headers) so diagnose_public fails whenever it is called
+        fs::write(public.join("index.html"), "<!doctype html><title>bad</title><p>no csp</p>").unwrap();
+        fs::write(public.join("_headers"), "# empty\n").unwrap();
+        fs::write(public.join("_redirects"), "/old / 301\n").unwrap();
+
+        let json = r#"{"mode":"default","wrangler":{"name":"test-site","main":"build/worker/shim.mjs","compatibility_date":"2026-11-13","build":{"command":"worker-build --release"}},"assets":{}}"#;
+        let me = Resolved::from_config_json(json, true).unwrap();
+
+        // 1. After Build::Prerender (PublicCheck::AlreadyValidated), artifacts skips diagnose_public
+        //    but still reads assets::manifest, _headers, and _redirects.
+        let found = artifacts(&dir, &me, false, PublicCheck::AlreadyValidated, "stopped")
+            .expect("artifacts should not error")
+            .expect("artifacts should skip diagnose_public when AlreadyValidated");
+        let (entries, headers, redirects) = found.public.expect("public assets should still be collected");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "/index.html");
+        assert_eq!(headers.as_deref(), Some("# empty\n"));
+        assert_eq!(redirects.as_deref(), Some("/old / 301\n"));
+
+        // 2. For --no-build (no_build = true, PublicCheck::Run), artifacts runs diagnose_public and catches the invalid HTML.
+        let no_build = artifacts(&dir, &me, true, PublicCheck::Run, "stopped").expect("artifacts should not error");
+        assert!(no_build.is_none(), "--no-build must run diagnose_public and reject invalid public HTML");
+
+        // 3. For Build::WorkerBuild (no_build = false, PublicCheck::Run), artifacts runs diagnose_public and catches the invalid HTML.
+        let worker_build = artifacts(&dir, &me, false, PublicCheck::Run, "stopped").expect("artifacts should not error");
+        assert!(worker_build.is_none(), "WorkerBuild flow must run diagnose_public and reject invalid public HTML");
+
+        // 4. Verify run_build returns PublicCheck::Run for Build::WorkerBuild on success.
+        #[cfg(unix)]
+        {
+            let true_bin = Path::new("/bin/true");
+            if true_bin.is_file() {
+                let outcome = run_build(&dir, &me, Some(true_bin), "default", "stopped").expect("run_build should succeed");
+                assert_eq!(outcome, Some(PublicCheck::Run), "Build::WorkerBuild must require PublicCheck::Run");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
