@@ -111,7 +111,7 @@ Immediate color toggling on click answers “yes” to the browser question (Cli
 
 Volume 1 covered web page delivery in three stages:
 
-- **Chapters 2–4**: Running a local dev server and deploying to the internet.
+- **Chapters 2–4**: Running a local dev server and preparing to publish on the internet.
 - **Chapters 5–9**: Rendering data into templates, list/detail pages, styling, and build-time static pages.
 - **Chapters 10–13**: Choosing caching policies, Server Islands, and Client Islands.
 
