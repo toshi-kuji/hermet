@@ -328,7 +328,7 @@ impl<Lc> Markdown<Lc> {
     /// Where the folder's pages are served (default `/`): with `.at("/docs/")`, `setup.md` is the page `/docs/setup/`
     /// and `index.md` is `/docs/`. It starts and ends with `/`, and holds the characters of a generated URL
     /// (letters and digits, `-._~` and `/`): the render program stops on another value.
-    pub fn at(mut self, prefix: &'static str) -> Markdown<Lc> {
+    pub const fn at(mut self, prefix: &'static str) -> Markdown<Lc> {
         self.at = prefix;
         self
     }
@@ -364,7 +364,7 @@ impl<Lc> Markdown<Lc> {
 
     /// On a site with languages, a page that is in one language and not in another stops the build, with the files
     /// missing. Without it, the build lists them as a warning, and their URLs in that language are 404.
-    pub fn require_all_languages(mut self) -> Markdown<Lc> {
+    pub const fn require_all_languages(mut self) -> Markdown<Lc> {
         self.all_languages = true;
         self
     }
@@ -2368,6 +2368,15 @@ mod read {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::read::{convert_for_test as convert, slug};
+
+    #[test]
+    fn markdown_folders_in_constants_and_statics() {
+        const DOCS: crate::Markdown = crate::markdown!("content").at("/docs/");
+        static STRICT: crate::Markdown = DOCS.require_all_languages();
+
+        assert_eq!(STRICT.at, "/docs/");
+        assert!(STRICT.all_languages);
+    }
 
     fn ok(text: &str) -> String {
         let html = convert("a.md", text, &[]).unwrap();
