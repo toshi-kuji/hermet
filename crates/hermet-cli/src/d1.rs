@@ -1158,7 +1158,7 @@ fn mark_applied(api: &Api, db: &str, files: &[Migration], plan: &Plan, has_histo
     for (create_history, chunk) in mark_applied_chunks(&plan.pending, has_history, MARK_APPLIED_BATCH_LIMIT) {
         let body = mark_applied_body(create_history, chunk);
         if let Err(failure) = send(api, db, &body) {
-            println!("Failed: recording {} ({}). {} file(s) were recorded before it; run the command again to see what is left", chunk[0].name, failure.text(), recorded_count);
+            println!("{}", mark_applied_failure(create_history, chunk, &failure, recorded_count));
             return Ok(ExitCode::from(1));
         }
         for m in chunk {
@@ -1168,6 +1168,42 @@ fn mark_applied(api: &Api, db: &str, files: &[Migration], plan: &Plan, has_histo
     }
     println!("Recorded {} file(s)", plan.pending.len());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Formats the failure message for a `--mark-applied` batch.
+fn mark_applied_failure(create_history: bool, chunk: &[Migration], failure: &Failure, recorded_count: usize) -> String {
+    let first = &chunk[0].name;
+    let last = &chunk[chunk.len() - 1].name;
+    let range = if chunk.len() == 1 {
+        first.clone()
+    } else {
+        format!("{first} to {last}")
+    };
+    let action = if create_history {
+        format!("creating the history table {HISTORY} and recording {range}")
+    } else {
+        format!("recording {range}")
+    };
+    match failure {
+        Failure::Refused(why) => {
+            if create_history {
+                format!("Failed: {action} ({why}). Nothing was recorded")
+            } else if chunk.len() == 1 {
+                format!("Failed: {action} ({why}). {recorded_count} file(s) were recorded before it; run the command again to see what is left")
+            } else {
+                format!("Failed: {action} ({why}). The chunk ({first} to {last}) was not recorded; {recorded_count} file(s) were recorded before it; run the command again to see what is left")
+            }
+        }
+        Failure::NoAnswer(why) => {
+            if create_history {
+                format!("Failed: {action} (no answer: {why}). The result is unknown; run the command again to see what is left")
+            } else if chunk.len() == 1 {
+                format!("Failed: {action} (no answer: {why}). {recorded_count} file(s) were recorded before it; run the command again to see what is left")
+            } else {
+                format!("Failed: {action} (no answer: {why}). The result of the chunk ({first} to {last}) is unknown; {recorded_count} file(s) were recorded before it; run the command again to see what is left")
+            }
+        }
+    }
 }
 
 /// Which history tables the database has: (Hermet's, Wrangler's)
@@ -1318,7 +1354,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     for (i, m) in plan.pending.iter().enumerate() {
         let left = total - i - 1;
         match send(&api, &db, &apply_body(m)) {
-            Ok(_) => println!("  applied: {}", m.name),
+            Ok(_) => {}
             Err(failure) => {
                 // Look up only this migration in the history: a lost answer may hide a batch that was applied
                 match read_history_entry(&api, &db, &m.name) {
@@ -1343,6 +1379,18 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding} --plan once the database answers, before anything else", m.name, failure.text());
                     }
                 }
+                return Ok(ExitCode::from(1));
+            }
+        }
+        // The record must be there (the batch had it); read it back by name before the next file
+        match read_history_entry(&api, &db, &m.name) {
+            Ok(Some((name, sha))) if name == m.name && sha == m.sha256 => println!("  applied: {}", m.name),
+            Ok(_) => {
+                println!("Failed: {} was accepted, but its record is not in {HISTORY}. Stopped before the {left} file(s) after it", m.name);
+                return Ok(ExitCode::from(1));
+            }
+            Err(why) => {
+                println!("Failed: {} was accepted, but the history could not be read back ({why}). Run the command again: a recorded file is skipped", m.name);
                 return Ok(ExitCode::from(1));
             }
         }
@@ -1865,6 +1913,31 @@ mod tests {
         assert_eq!(
             read_history_entry_body("0005_lost.sql"),
             "{\"sql\":\"SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1\",\"params\":[\"0005_lost.sql\"]}"
+        );
+    }
+
+    #[test]
+    fn mark_applied_failure_reports_table_creation_and_chunk_range() {
+        let a = m(1, "0001_a.sql", "CREATE TABLE a (x);\n");
+        let b = m(2, "0002_b.sql", "CREATE TABLE b (x);\n");
+        let refused = Failure::Refused("HTTP 200: err".to_string());
+        let lost = Failure::NoAnswer("connection closed".to_string());
+
+        assert_eq!(
+            mark_applied_failure(true, &[a.clone(), b.clone()], &refused, 0),
+            "Failed: creating the history table hermet_d1_migrations and recording 0001_a.sql to 0002_b.sql (HTTP 200: err). Nothing was recorded"
+        );
+        assert_eq!(
+            mark_applied_failure(false, &[a.clone(), b.clone()], &refused, 99),
+            "Failed: recording 0001_a.sql to 0002_b.sql (HTTP 200: err). The chunk (0001_a.sql to 0002_b.sql) was not recorded; 99 file(s) were recorded before it; run the command again to see what is left"
+        );
+        assert_eq!(
+            mark_applied_failure(false, &[a.clone()], &refused, 99),
+            "Failed: recording 0001_a.sql (HTTP 200: err). 99 file(s) were recorded before it; run the command again to see what is left"
+        );
+        assert_eq!(
+            mark_applied_failure(false, &[a, b], &lost, 0),
+            "Failed: recording 0001_a.sql to 0002_b.sql (no answer: connection closed). The result of the chunk (0001_a.sql to 0002_b.sql) is unknown; 0 file(s) were recorded before it; run the command again to see what is left"
         );
     }
 

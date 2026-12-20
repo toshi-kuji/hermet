@@ -8,7 +8,7 @@
 //! concludes; D1's own all-or-nothing batches were checked on a real database.
 //!
 //! 1. An empty database: --plan writes nothing (not even the history table); then every file in number order, each as one
-//!    batch of its SQL and its record (with no redundant post-success history read)
+//!    batch of its SQL and its record, each record read back by name
 //! 2. Run again: nothing applied and nothing written
 //! 3. A file that fails: the files after it are not sent, and running again after fixing it applies it and the rest
 //! 4. A lost answer: the history shows the file was applied, and the command goes on; a lost answer and an unreadable
@@ -346,11 +346,13 @@ fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should(
     let q = mock.queries();
     assert!(q[0].starts_with("SELECT name FROM sqlite_master"), "{q:?}");
     assert!(q[1].starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations"), "{q:?}");
-    // Each file is one batch with its record (an element of its own), with no redundant post-success SELECT
+    // Each file is one batch with its record (an element of its own), and its record is read back by name before the next file
     assert_eq!(q[2], "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)");
-    assert!(q[3].starts_with("ALTER TABLE items ADD COLUMN note") && q[3].ends_with("-- no final semicolon || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)"), "{}", q[3]);
-    assert_eq!(q.len(), 4, "{q:?}");
-    assert!(!q.iter().any(|x| x.starts_with("SELECT name, sha256 FROM hermet_d1_migrations")), "unexpected post-success history read: {q:?}");
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0001_items.sql]");
+    assert!(q[4].starts_with("ALTER TABLE items ADD COLUMN note") && q[4].ends_with("-- no final semicolon || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)"), "{}", q[4]);
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0002_items_note.sql]");
+    assert_eq!(q.len(), 6, "{q:?}");
+    assert!(!q.iter().any(|x| x.contains("ORDER BY name")), "unexpected full-table history read: {q:?}");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
 
     // 2. Run again: nothing to apply, nothing written
@@ -384,15 +386,17 @@ fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should(
     assert_eq!(q.len(), 4, "{q:?}");
     assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0003_bad.sql]");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
-    // Fixed, run again: 0003 and 0004, once each, with 0 post-success history reads
+    // Fixed, run again: 0003 and 0004, once each, with targeted single-row read-backs (no extra full-table scan)
     fs::write(dir.join("0003_bad.sql"), "CREATE TABLE ok_part (x);\n").unwrap();
     mock.clear_log();
     let (code, out) = migrate(&[]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("applied: 0003_bad.sql") && out.contains("applied: 0004_after.sql"), "{out}");
     let q = mock.queries();
-    assert_eq!(q.len(), 4, "expected 2 startup reads + 2 apply batches (no post-success SELECTs): {q:?}");
-    assert_eq!(q.iter().filter(|x| x.starts_with("SELECT name, sha256 FROM hermet_d1_migrations")).count(), 1, "{q:?}");
+    assert_eq!(q.len(), 6, "expected 2 startup reads + 2 apply batches + 2 targeted read-backs: {q:?}");
+    assert_eq!(q.iter().filter(|x| x.contains("ORDER BY name")).count(), 1, "{q:?}");
+    assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0003_bad.sql]");
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0004_after.sql]");
     assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql", "0003_bad.sql", "0004_after.sql"]);
 
     // 4. The answer is lost after the batch was applied: targeted lookup finds the record, and the next file follows
@@ -403,8 +407,9 @@ fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should(
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("applied: 0005_lost.sql (the answer was lost") && out.contains("applied: 0006_next.sql"), "{out}");
     let q = mock.queries();
-    assert_eq!(q.len(), 5, "expected 2 startup reads + 0005 batch + targeted lookup + 0006 batch: {q:?}");
+    assert_eq!(q.len(), 6, "expected 2 startup reads + 0005 batch + targeted lookup + 0006 batch + targeted read-back: {q:?}");
     assert_eq!(q[3], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0005_lost.sql]");
+    assert_eq!(q[5], "SELECT name, sha256 FROM hermet_d1_migrations WHERE name = ?1 [0006_next.sql]");
     assert_eq!(mock.applied().iter().filter(|n| *n == "0005_lost.sql").count(), 1);
     // Lost, and the history cannot be read: the result is unknown
     fs::write(dir.join("0007_unknown.sql"), "CREATE TABLE unknown (x); -- LOSE_ALL\n").unwrap();
@@ -705,7 +710,18 @@ fn mark_applied_chunks_large_batches_and_retries_without_duplicates() {
     mock.state.lock().unwrap().schema = vec![("items".to_string(), "CREATE TABLE items (id INTEGER PRIMARY KEY)".to_string())];
     let migrate = || hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mark-applied"]);
 
+    // 0. If the first batch (with CREATE_HISTORY) is refused, report the table creation and chunk range
+    mock.state.lock().unwrap().mark_batch_fails.push_back(Some(MarkBatchFail::Refuse));
+    let (code, out) = migrate();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("Failed: creating the history table hermet_d1_migrations and recording 0001_items.sql to 0099_row.sql") && out.contains("Nothing was recorded"),
+        "{out}"
+    );
+    assert!(mock.applied().is_empty());
+
     // 1. First batch succeeds (CREATE_HISTORY + 99 INSERTs = 100 statements); second batch is refused
+    mock.clear_log();
     {
         let mut s = mock.state.lock().unwrap();
         s.mark_batch_fails.push_back(None);
@@ -713,7 +729,12 @@ fn mark_applied_chunks_large_batches_and_retries_without_duplicates() {
     }
     let (code, out) = migrate();
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("Failed: recording 0100_row.sql") && out.contains("99 file(s) were recorded before it"), "{out}");
+    assert!(
+        out.contains("Failed: recording 0100_row.sql to 0105_row.sql")
+            && out.contains("The chunk (0100_row.sql to 0105_row.sql) was not recorded")
+            && out.contains("99 file(s) were recorded before it"),
+        "{out}"
+    );
     assert_eq!(mock.writes().len(), 2);
     assert_eq!(mock.mark_batch_sizes(), [100, 6]);
     assert_eq!(mock.applied().len(), 99);
@@ -735,7 +756,12 @@ fn mark_applied_chunks_large_batches_and_retries_without_duplicates() {
     mock.state.lock().unwrap().mark_batch_fails.push_back(Some(MarkBatchFail::LoseAfterCommit));
     let (code, out) = migrate();
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("Failed: recording 0106_row.sql") && out.contains("0 file(s) were recorded before it"), "{out}");
+    assert!(
+        out.contains("Failed: recording 0106_row.sql to 0107_row.sql (no answer:")
+            && out.contains("The result of the chunk (0106_row.sql to 0107_row.sql) is unknown")
+            && out.contains("0 file(s) were recorded before it"),
+        "{out}"
+    );
     assert_eq!(mock.applied().len(), 107);
 
     // Add 1 more file and retry: 0106 and 0107 are already recorded, so only 0108 is sent
