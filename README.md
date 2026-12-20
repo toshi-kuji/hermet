@@ -2039,6 +2039,7 @@ A Server Island's HTML arrives after the page and is then moved to its place in 
 <!-- components/buy.html: "Add to cart" (a Client Island inside the shared HTML) -->
 <x-buy>
   <form method="post" action="/cart/add">…</form>
+  <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-cart-status></p>
 </x-buy>
 <script type="module">
 customElements.define("x-buy", class extends HTMLElement {
@@ -3625,7 +3626,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Server Islands (header, cart count, recommendations, recently viewed), each once per page | `src/components/{header,cart,recommend,recent}.rs`, `islands { … }` in `src/components/mod.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
 | A slow Island shows "Could not load." and the rest of the page arrives | `src/pages/island_timeout.rs` | `tests/island-timeout.cjs` | Local |
 | Client Islands (quantity counter and contents, both in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
-| Cart: forms (PRG), the JSON API, "Add to cart" without reloading, Origin checks, the body limit, HEAD | `src/api/cart.rs`, `src/components/buy.html`, `src/components/cart.html` | `tests/forms.cjs`, `tests/body-limit.cjs`, `tests/head.cjs` | Local |
+| Cart: forms (PRG), the JSON API, "Add to cart" without reloading, Origin checks, the body limit, HEAD | `src/api/cart.rs`, `src/components/buy.html`, `src/components/cart.html` | `tests/forms.cjs`, `tests/body-limit.cjs`, `tests/head.cjs` | CI, manual and PR (`tests/forms.cjs` on `hermet dev` in Chromium); local |
 | Login and sessions (forged cookies, ID rotation, logout, revoking, TTL, returning to the page) | `src/session.rs`, `src/api/auth.rs`, `src/pages/login.rs` | `tests/session.cjs`, `tests/session-race.cjs`, `tests/session-ttl.cjs`, `tests/relogin.cjs`, `tests/login-next.cjs` | Local |
 | Members-only pages (`only_for`) | `src/members.rs`, `src/pages/members.rs` | `tests/members.cjs` | Local |
 | Shared HTML per member type (`per_member`), its caching and purge | `src/pages/offers.rs` | `tests/offers.cjs` | Production, by hand (caching and purge exist only there) |
