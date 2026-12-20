@@ -1612,9 +1612,9 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">\n<ol>\n");
             for (label, n) in numbered {
-                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a>");
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
                     Some((note, _)) => note,
                     None => {
@@ -1903,7 +1903,7 @@ mod tests {
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
         );
     }
@@ -2021,7 +2021,8 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
     }
 
     #[test]
