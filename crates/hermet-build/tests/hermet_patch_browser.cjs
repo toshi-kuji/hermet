@@ -185,9 +185,9 @@ server.listen(0, "127.0.0.1", async () => {
       afterHiddenFirst
     );
 
-    // 3. Focused fallback replaced by ISLAND_FAILED (<p role="alert">Could not load.</p>) -> temporary tabindex="-1" removed on blur
+    // 3. Focused fallback replaced by ISLAND_FAILED (<p role="alert" lang="en" dir="ltr">Could not load.</p>) -> temporary tabindex="-1" removed on blur
     await page.locator('[data-island="fail-island"] a').focus();
-    stream.write(patchHtml("fail-island", '<p role="alert">Could not load.</p>'));
+    stream.write(patchHtml("fail-island", '<p role="alert" lang="en" dir="ltr">Could not load.</p>'));
     await page.waitForSelector('[data-island="fail-island"][data-filled]');
     const afterFail = await page.evaluate(() => {
       const island = document.querySelector('[data-island="fail-island"]');
@@ -196,12 +196,14 @@ server.listen(0, "127.0.0.1", async () => {
         activeIsContainer: document.activeElement === island,
         tabindex: island?.getAttribute("tabindex"),
         alertText: alertEl?.textContent,
+        alertLang: alertEl?.getAttribute("lang"),
+        alertDir: alertEl?.getAttribute("dir"),
         hasBusy: island?.hasAttribute("aria-busy"),
       };
     });
     check(
-      "failed island with no focusable controls renders role=alert and focuses container with temporary tabindex=-1",
-      afterFail.activeIsContainer && afterFail.tabindex === "-1" && afterFail.alertText === "Could not load." && !afterFail.hasBusy,
+      "failed island with no focusable controls renders role=alert with lang=en and dir=ltr and focuses container with temporary tabindex=-1",
+      afterFail.activeIsContainer && afterFail.tabindex === "-1" && afterFail.alertText === "Could not load." && afterFail.alertLang === "en" && afterFail.alertDir === "ltr" && !afterFail.hasBusy,
       afterFail
     );
     if (screenshotDir) {

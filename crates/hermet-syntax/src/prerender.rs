@@ -401,24 +401,28 @@ impl<'a> ConfiguredRules<'a> {
         if exact_len > 0 && matched.len() > exact_len {
             matched.sort_unstable();
         }
-        let mut headers: Vec<(String, String)> = Vec::new();
-        let mut seen: Vec<&str> = Vec::new();
-        for idx in matched {
-            let b = self.rules[idx].block;
-            for name in &b.unset {
-                let name = name.trim();
-                headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-            }
-            for (k, v) in &b.set {
-                if !seen.contains(&k.as_str()) {
-                    headers.retain(|(h, _)| h != k);
-                    seen.push(k.as_str());
-                }
-                headers.push((k.clone(), v.clone()));
-            }
-        }
-        headers
+        apply_matched_blocks(matched.into_iter().map(|idx| self.rules[idx].block))
     }
+}
+
+/// Applies matched `_headers` blocks in order, implementing Cloudflare's removal and replace-then-append semantics.
+fn apply_matched_blocks<'a>(blocks: impl Iterator<Item = &'a HeaderBlock>) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for b in blocks {
+        for name in &b.unset {
+            let name = name.trim();
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        }
+        for (k, v) in &b.set {
+            if !seen.contains(&k.as_str()) {
+                headers.retain(|(h, _)| h != k);
+                seen.push(k.as_str());
+            }
+            headers.push((k.clone(), v.clone()));
+        }
+    }
+    headers
 }
 
 /// Evaluates [`served_rules`] using a pre-built [`ConfiguredRules`] index.
@@ -508,40 +512,148 @@ pub fn csp_detach_problem_in(url: &str, blocks: &[HeaderBlock]) -> Option<String
     })
 }
 
-/// Pre-parsed `_headers` validator that avoids re-parsing `_headers` or linearly scanning all rules for each page.
+/// Pre-parsed `_headers` validator that avoids re-parsing `_headers` or linearly scanning all rules for each page, SVG, or XML file.
 pub struct HeaderValidator {
     blocks: Vec<HeaderBlock>,
+    /// Deduplicated indices into `blocks` (matching [`ConfiguredRules`]: invalid/empty rules excluded, later duplicate key replaces earlier at its first-seen slot).
+    rules: Vec<usize>,
+    /// Exact rule path -> indices into `rules` (ascending order).
+    exact: HashMap<String, Vec<usize>>,
+    /// Pattern rule indices into `rules` (ascending order).
+    patterns: Vec<usize>,
+    /// Precomputed host scopes across `rules`.
+    host_scopes: Vec<HostScope>,
     /// Earliest block index removing `content-security-policy` for each exact path.
     csp_detach_exact: HashMap<String, usize>,
     /// Block indices removing `content-security-policy` whose path is a wildcard/parameter pattern (ascending order).
     csp_detach_patterns: Vec<usize>,
+    /// Earliest block index and detached header name (`content-security-policy` or `x-content-type-options`) for each exact path.
+    doc_detach_exact: HashMap<String, (usize, &'static str)>,
+    /// Block indices and detached header names (`content-security-policy` or `x-content-type-options`) for pattern paths (ascending order).
+    doc_detach_patterns: Vec<(usize, &'static str)>,
 }
 
 impl HeaderValidator {
-    /// Parses `_headers` once and indexes CSP removal rules.
+    /// Parses `_headers` once and indexes configured rules, host scopes, and CSP / `X-Content-Type-Options` removal rules.
     pub fn new(headers_text: &str) -> Self {
         let blocks = header_blocks(headers_text);
+        let mut rules: Vec<usize> = Vec::new();
+        let mut by_key: HashMap<&str, usize> = HashMap::with_capacity(blocks.len());
+        let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut patterns: Vec<usize> = Vec::new();
         let mut csp_detach_exact: HashMap<String, usize> = HashMap::new();
         let mut csp_detach_patterns: Vec<usize> = Vec::new();
-        for (idx, b) in blocks.iter().enumerate() {
+        let mut doc_detach_exact: HashMap<String, (usize, &'static str)> = HashMap::new();
+        let mut doc_detach_patterns: Vec<(usize, &'static str)> = Vec::new();
+
+        for (block_idx, b) in blocks.iter().enumerate() {
             let Some(key) = b.key.as_deref() else { continue };
-            if !b.detach_any.iter().any(|n| n == "content-security-policy") {
+            let path = host_rule_path(key).unwrap_or(key);
+            let is_pattern = is_pattern_path(path);
+
+            if b.detach_any.iter().any(|n| n == "content-security-policy") {
+                if is_pattern {
+                    csp_detach_patterns.push(block_idx);
+                } else {
+                    csp_detach_exact.entry(path.to_string()).or_insert(block_idx);
+                }
+            }
+            if let Some(name) = b.detach_any.iter().find_map(|n| match n.as_str() {
+                "content-security-policy" => Some("content-security-policy"),
+                "x-content-type-options" => Some("x-content-type-options"),
+                _ => None,
+            }) {
+                if is_pattern {
+                    doc_detach_patterns.push((block_idx, name));
+                } else {
+                    doc_detach_exact.entry(path.to_string()).or_insert((block_idx, name));
+                }
+            }
+
+            if b.set.is_empty() && b.unset.is_empty() {
                 continue;
             }
-            let path = host_rule_path(key).unwrap_or(key);
-            if is_pattern_path(path) {
-                csp_detach_patterns.push(idx);
+            if let Some(&rule_idx) = by_key.get(key) {
+                rules[rule_idx] = block_idx;
             } else {
-                csp_detach_exact.entry(path.to_string()).or_insert(idx);
+                let rule_idx = rules.len();
+                by_key.insert(key, rule_idx);
+                rules.push(block_idx);
+                if is_pattern {
+                    patterns.push(rule_idx);
+                } else {
+                    exact.entry(path.to_string()).or_default().push(rule_idx);
+                }
             }
         }
-        Self { blocks, csp_detach_exact, csp_detach_patterns }
+
+        let mut host_scopes = vec![HostScope::None];
+        let mut seen_hosts: HashSet<&str> = HashSet::new();
+        for &block_idx in &rules {
+            let key = blocks[block_idx].key.as_deref().unwrap();
+            if let Some(h) = rule_host(key) {
+                if seen_hosts.insert(h) {
+                    host_scopes.push(HostScope::Only(h.to_string()));
+                }
+            }
+        }
+        if host_scopes.len() > 1 {
+            host_scopes.push(HostScope::All);
+        }
+
+        Self {
+            blocks,
+            rules,
+            exact,
+            patterns,
+            host_scopes,
+            csp_detach_exact,
+            csp_detach_patterns,
+            doc_detach_exact,
+            doc_detach_patterns,
+        }
     }
 
-    /// Computes [`served_rules`] from the pre-parsed blocks without re-parsing `_headers`.
+    fn served_headers_at(&self, req: &str, scope: &HostScope) -> Vec<(String, String)> {
+        let mut matched: Vec<usize> = Vec::new();
+        if let Some(exact_indices) = self.exact.get(req) {
+            for &rule_idx in exact_indices {
+                let key = self.blocks[self.rules[rule_idx]].key.as_deref().unwrap();
+                if scope.matches_host(rule_host(key)) {
+                    matched.push(rule_idx);
+                }
+            }
+        }
+        let exact_len = matched.len();
+        for &rule_idx in &self.patterns {
+            let key = self.blocks[self.rules[rule_idx]].key.as_deref().unwrap();
+            let path = host_rule_path(key).unwrap_or(key);
+            if scope.matches_host(rule_host(key)) && rule_matches(path, req) {
+                matched.push(rule_idx);
+            }
+        }
+        if exact_len > 0 && matched.len() > exact_len {
+            matched.sort_unstable();
+        }
+        apply_matched_blocks(matched.into_iter().map(|rule_idx| &self.blocks[self.rules[rule_idx]]))
+    }
+
+    /// Computes [`served_rules`] from the pre-parsed index without re-parsing `_headers` or rebuilding `ConfiguredRules`.
     pub fn served_rules(&self, urls: &[String]) -> Vec<Rule> {
-        let index = ConfiguredRules::from_blocks(&self.blocks);
-        served_rules_from_index(&index, urls)
+        let mut out: Vec<Rule> = Vec::with_capacity(urls.len());
+        let mut seen_by_url: HashMap<&str, Vec<usize>> = HashMap::with_capacity(urls.len());
+        for url in urls {
+            let req = served_pathname(url);
+            for scope in &self.host_scopes {
+                let headers = self.served_headers_at(&req, scope);
+                let entry = seen_by_url.entry(url.as_str()).or_default();
+                if !entry.iter().any(|&i| out[i].1 == headers) {
+                    entry.push(out.len());
+                    out.push((url.clone(), headers));
+                }
+            }
+        }
+        out
     }
 
     /// Same as [`csp_detach_problem`], using the pre-parsed index in O(1) time when no CSP removal rules match.
@@ -568,6 +680,48 @@ impl HeaderValidator {
             )
         })
     }
+
+    /// Same as [`svg_problem`], reusing the pre-parsed `_headers` index and host scopes.
+    pub fn svg_problem(&self, path: &str) -> Option<String> {
+        self.document_problem(path, &SVG_RESTRICTED)
+    }
+
+    /// Same as [`xml_problem`], reusing the pre-parsed `_headers` index and host scopes.
+    pub fn xml_problem(&self, path: &str) -> Option<String> {
+        self.document_problem(path, &XML_RESTRICTED)
+    }
+
+    fn document_problem(&self, path: &str, kind: &Restricted) -> Option<String> {
+        let Restricted { what, ext, url, csp, rule } = kind;
+        // Rule URLs are case-sensitive, so the rule (/*.svg) does not match .SVG
+        if !path.ends_with(ext) {
+            return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
+        }
+        let req = served_pathname(path);
+        if !self.doc_detach_exact.is_empty() || !self.doc_detach_patterns.is_empty() {
+            let mut best: Option<(usize, &'static str)> = self.doc_detach_exact.get(&req).copied();
+            for &(idx, name) in &self.doc_detach_patterns {
+                if best.is_some_and(|(b, _)| idx >= b) {
+                    break;
+                }
+                let key = self.blocks[idx].key.as_deref().unwrap();
+                if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
+                    best = Some((idx, name));
+                    break;
+                }
+            }
+            if let Some((idx, name)) = best {
+                return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", self.blocks[idx].url));
+            }
+        }
+        if self.host_scopes.iter().any(|scope| !document_headers_ok(&self.served_headers_at(&req, scope), csp)) {
+            return Some(format!(
+                "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
+                rule()
+            ));
+        }
+        None
+    }
 }
 
 /// If any rule that may match the page (`url` is the unencoded served URL) removes its CSP (`! Content-Security-Policy`), the reason.
@@ -577,17 +731,20 @@ pub fn csp_detach_problem(url: &str, headers_text: &str) -> Option<String> {
     csp_detach_problem_in(url, &header_blocks(headers_text))
 }
 
+const SVG_RESTRICTED: Restricted = Restricted { what: "SVG", ext: ".svg", url: SVG_RULE_URL, csp: SVG_CSP, rule: svg_rule };
+const XML_RESTRICTED: Restricted = Restricted { what: "XML", ext: ".xml", url: XML_RULE_URL, csp: XML_CSP, rule: xml_rule };
+
 /// Checks that the required restrictions apply to a published SVG (`path` is the path from the public directory with a leading `/`, not encoded). If not, the reason.
 /// Required: with the headers actually attached under Wrangler and Cloudflare rules, [`SVG_CSP`] and `nosniff` take effect (for rules with a host,
 /// in every per-host case; [`host_scopes`]). Also, no rule that may match removes either of them (`! name`).
 /// Other rules may add a different CSP on top (browsers enforce every CSP, so it only gets stricter).
 pub fn svg_problem(path: &str, headers_text: &str) -> Option<String> {
-    document_problem(path, headers_text, &Restricted { what: "SVG", ext: ".svg", url: SVG_RULE_URL, csp: SVG_CSP, rule: svg_rule })
+    document_problem(path, headers_text, &SVG_RESTRICTED)
 }
 
 /// The same check as [`svg_problem`] for a published XML file: [`XML_CSP`] and `nosniff` take effect, and no rule removes them.
 pub fn xml_problem(path: &str, headers_text: &str) -> Option<String> {
-    document_problem(path, headers_text, &Restricted { what: "XML", ext: ".xml", url: XML_RULE_URL, csp: XML_CSP, rule: xml_rule })
+    document_problem(path, headers_text, &XML_RESTRICTED)
 }
 
 /// A kind of file that is a document when opened directly, and the rule Hermet serves it with.
@@ -600,29 +757,10 @@ struct Restricted {
 }
 
 fn document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option<String> {
-    let Restricted { what, ext, url, csp, rule } = kind;
-    // Rule URLs are case-sensitive, so the rule (/*.svg) does not match .SVG
-    if !path.ends_with(ext) {
-        return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
+    if !path.ends_with(kind.ext) {
+        return Some(format!("{path}: use a lowercase {} extension (otherwise the {} rule {} does not match)", kind.ext, kind.what, kind.url));
     }
-    let blocks = header_blocks(headers_text);
-    let req = served_pathname(path);
-    for b in &blocks {
-        let Some(key) = b.key.as_deref() else { continue };
-        if let Some(name) = b.detach_any.iter().find(|n| *n == "content-security-policy" || *n == "x-content-type-options") {
-            if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
-                return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", b.url));
-            }
-        }
-    }
-    let index = ConfiguredRules::from_blocks(&blocks);
-    if index.host_scopes().iter().any(|scope| !document_headers_ok(&index.served_headers_at(&req, scope), csp)) {
-        return Some(format!(
-            "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
-            rule()
-        ));
-    }
-    None
+    HeaderValidator::new(headers_text).document_problem(path, kind)
 }
 
 /// The URLs (not encoded) Static Assets answers for a file in the public directory (`rel` is the path from the public directory).
@@ -2431,6 +2569,127 @@ mod tests {
             assert_eq!(validator.csp_detach_problem(url), expected, "HeaderValidator mismatch for {url}");
             assert_eq!(csp_detach_problem_in(url, &blocks), expected, "csp_detach_problem_in mismatch for {url}");
         }
+    }
+
+    /// Reference implementation of `document_problem` that linearly scans `header_blocks` and uses `ref_served_headers_at`.
+    fn ref_document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option<String> {
+        let Restricted { what, ext, url, csp, rule } = kind;
+        if !path.ends_with(ext) {
+            return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
+        }
+        let blocks = header_blocks(headers_text);
+        let req = served_pathname(path);
+        for b in &blocks {
+            let Some(key) = b.key.as_deref() else { continue };
+            if let Some(name) = b.detach_any.iter().find(|n| *n == "content-security-policy" || *n == "x-content-type-options") {
+                if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
+                    return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", b.url));
+                }
+            }
+        }
+        if ref_host_scopes(&blocks).iter().any(|scope| !document_headers_ok(&ref_served_headers_at(&blocks, &req, scope), csp)) {
+            return Some(format!(
+                "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
+                rule()
+            ));
+        }
+        None
+    }
+
+    #[test]
+    fn header_validator_svg_and_xml_problem_match_free_functions_and_reference() {
+        let headers = format!(
+            "\
+{svg}{xml}\
+/dup/icon.svg
+  X-Content-Type-Options: sniff
+/dup/icon.svg
+  X-Content-Type-Options: nosniff
+/dup/broken.svg
+  X-Content-Type-Options: nosniff
+/dup/broken.svg
+  X-Content-Type-Options: sniff
+https://one.example/host/bad.svg
+  X-Content-Type-Options: sniff
+https://two.example/host/ok.svg
+  X-Extra: yes
+https://one.example/host/feed.xml
+  X-Content-Type-Options: sniff
+/detach/both-xcto-first.svg
+  ! X-Content-Type-Options
+  ! Content-Security-Policy
+/detach/both-csp-first.xml
+  ! Content-Security-Policy
+  ! X-Content-Type-Options
+/detach/wild/*
+  ! X-Content-Type-Options
+/detach/wild/exact.svg
+  ! Content-Security-Policy
+/detach/exact-before-wild.xml
+  ! X-Content-Type-Options
+/detach/exact-before-*.xml
+  ! Content-Security-Policy
+https://one.example/detach/host-only.svg
+  !Content-Security-Policy
+/param/:dir/doc.xml
+  X-Content-Type-Options: sniff
+",
+            svg = svg_rule(),
+            xml = xml_rule(),
+        );
+        let validator = HeaderValidator::new(&headers);
+
+        let svg_paths = [
+            "/favicon.svg",
+            "/favicon.SVG",
+            "/dup/icon.svg",
+            "/dup/broken.svg",
+            "/host/bad.svg",
+            "/host/ok.svg",
+            "/detach/both-xcto-first.svg",
+            "/detach/wild/exact.svg",
+            "/detach/wild/other.svg",
+            "/detach/host-only.svg",
+            "/a b.svg",
+        ];
+        for path in svg_paths {
+            let expected_ref = ref_document_problem(path, &headers, &SVG_RESTRICTED);
+            assert_eq!(svg_problem(path, &headers), expected_ref, "svg_problem mismatch for {path}");
+            assert_eq!(validator.svg_problem(path), expected_ref, "HeaderValidator::svg_problem mismatch for {path}");
+        }
+
+        let xml_paths = [
+            "/sitemap.xml",
+            "/sitemap.XML",
+            "/host/feed.xml",
+            "/detach/both-csp-first.xml",
+            "/detach/wild/feed.xml",
+            "/detach/exact-before-wild.xml",
+            "/param/a/doc.xml",
+            "/param/a/b/doc.xml",
+        ];
+        for path in xml_paths {
+            let expected_ref = ref_document_problem(path, &headers, &XML_RESTRICTED);
+            assert_eq!(xml_problem(path, &headers), expected_ref, "xml_problem mismatch for {path}");
+            assert_eq!(validator.xml_problem(path), expected_ref, "HeaderValidator::xml_problem mismatch for {path}");
+        }
+
+        // Spot-check specific behaviors to ensure the fixture actually exercised each branch
+        assert_eq!(validator.svg_problem("/favicon.svg"), None);
+        assert!(validator.svg_problem("/favicon.SVG").unwrap().contains("lowercase"));
+        assert_eq!(validator.svg_problem("/dup/icon.svg"), None);
+        assert!(validator.svg_problem("/dup/broken.svg").unwrap().contains("required restriction"));
+        assert!(validator.svg_problem("/host/bad.svg").unwrap().contains("required restriction"));
+        assert_eq!(validator.svg_problem("/host/ok.svg"), None);
+        assert!(validator.svg_problem("/detach/both-xcto-first.svg").unwrap().contains("removes x-content-type-options"));
+        assert!(validator.svg_problem("/detach/wild/exact.svg").unwrap().contains("removes x-content-type-options"));
+        assert!(validator.svg_problem("/detach/host-only.svg").unwrap().contains("removes content-security-policy"));
+        assert_eq!(validator.xml_problem("/sitemap.xml"), None);
+        assert!(validator.xml_problem("/sitemap.XML").unwrap().contains("lowercase"));
+        assert!(validator.xml_problem("/detach/both-csp-first.xml").unwrap().contains("removes content-security-policy"));
+        assert!(validator.xml_problem("/detach/exact-before-wild.xml").unwrap().contains("removes x-content-type-options"));
+        assert!(validator.xml_problem("/param/a/doc.xml").unwrap().contains("required restriction"));
+        assert_eq!(validator.xml_problem("/param/a/b/doc.xml"), None);
     }
 
     /// Scaling regression test: folding 350 pages across 20 folders must stay fast and not regress to cubic runtime.
