@@ -55,8 +55,8 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tr", &["td", "th"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
-/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden"];
+/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, `aria-hidden` is `"true"` or `"false"`, and `tabindex` is `"0"` or `"-1"`.
+const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden", "tabindex"];
 /// The values of `role`, each with the tags that may carry it: the ones a Markdown converter writes on footnotes
 /// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module. They say what the element
 /// is to a screen reader: the link to a note, the link back from a note (each an `<a>` with `href`: a link that leads
@@ -164,6 +164,7 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
         "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
+        "tabindex" => matches!(v, "0" | "-1").then_some(()).ok_or_else(|| format!("tabindex must be 0 or -1: {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
             if ROLES.iter().any(|(role, tags)| *role == v && tags.contains(&tag)) {
@@ -504,6 +505,9 @@ mod tests {
             "<a href=\"/x\"><img src=\"/x.png\" alt=\"x\"></a>",
             // &#34; is the same " as &quot; (the form Go's standard escaping uses; code blocks in fhl output)
             "<pre class=\"highlight\"><code class=\"language-toml\"><span class=\"s2\">&#34;tcp-socket&#34;</span></code></pre>",
+            "<pre tabindex=\"0\"><code>fn main() {}</code></pre>",
+            "<div class=\"md-table\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
+            "<h2 id=\"c-sec-1\" tabindex=\"-1\">Heading</h2>",
             "<p title=\"a &#34;b&#34;\">x</p>",
         ];
         for h in ok {
@@ -583,6 +587,17 @@ mod tests {
             "<p aria-hidden=\"False\">a</p>",
             "<p aria-hidden=\"true \">a</p>",
             "<p aria-hidden=\"1\">a</p>",
+            // tabindex: only "0" or "-1"
+            "<div tabindex=\"\">a</div>",
+            "<div tabindex=\"1\">a</div>",
+            "<div tabindex=\"2\">a</div>",
+            "<div tabindex=\"-2\">a</div>",
+            "<div tabindex=\"+0\">a</div>",
+            "<div tabindex=\"-0\">a</div>",
+            "<div tabindex=\"00\">a</div>",
+            "<div tabindex=\" 0\">a</div>",
+            "<div tabindex=\"0 \">a</div>",
+            "<pre tabindex=\"abc\"><code>x</code></pre>",
             // scope: only row, col, rowgroup, colgroup, and only on <th>
             "<table><tbody><tr><th scope=\"\">a</th></tr></tbody></table>",
             "<table><tbody><tr><th scope=\"auto\">a</th></tr></tbody></table>",
@@ -727,6 +742,11 @@ mod tests {
             "<p aria-hidden=\"TRUE\">a</p>",
             "<p aria-labelledby=\"sec-1\">a</p>",
             "<p aria-describedby=\"\">a</p>",
+            "<div class=\"md-table\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
+            "<section tabindex=\"-1\"><p>a</p></section>",
+            "<div tabindex=\"1\">a</div>",
+            "<div tabindex=\"-2\">a</div>",
+            "<div tabindex=\"\">a</div>",
         ];
         for h in cases {
             assert_eq!(validate_trusted_html(h), check_trusted_html(h).map(|_| ()), "{h}");
@@ -759,6 +779,18 @@ mod tests {
         assert_eq!(
             validate_trusted_html("<p aria-describedby=\"\">a</p>").unwrap_err(),
             "aria-describedby must be one or more c-… ids separated by single spaces: \"\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<div tabindex=\"1\">a</div>").unwrap_err(),
+            "tabindex must be 0 or -1: \"1\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<div tabindex=\"-2\">a</div>").unwrap_err(),
+            "tabindex must be 0 or -1: \"-2\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<div tabindex=\"\">a</div>").unwrap_err(),
+            "tabindex must be 0 or -1: \"\"",
         );
     }
 }

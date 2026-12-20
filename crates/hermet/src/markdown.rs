@@ -1434,15 +1434,15 @@ mod read {
                         w.push(&format!("<{level} id=\"c-{id}\">"));
                     }
                     Tag::BlockQuote(_) => w.push("<blockquote>\n"),
-                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre><code>"),
+                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre tabindex=\"0\"><code>"),
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => match info.split_whitespace().next() {
-                        None => w.push("<pre><code>"),
+                        None => w.push("<pre tabindex=\"0\"><code>"),
                         Some(lang) if !lang.is_empty() && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
-                            w.push(&format!("<pre><code class=\"language-{lang}\">"))
+                            w.push(&format!("<pre tabindex=\"0\"><code class=\"language-{lang}\">"))
                         }
                         Some(lang) => {
                             problems.push((line, format!("the language of a code block is letters, digits, - and _ (it becomes the class language-…): {lang}")));
-                            w.push("<pre><code>");
+                            w.push("<pre tabindex=\"0\"><code>");
                         }
                     },
                     Tag::HtmlBlock => {
@@ -1464,7 +1464,7 @@ mod read {
                     Tag::Table(alignments) => {
                         w.alignments = alignments;
                         w.body_open = false;
-                        w.push("<table>\n");
+                        w.push("<div class=\"md-table\" tabindex=\"0\"><table>\n");
                     }
                     Tag::TableHead => {
                         w.in_head = true;
@@ -1550,7 +1550,7 @@ mod read {
                         if w.body_open {
                             w.push("</tbody>\n");
                         }
-                        w.push("</table>\n");
+                        w.push("</table></div>\n");
                     }
                     TagEnd::TableHead => {
                         w.in_head = false;
@@ -1897,10 +1897,10 @@ mod tests {
                 "<h2 id=\"c-step-2-build\">Step 2: Build</h2>\n",
                 "<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n",
                 "<blockquote>\n<p>quoted</p>\n</blockquote>\n<hr>\n",
-                "<pre><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
-                "<pre><code>indented\n</code></pre>\n",
-                "<table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
-                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
+                "<pre tabindex=\"0\"><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
+                "<pre tabindex=\"0\"><code>indented\n</code></pre>\n",
+                "<div class=\"md-table\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
+                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
                 "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
@@ -2021,7 +2021,7 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
     }
 
     #[test]
