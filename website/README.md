@@ -9,11 +9,12 @@ them by path), so the site always uses the Hermet it describes.
 | `/guide` | Getting started: what the guide is, and its contents |
 | `/guide/{chapter}` | One chapter of the guide per page (21 chapters) |
 | `/faq` | Questions and answers: one heading per question, and a list of links to them at the top |
+| `/book/`, `/ja/book/` | The Beginner’s Book in English and Japanese, with the contents on each cover |
 
 Every page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
 with the render program in the site's own package). What moves is done by Client Islands in the browser.
-The manifest (`src/manifest.rs`) says which pages are generated, and the render program is one line
-(`src/bin/render.rs`: `hermet::render_main!`).
+The manifest (`src/manifest.rs`) says which pages are generated, and the render program in `src/bin/render.rs` prepares the book,
+renders the site and writes the two guide files for AI agents.
 
 ## Build and look at it
 
@@ -37,14 +38,14 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
 | `src/pages/faq.rs`, `faq.html` | Questions and answers: the questions, their answers and the list of links at the top are the page's HTML |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
-| `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header of every page |
+| `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
 | `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), `robots.txt` (it names the sitemap), and the image shown where a link to the site is shared (`og.png`, 1200×630; the pages name it in `og:image`) |
-| `art/og.html` | What `og.png` is a picture of: open it in a browser window of 1200×630 and take a screenshot to make the image again |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
+| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
 
 The Client Islands:
 
@@ -67,6 +68,20 @@ What the demos show is real: the terminal's lines are output of the `hermet` CLI
 of 03 come from a site made with `hermet new`, with the mistake made and then fixed in it. Lines are shortened, and a
 shortened place is marked "…". The island demo is a reproduction (the landing page has no Server Island: it is generated at
 build time); the shop sample streams real ones.
+
+## The Beginner’s Book
+
+Edit the Markdown in `docs/beginners-book/en/` and `docs/beginners-book/ja/` at the repository root.
+Use the same relative path in each language and list each section in its edition’s `contents.md` in reading order.
+For example, `chapter-01/01-01.md` becomes `/book/chapter-01/01-01/` and `/ja/book/chapter-01/01-01/`.
+
+The render program prepares a temporary Markdown folder in `.hermet/book/` with titles and ordering from the
+manuscripts. Hermet’s Markdown renderer converts it at build time. The page function in `src/pages/book.rs`
+uses the language of the page for the contents and navigation, and `url_in` for the other edition.
+The landing page, guide and FAQ use `.unlocalized()` and keep their original URLs.
+
+Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
+Run `node tests/book.cjs` to check the contents, navigation, sitemap and sharing metadata in both editions.
 
 ## The guide
 
