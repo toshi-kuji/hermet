@@ -1,0 +1,119 @@
+name: Verify the language record on a disposable Worker
+on:
+  push:
+    branches: [codex/verify-langs-302-9f00a9e]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'toshi-kuji/hermet' && github.ref == 'refs/heads/codex/verify-langs-302-9f00a9e'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      WORKER: hermet-check-302-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        working-directory: examples/languages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9f00a9e88b8e77119964ed19abd6447f203054b6
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+      - name: Build the sample from main, changing only the Worker name
+        run: |
+          [[ "$WORKER" =~ ^hermet-check-302-[0-9]+-[0-9]+$ ]]
+          sed -i "s/worker(\"hermet-languages\")/worker(\"$WORKER\")/" cloudflare.rs
+          grep -F "worker(\"$WORKER\")" cloudflare.rs
+          hermet build
+          test -s build/hermet-langs.bin
+          test -s build/hermet-langs.js
+          grep -q hermet-langs.js build/index.js
+          sha256sum build/hermet-langs.bin
+      - name: Require an unused name and deploy the built modules
+        id: deploy
+        timeout-minutes: 6
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID" || exit 1
+          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER"
+          status=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/before" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url/settings")
+          echo "Preflight HTTP $status"
+          test "$status" = 404
+          jq -e '.errors | any(.code == 10007)' "$RUNNER_TEMP/before" >/dev/null
+          touch "$RUNNER_TEMP/unused-$WORKER"
+          hermet deploy --no-build 2>&1 | tee "$RUNNER_TEMP/result"
+          origin=$(awk '/workers.dev URL: https:/{print $NF}' "$RUNNER_TEMP/result")
+          [[ "$origin" =~ ^https://$WORKER\.[a-zA-Z0-9-]+\.workers\.dev$ ]]
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url" -o "$RUNNER_TEMP/modules"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          data = (Path(os.environ['RUNNER_TEMP']) / 'modules').read_bytes()
+          for name in ['hermet-langs.bin', 'hermet-langs.js']:
+              content = (Path('build') / name).read_bytes()
+              assert name.encode() in data and content in data, name
+              print(name, len(content), 'bytes match the deployed module')
+          PY
+      - name: Test language redirects, missing translations and private modules
+        timeout-minutes: 5
+        env:
+          ORIGIN: ${{ steps.deploy.outputs.origin }}
+        shell: python
+        run: |
+          import os, time, http.client
+          host=os.environ["ORIGIN"].removeprefix("https://")
+          def get(path, lang):
+              con=http.client.HTTPSConnection(host,timeout=8)
+              try:
+                  con.request("GET", path, headers={"Accept-Language":lang})
+                  r=con.getresponse()
+                  return r.status,r.getheader("Location",""),r.getheader("Cache-Control",""),r.getheader("Vary",""),r.read().decode(errors="replace")
+              finally:
+                  con.close()
+          for attempt in range(18):
+              try:
+                  if get("/en/posts/a","en")[0]==200: break
+              except OSError:
+                  pass
+              time.sleep(4)
+          else:
+              raise RuntimeError("Worker did not become ready")
+          for path,lang,to in [
+              ("/posts/a","ja","/ja/posts/a"),("/posts/a","en","/en/posts/a"),
+              ("/posts/b","ja","/en/posts/b"),("/posts/c","en","/ja/posts/c"),
+              ("/docs/start","ja","/ja/docs/start/"),("/docs/start","en","/en/docs/start/"),
+              ("/docs/english-only","ja","/en/docs/english-only/"),("/docs/japanese-only","en","/ja/docs/japanese-only/")]:
+              status,loc,cache,vary,_=get(path,lang)
+              print(path,lang,status,loc,cache,vary,flush=True)
+              assert status==302 and loc in (to,"https://"+host+to)
+              assert {"private","no-store"} <= set(cache.lower().replace(" ","").split(","))
+              assert "accept-language" in vary.lower()
+              status,_,_,_,body=get(to,lang)
+              assert status==200 and ('lang="'+to.split("/")[1]+'"') in body, (to,status)
+          for path in ["/posts/zzz","/ja/posts/b","/en/posts/c","/docs/none","/hermet-langs.bin","/hermet-langs.js"]:
+              status,loc,*_=get(path,"ja")
+              print(path,status)
+              assert status==404 and not loc
+      - name: Delete only this run's Worker and verify removal
+        if: always()
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          [[ "$WORKER" =~ ^hermet-check-302-[0-9]+-[0-9]+$ ]]
+          test -f "$RUNNER_TEMP/unused-$WORKER" || exit 0
+          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER"
+          call() { curl -sS --max-time 25 --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o "$RUNNER_TEMP/response" -w '%{http_code}' "$@"; }
+          echo "Delete $WORKER HTTP $(call -X DELETE "$url")"
+          for attempt in {1..5}; do
+            if [ "$(call "$url/settings")" = 404 ] && jq -e '.errors | any(.code == 10007)' "$RUNNER_TEMP/response" >/dev/null; then
+              echo "Verified removal (404, 10007)"
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1
