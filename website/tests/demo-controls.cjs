@@ -7,6 +7,7 @@
 //  - clicking visitor buttons announces loading/completion, refreshes on repeat clicks, and cancels stale timers on rapid switches
 //  - omitting data-label on [data-play] falls back to "demo" rather than "undefined"
 //  - under normal motion, scrolling a demo into view auto-plays silently and transitions through Pause, Resume, and Play again
+//  - island arrival bars show expected visible fill ratios at rest, keep the 8px dot when waiting, and settle after playback
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
@@ -35,6 +36,25 @@ const readButtons = (page) =>
       label: btn.dataset.label ?? null,
       ariaLabel: btn.getAttribute("aria-label"),
     })),
+  );
+
+const readBars = (page) =>
+  page.evaluate(() =>
+    Array.from(document.querySelectorAll("x-island-demo .hm-arrival")).map((row) => {
+      const track = row.querySelector(".hm-arrival__track");
+      const bar = row.querySelector(".hm-arrival__bar");
+      const trackRect = track.getBoundingClientRect();
+      const barRect = bar.getBoundingClientRect();
+      const visibleLeft = Math.max(barRect.left, trackRect.left);
+      const visibleRight = Math.min(barRect.right, trackRect.right);
+      const visibleWidth = Math.max(0, visibleRight - visibleLeft);
+      return {
+        row: row.dataset.row ?? "shared",
+        time: row.querySelector(".hm-arrival__time").textContent.trim(),
+        visibleWidth: Number(visibleWidth.toFixed(1)),
+        visibleRatio: Number((visibleWidth / trackRect.width).toFixed(3)),
+      };
+    }),
   );
 
 (async () => {
@@ -95,6 +115,21 @@ const readButtons = (page) =>
           timelineAx ? { role: timelineAx.role && timelineAx.role.value, name: timelineAx.name && timelineAx.name.value } : null,
         );
 
+        // Static SSR / reduced-motion bar state: 8px Shared HTML dot, ~40% header, ~90% cart
+        const staticBars = await readBars(page);
+        check(
+          "reduced-motion /: static bars show 8px Shared HTML dot and 40%/90% island fills",
+          staticBars.length === 3 &&
+            staticBars[0].row === "shared" &&
+            staticBars[0].visibleWidth >= 7.5 &&
+            staticBars[0].visibleWidth <= 8.5 &&
+            staticBars[1].row === "header" &&
+            Math.abs(staticBars[1].visibleRatio - 0.4) < 0.02 &&
+            staticBars[2].row === "cart" &&
+            Math.abs(staticBars[2].visibleRatio - 0.9) < 0.02,
+          staticBars,
+        );
+
         // Verify the Server Islands demo mounts an empty polite status live region
         const statusAttr = await page.evaluate(() => {
           const el = document.querySelector("x-island-demo [data-status]");
@@ -137,6 +172,17 @@ const readButtons = (page) =>
           manualLoading,
         );
 
+        const playingBars = await readBars(page);
+        check(
+          "reduced-motion /: starting playback resets island bars while keeping at least the 8px dot visible",
+          playingBars.length === 3 &&
+            playingBars[1].visibleWidth >= 7.5 &&
+            playingBars[1].visibleRatio < 0.35 &&
+            playingBars[2].visibleWidth >= 7.5 &&
+            playingBars[2].visibleRatio < 0.85,
+          playingBars,
+        );
+
         await islandPlay.click();
         const paused = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
         const pausedStatus = await readStatus();
@@ -176,6 +222,20 @@ const readButtons = (page) =>
           manualDone,
         );
 
+        const finishedBars = await readBars(page);
+        check(
+          "reduced-motion /: after playback island bars settle near 40% and 90%",
+          finishedBars.length === 3 &&
+            finishedBars[0].visibleWidth >= 7.5 &&
+            finishedBars[0].visibleWidth <= 8.5 &&
+            finishedBars[1].visibleRatio >= 0.38 &&
+            finishedBars[1].visibleRatio <= 0.55 &&
+            finishedBars[2].visibleRatio >= 0.88 &&
+            finishedBars[2].visibleRatio <= 1.0 &&
+            finishedBars[1].visibleWidth < finishedBars[2].visibleWidth,
+          finishedBars,
+        );
+
         // Clicking a visitor button calls stage.start() and updates label to Pause -> Play again
         await page.locator('x-island-demo [data-as="vip"]').click();
         const visitorPlaying = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
@@ -201,6 +261,18 @@ const readButtons = (page) =>
           visitorFinished.state === "idle" && visitorFinished.ariaLabel === "Play Server Islands demo again",
           visitorFinished,
         );
+        const visitorBars = await readBars(page);
+        check(
+          "reduced-motion /: visitor playback settles island bars near 40% and 90%",
+          visitorBars.length === 3 &&
+            visitorBars[1].visibleRatio >= 0.38 &&
+            visitorBars[1].visibleRatio <= 0.55 &&
+            visitorBars[2].visibleRatio >= 0.88 &&
+            visitorBars[2].visibleRatio <= 1.0 &&
+            visitorBars[1].visibleWidth < visitorBars[2].visibleWidth,
+          visitorBars,
+        );
+
         check(
           "reduced-motion /: VIP playback announces VIP completion summary",
           vipDone === "VIP loaded: Hi, ren, ren's cart (5 items).",
@@ -371,8 +443,14 @@ const readButtons = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion hand-start /: answers 200", res !== null && res.status() === 200, res && res.status());
-        await page.evaluate(() => customElements.whenDefined("x-stage"));
-        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
+        // Enter the lazy loader's 200px margin without triggering the stage's autoplay observer.
+        await page.locator("#cache x-stage").evaluate(stage => {
+          window.scrollBy({ top: stage.getBoundingClientRect().top - innerHeight - 80, behavior: "instant" });
+        });
+        await page.waitForFunction(() => {
+          const stage = document.querySelector("#cache x-stage");
+          return stage.dataset.ready && stage.querySelector("x-island-demo").dataset.ready;
+        }, null, { timeout: 5000 });
 
         const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
         const beforeStart = await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").dataset.state);
