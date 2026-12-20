@@ -607,7 +607,7 @@ pub struct Report {
 
 /// Checks the temporary directory `out` and publishes to `public` only if everything passes (if anything fails, nothing changes).
 /// - `out`'s `_headers` combined with the current `public/_headers` fits the limits (2,000 characters per line, 100 rules)
-/// - Each HTML file in `out` passes `check_page` (CSP, the `<script>` and `<style>` in the page, and the same-site files it references)
+/// - Each HTML file in `out` and any HTML file already in `public` passes `check_page` (CSP, the `<script>` and `<style>` in the page, and the same-site files it references)
 /// - No file in `out` overlaps a file already in `public` (written by hermet-build). Symbolic links are not allowed
 ///
 /// Publishing builds a new folder from a copy of `public` and then swaps it in.
@@ -2420,8 +2420,8 @@ https://one.example/detached/*
         assert_eq!(diagnose_public(&public), Vec::new());
     }
 
-    /// Reproducible release benchmark comparing the previous double-pass + per-file SVG/XML `_headers` re-parsing
-    /// against the single-pass `HeaderValidator` flow on a fixture with many HTML, SVG, and XML files.
+    /// Reproducible release benchmark comparing per-file SVG/XML `_headers` re-parsing
+    /// against reusing a single `HeaderValidator` across HTML, SVG, and XML checks.
     /// Run: `cargo test --release -p hermet-build prerender_validation_bench -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -2463,7 +2463,7 @@ https://one.example/detached/*
             (out, public, combined)
         };
 
-        // Baseline simulation: reflect_inner with per-file svg_problem/xml_problem + redundant diagnose_public pass
+        // Baseline: per-file svg_problem/xml_problem re-parsing `_headers` on every SVG/XML file
         let (out_base, pub_base, combined) = setup("baseline");
         let t_base = std::time::Instant::now();
         {
@@ -2480,21 +2480,11 @@ https://one.example/detached/*
             }
             let v1 = hermet_syntax::prerender::HeaderValidator::new(&combined);
             assert!(check_pages(&out_base, &files, &v1, &exists).problems.is_empty());
-            // Redundant second pass (what deploy::artifacts used to run via diagnose_public)
-            let mut all_files = files.clone();
-            all_files.extend(pub_files);
-            let v2 = hermet_syntax::prerender::HeaderValidator::new(&combined);
-            assert!(check_pages(&out_base, &files, &v2, &exists).problems.is_empty());
-            for rel in all_files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
-                assert_eq!(hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &combined), None);
-            }
-            for rel in all_files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
-                assert_eq!(hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined), None);
-            }
+            assert!(check_pages(&pub_base, &pub_files, &v1, &exists).problems.is_empty());
         }
         let base_ms = t_base.elapsed().as_secs_f64() * 1000.0;
 
-        // Post-fix: single pass with one HeaderValidator reused across HTML, SVG, and XML (and no duplicate diagnose_public)
+        // Post-fix: one HeaderValidator reused across HTML, SVG, and XML checks
         let (out_opt, pub_opt, combined_opt) = setup("optimized");
         let t_opt = std::time::Instant::now();
         {
