@@ -42,6 +42,9 @@ pub const VALUES: &str = "{title}, {description}, {body}, {nav}, {pagination} an
 pub struct Layout {
     /// The file without its `<script>`, split at its values
     pub pieces: Vec<Piece>,
+    /// The static `lang` attribute of the first `<html>` start tag, if written and non-empty (`None` when absent,
+    /// empty, or a placeholder such as `{hermet:lang}`)
+    pub lang: Option<String>,
     /// The CSS of the file's `<style>` elements, with the file's own classes renamed as they are in `pieces`. Empty for
     /// a layout without a `<style>`
     pub css: String,
@@ -96,8 +99,8 @@ fn parse_for(rel: &str, src: &str, languages: bool) -> Result<Layout, Vec<Syntax
     // before, and a line found in it is said as the line of the file
     let scripts = extract_scripts_mapped(src);
     let script_lines = script_lines(src, scripts.scripts.len());
-    let (pieces, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line), languages)?;
-    Ok(Layout { pieces, css, classes, keyframes, scripts, script_lines })
+    let (pieces, lang, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line), languages)?;
+    Ok(Layout { pieces, lang, css, classes, keyframes, scripts, script_lines })
 }
 
 /// The line of each of the first `count` `<script>` start tags of `src`, outside comments, `<style>` and attribute values.
@@ -113,7 +116,31 @@ fn script_lines(src: &str, count: usize) -> Vec<usize> {
     lines
 }
 
-type Read = (Vec<Piece>, String, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>);
+type Read = (Vec<Piece>, Option<String>, String, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>);
+
+/// The static `lang` attribute of the first `<html>` start tag outside comments, `<script>`, `<style>` and
+/// `<template>`, trimmed of whitespace. `None` when absent, empty, or containing a placeholder (such as `{hermet:lang}`).
+fn html_lang(parts: &[Part]) -> Option<String> {
+    const MARK: char = '\u{E001}';
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            Part::Lit(s) => text.push_str(s),
+            Part::PageLang | Part::PageDir | Part::Text(_) | Part::Attr(_) | Part::Url(_) => text.push(MARK),
+            Part::Head | Part::LangField => {}
+        }
+    }
+    let masked = mask_html(&text, false, true);
+    let lower = masked.to_ascii_lowercase();
+    let at = find_tag(&lower, "<html", 0)?;
+    let tag = crate::html::start_tag(&lower, at)?;
+    let (from, to) = tag.attr("lang")?.value?;
+    let value = masked[from..to].trim();
+    if value.is_empty() || value.contains(MARK) {
+        return None;
+    }
+    Some(value.to_string())
+}
 
 /// [`parse`] for a file without `<script>`: the pieces, the CSS, the file's own classes and its `@keyframes`.
 /// `file_line` gives the line in the file as it was written for a line of `src` (not 0, the file as a whole): every
@@ -153,6 +180,7 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
     let line = |at: usize| file_line(src[..at.min(src.len())].matches('\n').count() + 1);
     let lower = mask_html(src, true, false).to_ascii_lowercase();
     let (parts, offsets) = parse_template_with_offsets(src).map_err(|e| vec![in_file(e)])?;
+    let lang = html_lang(&parts);
     if let Some(name) = data_islands(src).first() {
         let at = name.as_ptr() as usize - src.as_ptr() as usize;
         problems.push(SyntaxError { line: line(at), msg: format!("data-island=\"{name}\" is a Server Island's placeholder, and a page generated at build time has none") });
@@ -254,7 +282,7 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
         }
     }
     if problems.is_empty() {
-        Ok((pieces, css, classes, keyframes))
+        Ok((pieces, lang, css, classes, keyframes))
     } else {
         problems.sort_by_key(|p| p.line);
         Err(problems)
@@ -276,7 +304,9 @@ mod tests {
     #[test]
     fn the_language_of_the_page_is_a_value_on_a_site_with_languages_only() {
         let src = OK.replacen("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">", 1);
-        let pieces = parse_in_languages(REL, &src).unwrap().pieces;
+        let parsed = parse_in_languages(REL, &src).unwrap();
+        assert_eq!(parsed.lang, None);
+        let pieces = parsed.pieces;
         assert_eq!(pieces.iter().filter(|p| matches!(p, Piece::Lang | Piece::Dir)).count(), 2);
         assert!(matches!(pieces[1], Piece::Lang) && matches!(pieces[3], Piece::Dir), "{pieces:?}");
         let refused = parse(REL, &src).unwrap_err();
@@ -284,6 +314,17 @@ mod tests {
         assert!(refused.iter().all(|e| e.line == 2 && e.msg.starts_with("{hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only")), "{refused:?}");
         // Only in <html lang> and <html dir>, as in a template of the site
         assert!(parse_in_languages(REL, &OK.replacen("<main>", "<main lang=\"{hermet:lang}\">", 1)).is_err());
+    }
+
+    #[test]
+    fn html_lang_attribute_is_extracted() {
+        assert_eq!(parse(REL, OK).unwrap().lang.as_deref(), Some("en"));
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"ja\">", 1)).unwrap().lang.as_deref(), Some("ja"));
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<HTML LANG=\" en-GB \">", 1)).unwrap().lang.as_deref(), Some("en-GB"));
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<!-- <html lang=\"fr\"> --><html lang=\"ja\">", 1)).unwrap().lang.as_deref(), Some("ja"));
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html>", 1)).unwrap().lang, None);
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"\">", 1)).unwrap().lang, None);
+        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"   \">", 1)).unwrap().lang, None);
     }
 
     #[test]
