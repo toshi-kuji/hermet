@@ -1,5 +1,10 @@
 /* Site-wide styles (plan 11.1, D39). They go into @layer global, so component and page CSS can override them regardless of specificity.
    Holds element rules and classes used by two or more files (.num, .mini, .badge). !important can be written only here */
+:root {
+  --control-border: #7c7972;
+  --badge-new-ink: #9c4708;
+  --top-control-border: #70798c;
+}
 body { margin: 0; font: 16px/1.8 system-ui, sans-serif; color: #141a2a; background: #f7f6f3; }
 h1 { font-size: 1.5rem; margin: 0 0 8px; }
 a { color: #b4540a; }
@@ -11,11 +16,11 @@ form { margin: 8px 0; }
 form button { font: inherit; padding: 6px 16px; border: 0; border-radius: 6px; background: #b4540a; color: #fff; cursor: pointer; }
 td form { margin: 0; }
 td form button { padding: 2px 8px; font-size: .875rem; background: #5c6475; }
-input[type=text] { font: inherit; padding: 4px 8px; border: 1px solid #dcdad3; border-radius: 6px; }
+input[type=text] { font: inherit; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 6px; }
 .mini { margin: 0; padding-left: 1.2em; }
 /* Badge kinds use data-kind, not classes (declarative styling; plan chapter 9) */
 .badge { display: inline-block; font-size: .75rem; padding: 0 6px; border-radius: 4px; margin-right: 4px; }
-.badge[data-kind="new"] { background: #fbe9d7; color: #b4540a; }
+.badge[data-kind="new"] { background: #fbe9d7; color: var(--badge-new-ink); }
 .badge[data-kind="soldout"] { background: #e6e6e6; color: #5c6475; }
 /* Stop animations for users who prefer reduced motion (an override only global.css may write) */
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
