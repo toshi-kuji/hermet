@@ -70,6 +70,8 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         root + "chapter-02/02-01/", "/guide",
       ], url + " reading routes");
 
+      assert.match(routes, /<a href="\/guide" hreflang="en">/, url + " Guide language");
+
       // The volume headings belong before Parts 1, 4 and 7. Appendices stand alone.
       const outline = Array.from(html.matchAll(/id="(vol-\d+)"|<h([34])\b/g), m => m[1] || "h" + m[2]);
       assert.deepEqual(outline, [
@@ -81,9 +83,17 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       const links = Array.from(html.matchAll(/class="bk-section" href="([^"]+)"/g), m => m[1]);
       assert.deepEqual(links, urls.slice(1));
     } else {
+      const body = html.match(/<article>.*?<\/article>/s)?.[0];
+      assert.ok(body, url);
+      // Markdown examples may contain literal **. In prose, punctuation next
+      // to Japanese particles can leave the delimiters visible to readers.
+      const prose = body.replace(/<(pre|code)\b[^>]*>.*?<\/\1>/gs, "").replace(/<[^>]*>/g, "");
+      assert.doesNotMatch(prose, /\*\*/, url + " has literal ** in prose");
+      if (lang === "ja" && page === "chapter-03/03-07/") {
+        // Wrong backtick nesting can swallow the emphasis into a code span.
+        assert.ok(body.includes("<strong>参照</strong>"), url + " reference after the compiler diagnostic");
+      }
       if (page === "appendices/k/" || page === "chapter-01/01-01/") {
-        const body = html.match(/<article>.*?<\/article>/s)?.[0];
-        assert.ok(body, url);
         for (const target of ["chapter-10/10-01/", "chapter-02/02-01/"]) {
           assert.ok(hrefs(body).includes(root + target), url + " shortcut to " + target);
         }
