@@ -83,6 +83,12 @@ The landing page, guide and FAQ use `.unlocalized()` and keep their original URL
 Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
 Run `node tests/book.cjs` to check the contents, navigation, sitemap and sharing metadata in both editions.
 
+The Website build on pull requests and pushes to main also checks the shared practice site once for both editions.
+This covers changes to the practice files, the CLI and the framework. With this checkout’s `hermet` on PATH,
+run `bash tests/book-practice.sh` from `website/`. It follows Section 2-7 in a temporary directory, checks and
+builds the site, requests `/` and `/about` on `hermet dev`, then checks the diagnostic for a missing component.
+It needs no Cloudflare account and does not run the later exercises.
+
 ## The guide
 
 A chapter is two things: a row of `CHAPTERS` in `src/pages/guide.rs` (its URL, its name in the contents, its title,

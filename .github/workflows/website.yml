@@ -21,7 +21,7 @@
 # merged waits for the next release, or for a run by hand.
 #
 # What a run builds (2026-12-03):
-#   - a pull request that changes website/, crates/ or this file: the check before the merge. Its outputs are not
+#   - a pull request that changes the site, book, framework or build inputs below: the check before the merge. Its outputs are not
 #     published and are kept for a day;
 #   - a push to main that changes those paths: the build of the merged commit. Its outputs are kept for 30 days, for a
 #     later run to publish;
@@ -42,12 +42,18 @@ on:
       - "website/**"
       - "docs/beginners-book/**"
       - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
       - "docs/beginners-book/**"
       - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
@@ -158,6 +164,12 @@ jobs:
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
+      - name: Build and serve the Beginner’s Book practice site (Section 2-7)
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          # Reuse the dependencies just built for the website.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/website/target
+        run: bash website/tests/book-practice.sh
       - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
         working-directory: website
         run: node tests/island-scripts.cjs
