@@ -806,8 +806,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Rust and worker-build; the test builds the CLI itself
+      # Cargo builds the CLI for deploy_mock and supplies it as CARGO_BIN_EXE_hermet.
       - uses: ./.github/actions/hermet-tools
+        with:
+          tools: worker-build
       # Public files in hermet deploy: against a local mock Cloudflare API (127.0.0.1), checks 3 setups (no public files,
       # public files, and static generation) and the order on failure (if checks or generation stop, no API calls; if the upload fails, the Worker is not sent)
       - name: Run hermet deploy against the mock API (crates/hermet-cli/tests/deploy_mock.rs; nothing is sent to a real account)
