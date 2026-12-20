@@ -5746,6 +5746,7 @@ impl<L: SiteLocale> App<L> {
         #[cfg(not(feature = "locales"))]
         let _ = langs_record;
         let mut written = 0;
+        let mut writer = crate::prerender::PrerenderWriter::new(out);
         let origin = crate::prerender::public_origin(self.core.generated);
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
         let mut listed: Vec<(String, Option<String>)> = Vec::new();
@@ -5845,7 +5846,7 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                crate::prerender::write_html(out, self.core.generated, &[], &path, &html, canonical.as_deref())?;
+                writer.write_html(self.core.generated, &[], &path, &html, canonical.as_deref())?;
                 #[cfg(feature = "locales")]
                 if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route)), language) {
                     *record.entry(without.to_string()).or_default() |= 1_u64 << language.index;
@@ -5918,7 +5919,7 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: a page of the Markdown of {} ({}): {}", folder.folder.shown(), page.entry().source(), crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                crate::with_head(head, || crate::prerender::write_html(out, generated, script.as_slice(), path, &html, canonical.as_deref()))
+                crate::with_head(head, || writer.write_html(generated, script.as_slice(), path, &html, canonical.as_deref()))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));
@@ -5932,6 +5933,7 @@ impl<L: SiteLocale> App<L> {
                 written += 1;
             }
         }
+        writer.finish()?;
         #[cfg(feature = "locales")]
         self.write_langs_record(&record, !thens.is_empty(), langs_record)?;
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
