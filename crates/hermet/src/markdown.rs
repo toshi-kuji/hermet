@@ -705,12 +705,16 @@ pub(crate) struct FolderScript {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use read::read;
+pub(crate) use read::{read_with_cache, SiteScanCache};
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use read::read;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod read {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+    use std::ops::Range;
     use std::path::{Component, Path, PathBuf};
 
     use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -730,9 +734,84 @@ mod read {
     /// The keys of the block at the top of a file.
     const KEYS: &str = "title, description, order, draft";
 
-    /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
-    /// the file (and the line, where there is one).
-    pub(crate) fn read<Lc: super::LabelsSpec>(folder: &Markdown<Lc>, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
+    /// Cached site template scan per site root (`src/**/*.html`, `src/global.css`, `src/components/`, and
+    /// `src/modules/`), reused across Markdown folders within one static generation run.
+    #[derive(Default)]
+    pub(crate) struct SiteScanCache {
+        roots: BTreeMap<PathBuf, SiteScan>,
+        #[cfg(test)]
+        scans: usize,
+    }
+
+    struct SiteScan {
+        /// Lightweight CSS name records (empty `html`, `css`, and `inline_styles`) for `src/**/*.html`
+        scoped: Vec<(String, hermet_syntax::css::Scoped)>,
+        /// Contents of `src/global.css`, if present
+        global: Option<String>,
+        /// Client Island scripts from `src/components/**/*.html` and `src/modules/` presence
+        scripts: hermet_syntax::client::Scripts,
+    }
+
+    impl SiteScanCache {
+        #[cfg(test)]
+        pub(super) fn scans(&self) -> usize {
+            self.scans
+        }
+
+        fn get_or_scan(&mut self, root: &Path) -> &SiteScan {
+            if !self.roots.contains_key(root) {
+                let scan = scan_site(root);
+                #[cfg(test)]
+                {
+                    self.scans += 1;
+                }
+                self.roots.insert(root.to_path_buf(), scan);
+            }
+            self.roots.get(root).expect("site scan inserted")
+        }
+    }
+
+    /// Walks `src/` once, reads each `.html` file once, extracts scripts once per file, and builds both the
+    /// lightweight CSS name records and the site's Client Island `Scripts`.
+    fn scan_site(root: &Path) -> SiteScan {
+        use hermet_syntax::css::Scoped;
+        let src = root.join("src");
+        let components = src.join("components");
+        // A hidden entry (.gitkeep) is not a module, as for the build
+        let has_modules = fs::read_dir(src.join("modules")).into_iter().flatten().flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
+        let mut scripts = hermet_syntax::client::Scripts::new(has_modules);
+        let mut files = Vec::new();
+        site_html(&src, &mut files);
+        files.sort();
+        let mut scoped = Vec::new();
+        for file in files {
+            // A file the build could not read, or whose <script> it refused, stopped the build before this program ran
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let extracted = hermet_syntax::extract_scripts_mapped(&text);
+            let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+            if let Ok(found) = hermet_syntax::css::scope_file(&rel, &extracted.html) {
+                scoped.push((rel, Scoped { html: String::new(), css: String::new(), classes: found.classes, keyframes: found.keyframes, inline_styles: Vec::new() }));
+            }
+            if file.starts_with(&components) {
+                let script_rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+                let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let _ = scripts.read(&script_rel, &name, &extracted);
+            }
+        }
+        let global = fs::read_to_string(src.join("global.css")).ok();
+        SiteScan { scoped, global, scripts }
+    }
+
+    /// Convenience wrapper around [`read_with_cache`] using a fresh [`SiteScanCache`], for tests.
+    #[cfg(test)]
+    pub(super) fn read<Lc: super::LabelsSpec>(folder: &Markdown<Lc>, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
+        read_with_cache(folder, standard, languages, &mut SiteScanCache::default())
+    }
+
+    /// The generated pages of a folder, in the folder's order, reusing `cache` for site template scans across
+    /// multiple Markdown folders under the same root. The error lists every problem of every file, each with the file
+    /// (and the line, where there is one).
+    pub(crate) fn read_with_cache<Lc: super::LabelsSpec>(folder: &Markdown<Lc>, standard: bool, languages: Option<&[super::FolderLanguage]>, cache: &mut SiteScanCache) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
         let mut warnings = Vec::new();
         if let Err(why) = check_at(folder.at) {
@@ -816,8 +895,8 @@ mod read {
             warnings.push(format!("warning: {0}: .labels() is not used: the pages of {0} are made by a page function of the site's own, which puts them in a template of the site. It is read with hermet::markdown::page. Take .labels() out, or give hermet::markdown::page to App::markdown", folder.written));
         }
         let (css, style_keyframes) = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
-        problems.extend(css_names(folder, own_names.as_ref(), style_keyframes));
-        let script = match own_names.as_ref().map(|layout| layout_script(folder, layout)) {
+        problems.extend(css_names(folder, own_names.as_ref(), style_keyframes, cache));
+        let script = match own_names.as_ref().map(|layout| layout_script(folder, layout, cache)) {
             Some(Ok(script)) => script,
             Some(Err(problem)) => {
                 problems.push(problem);
@@ -1084,6 +1163,8 @@ mod read {
         labels: super::Labels,
         /// The page's `<html lang="...">` value, if any
         lang: Option<String>,
+        /// The position of each page (by index into the folder's list) in `order`, for O(1) pagination lookup
+        order_pos: Vec<Option<usize>>,
     }
 
     /// An entry of `{nav}`: a page, or a subfolder with the pages in it.
@@ -1149,8 +1230,14 @@ mod read {
             }
             let mut order = Vec::new();
             walk(&nav, &mut order);
+            let mut order_pos = vec![None; entries.len()];
+            for (pos, &page) in order.iter().enumerate() {
+                if let Some(slot) = order_pos.get_mut(page) {
+                    slot.get_or_insert(pos);
+                }
+            }
             let labels = labels.unwrap_or(super::Labels::ENGLISH);
-            Standard { layout, nav, order, labels, lang }
+            Standard { layout, nav, order, order_pos, labels, lang }
         }
 
         /// The page's language tag when it is known and not English, so a `<nav>` whose `aria-label` is still
@@ -1217,7 +1304,7 @@ mod read {
         /// `{pagination}`: the links to the pages before and after, in the order of `{nav}`. Nothing for a folder of
         /// one page. The elements and the class name are fixed, as those of `{nav}` are.
         pub(super) fn write_pagination(&self, entries: &[MarkdownEntry], current: usize, out: &mut String) {
-            let Some(at) = self.order.iter().position(|page| *page == current) else { return };
+            let Some(at) = self.order_pos.get(current).copied().flatten() else { return };
             let previous = at.checked_sub(1).map(|i| self.order[i]);
             let next = self.order.get(at + 1).copied();
             if previous.is_none() && next.is_none() {
@@ -1277,29 +1364,21 @@ mod read {
     /// The site's names are read from its `src/`, as the build reads them: `global.css`, and the `<style>` of every
     /// `.html` file. The package's root is the folder's path without the folder as the manifest writes it
     /// (`hermet::markdown!` joins the two).
-    fn css_names<Lc>(folder: &Markdown<Lc>, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>) -> Vec<String> {
+    fn site_root<Lc>(folder: &Markdown<Lc>) -> Option<&Path> {
+        folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/')))
+    }
+
+    fn css_names<Lc>(folder: &Markdown<Lc>, layout: Option<&hermet_syntax::markdown_layout::Layout>, style_keyframes: BTreeSet<String>, cache: &mut SiteScanCache) -> Vec<String> {
         use hermet_syntax::css::Scoped;
         let layout = layout.filter(|layout| !layout.classes.is_empty() || !layout.keyframes.is_empty());
         if layout.is_none() && style_keyframes.is_empty() {
             return Vec::new();
         }
-        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+        let Some(root) = site_root(folder) else {
             return vec![format!("{}: the names of the folder's CSS cannot be checked against the site's CSS: the site's src/ is not found from {}", folder.written, folder.dir)];
         };
-        let src = root.join("src");
-        let mut files = Vec::new();
-        site_html(&src, &mut files);
-        files.sort();
-        let mut scoped = Vec::new();
-        for file in files {
-            let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-            // A file the build could not read stopped the build before this program ran
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            if let Ok(found) = hermet_syntax::css::scope_file(&rel, &hermet_syntax::extract_scripts_mapped(&text).html) {
-                scoped.push((rel, found));
-            }
-        }
-        let global = fs::read_to_string(src.join("global.css")).ok();
+        let scan = cache.get_or_scan(root);
+        let mut scoped = scan.scoped.clone();
         // The folder's two files last, the layout before style.css: a name two files have is reported for the second
         let names = |classes: BTreeSet<String>, keyframes: BTreeSet<String>| Scoped { html: String::new(), css: String::new(), classes, keyframes, inline_styles: Vec::new() };
         let own = [format!("{}/layout.html", folder.written), format!("{}/style.css", folder.written)];
@@ -1309,7 +1388,7 @@ mod read {
         if !style_keyframes.is_empty() {
             scoped.push((own[1].clone(), names(BTreeSet::new(), style_keyframes)));
         }
-        hermet_syntax::css::name_problems(&scoped, global.as_deref()).into_iter().filter(|problem| own.iter().any(|rel| problem.contains(rel.as_str()))).collect()
+        hermet_syntax::css::name_problems(&scoped, scan.global.as_deref()).into_iter().filter(|problem| own.iter().any(|rel| problem.contains(rel.as_str()))).collect()
     }
 
     /// The `<script>` of the folder's `layout.html`, read as the `<script>` of a Client Island of the site is
@@ -1320,29 +1399,16 @@ mod read {
     /// cannot be named here. The site's are read from its `src/components/`, as the build reads them, and whether the
     /// site has modules from its `src/modules/` (the package's root is found as [`css_names`] finds it). Another
     /// folder of Markdown is not looked at: its JS is on no page of this one, so the two can name the same element.
-    fn layout_script<Lc>(folder: &Markdown<Lc>, layout: &hermet_syntax::markdown_layout::Layout) -> Result<Option<super::FolderScript>, String> {
+    fn layout_script<Lc>(folder: &Markdown<Lc>, layout: &hermet_syntax::markdown_layout::Layout, cache: &mut SiteScanCache) -> Result<Option<super::FolderScript>, String> {
         if layout.scripts.scripts.is_empty() {
             return Ok(None);
         }
         let shown = format!("{}/layout.html", folder.written);
-        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+        let Some(root) = site_root(folder) else {
             return Err(format!("{shown}: the <script> cannot be read beside the site's Client Islands: the site's src/ is not found from {}", folder.dir));
         };
-        let src = root.join("src");
-        // A hidden entry (.gitkeep) is not a module, as for the build
-        let has_modules = fs::read_dir(src.join("modules")).into_iter().flatten().flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
-        let mut site = hermet_syntax::client::Scripts::new(has_modules);
-        let mut files = Vec::new();
-        site_html(&src.join("components"), &mut files);
-        files.sort();
-        for file in files {
-            let rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-            let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-            // A file the build could not read, or whose <script> it refused, stopped the build before this program ran
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            let _ = site.read(&rel, &name, &hermet_syntax::extract_scripts_mapped(&text));
-        }
-        match site.read_beside(&layout.scripts) {
+        let scan = cache.get_or_scan(root);
+        match scan.scripts.read_beside(&layout.scripts) {
             Ok(read) => Ok(read.map(|(body, loading)| super::FolderScript { body: body.to_string(), loading })),
             Err(problem) => {
                 // The line of the <script>: the second one, when the problem is that there are two
@@ -1571,6 +1637,8 @@ mod read {
         lines_before: usize,
         /// The ids of the headings, in order (without the `c-` prefix)
         ids: Vec<String>,
+        /// Parsed Markdown events and byte ranges for non-draft files (empty for drafts)
+        events: Vec<(Event<'static>, Range<usize>)>,
     }
 
     type Problems = Vec<(usize, String)>;
@@ -1610,7 +1678,7 @@ mod read {
             problems.extend(found);
             std::mem::take(&mut problems)
         })?;
-        let (ids, first_h1) = headings(body);
+        let (ids, first_h1, events) = parse_body(body, !info.draft);
         let title = match info.title.or(first_h1) {
             Some(title) => title,
             // A draft is not generated: nothing of it is asked but its block at the top
@@ -1623,7 +1691,7 @@ mod read {
         if !problems.is_empty() {
             return Err(problems);
         }
-        Ok(Source { rel: rel.to_string(), url, path: bare, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids })
+        Ok(Source { rel: rel.to_string(), url, path: bare, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids, events })
     }
 
     /// The block at the top (between a first line `+++` and the next line `+++`), the text after it, and how many
@@ -1686,18 +1754,20 @@ mod read {
         }
     }
 
-    /// The ids of the headings, in order, and the text of the first `#` heading.
-    fn headings(body: &str) -> (Vec<String>, Option<String>) {
+    /// Parses the Markdown body once: returns the ids of the headings in order, the text of the first `#` heading,
+    /// and (when `keep_events` is true) the owned event stream with byte ranges for [`convert`].
+    pub(super) fn parse_body(body: &str, keep_events: bool) -> (Vec<String>, Option<String>, Vec<(Event<'static>, Range<usize>)>) {
         let mut ids = Vec::new();
         let mut used = BTreeSet::new();
         let mut first_h1 = None;
         let mut text: Option<(HeadingLevel, String)> = None;
-        for event in Parser::new_ext(body, options()) {
-            match event {
-                Event::Start(Tag::Heading { level, .. }) => text = Some((level, String::new())),
+        let mut events = Vec::new();
+        for (event, range) in Parser::new_ext(body, options()).into_offset_iter() {
+            match &event {
+                Event::Start(Tag::Heading { level, .. }) => text = Some((*level, String::new())),
                 Event::Text(t) | Event::Code(t) => {
                     if let Some((_, s)) = text.as_mut() {
-                        s.push_str(&t);
+                        s.push_str(t);
                     }
                 }
                 Event::SoftBreak | Event::HardBreak => {
@@ -1715,8 +1785,11 @@ mod read {
                 }
                 _ => {}
             }
+            if keep_events {
+                events.push((event.into_static(), range));
+            }
         }
-        (ids, first_h1)
+        (ids, first_h1, events)
     }
 
     /// The id of a heading, from its text: lowercase; a space is `-`; ASCII punctuation other than `-` and `_` is left
@@ -1781,11 +1854,11 @@ mod read {
         let mut w = Writer { out: vec![String::new()], ..Writer::default() };
         let mut headings = source.ids.iter();
         let mut in_html_block = false;
-        for (event, range) in Parser::new_ext(&source.body, options()).into_offset_iter() {
+        for (event, range) in &source.events {
             let line = line_of(range.start);
             // The parser can also produce controls from character references. Check decoded text
             // before escaping it, while the source position is still available.
-            let value = match &event {
+            let value = match event {
                 Event::Text(value) | Event::Code(value) => Some(value),
                 Event::Start(Tag::Link { title, .. } | Tag::Image { title, .. }) => Some(title),
                 _ => None,
@@ -1811,23 +1884,23 @@ mod read {
                         w.push(&format!("<{level} id=\"c-{id}\">"));
                     }
                     Tag::BlockQuote(_) => w.push("<blockquote>\n"),
-                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre><code>"),
+                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre tabindex=\"0\"><code>"),
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => match info.split_whitespace().next() {
-                        None => w.push("<pre><code>"),
+                        None => w.push("<pre tabindex=\"0\"><code>"),
                         Some(lang) if !lang.is_empty() && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
-                            w.push(&format!("<pre><code class=\"language-{lang}\">"))
+                            w.push(&format!("<pre tabindex=\"0\"><code class=\"language-{lang}\">"))
                         }
                         Some(lang) => {
                             problems.push((line, format!("the language of a code block is letters, digits, - and _ (it becomes the class language-…): {lang}")));
-                            w.push("<pre><code>");
+                            w.push("<pre tabindex=\"0\"><code>");
                         }
                     },
                     Tag::HtmlBlock => {
                         in_html_block = true;
-                        problems.push((line, html_refused(&source.body[range])));
+                        problems.push((line, html_refused(&source.body[range.clone()])));
                     }
                     Tag::List(Some(1)) => w.push("<ol>\n"),
-                    Tag::List(Some(start)) if start <= 9999 => w.push(&format!("<ol start=\"{start}\">\n")),
+                    Tag::List(Some(start)) if *start <= 9999 => w.push(&format!("<ol start=\"{start}\">\n")),
                     Tag::List(Some(start)) => {
                         problems.push((line, format!("a numbered list starts at 9999 at most: {start}")));
                         w.push("<ol>\n");
@@ -1839,9 +1912,11 @@ mod read {
                         w.defining = Some((label.to_string(), line));
                     }
                     Tag::Table(alignments) => {
-                        w.alignments = alignments;
+                        w.alignments = alignments.clone();
                         w.body_open = false;
-                        w.push("<table>\n");
+                        w.table_headers.clear();
+                        w.out.push(String::new());
+                        w.table_head_buffered = true;
                     }
                     Tag::TableHead => {
                         w.in_head = true;
@@ -1857,6 +1932,9 @@ mod read {
                         w.push("<tr>");
                     }
                     Tag::TableCell => {
+                        if w.in_head {
+                            w.table_headers.push(String::new());
+                        }
                         let class = match w.alignments.get(w.column) {
                             Some(Alignment::Left) => " class=\"align-left\"",
                             Some(Alignment::Center) => " class=\"align-center\"",
@@ -1871,7 +1949,7 @@ mod read {
                     // A link in the text of an image is text of its alt, as CommonMark has it: it leads nowhere
                     Tag::Link { .. } if w.image.is_some() => {}
                     Tag::Link { dest_url, title, .. } => {
-                        let href = match link(&dest_url, source, site) {
+                        let href = match link(dest_url, source, site) {
                             Ok(href) => href,
                             Err(why) => {
                                 problems.push((line, why));
@@ -1881,7 +1959,7 @@ mod read {
                         let mut tag = format!("<a href=\"{href}\"");
                         if !title.is_empty() {
                             tag.push_str(" title=\"");
-                            crate::escape_attr(&title, &mut tag);
+                            crate::escape_attr(title, &mut tag);
                             tag.push('"');
                         }
                         tag.push('>');
@@ -1891,7 +1969,7 @@ mod read {
                         // and its file is not shown
                     Tag::Image { .. } if w.image.is_some() => w.inner_images += 1,
                     Tag::Image { dest_url, title, .. } => {
-                        let src = url_attribute(&dest_url);
+                        let src = url_attribute(dest_url);
                         let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&src) {
                             src
                         } else {
@@ -1924,14 +2002,30 @@ mod read {
                         }
                     }
                     TagEnd::Table => {
+                        if w.table_head_buffered {
+                            let buffered = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            w.push("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n");
+                            w.push(&buffered);
+                        }
                         if w.body_open {
                             w.push("</tbody>\n");
                         }
-                        w.push("</table>\n");
+                        w.push("</table></div>\n");
                     }
                     TagEnd::TableHead => {
                         w.in_head = false;
                         w.push("</tr>\n</thead>\n");
+                        if w.table_head_buffered {
+                            let thead = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            let label = table_region_label(&w.table_headers);
+                            let mut open = String::from("<div class=\"md-table\" role=\"region\" aria-label=\"");
+                            crate::escape_attr(&label, &mut open);
+                            open.push_str("\" tabindex=\"0\"><table>\n");
+                            w.push(&open);
+                            w.push(&thead);
+                        }
                     }
                     TagEnd::TableRow => w.push("</tr>\n"),
                     TagEnd::TableCell => {
@@ -1958,18 +2052,23 @@ mod read {
                     }
                     _ => {}
                 },
-                Event::Text(text) => w.text(&text),
+                Event::Text(text) => w.text(text),
                 Event::Code(code) => {
+                    if w.in_head {
+                        if let Some(cell) = w.table_headers.last_mut() {
+                            cell.push_str(&code);
+                        }
+                    }
                     if let Some((_, _, alt)) = w.image.as_mut() {
-                        alt.push_str(&code);
+                        alt.push_str(code);
                     } else {
                         let mut html = String::from("<code>");
-                        crate::escape_text(&code, &mut html);
+                        crate::escape_text(code, &mut html);
                         html.push_str("</code>");
                         w.push(&html);
                     }
                 }
-                Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(&html))),
+                Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(html))),
                 Event::FootnoteReference(label) => {
                     let next = w.numbers.len() + 1;
                     let n = *w.numbers.entry(UniCase::new(label.to_string())).or_insert(next);
@@ -1989,9 +2088,9 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n");
             for (label, n) in numbered {
-                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a>");
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
                     Some((note, _)) => note,
                     None => {
@@ -2043,6 +2142,25 @@ mod read {
         column: usize,
         in_head: bool,
         body_open: bool,
+        table_head_buffered: bool,
+        table_headers: Vec<String>,
+    }
+
+    /// Accessible name for a wrapped Markdown table region (`<div class="md-table" role="region" aria-label="…">`):
+    /// the plain text of its non-empty header cells joined by `, `, or `"Table"` when every header cell is empty.
+    fn table_region_label(headers: &[String]) -> String {
+        let mut parts = Vec::new();
+        for cell in headers {
+            let normalized: String = cell.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !normalized.is_empty() {
+                parts.push(normalized);
+            }
+        }
+        if parts.is_empty() {
+            "Table".to_string()
+        } else {
+            parts.join(", ")
+        }
     }
 
     impl Writer {
@@ -2053,6 +2171,11 @@ mod read {
         }
 
         fn text(&mut self, text: &str) {
+            if self.in_head {
+                if let Some(cell) = self.table_headers.last_mut() {
+                    cell.push_str(text);
+                }
+            }
             if let Some((_, _, alt)) = self.image.as_mut() {
                 alt.push_str(text);
                 return;
@@ -2274,14 +2397,36 @@ mod tests {
                 "<h2 id=\"c-step-2-build\">Step 2: Build</h2>\n",
                 "<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n",
                 "<blockquote>\n<p>quoted</p>\n</blockquote>\n<hr>\n",
-                "<pre><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
-                "<pre><code>indented\n</code></pre>\n",
-                "<table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
-                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
+                "<pre tabindex=\"0\"><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
+                "<pre tabindex=\"0\"><code>indented\n</code></pre>\n",
+                "<div class=\"md-table\" role=\"region\" aria-label=\"a, b, c\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
+                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
+        );
+    }
+
+    #[test]
+    fn table_region_label_from_headers() {
+        // Inline code, emphasis, and special characters are escaped in aria-label and pass TrustedHtml.
+        let html = ok("# T\n\n| `A` & *B* | \"C\" & \\<D> |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"A &amp; B, &quot;C&quot; &amp; &lt;D&gt;\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Non-ASCII headers are kept in the document's language.
+        let html = ok("# 項目\n\n| 項目 | 状態 |\n|---|---|\n| 設定 | 完了 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"項目, 状態\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Empty header cells fall back to "Table".
+        let html = ok("# Empty\n\n|   |   |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n"),
+            "{html}"
         );
     }
 
@@ -2398,7 +2543,51 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
+    }
+
+    #[test]
+    fn footnotes_mark_english_labels_and_inherit_document_lang() {
+        let dir = temp("footnotes-languages");
+        // Multi-language folder (.locales()): both English and Japanese pages keep <section> and <ol> without lang="en"
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("en/index.md", "# Docs\n\nText[^1].\n\n[^1]: Note.\n"),
+                ("ja/index.md", "# ドキュメント\n\n本文[^1]。\n\n[^1]: 脚注。\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
+        let expected_section = "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n";
+        let expected_back = "<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>";
+        for url in ["/docs/", "/ja/docs/"] {
+            let body = page(url).body();
+            let body = body.as_str();
+            assert!(body.contains(expected_section), "{body}");
+            assert!(body.contains(expected_back), "{body}");
+        }
+        // Single-language site without .locales() using a custom Japanese layout.html:
+        // <section> and <ol> inherit <html lang="ja"> while only the label element and backlink carry lang="en"
+        let ja_layout = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>{title}</title>\n{hermet:head}\n</head>\n<body>\n<main>{body}</main>\n</body>\n</html>\n";
+        let single = folder_of(
+            &dir,
+            "single-ja",
+            &[
+                ("layout.html", ja_layout),
+                ("index.md", "# 文書\n\n本文[^1]。\n\n[^1]: 脚注の本文。\n"),
+            ],
+        );
+        let read = super::read(&single, true, None).unwrap();
+        let html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(&read.pages[0])));
+        assert!(html.contains("<html lang=\"ja\">"), "{html}");
+        assert!(html.contains(expected_section), "{html}");
+        assert!(html.contains(&format!("<li id=\"c-fn:1\">\n<p>脚注の本文。 {expected_back}</p>\n</li>")), "{html}");
+        assert!(!html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\""), "{html}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2996,9 +3185,13 @@ mod tests {
         let home = html("/docs/");
         assert!(home.contains("aria-label=\"Previous and next\">\n<a href=\"/docs/zebra/\" rel=\"next\"><span>Next</span> Zebra &amp; co</a>\n</nav>"), "{home}");
         assert!(html("/docs/api/one/").contains("aria-label=\"Previous and next\">\n<a href=\"/docs/about/\" rel=\"prev\"><span>Previous</span> About</a>\n</nav>"));
-        // The standard layout: the title and the description, escaped, and the content in <main>
+        // The standard layout: the title and the description, escaped, a skip link before {nav}, and the content in <main>
         assert!(home.starts_with("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Home</title>\n<meta name=\"description\" content=\"Where &lt;it&gt; starts\">\n"), "{home}");
-        assert!(home.contains("<main class=\"md-content\">\n<h1 id=\"c-welcome\">Welcome</h1>\n\n</main>"), "{home}");
+        let skip = "<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>";
+        let skip_at = home.find(skip).expect("skip link missing");
+        let nav_at = home.find("<nav class=\"md-nav\"").expect("nav missing");
+        assert!(skip_at < nav_at, "{home}");
+        assert!(home.contains("<main id=\"md-content\" class=\"md-content\" tabindex=\"-1\">\n<h1 id=\"c-welcome\">Welcome</h1>\n\n</main>"), "{home}");
         assert!(html("/docs/zebra/").contains("<title>Zebra &amp; co</title>\n<meta name=\"description\" content=\"\">"));
 
         // When guide/deep gets an index.md, its entry is a link with that file's title
@@ -3390,6 +3583,12 @@ mod tests {
         let plain = folder_of(&dir, "plain", &[("layout.html", layout), ("index.md", "# Docs\n")]);
         let why = super::read(&plain, true, None).err().unwrap();
         assert!(why.contains("\n  plain/layout.html:2: {hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only"), "{why}");
+        // The standard layout on a site with languages marks the English skip link with lang="en"
+        let standard = folder_of(&dir, "standard", &[("en/index.md", "# Docs\n"), ("ar/index.md", "# وثائق\n")]);
+        let read = super::read(&standard, true, Some(&LANGUAGES)).unwrap();
+        let ar = crate::with_head(Some(""), || crate::Template::to_html(&super::page(&read.pages[1])));
+        assert!(ar.starts_with("<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n"), "{ar}");
+        assert!(ar.contains("<a class=\"md-skip-link\" href=\"#md-content\" lang=\"en\">Skip to main content</a>"), "{ar}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3687,13 +3886,15 @@ mod tests {
         assert!(ja.contains("<html lang=\"ja\" dir=\"ltr\">"), "{ja}");
         assert!(ja.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{ja}");
         assert!(ja.contains("<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n<a href=\"/ja/docs/\" rel=\"prev\"><span>前へ</span> ドキュメント</a>\n</nav>"), "{ja}");
-        assert!(!ja.contains("lang=\"en\""), "{ja}");
+        assert!(ja.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ja}");
+        assert_eq!(ja.match_indices("lang=\"en\"").count(), 1, "{ja}");
 
         let ar = render("/ar/docs/setup/");
         assert!(ar.contains("<html lang=\"ar\" dir=\"rtl\">"), "{ar}");
         assert!(ar.contains("<nav class=\"md-nav\" aria-label=\"الصفحات\">\n<ul>\n"), "{ar}");
         assert!(ar.contains("<nav class=\"md-pagination\" aria-label=\"السابق والتالي\">\n<a href=\"/ar/docs/\" rel=\"prev\"><span>السابق</span> المستندات</a>\n</nav>"), "{ar}");
-        assert!(!ar.contains("lang=\"en\""), "{ar}");
+        assert!(ar.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ar}");
+        assert_eq!(ar.match_indices("lang=\"en\"").count(), 1, "{ar}");
 
         // 2. Returning Labels::ENGLISH for a non-English language still emits lang="en" fallback on that language alone
         let partial = folder_of(&dir, "partial-localized", &files).at("/docs/").labels(|lang| match lang {
@@ -3706,6 +3907,318 @@ mod tests {
         assert!(ar_fallback.contains("<nav class=\"md-nav\" lang=\"en\" aria-label=\"Pages\">\n<ul lang=\"ar\">\n"), "{ar_fallback}");
         assert!(ar_fallback.contains("<nav class=\"md-pagination\" lang=\"en\" aria-label=\"Previous and next\">\n<a href=\"/ar/docs/\" rel=\"prev\" lang=\"ar\"><span lang=\"en\">Previous</span> المستندات</a>\n</nav>"), "{ar_fallback}");
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Multiple Markdown folders under one site root with custom layout CSS and `<script>` blocks scan the site
+    /// templates lazily and only once per site root.
+    #[test]
+    fn site_scan_cache_scans_site_root_once_across_folders() {
+        let dir = temp("site-scan-cache");
+        for (file, text) in [
+            ("src/global.css", ".global-box { color: black; }\n@keyframes global-spin { from { opacity: 0; } to { opacity: 1; } }\n"),
+            ("src/pages/home.html", "<!doctype html><html><head><title>Home</title></head><body><div class=\"home-card\">hi</div></body></html>\n<style>\n.home-card { color: red; }\n@keyframes page-fade { from { opacity: 0; } to { opacity: 1; } }\n</style>\n"),
+            ("src/components/menu.html", "<x-menu class=\"menu\"><slot></slot></x-menu>\n<style>\n.menu { display: flex; }\n@keyframes comp-slide { from { opacity: 0; } to { opacity: 1; } }\n</style>\n<script for=\"x-menu\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>\n"),
+            ("src/modules/helper.js", "export const ok = 1;\n"),
+        ] {
+            let full = dir.join(file);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+
+        let mut cache = super::SiteScanCache::default();
+
+        // A folder that needs neither CSS name checks nor layout script checks does not trigger a site scan
+        let plain = folder_of(&dir, "plain", &[("index.md", "# Plain\n")]).at("/plain/");
+        assert!(super::read_with_cache(&plain, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 0);
+
+        // Multiple folders under the same site root with custom layout CSS, style.css keyframes, and <script> blocks
+        // scan the site templates only once.
+        let layout_for = |cls: &str, kf: &str, el: &str| {
+            format!(
+                "<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"{cls}\">{{body}}</main></body></html>\n\
+<style>\n.{cls} {{ color: blue; }}\n@keyframes {kf} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"{el}\">customElements.define(\"{el}\", class extends HTMLElement {{}});</script>\n"
+            )
+        };
+        let f1 = folder_of(&dir, "sec1", &[("index.md", "# One\n"), ("layout.html", &layout_for("sec1", "kf-one", "x-one")), ("style.css", "@keyframes s-one { from { opacity: 0; } to { opacity: 1; } }\n")]).at("/sec1/");
+        let f2 = folder_of(&dir, "sec2", &[("index.md", "# Two\n"), ("layout.html", &layout_for("sec2", "kf-two", "x-two")), ("style.css", "@keyframes s-two { from { opacity: 0; } to { opacity: 1; } }\n")]).at("/sec2/");
+        let f3 = folder_of(&dir, "sec3", &[("index.md", "# Three\n"), ("layout.html", &layout_for("sec3", "kf-three", "x-three"))]).at("/sec3/");
+        assert!(super::read_with_cache(&f1, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+        assert!(super::read_with_cache(&f2, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+        assert!(super::read_with_cache(&f3, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 1);
+
+        // Validation against cached site templates still reports CSS class, @keyframes, and <script for="..."> conflicts
+        let bad = folder_of(
+            &dir,
+            "bad",
+            &[
+                ("index.md", "# Bad\n"),
+                ("layout.html", &layout_for("global-box", "page-fade", "x-menu")),
+                ("style.css", "@keyframes comp-slide { from { opacity: 0; } to { opacity: 1; } }\n"),
+            ],
+        )
+        .at("/bad/");
+        let why = super::read_with_cache(&bad, true, None, &mut cache).err().unwrap();
+        assert_eq!(cache.scans(), 1);
+        assert!(why.contains("bad/layout.html: the local class .global-box has the same name as a class in global.css"), "{why}");
+        assert!(why.contains("bad/layout.html: @keyframes page-fade has the same name as one in pages/home.html"), "{why}");
+        assert!(why.contains("bad/style.css: @keyframes comp-slide has the same name as one in components/menu.html"), "{why}");
+        assert!(why.contains("bad/layout.html:6: for=\"x-menu\" is also on the <script> of src/components/menu.html"), "{why}");
+
+        // A different site root gets its own cache entry
+        let other_dir = temp("site-scan-cache-other");
+        let other = folder_of(&other_dir, "sec", &[("index.md", "# Other\n"), ("layout.html", &layout_for("other", "kf-other", "x-other"))]).at("/other/");
+        assert!(super::read_with_cache(&other, true, None, &mut cache).is_ok());
+        assert_eq!(cache.scans(), 2);
+
+        // End-to-end App::write_prerendered with multiple folders under one site root
+        let out = dir.join("out");
+        let app = crate::App::new(&WITH_STYLE_SRC)
+            .markdown(plain, super::page)
+            .markdown(f1, super::page)
+            .markdown(f2, super::page)
+            .markdown(f3, super::page);
+        assert_eq!(crate::with_head(Some(""), || app.write_prerendered(&out)), Ok(4));
+        assert!(out.join("sec1/index.html").exists());
+        assert!(out.join("sec2/index.html").exists());
+        assert!(out.join("sec3/index.html").exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other_dir).unwrap();
+    }
+
+    /// Standard::write_pagination resolves previous and next links in `{nav}` order via `order_pos` for
+    /// single-page, multi-page, and nested-folder layouts.
+    #[test]
+    fn standard_pagination_matches_nav_order_for_single_multi_and_nested_folders() {
+        let dir = temp("pagination-index");
+        let pagination_of = |page: &crate::MarkdownPage| -> Option<String> {
+            let html = crate::with_head(Some(""), || crate::Template::to_html(&super::page(page)));
+            let start = html.find("<nav class=\"md-pagination\"")?;
+            let end = html[start..].find("</nav>")? + "</nav>".len();
+            Some(html[start..start + end].to_string())
+        };
+
+        // 1. Single-page folder: no pagination element
+        let single = folder_of(&dir, "single", &[("index.md", "# Only\n")]).at("/single/");
+        let read = super::read(&single, true, None).unwrap();
+        assert_eq!(read.pages.len(), 1);
+        assert_eq!(pagination_of(&read.pages[0]), None);
+
+        // 2. Multi-page flat folder with mixed `order` and URL sorting
+        let multi = folder_of(
+            &dir,
+            "multi",
+            &[
+                ("index.md", "# Home\n"),
+                ("b.md", "+++\norder = 1\n+++\n# First\n"),
+                ("a.md", "+++\norder = 2\n+++\n# Second\n"),
+                ("c.md", "# Third\n"),
+            ],
+        )
+        .at("/multi/");
+        let read = super::read(&multi, true, None).unwrap();
+        // Nav order: index.md (/multi/), b.md (/multi/b/), a.md (/multi/a/), c.md (/multi/c/)
+        let expected_multi: &[(&str, Option<&str>, Option<&str>)] = &[
+            ("/multi/", None, Some("<a href=\"/multi/b/\" rel=\"next\"><span>Next</span> First</a>")),
+            ("/multi/b/", Some("<a href=\"/multi/\" rel=\"prev\"><span>Previous</span> Home</a>"), Some("<a href=\"/multi/a/\" rel=\"next\"><span>Next</span> Second</a>")),
+            ("/multi/a/", Some("<a href=\"/multi/b/\" rel=\"prev\"><span>Previous</span> First</a>"), Some("<a href=\"/multi/c/\" rel=\"next\"><span>Next</span> Third</a>")),
+            ("/multi/c/", Some("<a href=\"/multi/a/\" rel=\"prev\"><span>Previous</span> Second</a>"), None),
+        ];
+        for (url, prev, next) in expected_multi {
+            let page = read.pages.iter().find(|p| p.url() == *url).unwrap();
+            let nav = pagination_of(page).unwrap();
+            match prev {
+                Some(link) => assert!(nav.contains(link), "{url}: {nav}"),
+                None => assert!(!nav.contains("rel=\"prev\""), "{url}: {nav}"),
+            }
+            match next {
+                Some(link) => assert!(nav.contains(link), "{url}: {nav}"),
+                None => assert!(!nav.contains("rel=\"next\""), "{url}: {nav}"),
+            }
+        }
+
+        // 3. Nested-folder layout: root index, ordered subfolder with index.md, unordered subfolder without index.md,
+        // and root page
+        let nested = folder_of(
+            &dir,
+            "nested",
+            &[
+                ("index.md", "# Docs\n"),
+                ("guide/index.md", "+++\norder = 1\n+++\n# Guide\n"),
+                ("guide/install.md", "+++\norder = 1\n+++\n# Install\n"),
+                ("guide/usage.md", "+++\norder = 2\n+++\n# Usage\n"),
+                ("about.md", "# About\n"),
+                ("ref/api.md", "# API\n"),
+                ("ref/cli.md", "# CLI\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&nested, true, None).unwrap();
+        // Nav order:
+        // /docs/ -> /docs/guide/ -> /docs/guide/install/ -> /docs/guide/usage/ -> /docs/about/ -> /docs/ref/api/ -> /docs/ref/cli/
+        let nav_order = [
+            ("/docs/", "Docs"),
+            ("/docs/guide/", "Guide"),
+            ("/docs/guide/install/", "Install"),
+            ("/docs/guide/usage/", "Usage"),
+            ("/docs/about/", "About"),
+            ("/docs/ref/api/", "API"),
+            ("/docs/ref/cli/", "CLI"),
+        ];
+        for (i, (url, _)) in nav_order.iter().enumerate() {
+            let page = read.pages.iter().find(|p| p.url() == *url).unwrap();
+            let nav = pagination_of(page).unwrap();
+            if i == 0 {
+                assert!(!nav.contains("rel=\"prev\""), "{url}: {nav}");
+            } else {
+                let (prev_url, prev_title) = nav_order[i - 1];
+                let expected = format!("<a href=\"{prev_url}\" rel=\"prev\"><span>Previous</span> {prev_title}</a>");
+                assert!(nav.contains(&expected), "{url}: expected {expected} in {nav}");
+            }
+            if i + 1 == nav_order.len() {
+                assert!(!nav.contains("rel=\"next\""), "{url}: {nav}");
+            } else {
+                let (next_url, next_title) = nav_order[i + 1];
+                let expected = format!("<a href=\"{next_url}\" rel=\"next\"><span>Next</span> {next_title}</a>");
+                assert!(nav.contains(&expected), "{url}: expected {expected} in {nav}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Draft files do not retain parsed event streams, while published files parse heading IDs, first H1, and events in
+    /// one pass.
+    #[test]
+    fn parse_body_skips_events_for_drafts() {
+        let body = "# Main Title\n\nParagraph with `code`.\n\n## Details\n";
+        let (ids_draft, h1_draft, events_draft) = super::read::parse_body(body, false);
+        let (ids_pub, h1_pub, events_pub) = super::read::parse_body(body, true);
+        assert_eq!(ids_draft, vec!["main-title", "details"]);
+        assert_eq!(h1_draft.as_deref(), Some("Main Title"));
+        assert!(events_draft.is_empty());
+        assert_eq!(ids_pub, ids_draft);
+        assert_eq!(h1_pub, h1_draft);
+        assert!(!events_pub.is_empty());
+    }
+
+    /// Times `App::write_prerendered` on a synthetic multi-folder Markdown site (20 folders with custom `layout.html`
+    /// CSS/`<script>` and `style.css`, 60 site templates under `src/`, 500 Markdown pages; 1 warmup + 5 measured runs).
+    /// Run with:
+    /// `cargo test --locked --release -p hermet --features markdown --lib markdown::tests::multi_folder_prerender_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual multi-folder markdown prerender benchmark"]
+    fn multi_folder_prerender_timing() {
+        use std::time::Instant;
+
+        fn collect_files(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    collect_files(&path, root, out);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    out.push((rel, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+
+        let dir = temp("multi-folder-prerender-bench");
+        std::fs::create_dir_all(dir.join("src/pages")).unwrap();
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/modules")).unwrap();
+        std::fs::write(
+            dir.join("src/global.css"),
+            ".site-global { color: #111; }\n@keyframes site-global-fade { from { opacity: 0; } to { opacity: 1; } }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/modules/helper.js"), "export const ok = 1;\n").unwrap();
+
+        for i in 0..40 {
+            let html = format!(
+                "<!doctype html><html><head><title>Page {i}</title></head><body><main class=\"page-{i}\"><h1>Page {i}</h1></main></body></html>\n\
+<style>\n.page-{i} {{ padding: 1rem; }}\n@keyframes page-kf-{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n"
+            );
+            std::fs::write(dir.join(format!("src/pages/page-{i:02}.html")), html).unwrap();
+        }
+        for i in 0..20 {
+            let html = format!(
+                "<x-comp-{i} class=\"comp-{i}\"><slot></slot></x-comp-{i}>\n\
+<style>\n.comp-{i} {{ display: block; }}\n@keyframes comp-kf-{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"x-comp-{i}\">customElements.define(\"x-comp-{i}\", class extends HTMLElement {{}});</script>\n"
+            );
+            std::fs::write(dir.join(format!("src/components/comp-{i:02}.html")), html).unwrap();
+        }
+
+        let mut app = crate::App::new(&WITH_STYLE_SRC);
+        for f in 0..20 {
+            let name = format!("sec{f:02}");
+            let layout = format!(
+                "<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"sec-{f}\">{{nav}}{{body}}{{pagination}}</main></body></html>\n\
+<style>\n.sec-{f} {{ max-width: 48rem; }}\n@keyframes sec-kf-{f} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"x-sec-{f}\">customElements.define(\"x-sec-{f}\", class extends HTMLElement {{}});</script>\n"
+            );
+            let style = format!("@keyframes sec-style-kf-{f} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n");
+            let mut owned: Vec<(String, String)> = vec![
+                ("layout.html".to_string(), layout),
+                ("style.css".to_string(), style),
+                ("index.md".to_string(), format!("# Section {f}\n\nOverview of section {f} with `code` and a [first page](p01.md).\n\n## Summary\n\nDetails for section {f}.\n")),
+            ];
+            for p in 1..25 {
+                let next_link = if p < 24 { format!("[next](p{:02}.md)", p + 1) } else { "[index](index.md)".to_string() };
+                let body = format!(
+                    "+++\norder = {p}\n+++\n# Section {f} Page {p}\n\n\
+Paragraph with `inline_code_{f}_{p}`, **bold**, and {next_link}[^note].\n\n\
+## Details\n\n\
+| Key | Value |\n| --- | --- |\n| folder | `{f}` |\n| page | `{p}` |\n\n\
+### Notes\n\n\
+More prose for section {f}, page {p}.\n\n\
+[^note]: Footnote for section {f}, page {p}.\n"
+                );
+                owned.push((format!("p{p:02}.md"), body));
+            }
+            let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let at: &'static str = Box::leak(format!("/{name}/").into_boxed_str());
+            let folder = folder_of(&dir, &name, &refs).at(at);
+            app = app.markdown(folder, super::page);
+        }
+
+        let mut runs_ms = Vec::with_capacity(5);
+        let mut digest = String::new();
+        for run in 0..6 {
+            let out = dir.join(format!("out-{run}"));
+            let started = Instant::now();
+            let count = crate::with_head(Some(""), || app.write_prerendered(&out)).unwrap();
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(count, 500);
+            if run == 0 {
+                let mut files = Vec::new();
+                collect_files(&out, &out, &mut files);
+                let mut combined = Vec::new();
+                for (rel, bytes) in files {
+                    combined.extend_from_slice(rel.as_bytes());
+                    combined.push(0);
+                    combined.extend_from_slice(&bytes);
+                    combined.push(0);
+                }
+                digest = hermet_syntax::hex(&hermet_syntax::sha256(&combined));
+            } else {
+                runs_ms.push(elapsed_ms);
+            }
+            std::fs::remove_dir_all(&out).unwrap();
+        }
+
+        let mut sorted = runs_ms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median = sorted[sorted.len() / 2];
+        let mean = runs_ms.iter().sum::<f64>() / runs_ms.len() as f64;
+        eprintln!("multi_folder_prerender_timing (20 folders, 60 site templates, 500 pages): median {median:.2} ms, mean {mean:.2} ms, runs {runs_ms:?}, sha256 {digest}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

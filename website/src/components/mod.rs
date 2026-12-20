@@ -5,13 +5,13 @@
 //! - Client Islands that are a script alone (their element is written where it is used): `stage` (`<x-stage>`: the
 //!   clock every demo plays on, and its play button) and `headline` (`<x-headline>`: which headline shows).
 //! - Client Islands that are a script alone, continued: `code_copy` (`<x-code>`: the Copy button of a code sample).
-//! - Plain components: `font_preload` (in the `<head>` of every page), `site_header` (the header of every page), `play_button`, and the guide's parts (`guide`).
+//! - Plain components: `font_preload` (in the `<head>` of every page), `site_header` (the header outside the book), `play_button`, and the guide's parts (`guide`).
 
 use hermet::{Markup, Url};
 
 pub mod guide;
 
-/// The header of every page: the logo, the theme switch and the links.
+/// The header outside the book: the logo, the theme switch and the links.
 pub struct SiteHeader {
     logo_dark: Url,
     logo_light: Url,
@@ -30,7 +30,7 @@ impl SiteHeader {
             search,
             logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
             logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
-            theme_toggle: Markup::of(&ThemeToggle),
+            theme_toggle: Markup::of(&ThemeToggle { label: "Switch theme" }),
         })
     }
 }
@@ -55,7 +55,9 @@ pub struct PlayButton {
 hermet::template!(PlayButton, "components/play_button.html");
 
 /// The light and dark switch in the header.
-pub struct ThemeToggle;
+pub struct ThemeToggle {
+    pub label: &'static str,
+}
 hermet::template!(ThemeToggle, "components/theme_toggle.html");
 
 /// 01: a page whose Server Islands arrive after the shared HTML (a reproduction in the browser).

@@ -177,7 +177,7 @@ const isVisibleSkipLink = (state, href, text) =>
       }
     }
 
-    const expectedNavLinks = ["Guide", "Q&A", "Docs", "GitHub"];
+    const expectedNavLinks = ["Guide", "Book", "Q&A", "Docs", "GitHub"];
     for (const path of ["/", "/guide", "/guide/pages", "/faq"]) {
       const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
       const errors = [];
@@ -251,7 +251,7 @@ const isVisibleSkipLink = (state, href, text) =>
           { innerWidth: layout.innerWidth, header: layout.header, nav: layout.nav },
         );
         check(
-          `${path} (320x568): all four header nav links are visible and within viewport`,
+          `${path} (320x568): all header nav links are visible and within viewport`,
           layout.links.length === expectedNavLinks.length &&
             expectedNavLinks.every((label, i) => {
               const link = layout.links[i];
@@ -273,6 +273,23 @@ const isVisibleSkipLink = (state, href, text) =>
           layout.brandAndToolsShareRow,
         );
         check(`${path} (320x568): raised no error`, errors.length === 0, errors);
+      } finally {
+        await page.close();
+      }
+    }
+    // On narrow Book pages the focusable region itself must scroll.
+    for (const path of ["/book/chapter-01/01-01/", "/ja/book/chapter-01/01-01/"]) {
+      const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
+      try {
+        await page.goto(base + path);
+        const region = page.locator(".bk-body .md-table").first();
+        await region.waitFor({ state: "visible", timeout: 5000 });
+        for (let i = 0; i < 30 && !(await region.evaluate(el => el === document.activeElement)); i++) {
+          await page.keyboard.press("Tab");
+        }
+        check(path + " Tab reaches the table region", await region.evaluate(el => el === document.activeElement));
+        await page.keyboard.press("ArrowRight");
+        await page.waitForFunction(() => document.querySelector(".bk-body .md-table").scrollLeft > 0, null, { timeout: 3000 });
       } finally {
         await page.close();
       }

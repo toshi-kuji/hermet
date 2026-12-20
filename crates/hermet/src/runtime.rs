@@ -1779,8 +1779,8 @@ impl CronDeps {
 }
 
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
-/// Runs the site's jobs (`App::cron`), removes the login requests that are over (`App::email_login`), then processes
-/// the purge queue.
+/// Runs the site's jobs (`App::cron`), then removes the login requests that are over (`App::email_login`) and
+/// processes the purge queue together.
 pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: ScheduleContext) -> Result<()> {
     scheduled_inner(app.borrow(), env, ctx).await
 }
@@ -1794,18 +1794,57 @@ async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()
     }
     // The first form removes them too, when the next code is asked for. On a site where that is rare, this run is
     // what removes the address of a request that is over from D1: it stays until the next run whose removal
-    // succeeds. A failure is logged and stops nothing: the next run, or the next code, removes them
-    for db in &app.core.login_dbs {
-        if let Err(e) = sweep_logins(&env, *db).await {
-            console_error!("scheduled: the login requests that are over could not be removed from {}: {e}", db.name());
+    // succeeds. A failure is logged and stops nothing: the next run, or the next code, removes them.
+    // Login sweeps and purge queue draining touch independent tables, so they run concurrently after app.core.cron.
+    let purge = app.core.purge_queue.map(|db| {
+        let env = &env;
+        let ctx = &ctx;
+        move || async move {
+            let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+            drain_queue(env, db, &renderer).await
         }
-    }
-    if let Some(db) = app.core.purge_queue {
-        let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-        let report = drain_queue(&env, db, &renderer).await?;
+    });
+    let report = run_scheduled_maintenance(
+        &app.core.login_dbs,
+        |db| {
+            let env = &env;
+            async move {
+                if let Err(e) = sweep_logins(env, db).await {
+                    console_error!("scheduled: the login requests that are over could not be removed from {}: {e}", db.name());
+                }
+            }
+        },
+        purge,
+    )
+    .await?;
+    if let Some(report) = report {
         console_log!("{report}");
     }
     Ok(())
+}
+
+/// Runs login DB sweeps concurrently with the optional purge queue drain, waiting for all sweeps to complete even if
+/// draining fails.
+async fn run_scheduled_maintenance<S, SFut, P, PFut, E>(
+    login_dbs: &[crate::D1],
+    mut sweep: S,
+    purge: Option<P>,
+) -> std::result::Result<Option<String>, E>
+where
+    S: FnMut(crate::D1) -> SFut,
+    SFut: Future<Output = ()>,
+    P: FnOnce() -> PFut,
+    PFut: Future<Output = std::result::Result<String, E>>,
+{
+    let sweeps = futures_util::future::join_all(login_dbs.iter().copied().map(&mut sweep));
+    let drain = async {
+        match purge {
+            Some(run_purge) => run_purge().await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (_, purge_result) = futures_util::future::join(sweeps, drain).await;
+    purge_result
 }
 
 /// Removes the login requests that are over, and what answers them, from one database.
@@ -2987,8 +3026,9 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     let want = crate::login_mac(&secret, &key, crate::LOGIN_KIND_CODE, &typed);
     if !crate::constant_time_eq(want.as_bytes(), answer.mac.as_bytes()) {
         // A wrong code counts for the address and for the client, in each hour. Both are counted, whatever the first says
-        let for_address = login_wrong_passes(&deps, flow.db, &format!("hermet login wrong code for {}", tried.address)).await?;
-        let for_client = login_wrong_passes(&deps, flow.db, &format!("hermet login wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"))).await?;
+        let address_key = format!("hermet login wrong code for {}", tried.address);
+        let client_key = format!("hermet login wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"));
+        let (for_address, for_client) = login_wrong_passes(&deps, flow.db, &address_key, &client_key).await?;
         if tried.tries >= crate::LOGIN_CODE_TRIES || !for_address || !for_client {
             login_drop(&db, &key).await;
             console_warn!("login: a code was removed after wrong codes");
@@ -3015,11 +3055,18 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
 
-/// Counts a wrong code under `key` in the hour. `false`: the hour's number was used up before this one. An error of
-/// D1 refuses the request (503): a count that cannot be taken must not let guesses pass uncounted.
-async fn login_wrong_passes(deps: &Deps, db: crate::D1, key: &str) -> std::result::Result<bool, Reject> {
-    match exact_passes(&deps.bindings.env, crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour), key).await {
-        Ok(over) => Ok(over.is_none()),
+/// Counts a wrong code under the address and client keys in the hour, in one D1 batch. `false`: that key's hour
+/// number was used up before this one. An error of D1 refuses the request (503): a count that cannot be taken must
+/// not let guesses pass uncounted.
+async fn login_wrong_passes(deps: &Deps, db: crate::D1, address_key: &str, client_key: &str) -> std::result::Result<(bool, bool), Reject> {
+    match exact_passes_many(&deps.bindings.env, crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour), &[address_key, client_key]).await {
+        Ok(outcomes) => match outcomes.as_slice() {
+            [for_address, for_client] => Ok((for_address.is_none(), for_client.is_none())),
+            _ => {
+                console_error!("login: wrong codes cannot be counted in {}: D1 answered {} results for 2 keys", db.name(), outcomes.len());
+                Err(Reject::Unavailable)
+            }
+        },
         Err(e) => {
             console_error!("login: wrong codes cannot be counted in {}: {e}", db.name());
             Err(Reject::Unavailable)
@@ -5090,7 +5137,7 @@ pub(crate) struct AppCore {
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
 pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What is shown in place of a failed or timed-out Island (plan 8.1).
-const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
+const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#;
 
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
@@ -5748,6 +5795,7 @@ impl<L: SiteLocale> App<L> {
         #[cfg(not(feature = "locales"))]
         let _ = langs_record;
         let mut written = 0;
+        let mut writer = crate::prerender::PrerenderWriter::new(out);
         let origin = crate::prerender::public_origin(self.core.generated);
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
         let mut listed: Vec<(String, Option<String>)> = Vec::new();
@@ -5847,7 +5895,7 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                crate::prerender::write_html(out, self.core.generated, &[], &path, &html, canonical.as_deref())?;
+                writer.write_html(self.core.generated, &[], &path, &html, canonical.as_deref())?;
                 #[cfg(feature = "locales")]
                 if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route)), language) {
                     *record.entry(without.to_string()).or_default() |= 1_u64 << language.index;
@@ -5870,8 +5918,10 @@ impl<L: SiteLocale> App<L> {
         let languages: Option<Vec<crate::markdown::FolderLanguage>> = None;
         // The pages of the folders of Markdown, in each folder's order
         #[cfg(feature = "markdown")]
+        let mut site_cache = crate::markdown::SiteScanCache::default();
+        #[cfg(feature = "markdown")]
         for folder in &self.core.markdown {
-            let read = crate::markdown::read(&folder.folder, folder.standard, languages.as_deref())?;
+            let read = crate::markdown::read_with_cache(&folder.folder, folder.standard, languages.as_deref(), &mut site_cache)?;
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
@@ -5920,7 +5970,7 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: a page of the Markdown of {} ({}): {}", folder.folder.shown(), page.entry().source(), crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                crate::with_head(head, || crate::prerender::write_html(out, generated, script.as_slice(), path, &html, canonical.as_deref()))
+                crate::with_head(head, || writer.write_html(generated, script.as_slice(), path, &html, canonical.as_deref()))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));
@@ -5934,6 +5984,7 @@ impl<L: SiteLocale> App<L> {
                 written += 1;
             }
         }
+        writer.finish()?;
         #[cfg(feature = "locales")]
         self.write_langs_record(&record, !thens.is_empty(), langs_record)?;
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
@@ -8319,6 +8370,97 @@ pub(crate) fn limits_by_client(limits: &[crate::Limit]) -> bool {
     limits.iter().any(|l| l.kept_for() == crate::LimitFor::Client)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExactLimitStatement {
+    Take {
+        period: u64,
+        window: u64,
+        key_hash: String,
+        limit: u32,
+    },
+    Sweep {
+        period: u64,
+        oldest_kept: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExactLimitPlan {
+    Immediate(Vec<Option<u32>>),
+    Batch {
+        seconds_left: u32,
+        statements: Vec<ExactLimitStatement>,
+    },
+}
+
+/// Plans the D1 statements for [`exact_passes_many`]: short-circuits empty keys or a zero limit without touching D1,
+/// otherwise emits one `LIMITS_TAKE_SQL` per key in order followed by a single trailing `LIMITS_SWEEP_SQL`.
+fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str]) -> ExactLimitPlan {
+    if keys.is_empty() {
+        return ExactLimitPlan::Immediate(Vec::new());
+    }
+    let at = crate::ExactWindow::at(now, exact.per());
+    if exact.limit() == 0 {
+        return ExactLimitPlan::Immediate(vec![Some(at.seconds_left); keys.len()]);
+    }
+    let mut statements = Vec::with_capacity(keys.len() + 1);
+    for key in keys {
+        statements.push(ExactLimitStatement::Take {
+            period: at.period,
+            window: at.window,
+            key_hash: crate::limit_key_hash(key),
+            limit: exact.limit(),
+        });
+    }
+    statements.push(ExactLimitStatement::Sweep {
+        period: at.period,
+        oldest_kept: at.oldest_kept(),
+    });
+    ExactLimitPlan::Batch { seconds_left: at.seconds_left, statements }
+}
+
+/// Takes one place of an exact limit for each key in `keys`, in the limit's D1, in one batch with a single trailing
+/// sweep of old windows.
+///
+/// Each entry in the returned vector corresponds to the key at the same index: `None` when within the limit,
+/// `Some(seconds)` when the window's number is used up (with the seconds to the window's end). `Err`: D1 did not do it
+/// (no such binding, no table, an error of the database).
+async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Result<Vec<Option<u32>>> {
+    #[derive(serde::Deserialize)]
+    struct Taken {
+        #[allow(dead_code)]
+        count: u32,
+    }
+    let (seconds_left, plan) = match plan_exact_passes_many(now_secs(), exact, keys) {
+        ExactLimitPlan::Immediate(outcomes) => return Ok(outcomes),
+        ExactLimitPlan::Batch { seconds_left, statements } => (seconds_left, statements),
+    };
+    let db = env.d1(exact.db().name()).map_err(|e| Error::RustError(format!("{} is not a D1 binding of this Worker ({e})", exact.db().name())))?;
+    // The numbers are far below 2^53, so they are exact as JS numbers
+    let mut statements = Vec::with_capacity(plan.len());
+    for stmt in plan {
+        let prepared = match stmt {
+            ExactLimitStatement::Take { period, window, key_hash, limit } => {
+                db.prepare(crate::LIMITS_TAKE_SQL).bind(&[JsValue::from(period as f64), JsValue::from(window as f64), JsValue::from(key_hash), JsValue::from(limit)])?
+            }
+            ExactLimitStatement::Sweep { period, oldest_kept } => {
+                db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[JsValue::from(period as f64), JsValue::from(oldest_kept as f64)])?
+            }
+        };
+        statements.push(prepared);
+    }
+    let results = db.batch(statements).await.map_err(|e| Error::RustError(format!("{e} (the table hermet_limits comes from the site's migrations: hermet::LIMITS_TABLE_SQL)")))?;
+    if results.len() < keys.len() {
+        return Err(Error::RustError("D1 answered nothing".to_string()));
+    }
+    let mut outcomes = Vec::with_capacity(keys.len());
+    for result in results.iter().take(keys.len()) {
+        let taken: Vec<Taken> = result.results()?;
+        outcomes.push(if taken.is_empty() { Some(seconds_left) } else { None });
+    }
+    Ok(outcomes)
+}
+
 /// Takes one place of an exact limit for a call under `key`, in the limit's D1.
 ///
 /// `Ok(None)`: the call is within the limit. `Ok(Some(seconds))`: the window's number is used up, with the seconds to
@@ -8327,22 +8469,7 @@ pub(crate) fn limits_by_client(limits: &[crate::Limit]) -> bool {
 ///
 /// The take and the removal of old windows go in one batch. The key is stored as its SHA-256.
 async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Option<u32>> {
-    #[derive(serde::Deserialize)]
-    struct Taken {
-        #[allow(dead_code)]
-        count: u32,
-    }
-    let at = crate::ExactWindow::at(now_secs(), exact.per());
-    if exact.limit() == 0 {
-        return Ok(Some(at.seconds_left));
-    }
-    let db = env.d1(exact.db().name()).map_err(|e| Error::RustError(format!("{} is not a D1 binding of this Worker ({e})", exact.db().name())))?;
-    // The numbers are far below 2^53, so they are exact as JS numbers
-    let take = db.prepare(crate::LIMITS_TAKE_SQL).bind(&[JsValue::from(at.period as f64), JsValue::from(at.window as f64), JsValue::from(crate::limit_key_hash(key)), JsValue::from(exact.limit())])?;
-    let sweep = db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[JsValue::from(at.period as f64), JsValue::from(at.oldest_kept() as f64)])?;
-    let results = db.batch(vec![take, sweep]).await.map_err(|e| Error::RustError(format!("{e} (the table hermet_limits comes from the site's migrations: hermet::LIMITS_TABLE_SQL)")))?;
-    let taken: Vec<Taken> = results.first().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))?.results()?;
-    Ok(if taken.is_empty() { Some(at.seconds_left) } else { None })
+    exact_passes_many(env, exact, &[key]).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
 }
 
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
@@ -9634,17 +9761,17 @@ mod tests {
         assert_eq!(patches.len(), 2);
         let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
-        assert_eq!(ISLAND_FAILED, r#"<p role="alert">Could not load.</p>"#);
-        assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
-        assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(ISLAND_FAILED, r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#);
+        assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
     }
 
     #[test]
     fn island_outcome_html_emits_alert_for_error_and_timeout() {
         assert_eq!(island_outcome_html(Some(Ok(Some("<p>ok</p>".to_string())))), Some("<p>ok</p>".to_string()));
         assert_eq!(island_outcome_html(Some(Ok(None))), None);
-        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
-        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
+        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
+        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
     }
 
     #[test]
@@ -10767,6 +10894,226 @@ mod tests {
     }
 
 
+    #[test]
+    fn plan_exact_passes_many_batches_keys_with_single_trailing_sweep() {
+        let db = crate::D1::binding("DB");
+        let now = 1_700_000_123u64;
+        let window = crate::ExactWindow::at(now, crate::Per::Hour);
+
+        // Empty keys short-circuit immediately without touching D1.
+        let exact = crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
+        assert_eq!(plan_exact_passes_many(now, exact, &[]), ExactLimitPlan::Immediate(Vec::new()));
+
+        // Zero limit short-circuits immediately with seconds_left per key.
+        let zero = crate::Limit::exact(db, 0, crate::Per::Hour);
+        assert_eq!(
+            plan_exact_passes_many(now, zero, &["a", "b"]),
+            ExactLimitPlan::Immediate(vec![Some(window.seconds_left), Some(window.seconds_left)])
+        );
+
+        // Single key matches exact_passes: 1 Take + 1 Sweep.
+        let single_plan = plan_exact_passes_many(now, exact, &["only-key"]);
+        assert_eq!(
+            single_plan,
+            ExactLimitPlan::Batch {
+                seconds_left: window.seconds_left,
+                statements: vec![
+                    ExactLimitStatement::Take {
+                        period: window.period,
+                        window: window.window,
+                        key_hash: crate::limit_key_hash("only-key"),
+                        limit: crate::LOGIN_WRONG_PER_HOUR,
+                    },
+                    ExactLimitStatement::Sweep { period: window.period, oldest_kept: window.oldest_kept() },
+                ],
+            }
+        );
+
+        // Wrong login code keys (address + client IP): 1 batch with 2 ordered Takes + 1 trailing Sweep (3 statements)
+        // instead of 2 sequential single-key batches (4 statements).
+        let addr_key = "hermet login wrong code for ada@example.com";
+        let client_key = "hermet login wrong code from 203.0.113.10";
+        let batched_plan = plan_exact_passes_many(now, exact, &[addr_key, client_key]);
+        let ExactLimitPlan::Batch { seconds_left, statements } = batched_plan else {
+            panic!("expected batched D1 plan");
+        };
+        assert_eq!(seconds_left, window.seconds_left);
+        assert_eq!(
+            statements,
+            vec![
+                ExactLimitStatement::Take {
+                    period: window.period,
+                    window: window.window,
+                    key_hash: crate::limit_key_hash(addr_key),
+                    limit: crate::LOGIN_WRONG_PER_HOUR,
+                },
+                ExactLimitStatement::Take {
+                    period: window.period,
+                    window: window.window,
+                    key_hash: crate::limit_key_hash(client_key),
+                    limit: crate::LOGIN_WRONG_PER_HOUR,
+                },
+                ExactLimitStatement::Sweep { period: window.period, oldest_kept: window.oldest_kept() },
+            ]
+        );
+        // Compare statement counts: 2 single-key batches (4 statements) vs 1 multi-key batch (3 statements).
+        let single_a = match plan_exact_passes_many(now, exact, &[addr_key]) {
+            ExactLimitPlan::Batch { statements, .. } => statements.len(),
+            ExactLimitPlan::Immediate(_) => 0,
+        };
+        let single_b = match plan_exact_passes_many(now, exact, &[client_key]) {
+            ExactLimitPlan::Batch { statements, .. } => statements.len(),
+            ExactLimitPlan::Immediate(_) => 0,
+        };
+        assert_eq!(single_a + single_b, 4);
+        assert_eq!(statements.len(), 3);
+    }
+
+    #[test]
+    fn run_scheduled_maintenance_runs_login_sweeps_and_purge_queue_concurrently() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, Waker},
+        };
+
+        struct SimIo {
+            remaining_ticks: usize,
+            pending_wakers: Rc<RefCell<Vec<Waker>>>,
+        }
+        impl Future for SimIo {
+            type Output = ();
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.remaining_ticks == 0 {
+                    Poll::Ready(())
+                } else {
+                    self.remaining_ticks -= 1;
+                    self.pending_wakers.borrow_mut().push(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }
+
+        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+            let mut fut = Box::pin(fut);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut ticks = 0usize;
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(out) => return (out, ticks),
+                    Poll::Pending => {
+                        let wakers: Vec<Waker> = pending_wakers.borrow_mut().drain(..).collect();
+                        assert!(!wakers.is_empty(), "future returned Pending without registering a waker");
+                        ticks += 1;
+                        for w in wakers {
+                            w.wake();
+                        }
+                    }
+                }
+            }
+        }
+
+        let db_a = crate::D1::binding("LOGIN_A");
+        let db_b = crate::D1::binding("LOGIN_B");
+        let login_dbs = [db_a, db_b];
+
+        // 2 login DB sweeps (3 ticks, 5 ticks) + active purge queue (4 ticks):
+        // sequential would take 3 + 5 + 4 = 12 ticks; concurrent takes max(3, 5, 4) = 5 ticks.
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let in_flight = Rc::new(Cell::new(0usize));
+        let peak = Rc::new(Cell::new(0usize));
+        let swept = Rc::new(RefCell::new(Vec::new()));
+
+        let fut = {
+            let pending_wakers = pending_wakers.clone();
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            let swept = swept.clone();
+            let pw_purge = pending_wakers.clone();
+            let if_purge = in_flight.clone();
+            let pk_purge = peak.clone();
+            run_scheduled_maintenance(
+                &login_dbs,
+                move |db| {
+                    let pending_wakers = pending_wakers.clone();
+                    let in_flight = in_flight.clone();
+                    let peak = peak.clone();
+                    let swept = swept.clone();
+                    let ticks = if db.name() == "LOGIN_A" { 3 } else { 5 };
+                    async move {
+                        let cur = in_flight.get() + 1;
+                        in_flight.set(cur);
+                        if cur > peak.get() {
+                            peak.set(cur);
+                        }
+                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        in_flight.set(in_flight.get() - 1);
+                        swept.borrow_mut().push(db.name());
+                    }
+                },
+                Some(move || async move {
+                    let cur = if_purge.get() + 1;
+                    if_purge.set(cur);
+                    if cur > pk_purge.get() {
+                        pk_purge.set(cur);
+                    }
+                    SimIo { remaining_ticks: 4, pending_wakers: pw_purge }.await;
+                    if_purge.set(if_purge.get() - 1);
+                    Ok::<String, &'static str>("queue: 2 done".to_string())
+                }),
+            )
+        };
+        let (result, concurrent_ticks) = drive_ticks(fut, &pending_wakers);
+        assert_eq!(result, Ok(Some("queue: 2 done".to_string())));
+        assert_eq!(in_flight.get(), 0);
+        assert_eq!(peak.get(), 3);
+        assert_eq!(concurrent_ticks, 5);
+        assert!(concurrent_ticks < 3 + 5 + 4);
+        assert_eq!(*swept.borrow(), vec!["LOGIN_A", "LOGIN_B"]);
+
+        // A purge error must not cancel in-flight login sweeps and must still propagate after sweeps complete.
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let completed_sweeps = Rc::new(RefCell::new(Vec::new()));
+        let fut = {
+            let pending_wakers = pending_wakers.clone();
+            let completed_sweeps = completed_sweeps.clone();
+            let pw_purge = pending_wakers.clone();
+            run_scheduled_maintenance(
+                &login_dbs,
+                move |db| {
+                    let pending_wakers = pending_wakers.clone();
+                    let completed_sweeps = completed_sweeps.clone();
+                    let ticks = if db.name() == "LOGIN_A" { 3 } else { 4 };
+                    async move {
+                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        completed_sweeps.borrow_mut().push(db.name());
+                    }
+                },
+                Some(move || async move {
+                    SimIo { remaining_ticks: 1, pending_wakers: pw_purge }.await;
+                    Err::<String, &'static str>("renderer unavailable")
+                }),
+            )
+        };
+        let (result, err_ticks) = drive_ticks(fut, &pending_wakers);
+        assert_eq!(result, Err("renderer unavailable"));
+        assert_eq!(err_ticks, 4);
+        assert_eq!(*completed_sweeps.borrow(), vec!["LOGIN_A", "LOGIN_B"]);
+
+        // Empty login_dbs and absent purge_queue both work cleanly.
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let (none_res, none_ticks) = drive_ticks(
+            run_scheduled_maintenance::<_, _, fn() -> std::future::Ready<std::result::Result<String, &'static str>>, _, &'static str>(
+                &[],
+                |_| async {},
+                None,
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(none_res, Ok(None));
+        assert_eq!(none_ticks, 0);
+    }
+
     /// The pages of a site with languages (#302, part 4-a): which path is which page in which language, what the
     /// manifest refuses, and the language a page is rendered in.
     #[cfg(feature = "locales")]
@@ -11303,7 +11650,8 @@ mod tests {
             let ja_setup = read(&out_labels, "ja/docs/setup/index.html");
             assert!(ja_setup.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{ja_setup}");
             assert!(ja_setup.contains("<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n<a href=\"/ja/docs/\" rel=\"prev\"><span>前へ</span> ドキュメント</a>\n</nav>"), "{ja_setup}");
-            assert!(!ja_setup.contains("lang=\"en\""), "{ja_setup}");
+            assert!(ja_setup.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ja_setup}");
+            assert_eq!(ja_setup.match_indices("lang=\"en\"").count(), 1, "{ja_setup}");
             // With a login flow whose `then` is a URL of a list, the record has that URL only, and no page of the folder
             let app = __erase_app(
                 App::new(&GENERATED)

@@ -2,10 +2,11 @@
 // Covers both prefers-reduced-motion: reduce and normal motion on /:
 //  - under reduced motion, all three demo play buttons start idle with distinct "Play <demo>" labels
 //  - the Server Islands response timeline exposes role="group" and its accessible name
-//  - clicking a play button transitions aria-label through Pause, Resume, Pause, and "Play <demo> again"
-//  - clicking a visitor button in the Server Islands demo starts playback and ends with "Play <demo> again"
+//  - the Server Islands demo mounts an empty polite status region ([data-status])
+//  - clicking a play button transitions aria-label through Pause, Resume, Pause, and "Play <demo> again" and announces loading/completion
+//  - clicking visitor buttons announces loading/completion, refreshes on repeat clicks, and cancels stale timers on rapid switches
 //  - omitting data-label on [data-play] falls back to "demo" rather than "undefined"
-//  - under normal motion, scrolling a demo into view auto-plays and transitions through Pause, Resume, and Play again
+//  - under normal motion, scrolling a demo into view auto-plays silently and transitions through Pause, Resume, and Play again
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
@@ -54,6 +55,7 @@ const readButtons = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("reduced-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
         await page.evaluate(() => customElements.whenDefined("x-island-demo"));
 
@@ -93,22 +95,60 @@ const readButtons = (page) =>
           timelineAx ? { role: timelineAx.role && timelineAx.role.value, name: timelineAx.name && timelineAx.name.value } : null,
         );
 
+        // Verify the Server Islands demo mounts an empty polite status live region
+        const statusAttr = await page.evaluate(() => {
+          const el = document.querySelector("x-island-demo [data-status]");
+          return el
+            ? {
+                role: el.getAttribute("role"),
+                ariaLive: el.getAttribute("aria-live"),
+                ariaAtomic: el.getAttribute("aria-atomic"),
+                hasSr: el.classList.contains("sr"),
+                text: el.textContent,
+              }
+            : null;
+        });
+        check(
+          "reduced-motion /: island demo mounts empty polite status region with .sr",
+          statusAttr !== null &&
+            statusAttr.role === "status" &&
+            statusAttr.ariaLive === "polite" &&
+            statusAttr.ariaAtomic === "true" &&
+            statusAttr.hasSr &&
+            statusAttr.text === "",
+          statusAttr,
+        );
+
         // Click the Server Islands demo play button: Play -> Pause -> Resume -> Pause -> Play again
         const islandPlay = page.locator("x-island-demo [data-play]");
+        const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
+
         await islandPlay.click();
         const playing = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const manualLoading = await readStatus();
         check(
           "reduced-motion /: clicking play sets Pause label",
           playing.state === "playing" && playing.ariaLabel === "Pause Server Islands demo",
           playing,
         );
+        check(
+          "reduced-motion /: manual play announces Member loading status",
+          manualLoading === "Loading Server Islands for Member.",
+          manualLoading,
+        );
 
         await islandPlay.click();
         const paused = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const pausedStatus = await readStatus();
         check(
           "reduced-motion /: clicking while playing sets Resume label",
           paused.state === "paused" && paused.ariaLabel === "Resume Server Islands demo",
           paused,
+        );
+        check(
+          "reduced-motion /: pausing mid-run does not announce completion early",
+          pausedStatus === "Loading Server Islands for Member.",
+          pausedStatus,
         );
 
         await islandPlay.click();
@@ -124,10 +164,16 @@ const readButtons = (page) =>
           { timeout: 10000 },
         );
         const finished = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const manualDone = await readStatus();
         check(
           "reduced-motion /: after playback finishes, label becomes 'Play Server Islands demo again'",
           finished.state === "idle" && finished.ariaLabel === "Play Server Islands demo again",
           finished,
+        );
+        check(
+          "reduced-motion /: manual play announces Member completion summary",
+          manualDone === "Member loaded: Hi, mika, mika's cart (2 items).",
+          manualDone,
         );
 
         // Clicking a visitor button calls stage.start() and updates label to Pause -> Play again
@@ -139,17 +185,72 @@ const readButtons = (page) =>
           visitorPlaying,
         );
         await page.waitForFunction(
+          () => document.querySelector("x-island-demo [data-status]").textContent === "Loading Server Islands for VIP.",
+          { timeout: 2000 },
+        );
+        check("reduced-motion /: clicking VIP announces VIP loading status", true);
+
+        await page.waitForFunction(
           () => document.querySelector("x-island-demo [data-play]").dataset.state === "idle",
           { timeout: 10000 },
         );
         const visitorFinished = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const vipDone = await readStatus();
         check(
           "reduced-motion /: visitor playback finishes with 'Play Server Islands demo again'",
           visitorFinished.state === "idle" && visitorFinished.ariaLabel === "Play Server Islands demo again",
           visitorFinished,
         );
+        check(
+          "reduced-motion /: VIP playback announces VIP completion summary",
+          vipDone === "VIP loaded: Hi, ren, ren's cart (5 items).",
+          vipDone,
+        );
+
+        // Rapid persona switch: Guest -> VIP cancels stale Guest loading timer and never announces Guest completion
+        await page.evaluate(() => {
+          window.__statusLog = [];
+          const el = document.querySelector("x-island-demo [data-status]");
+          window.__statusObserver = new MutationObserver(() => {
+            if (el.textContent) window.__statusLog.push(el.textContent);
+          });
+          window.__statusObserver.observe(el, { childList: true, characterData: true, subtree: true });
+        });
+        await page.locator('x-island-demo [data-as="guest"]').click();
+        await page.locator('x-island-demo [data-as="vip"]').click();
+        await page.waitForFunction(
+          () => document.querySelector("x-island-demo [data-play]").dataset.state === "idle",
+          { timeout: 10000 },
+        );
+        const rapidLog = await page.evaluate(() => {
+          window.__statusObserver.disconnect();
+          return window.__statusLog;
+        });
+        check(
+          "reduced-motion /: rapid Guest -> VIP switch cancels stale Guest timers and only announces VIP",
+          rapidLog.length === 2 &&
+            rapidLog[0] === "Loading Server Islands for VIP." &&
+            rapidLog[1] === "VIP loaded: Hi, ren, ren's cart (5 items).",
+          rapidLog,
+        );
+
+        // Clicking Guest to completion verifies Guest copy (Log in, 0 items)
+        await page.locator('x-island-demo [data-as="guest"]').click();
+        await page.waitForFunction(
+          () => document.querySelector("x-island-demo [data-play]").dataset.state === "idle",
+          { timeout: 10000 },
+        );
+        const guestDone = await readStatus();
+        check(
+          "reduced-motion /: Guest playback announces Guest completion summary",
+          guestDone === "Guest loaded: Log in, Guest cart (0 items).",
+          guestDone,
+        );
 
         // Fallback when data-label is omitted on [data-play]
+        await page.locator("#rust x-stage").scrollIntoViewIfNeeded();
+        await page.evaluate(() => customElements.whenDefined("x-terminal"));
+        await page.waitForFunction(() => document.querySelector("#rust x-terminal")?.dataset.ready === "1");
         const terminalPlay = page.locator("#rust x-stage [data-play]");
         await terminalPlay.evaluate((b) => b.removeAttribute("data-label"));
         await terminalPlay.click();
@@ -182,21 +283,27 @@ const readButtons = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
-        await page.evaluate(() => customElements.whenDefined("x-stage"));
-        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
-
         const islandStage = page.locator("#cache x-stage");
         await islandStage.scrollIntoViewIfNeeded();
+        await page.evaluate(() => customElements.whenDefined("x-stage"));
+        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
         await page.waitForFunction(
           () => document.querySelector("#cache x-stage [data-play]").dataset.state === "playing",
           { timeout: 5000 },
         );
         const islandPlay = page.locator("#cache x-stage [data-play]");
+        const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
         const autoPlaying = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const autoPlayingStatus = await readStatus();
         check(
           "normal-motion /: scrolling demo into view auto-plays with Pause label",
           autoPlaying.state === "playing" && autoPlaying.ariaLabel === "Pause Server Islands demo",
           autoPlaying,
+        );
+        check(
+          "normal-motion /: scroll auto-play keeps status region silent while playing",
+          autoPlayingStatus === "",
+          autoPlayingStatus,
         );
 
         await islandPlay.click();
@@ -213,13 +320,93 @@ const readButtons = (page) =>
           { timeout: 10000 },
         );
         const finished = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
+        const autoFinishedStatus = await readStatus();
         check(
           "normal-motion /: completing auto-played demo sets 'Play Server Islands demo again'",
           finished.state === "idle" && finished.ariaLabel === "Play Server Islands demo again",
           finished,
         );
+        check(
+          "normal-motion /: scroll auto-play keeps status region silent after completion",
+          autoFinishedStatus === "",
+          autoFinishedStatus,
+        );
+
+        // Manual replay after auto-play announces loading and completion
+        await islandPlay.click();
+        const replayLoading = await readStatus();
+        check(
+          "normal-motion /: manual replay after auto-play announces loading status",
+          replayLoading === "Loading Server Islands for Member.",
+          replayLoading,
+        );
+        await page.waitForFunction(
+          () => document.querySelector("#cache x-stage [data-play]").dataset.state === "idle",
+          { timeout: 10000 },
+        );
+        const replayDone = await readStatus();
+        check(
+          "normal-motion /: manual replay after auto-play announces completion summary",
+          replayDone === "Member loaded: Hi, mika, mika's cart (2 items).",
+          replayDone,
+        );
 
         check("normal-motion /: raised no error", errors.length === 0, errors);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 3. Normal motion: manual start before half visible, then scrolling into view clears the status region
+    {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        reducedMotion: "no-preference",
+      });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+      page.on("pageerror", (e) => errors.push(String(e)));
+
+      try {
+        const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
+        check("normal-motion hand-start /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.evaluate(() => customElements.whenDefined("x-stage"));
+        await page.evaluate(() => customElements.whenDefined("x-island-demo"));
+
+        const readStatus = () => page.evaluate(() => document.querySelector("x-island-demo [data-status]").textContent);
+        const beforeStart = await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").dataset.state);
+        check("normal-motion hand-start /: demo starts idle before scrolling into view", beforeStart === "idle", beforeStart);
+
+        // Start manually without scrolling into view
+        await page.evaluate(() => document.querySelector("#cache x-stage [data-play]").click());
+        const handLoading = await readStatus();
+        check(
+          "normal-motion hand-start /: manual start before half visible announces loading status",
+          handLoading === "Loading Server Islands for Member.",
+          handLoading,
+        );
+
+        // Scroll into view so IntersectionObserver restarts the demo automatically
+        await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
+        await page.waitForFunction(
+          () => document.querySelector("x-island-demo [data-status]").textContent === "",
+          { timeout: 5000 },
+        );
+        check("normal-motion hand-start /: scroll auto-restart clears prior loading status", true);
+
+        await page.waitForFunction(
+          () => document.querySelector("#cache x-stage [data-play]").dataset.state === "idle",
+          { timeout: 10000 },
+        );
+        const afterAutoRestart = await readStatus();
+        check(
+          "normal-motion hand-start /: status region remains empty after auto-restarted run finishes",
+          afterAutoRestart === "",
+          afterAutoRestart,
+        );
+
+        check("normal-motion hand-start /: raised no error", errors.length === 0, errors);
       } finally {
         await context.close();
       }
