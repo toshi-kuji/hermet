@@ -1702,6 +1702,222 @@ impl<H> RoomCall<H> {
         let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-deserializations"), Method::Get)?).await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
+
+    /// For Hermet's own tests: the number of `REFUSALS_KEY` storage reads and `get_alarm` calls this room has made
+    /// since a fault was last set on it.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_storage_reads(&self) -> Result<(usize, usize)> {
+        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-storage-reads"), Method::Get)?).await?;
+        serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
+    }
+}
+
+/// Cached state of a room's Durable Object alarm in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlarmCache {
+    /// Not yet loaded from storage, or invalidated before a write / on alarm entry.
+    Unknown,
+    /// Loaded from storage and known to have no alarm armed.
+    Unset,
+    /// Known to be armed at this Unix millisecond timestamp.
+    Armed(u64),
+}
+
+/// Abstraction over the room's Durable Object storage for refusals and alarms so cache behavior can be unit-tested
+/// natively without a JS runtime.
+trait RoomCacheStorage {
+    fn get_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + '_>>;
+    fn put_refusals_raw(&self, text: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>>;
+    fn delete_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>>;
+    fn get_alarm_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<i64>>> + '_>>;
+    fn set_alarm_raw(&self, at_ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>>;
+}
+
+struct DurableRoomStorage<'a>(&'a State);
+
+impl RoomCacheStorage for DurableRoomStorage<'_> {
+    fn get_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + '_>> {
+        Box::pin(async move { self.0.storage().get::<String>(REFUSALS_KEY).await })
+    }
+
+    fn put_refusals_raw(&self, text: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+        Box::pin(async move { self.0.storage().put(REFUSALS_KEY, text).await })
+    }
+
+    fn delete_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+        Box::pin(async move {
+            self.0.storage().delete(REFUSALS_KEY).await?;
+            Ok(())
+        })
+    }
+
+    fn get_alarm_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<i64>>> + '_>> {
+        Box::pin(async move { self.0.storage().get_alarm().await })
+    }
+
+    fn set_alarm_raw(&self, at_ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+        Box::pin(async move { self.0.storage().set_alarm(members::alarm_at(at_ms)).await })
+    }
+}
+
+/// In-memory cache of `REFUSALS_KEY` and the armed alarm timestamp for a warm `WebSocketRoomObject`.
+struct RoomCache {
+    /// Cached `REFUSALS_KEY` entries; `None` before first load or while a write is in flight / failed.
+    refusals: RefCell<Option<Vec<Refusal>>>,
+    /// Cached Durable Object alarm state.
+    alarm: Cell<AlarmCache>,
+    /// Monotonic write generation for `refusals` so an in-flight read or earlier write cannot clobber newer state.
+    refusals_gen: Cell<u64>,
+    /// Monotonic write/invalidation generation for `alarm`.
+    alarm_gen: Cell<u64>,
+    #[cfg(feature = "test-faults")]
+    refusal_reads: Cell<usize>,
+    #[cfg(feature = "test-faults")]
+    alarm_reads: Cell<usize>,
+    #[cfg(feature = "test-faults")]
+    fail_next_refusal_put: Cell<bool>,
+    #[cfg(feature = "test-faults")]
+    fail_next_alarm_set: Cell<bool>,
+}
+
+impl RoomCache {
+    fn new() -> Self {
+        Self {
+            refusals: RefCell::new(None),
+            alarm: Cell::new(AlarmCache::Unknown),
+            refusals_gen: Cell::new(0),
+            alarm_gen: Cell::new(0),
+            #[cfg(feature = "test-faults")]
+            refusal_reads: Cell::new(0),
+            #[cfg(feature = "test-faults")]
+            alarm_reads: Cell::new(0),
+            #[cfg(feature = "test-faults")]
+            fail_next_refusal_put: Cell::new(false),
+            #[cfg(feature = "test-faults")]
+            fail_next_alarm_set: Cell::new(false),
+        }
+    }
+
+    fn invalidate_alarm(&self) {
+        self.alarm.set(AlarmCache::Unknown);
+        self.alarm_gen.set(self.alarm_gen.get().wrapping_add(1));
+    }
+
+    async fn hydrate_refusals<S: RoomCacheStorage>(&self, storage: &S) -> Result<Vec<Refusal>> {
+        if let Some(cached) = self.refusals.borrow().as_ref() {
+            return Ok(cached.clone());
+        }
+        let gen = self.refusals_gen.get();
+        #[cfg(feature = "test-faults")]
+        self.refusal_reads.set(self.refusal_reads.get().saturating_add(1));
+        let loaded = match storage.get_refusals_raw().await? {
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|e| Error::RustError(format!("the room's list of refused connections cannot be read: {e}")))?,
+            None => Vec::new(),
+        };
+        if self.refusals_gen.get() == gen {
+            let mut slot = self.refusals.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(loaded.clone());
+            }
+        }
+        Ok(loaded)
+    }
+
+    async fn hydrate_alarm<S: RoomCacheStorage>(&self, storage: &S) -> Result<AlarmCache> {
+        let current = self.alarm.get();
+        if current != AlarmCache::Unknown {
+            return Ok(current);
+        }
+        let gen = self.alarm_gen.get();
+        #[cfg(feature = "test-faults")]
+        self.alarm_reads.set(self.alarm_reads.get().saturating_add(1));
+        let loaded = match storage.get_alarm_raw().await? {
+            Some(set) => AlarmCache::Armed(set as u64),
+            None => AlarmCache::Unset,
+        };
+        if self.alarm_gen.get() == gen && self.alarm.get() == AlarmCache::Unknown {
+            self.alarm.set(loaded);
+        }
+        Ok(loaded)
+    }
+
+    /// Hydrates both caches when cold, overlapping `get_alarm` and `REFUSALS_KEY` in a single round-trip.
+    async fn hydrate_for_connect<S: RoomCacheStorage>(&self, storage: &S) -> Result<Option<Vec<Refusal>>> {
+        let need_alarm = self.alarm.get() == AlarmCache::Unknown;
+        let need_refusals = self.refusals.borrow().is_none();
+        match (need_alarm, need_refusals) {
+            (true, true) => {
+                let (_, loaded) = futures_util::future::try_join(
+                    self.hydrate_alarm(storage),
+                    self.hydrate_refusals(storage),
+                )
+                .await?;
+                Ok(Some(loaded))
+            }
+            (true, false) => {
+                self.hydrate_alarm(storage).await?;
+                Ok(None)
+            }
+            (false, true) => Ok(Some(self.hydrate_refusals(storage).await?)),
+            (false, false) => Ok(None),
+        }
+    }
+
+    async fn put_refusals<S: RoomCacheStorage>(&self, storage: &S, refusals: Vec<Refusal>) -> Result<()> {
+        let text = serde_json::to_string(&refusals).map_err(|e| Error::RustError(e.to_string()))?;
+        *self.refusals.borrow_mut() = None;
+        let gen = self.refusals_gen.get().wrapping_add(1);
+        self.refusals_gen.set(gen);
+        #[cfg(feature = "test-faults")]
+        if self.fail_next_refusal_put.replace(false) {
+            return Err(Error::RustError("test fault: refusal storage write failed".into()));
+        }
+        storage.put_refusals_raw(text).await?;
+        if self.refusals_gen.get() == gen {
+            *self.refusals.borrow_mut() = Some(refusals);
+        }
+        Ok(())
+    }
+
+    async fn delete_refusals<S: RoomCacheStorage>(&self, storage: &S) -> Result<()> {
+        *self.refusals.borrow_mut() = None;
+        let gen = self.refusals_gen.get().wrapping_add(1);
+        self.refusals_gen.set(gen);
+        storage.delete_refusals_raw().await?;
+        if self.refusals_gen.get() == gen {
+            *self.refusals.borrow_mut() = Some(Vec::new());
+        }
+        Ok(())
+    }
+
+    async fn alarm_by<S: RoomCacheStorage>(&self, storage: &S, at_ms: u64) -> Result<()> {
+        let current = match self.alarm.get() {
+            AlarmCache::Unknown => self.hydrate_alarm(storage).await?,
+            known => known,
+        };
+        let needs_set = match current {
+            AlarmCache::Armed(set) => set > at_ms,
+            AlarmCache::Unset | AlarmCache::Unknown => true,
+        };
+        if needs_set {
+            self.alarm.set(AlarmCache::Unknown);
+            let gen = self.alarm_gen.get().wrapping_add(1);
+            self.alarm_gen.set(gen);
+            #[cfg(feature = "test-faults")]
+            if self.fail_next_alarm_set.replace(false) {
+                return Err(Error::RustError("test fault: alarm storage write failed".into()));
+            }
+            storage.set_alarm_raw(at_ms).await?;
+            if self.alarm_gen.get() == gen {
+                self.alarm.set(AlarmCache::Armed(at_ms));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What the class `HermetWebSocketRoom` does: one object is one room of one route.
@@ -1727,6 +1943,8 @@ pub struct WebSocketRoomObject {
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
     /// looks here, without a wait; the storage has the same for an object that started again
     recent: RefCell<Vec<Refusal>>,
+    /// In-memory cache of `REFUSALS_KEY` and the armed alarm timestamp for this warm room object.
+    cache: RoomCache,
     /// The sessions of which a connection is being accepted now, by user tag and session: how many, and the highest
     /// number of a use that a connection of the session which closed meanwhile carried (`Departure`). The room
     /// tells the record nothing of such a session's leaving while one is being accepted. In memory only: an object
@@ -1754,7 +1972,7 @@ fn refusal(status: u16) -> Result<Response> {
 impl WebSocketRoomObject {
     pub fn new(state: State, env: Env, app: fn() -> App) -> Self {
         WebSocketRoomObject {
-            state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
+            state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), cache: RoomCache::new(), entering: RefCell::default(),
             #[cfg(feature = "test-faults")]
             fail_next_clear: Cell::new(false),
             #[cfg(feature = "test-faults")]
@@ -1770,19 +1988,22 @@ impl WebSocketRoomObject {
 
     /// What the room keeps of the notices it has confirmed.
     async fn stored_refusals(&self) -> Result<Vec<Refusal>> {
-        match self.state.storage().get::<String>(REFUSALS_KEY).await? {
-            Some(text) => serde_json::from_str(&text).map_err(|e| Error::RustError(format!("the room's list of refused connections cannot be read: {e}"))),
-            None => Ok(Vec::new()),
-        }
+        self.cache.hydrate_refusals(&DurableRoomStorage(&self.state)).await
+    }
+
+    /// Writes the room's list of confirmed notices to storage and updates the in-memory cache.
+    async fn put_refusals(&self, refusals: Vec<Refusal>) -> Result<()> {
+        self.cache.put_refusals(&DurableRoomStorage(&self.state), refusals).await
+    }
+
+    /// Deletes the room's list of confirmed notices from storage and updates the in-memory cache.
+    async fn delete_refusals(&self) -> Result<()> {
+        self.cache.delete_refusals(&DurableRoomStorage(&self.state)).await
     }
 
     /// Sets the room's alarm for `at_ms`, unless it is set for an earlier time already.
     async fn alarm_by(&self, at_ms: u64) -> Result<()> {
-        let storage = self.state.storage();
-        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at_ms) {
-            storage.set_alarm(members::alarm_at(at_ms)).await?;
-        }
-        Ok(())
+        self.cache.alarm_by(&DurableRoomStorage(&self.state), at_ms).await
     }
 
     #[cfg(feature = "test-faults")]
@@ -1819,10 +2040,22 @@ impl WebSocketRoomObject {
         if expires_ms <= runtime::now_ms() {
             return refused(401);
         }
-        self.alarm_by(expires_ms).await?;
+        let storage = DurableRoomStorage(&self.state);
+        let fallback_refusals = self.cache.hydrate_for_connect(&storage).await?;
+        self.cache.alarm_by(&storage, expires_ms).await?;
+        let loaded_after = if self.cache.refusals.borrow().is_none() && fallback_refusals.is_none() {
+            Some(self.cache.hydrate_refusals(&storage).await?)
+        } else {
+            None
+        };
         // A notice can have come while the record was asked: the registration was used before the end, and the
         // room was told to refuse what it covers. Nothing waits between this look and the accepting
-        let stored = self.stored_refusals().await?;
+        let cached_guard = self.cache.refusals.borrow();
+        let stored: &[Refusal] = cached_guard
+            .as_deref()
+            .or(fallback_refusals.as_deref())
+            .or(loaded_after.as_deref())
+            .unwrap_or(&[]);
         let now = runtime::now_ms();
         let recent = self.recent.borrow();
         if let Some(told) = stored.iter().chain(recent.iter()).find(|told| told.until_ms >= now && told.covers(&member.tag, &member.session, member.number)) {
@@ -1929,7 +2162,7 @@ impl WebSocketRoomObject {
         let mut stored = self.stored_refusals().await?;
         stored.retain(|told| told.until_ms >= now);
         stored.push(told.clone());
-        self.state.storage().put(REFUSALS_KEY, serde_json::to_string(&stored).map_err(|e| Error::RustError(e.to_string()))?).await?;
+        self.put_refusals(stored).await?;
         // The alarm drops the entry once the registrations it covers are past their time
         self.alarm_by(told.until_ms + 1).await?;
         let (code, reason) = match told.reason {
@@ -1953,6 +2186,8 @@ impl WebSocketRoomObject {
     /// The room's alarm: closes the connections whose session has expired, and drops what the room no longer has to
     /// refuse. It does not ask whether a session was ended.
     pub async fn alarm(&self) -> Result<Response> {
+        // The runtime clears a fired alarm on invocation; invalidate before any await.
+        self.cache.invalidate_alarm();
         // A stopped route's connections are closed where this version runs
         let ttl_secs = self.room().map_or(0, |(room, _)| room.ttl_secs());
         #[cfg(feature = "test-faults")]
@@ -1975,10 +2210,10 @@ impl WebSocketRoomObject {
         if !stored.is_empty() {
             stored.retain(|told| told.until_ms >= now);
             if stored.is_empty() {
-                self.state.storage().delete(REFUSALS_KEY).await?;
+                self.delete_refusals().await?;
             } else {
-                self.state.storage().put(REFUSALS_KEY, serde_json::to_string(&stored).map_err(|e| Error::RustError(e.to_string()))?).await?;
                 stored.iter().for_each(|told| by(told.until_ms + 1));
+                self.put_refusals(stored).await?;
             }
         }
         if let Some(next) = next {
@@ -2053,11 +2288,23 @@ impl WebSocketRoomObject {
                 }
                 return Response::error("Not Found", 404);
             }
+            if fault == "fail-refusal-put" {
+                self.cache.fail_next_refusal_put.set(true);
+                return Ok(Response::empty()?.with_status(204));
+            }
+            if fault == "fail-alarm-set" {
+                self.cache.fail_next_alarm_set.set(true);
+                return Ok(Response::empty()?.with_status(204));
+            }
             self.state.storage().put("hermet:test-fault", fault).await?;
             self.state.storage().delete("hermet:test-lost").await?;
             self.state.storage().delete("hermet:test-checks").await?;
             self.check_failed.set(0);
             self.deserializations.set(0);
+            self.cache.refusal_reads.set(0);
+            self.cache.alarm_reads.set(0);
+            self.cache.fail_next_refusal_put.set(false);
+            self.cache.fail_next_alarm_set.set(false);
             return Ok(Response::empty()?.with_status(204));
         }
         #[cfg(feature = "test-faults")]
@@ -2067,6 +2314,10 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-deserializations") {
             return Response::ok(self.deserializations.get().to_string());
+        }
+        #[cfg(feature = "test-faults")]
+        if (req.method(), url.path()) == (Method::Get, "/test-storage-reads") {
+            return Response::ok(format!("[{},{}]", self.cache.refusal_reads.get(), self.cache.alarm_reads.get()));
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-lost") {
@@ -3002,5 +3253,282 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct MockRoomStorage {
+        refusals_json: RefCell<Option<String>>,
+        alarm_ms: Cell<Option<i64>>,
+        refusal_gets: Cell<usize>,
+        refusal_puts: Cell<usize>,
+        refusal_deletes: Cell<usize>,
+        alarm_gets: Cell<usize>,
+        alarm_sets: Cell<usize>,
+        fail_put: Cell<bool>,
+        fail_delete: Cell<bool>,
+        fail_set_alarm: Cell<bool>,
+        /// When true, `get_refusals_raw` and `get_alarm_raw` yield `Poll::Pending` once before completing so tests
+        /// can verify `try_join` starts both reads concurrently before either resolves.
+        yield_once: Cell<bool>,
+    }
+
+    impl MockRoomStorage {
+        fn new(refusals_json: Option<String>, alarm_ms: Option<i64>) -> Self {
+            Self {
+                refusals_json: RefCell::new(refusals_json),
+                alarm_ms: Cell::new(alarm_ms),
+                refusal_gets: Cell::new(0),
+                refusal_puts: Cell::new(0),
+                refusal_deletes: Cell::new(0),
+                alarm_gets: Cell::new(0),
+                alarm_sets: Cell::new(0),
+                fail_put: Cell::new(false),
+                fail_delete: Cell::new(false),
+                fail_set_alarm: Cell::new(false),
+                yield_once: Cell::new(false),
+            }
+        }
+    }
+
+    struct YieldOnce(bool);
+    impl std::future::Future for YieldOnce {
+        type Output = ();
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if self.0 {
+                self.0 = false;
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        }
+    }
+
+    impl RoomCacheStorage for MockRoomStorage {
+        fn get_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + '_>> {
+            Box::pin(async move {
+                self.refusal_gets.set(self.refusal_gets.get() + 1);
+                if self.yield_once.get() {
+                    YieldOnce(true).await;
+                }
+                Ok(self.refusals_json.borrow().clone())
+            })
+        }
+
+        fn put_refusals_raw(&self, text: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(async move {
+                self.refusal_puts.set(self.refusal_puts.get() + 1);
+                if self.fail_put.get() {
+                    return Err(Error::RustError("mock put failed".into()));
+                }
+                *self.refusals_json.borrow_mut() = Some(text);
+                Ok(())
+            })
+        }
+
+        fn delete_refusals_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(async move {
+                self.refusal_deletes.set(self.refusal_deletes.get() + 1);
+                if self.fail_delete.get() {
+                    return Err(Error::RustError("mock delete failed".into()));
+                }
+                *self.refusals_json.borrow_mut() = None;
+                Ok(())
+            })
+        }
+
+        fn get_alarm_raw(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<i64>>> + '_>> {
+            Box::pin(async move {
+                self.alarm_gets.set(self.alarm_gets.get() + 1);
+                if self.yield_once.get() {
+                    YieldOnce(true).await;
+                }
+                Ok(self.alarm_ms.get())
+            })
+        }
+
+        fn set_alarm_raw(&self, at_ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(async move {
+                self.alarm_sets.set(self.alarm_sets.get() + 1);
+                if self.fail_set_alarm.get() {
+                    return Err(Error::RustError("mock set_alarm failed".into()));
+                }
+                self.alarm_ms.set(Some(at_ms as i64));
+                Ok(())
+            })
+        }
+    }
+
+    fn poll_to_completion<F: std::future::Future>(fut: F) -> F::Output {
+        use std::task::{Context, Poll, Wake, Waker};
+        struct NoopWake;
+        impl Wake for NoopWake {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+        let waker = Waker::from(std::sync::Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                return out;
+            }
+        }
+    }
+
+    fn sample_refusal(user: &str, session: &str, until_ms: u64, reason: Reason) -> Refusal {
+        Refusal { user: user.into(), sessions: Some(vec![session.into()]), number: 1, until_ms, reason }
+    }
+
+    #[test]
+    fn room_cache_cold_overlap_and_warm_handshakes() {
+        use std::task::{Context, Poll, Wake, Waker};
+        struct NoopWake;
+        impl Wake for NoopWake {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        let storage = MockRoomStorage::new(None, None);
+        storage.yield_once.set(true);
+        let cache = RoomCache::new();
+
+        // First poll of hydrate_for_connect starts BOTH get_alarm and REFUSALS_KEY concurrently before either resolves.
+        let waker = Waker::from(std::sync::Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut fut = std::pin::pin!(cache.hydrate_for_connect(&storage));
+            assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+            assert_eq!(storage.alarm_gets.get(), 1, "cold hydration must start get_alarm immediately");
+            assert_eq!(storage.refusal_gets.get(), 1, "cold hydration must start REFUSALS_KEY read concurrently");
+            assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(_)))));
+        }
+        assert_eq!(cache.alarm.get(), AlarmCache::Unset);
+        assert_eq!(cache.refusals.borrow().as_deref(), Some(&[][..]));
+
+        // Arming the first alarm uses the cached Unset state without calling get_alarm again.
+        poll_to_completion(cache.alarm_by(&storage, 10_000)).unwrap();
+        assert_eq!(storage.alarm_gets.get(), 1);
+        assert_eq!(storage.alarm_sets.get(), 1);
+        assert_eq!(cache.alarm.get(), AlarmCache::Armed(10_000));
+
+        // 20 warm handshakes with later/equal expiry perform zero storage reads, zero get_alarm, zero set_alarm.
+        for i in 0..20 {
+            let loaded = poll_to_completion(cache.hydrate_for_connect(&storage)).unwrap();
+            assert!(loaded.is_none());
+            poll_to_completion(cache.alarm_by(&storage, 10_000 + i * 1_000)).unwrap();
+            assert!(cache.refusals.borrow().is_some());
+        }
+        assert_eq!(storage.refusal_gets.get(), 1);
+        assert_eq!(storage.alarm_gets.get(), 1);
+        assert_eq!(storage.alarm_sets.get(), 1);
+
+        // An earlier expiry re-arms the alarm without calling get_alarm.
+        poll_to_completion(cache.alarm_by(&storage, 5_000)).unwrap();
+        assert_eq!(storage.alarm_gets.get(), 1);
+        assert_eq!(storage.alarm_sets.get(), 2);
+        assert_eq!(cache.alarm.get(), AlarmCache::Armed(5_000));
+    }
+
+    #[test]
+    fn room_cache_write_through_alarm_pruning_and_failure_invalidation() {
+        let storage = MockRoomStorage::new(None, Some(20_000));
+        let cache = RoomCache::new();
+
+        // Cold load
+        poll_to_completion(cache.hydrate_for_connect(&storage)).unwrap();
+        assert_eq!(storage.refusal_gets.get(), 1);
+        assert_eq!(storage.alarm_gets.get(), 1);
+        assert_eq!(cache.alarm.get(), AlarmCache::Armed(20_000));
+
+        // close_notice write-through updates cache and later reads hit memory (0 extra gets).
+        let r1 = sample_refusal("u1", "s1", 10_000, Reason::SessionEnded);
+        let r2 = sample_refusal("u2", "s2", 30_000, Reason::Removed);
+        poll_to_completion(cache.put_refusals(&storage, vec![r1.clone(), r2.clone()])).unwrap();
+        assert_eq!(storage.refusal_puts.get(), 1);
+        let read_back = poll_to_completion(cache.hydrate_refusals(&storage)).unwrap();
+        assert_eq!(read_back, vec![r1.clone(), r2.clone()]);
+        assert_eq!(storage.refusal_gets.get(), 1, "write-through keeps refusal cache warm");
+
+        // alarm() entry invalidates alarm cache so next alarm_by re-reads get_alarm.
+        cache.invalidate_alarm();
+        assert_eq!(cache.alarm.get(), AlarmCache::Unknown);
+        storage.alarm_ms.set(None);
+        // Prune expired r1, keep r2 via put_refusals, then re-arm alarm.
+        poll_to_completion(cache.put_refusals(&storage, vec![r2.clone()])).unwrap();
+        poll_to_completion(cache.alarm_by(&storage, 30_001)).unwrap();
+        assert_eq!(storage.alarm_gets.get(), 2);
+        assert_eq!(storage.alarm_sets.get(), 1);
+        assert_eq!(cache.alarm.get(), AlarmCache::Armed(30_001));
+        assert_eq!(cache.refusals.borrow().as_deref(), Some(&[r2.clone()][..]));
+
+        // Prune last refusal via delete_refusals -> cache updated to Some([]).
+        poll_to_completion(cache.delete_refusals(&storage)).unwrap();
+        assert_eq!(storage.refusal_deletes.get(), 1);
+        assert_eq!(cache.refusals.borrow().as_deref(), Some(&[][..]));
+        assert_eq!(storage.refusal_gets.get(), 1);
+
+        // Simulated put failure invalidates refusal cache so next read reloads ground truth from storage.
+        storage.fail_put.set(true);
+        assert!(poll_to_completion(cache.put_refusals(&storage, vec![r1.clone()])).is_err());
+        assert!(cache.refusals.borrow().is_none(), "failed put must leave refusal cache invalidated");
+        storage.fail_put.set(false);
+        let reloaded = poll_to_completion(cache.hydrate_refusals(&storage)).unwrap();
+        assert!(reloaded.is_empty(), "reloaded ground truth after failed put");
+        assert_eq!(storage.refusal_gets.get(), 2);
+
+        // Simulated delete failure invalidates refusal cache so next read reloads ground truth from storage.
+        poll_to_completion(cache.put_refusals(&storage, vec![r2.clone()])).unwrap();
+        storage.fail_delete.set(true);
+        assert!(poll_to_completion(cache.delete_refusals(&storage)).is_err());
+        assert!(cache.refusals.borrow().is_none(), "failed delete must leave refusal cache invalidated");
+        storage.fail_delete.set(false);
+        let reloaded = poll_to_completion(cache.hydrate_refusals(&storage)).unwrap();
+        assert_eq!(reloaded, vec![r2]);
+        assert_eq!(storage.refusal_gets.get(), 3);
+
+        // Simulated set_alarm failure invalidates alarm cache so next alarm_by reloads from storage.
+        storage.fail_set_alarm.set(true);
+        assert!(poll_to_completion(cache.alarm_by(&storage, 1_000)).is_err());
+        assert_eq!(cache.alarm.get(), AlarmCache::Unknown, "failed set_alarm must leave alarm cache unknown");
+        storage.fail_set_alarm.set(false);
+        poll_to_completion(cache.alarm_by(&storage, 40_000)).unwrap();
+        assert_eq!(storage.alarm_gets.get(), 3, "reloaded alarm ground truth after failed set_alarm");
+        assert_eq!(cache.alarm.get(), AlarmCache::Armed(30_001));
+    }
+
+    #[test]
+    fn room_cache_corrupted_json_is_not_cached_and_stale_read_does_not_clobber_write() {
+        use std::task::{Context, Poll, Wake, Waker};
+        struct NoopWake;
+        impl Wake for NoopWake {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        // 1. Corrupted JSON leaves cache uninitialized and returns the existing RustError message.
+        let storage = MockRoomStorage::new(Some("{not valid json".into()), None);
+        let cache = RoomCache::new();
+        let err = poll_to_completion(cache.hydrate_refusals(&storage)).unwrap_err();
+        assert!(err.to_string().contains("the room's list of refused connections cannot be read"), "{err}");
+        assert!(cache.refusals.borrow().is_none(), "corrupted JSON error must not be cached");
+        // Subsequent call retries storage instead of returning a cached value.
+        assert!(poll_to_completion(cache.hydrate_refusals(&storage)).is_err());
+        assert_eq!(storage.refusal_gets.get(), 2);
+
+        // 2. A stale cold read completing after a concurrent put_refusals must not clobber the newer cache.
+        let storage = MockRoomStorage::new(None, None);
+        storage.yield_once.set(true);
+        let cache = RoomCache::new();
+        let waker = Waker::from(std::sync::Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        let r_new = sample_refusal("u9", "s9", 50_000, Reason::SessionEnded);
+        {
+            let mut stale_read = std::pin::pin!(cache.hydrate_refusals(&storage));
+            assert!(matches!(stale_read.as_mut().poll(&mut cx), Poll::Pending));
+            // Concurrent write commits while stale_read is suspended.
+            storage.yield_once.set(false);
+            poll_to_completion(cache.put_refusals(&storage, vec![r_new.clone()])).unwrap();
+            assert_eq!(cache.refusals.borrow().as_deref(), Some(&[r_new.clone()][..]));
+            // Now stale_read completes with the old empty storage value.
+            assert!(matches!(stale_read.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+        }
+        assert_eq!(cache.refusals.borrow().as_deref(), Some(&[r_new][..]), "stale read must not overwrite newer write-through cache");
     }
 }

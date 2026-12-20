@@ -438,6 +438,13 @@ mod gate {
         Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_deserializations().await?))
     }
 
+    /// `POST /room-storage-reads` → how many `REFUSALS_KEY` storage reads and `get_alarm` calls a room of the members'
+    /// route has made since a fault was last set on it.
+    pub async fn room_storage_reads(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<(usize, usize)>, Reject> {
+        let ask: Lost = body.json()?;
+        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_storage_reads().await?))
+    }
+
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code, or the record's alone.
     pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
         Ok(if cfg!(hermet_websocket_classes) {
@@ -531,6 +538,7 @@ mod manifest {
             .api(Api::post("/lost", gate::lost))
             .api(Api::post("/checks", gate::checks))
             .api(Api::post("/deserializations", gate::deserializations))
+            .api(Api::post("/room-storage-reads", gate::room_storage_reads))
             .api(Api::post("/record-fault", gate::record_fault))
             .api(Api::post("/record-counts", gate::record_counts))
             .api(Api::get("/classes", gate::classes))

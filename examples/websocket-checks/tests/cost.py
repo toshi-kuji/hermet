@@ -23,7 +23,7 @@
 #    record, the rooms its logout tells and the time of the logout stay those of two rooms; a version that kept
 #    every room told 2, 12 and 52. The connections the logout closes tell the record nothing
 # The numbers in the README ("What the record costs") are the ones this prints.
-import json, os, random, re, time, urllib.parse
+import json, os, random, re, threading, time, urllib.parse
 from ws import *
 
 def post(path, body, cookie=None):
@@ -66,6 +66,11 @@ def made_up(cookie, part):
 def counts(user):
     """What the user's record did since this was last asked, and the size of the record as stored now."""
     return json.loads(post("/record-counts", {"user": user})[1])
+def room_fault(room, what):
+    return post("/fault", {"room": room, "fault": what})[0]
+def room_storage_reads(room):
+    """(refusal_reads, alarm_reads) for a room of the members' route since a fault was last set on it."""
+    return tuple(post("/room-storage-reads", {"room": room})[1])
 def keys(prefix=""):
     """The keys of the local session KV under a prefix (through the admin port of hermet dev)."""
     with open(os.path.join(SITE, ".hermet", "dev", "default", "admin.json")) as f:
@@ -246,6 +251,99 @@ with Dev("default") as dev:
         step("... the closes the logout made tell the record nothing", user, {"calls": 0, "record_writes": 0})
     check("the size of the record after the logout does not grow with the rooms the session left (0, 10 and 50)", max(sizes.values()) - min(sizes.values()) < 16, sizes)
     check("the logout of a session that left 50 rooms takes no longer than one that left none, give or take half a second", times[50] < times[0] + 0.5, times)
+
+    # --- Warm room refusal and alarm cache -----------------------------------------------------------------------------
+    # 1. Burst of N=20 warm member handshakes to one room: REFUSALS_KEY reads and get_alarm calls stay at 1 (cold load).
+    burst_cookie = login("cache-burst")
+    c0, _ = member("cache-warm", burst_cookie)
+    check("warm room cache: first cold handshake opens a connection and performs 1 refusal read and 1 get_alarm",
+          c0.status == 101 and room_storage_reads("cache-warm") == (1, 1),
+          (c0.status, room_storage_reads("cache-warm")))
+    N = 20
+    t0 = time.perf_counter()
+    burst_conns = [member("cache-warm", burst_cookie)[0] for _ in range(N)]
+    burst_ms = (time.perf_counter() - t0) * 1000.0
+    burst_reads = room_storage_reads("cache-warm")
+    check(f"warm room cache: {N} warm handshakes ({burst_ms:.1f} ms, {burst_ms / N:.2f} ms/handshake) keep REFUSALS_KEY reads and get_alarm at (1, 1)",
+          all(c.status == 101 for c in burst_conns) and burst_reads == (1, 1),
+          ([c.status for c in burst_conns], burst_reads))
+    for c in burst_conns:
+        c.close()
+    c0.close()
+
+    # 2. close_notice updates the refusal cache so a late handshake is refused with 401/403 without an extra storage read.
+    for kind, expected_status in (("logout", 401), ("disconnect", 403)):
+        room_name = f"cache-late-{kind}"
+        late_user = f"cache-late-{kind}"
+        late_cookie = login(late_user)
+        existing, _ = member(room_name, late_cookie)
+        check(f"warm room cache ({kind}): cold handshake loads (1, 1)", existing.status == 101 and room_storage_reads(room_name) == (1, 1), room_storage_reads(room_name))
+        # Reset counters while keeping the room's caches warm, and delay accept so close_notice lands mid-handshake.
+        room_fault(room_name, "slow-accept:2000")
+        late_result = []
+        def connect_late(r=room_name, ck=late_cookie, out=late_result):
+            out.append(Client(f"/members/{urllib.parse.quote(r)}/ws", headers=[f"Cookie: {ck}"], timeout=15).status)
+        t = threading.Thread(target=connect_late)
+        t.start()
+        time.sleep(0.4)
+        if kind == "logout":
+            logout(late_cookie)
+        else:
+            disconnect(room_name, late_user, operation())
+        t.join(15)
+        reads_after = room_storage_reads(room_name)
+        check(f"warm room cache ({kind}): close_notice and late handshake refuse with {expected_status} and 0 extra storage reads",
+              late_result == [expected_status] and reads_after == (0, 0),
+              (late_result, reads_after))
+        existing.close()
+
+    # 3. alarm invalidates alarm cache on entry, closes expired session, prunes expired refusals, and re-arms for remaining.
+    short_cookie = post("/login", {"user": "cache-alarm-short", "seconds": 3})[2]
+    long_cookie = login("cache-alarm-long")
+    short_conn, _ = member("cache-alarm", short_cookie)
+    long_conn, _ = member("cache-alarm", long_cookie)
+    check("warm room cache (alarm): two handshakes perform (1, 1) storage reads",
+          short_conn.status == 101 and long_conn.status == 101 and room_storage_reads("cache-alarm") == (1, 1),
+          room_storage_reads("cache-alarm"))
+    closed_msg = short_conn.read(10.0)
+    check("warm room cache (alarm): room alarm closes expired session with 4401",
+          closed_msg[:2] == ("close", 4401), closed_msg)
+    # Wait briefly for alarm() to finish re-arming the alarm for the remaining long-lived connection.
+    time.sleep(0.3)
+    alarm_reads = room_storage_reads("cache-alarm")
+    check("warm room cache (alarm): alarm hits warm refusal cache (1 read) and re-reads alarm after invalidation (2 reads)",
+          alarm_reads == (1, 2), alarm_reads)
+    # Subsequent warm handshake uses the re-armed alarm cache with 0 extra reads.
+    extra_conn, _ = member("cache-alarm", long_cookie)
+    check("warm room cache (alarm): post-alarm warm handshake performs 0 additional storage reads",
+          extra_conn.status == 101 and room_storage_reads("cache-alarm") == (1, 2),
+          (extra_conn.status, room_storage_reads("cache-alarm")))
+    long_conn.close()
+    extra_conn.close()
+
+    # 4. Simulated storage write failure invalidates the refusal cache so the next request reloads ground truth.
+    fail_user = "cache-write-fail"
+    fail_cookie = login(fail_user)
+    fail_conn, _ = member("cache-fail", fail_cookie)
+    check("warm room cache (write failure): initial cold load is (1, 1)",
+          fail_conn.status == 101 and room_storage_reads("cache-fail") == (1, 1),
+          room_storage_reads("cache-fail"))
+    room_fault("cache-fail", "")
+    room_fault("cache-fail", "fail-refusal-put")
+    status, ans = disconnect("cache-fail", fail_user, operation())
+    check("warm room cache (write failure): disconnect returns pending when refusal write fails",
+          status == 200 and ans.get("closing") == "pending", (status, ans))
+    other_cookie = login("cache-fail-other")
+    other1, _ = member("cache-fail", other_cookie)
+    reads_reloaded = room_storage_reads("cache-fail")
+    other2, _ = member("cache-fail", other_cookie)
+    reads_rewarmed = room_storage_reads("cache-fail")
+    check("warm room cache (write failure): next handshake reloads REFUSALS_KEY once, then stays warm",
+          other1.status == 101 and other2.status == 101 and reads_reloaded == (1, 0) and reads_rewarmed == (1, 0),
+          (other1.status, other2.status, reads_reloaded, reads_rewarmed))
+    other1.close()
+    other2.close()
+    fail_conn.close()
 
     print()
     print("step | calls | writes of the record | writes of the alarm | rows written | rows written when every save wrote the record and set the alarm | notices to rooms | bytes stored")
