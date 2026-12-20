@@ -79,8 +79,8 @@ check("without a title at the top, the first heading is the title", writing.incl
 const nav = [...writing.matchAll(/<li><a href="([^"]*)" aria-current="([^"]*)">/g)].map((m) => `${m[1]} ${m[2]}`);
 check("the navigation lists the folder's pages, in its order, with the current one", JSON.stringify(nav) === JSON.stringify(URLS.map((u) => `${u} ${u === "/docs/writing/" ? "page" : "false"}`)), nav);
 check("the pages before and after", writing.includes('<a href="/docs/" rel="prev">Previous: Markdown sample</a>') && writing.includes('<a href="/docs/guide/" rel="next">Next: The guide</a>'));
-check("a table, with the alignment of its columns as classes", writing.includes('<th scope="col" class="align-right">Right</th>') && writing.includes('<td class="align-center">b</td>'));
-check("a code block, with its language as the class and its text escaped", writing.includes('<pre><code class="language-rust">fn main() {\n    println!("&lt;converted&gt; &amp; escaped");'));
+check("a table, with the alignment of its columns as classes", writing.includes('<div class="md-table" role="region" aria-label="Column, Left, Center, Right" tabindex="0"><table>') && writing.includes('<th scope="col" class="align-right">Right</th>') && writing.includes('<td class="align-center">b</td>') && writing.includes('</table></div>'));
+check("a code block, with its language as the class and its text escaped", writing.includes('<pre tabindex="0"><code class="language-rust">fn main() {\n    println!("&lt;converted&gt; &amp; escaped");'));
 check("footnotes, each with a link back", writing.includes('<section class="footnotes" role="doc-endnotes" aria-labelledby="c-fn:label">\n<span id="c-fn:label" lang="en" aria-label="Footnotes" aria-hidden="true"></span>') && writing.includes('<sup id="c-fnref:2"><a href="#c-fn:2" role="doc-noteref">2</a></sup>') && writing.includes('<li id="c-fn:2">') && writing.includes('<a href="#c-fnref:2" role="doc-backlink" lang="en" aria-label="Back to reference 2"><span aria-hidden="true">\u21a9\ufe0e</span></a>'));
 
 // 2. Links
@@ -94,9 +94,13 @@ check("a heading in Devanagari has its id", headings.includes('<h2 id="c-नम�
 
 // 3. The standard page
 const layers = page("/notes/topics/layers/");
+const SKIP = '<a class="md-skip-link" href="#md-content" lang="en">Skip to main content</a>';
 check(
-  "the standard layout: the title, the description, and the content in <main>",
-  page("/notes/").includes('<title>Notes</title>\n<meta name="description" content="A folder of Markdown with the standard page: no template and no Rust of the site&#39;s own">') && layers.includes('<main class="md-content">\n<h1 id="c-layers">Layers</h1>'),
+  "the standard layout: the title, the description, the skip link before {nav}, and the content in <main>",
+  page("/notes/").includes('<title>Notes</title>\n<meta name="description" content="A folder of Markdown with the standard page: no template and no Rust of the site&#39;s own">') &&
+    layers.includes(SKIP) &&
+    layers.indexOf(SKIP) < layers.indexOf('<nav class="md-nav"') &&
+    layers.includes('<main id="md-content" class="md-content" tabindex="-1">\n<h1 id="c-layers">Layers</h1>'),
   page("/notes/").slice(0, 600)
 );
 const NAV = [

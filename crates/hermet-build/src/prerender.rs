@@ -607,7 +607,7 @@ pub struct Report {
 
 /// Checks the temporary directory `out` and publishes to `public` only if everything passes (if anything fails, nothing changes).
 /// - `out`'s `_headers` combined with the current `public/_headers` fits the limits (2,000 characters per line, 100 rules)
-/// - Each HTML file in `out` passes `check_page` (CSP, the `<script>` and `<style>` in the page, and the same-site files it references)
+/// - Each HTML file in `out` and any HTML file already in `public` passes `check_page` (CSP, the `<script>` and `<style>` in the page, and the same-site files it references)
 /// - No file in `out` overlaps a file already in `public` (written by hermet-build). Symbolic links are not allowed
 ///
 /// Publishing builds a new folder from a copy of `public` and then swaps it in.
@@ -738,20 +738,25 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public. Remove one of them") });
         }
     }
+    let validator = hermet_syntax::prerender::HeaderValidator::new(&combined);
     for rel in xmls {
-        if let Some(why) = hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined) {
+        if let Some(why) = validator.xml_problem(&format!("/{rel}")) {
             problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
         }
     }
     // Whether each SVG served after publishing gets the required restrictions from the combined _headers (that the site has not lifted them with its own rules)
     for rel in svgs {
-        if let Some(why) = hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &combined) {
+        if let Some(why) = validator.svg_problem(&format!("/{rel}")) {
             problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
         }
     }
-    let pages = check_pages(out, &files, &combined, &exists);
+    let pages = check_pages(out, &files, &validator, &exists);
     // A page that failed the check is returned with its URL
     problems.extend(pages.problems.iter().map(|d| Failure { step: Step::Check, url: served_url(&d.file), message: d.message.clone() }));
+    // Any pre-existing HTML files already in `.hermet/public` are also checked against the combined `_headers` before publishing,
+    // while keeping `Report.html` and `Report.bytes` limited to the newly generated pages in `out`.
+    let public_pages = check_pages(public, &public_files, &validator, &exists);
+    problems.extend(public_pages.problems.iter().map(|d| Failure { step: Step::Check, url: served_url(&d.file), message: d.message.clone() }));
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -800,12 +805,14 @@ struct Pages {
 }
 
 /// Runs `check_page` on the HTML files among `files` (paths relative to `base`) under `base`.
-/// `headers` is the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
-fn check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&str) -> bool) -> Pages {
+/// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
+fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerender::HeaderValidator, exists: &dyn Fn(&str) -> bool) -> Pages {
     let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
     // The page CSP check uses the headers Wrangler and Cloudflare actually attach to that URL (including additions from other rules and removal lines)
     let urls: Vec<String> = files.iter().filter_map(|r| served_url(r)).collect();
-    let validator = hermet_syntax::prerender::HeaderValidator::new(headers);
+    if urls.is_empty() {
+        return pages;
+    }
     let mut rules_by_url: std::collections::HashMap<String, Vec<hermet_syntax::prerender::Rule>> = std::collections::HashMap::with_capacity(urls.len());
     for rule in validator.served_rules(&urls) {
         rules_by_url.entry(rule.0.clone()).or_default().push(rule);
@@ -853,17 +860,18 @@ pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
         Err(e) => return vec![Diagnostic::new("public.unreadable", "_headers", format!("cannot read _headers: {e}"))],
     };
     let mut problems: Vec<Diagnostic> = headers_problems(&headers).into_iter().map(|m| Diagnostic::new("public.headers", "_headers", m)).collect();
+    let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
     let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
-    problems.extend(check_pages(dir, &files, &headers, &exists).problems);
+    problems.extend(check_pages(dir, &files, &validator, &exists).problems);
     // Whether each SVG gets the required restrictions (the SVG CSP and nosniff) (`public.svg`)
     for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
-        if let Some(why) = hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &headers) {
+        if let Some(why) = validator.svg_problem(&format!("/{rel}")) {
             problems.push(Diagnostic::new("public.svg", rel.as_str(), why));
         }
     }
     // The same for each XML file (the XML CSP and nosniff) (`public.xml`)
     for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
-        if let Some(why) = hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &headers) {
+        if let Some(why) = validator.xml_problem(&format!("/{rel}")) {
             problems.push(Diagnostic::new("public.xml", rel.as_str(), why));
         }
     }
@@ -2331,7 +2339,8 @@ https://one.example/detached/*
 ";
         let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
         let expected = ref_check_pages(&dir, &files, headers, &exists);
-        let actual = check_pages(&dir, &files, headers, &exists);
+        let validator = hermet_syntax::prerender::HeaderValidator::new(headers);
+        let actual = check_pages(&dir, &files, &validator, &exists);
         assert_eq!(actual.html, expected.html);
         assert_eq!(actual.bytes, expected.bytes);
         assert_eq!(actual.problems, expected.problems);
@@ -2346,7 +2355,8 @@ https://one.example/detached/*
         let (dir, files, headers) = build_public_fixture("check-pages-scale-350", 350, 20, true);
         let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
         let start = std::time::Instant::now();
-        let result = check_pages(&dir, &files, &headers, &exists);
+        let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
+        let result = check_pages(&dir, &files, &validator, &exists);
         let elapsed = start.elapsed();
         assert!(result.problems.is_empty(), "unexpected problems: {:?}", result.problems);
         assert_eq!(result.html, 350);
@@ -2367,7 +2377,8 @@ https://one.example/detached/*
             let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
 
             let t_opt = std::time::Instant::now();
-            let actual = check_pages(&dir, &files, &headers, &exists);
+            let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
+            let actual = check_pages(&dir, &files, &validator, &exists);
             let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
 
             assert_eq!(actual.html, expected.html);
@@ -2376,6 +2387,129 @@ https://one.example/detached/*
             let speedup = ref_ms / opt_ms.max(0.001);
             eprintln!("[check_pages]         pages={pages:3} folders={folders:2} ref={ref_ms:9.2} ms  opt={opt_ms:7.2} ms  speedup={speedup:6.1}x");
         }
+    }
+
+    #[test]
+    fn reflect_validates_preexisting_public_html_and_preserves_report_counts() {
+        let dir = tmp("reflect-preexisting-html");
+        let public = dir.join("public");
+        let out = dir.join("out");
+        let new_html = "<!doctype html><title>new</title><p>generated</p>";
+        let static_html = "<!doctype html><title>static</title><p>already in public</p>";
+
+        // 1. Pre-existing static HTML in `.hermet/public` without a CSP rule must fail `reflect` before publishing
+        write(&public.join("static-page/index.html"), static_html);
+        write(&public.join("_headers"), "");
+        write(&out.join("new/index.html"), new_html);
+        write(&out.join("_headers"), "/new/\n  Content-Security-Policy: default-src 'none'\n");
+
+        let errs = reflect(&out, &public).expect_err("invalid pre-existing HTML in public must fail reflect");
+        assert!(
+            errs.iter().any(|f| f.url.as_deref() == Some("/static-page/") && f.message.contains("no content-security-policy")),
+            "expected CSP error for /static-page/, got: {errs:?}"
+        );
+        assert!(!public.join("new/index.html").exists(), "public must remain untouched on validation failure");
+
+        // 2. When pre-existing static HTML has a valid CSP rule, `reflect` succeeds and `Report.html`/`Report.bytes` count only `out`
+        write(&public.join("_headers"), "/static-page/\n  Content-Security-Policy: default-src 'none'\n");
+        let report = reflect(&out, &public).expect("valid pre-existing HTML and new HTML must publish");
+        assert_eq!(report.html, 1, "Report.html must count only newly generated pages");
+        assert_eq!(report.bytes, new_html.len(), "Report.bytes must count only newly generated pages");
+        assert!(public.join("new/index.html").is_file());
+        assert!(public.join("static-page/index.html").is_file());
+        assert_eq!(diagnose_public(&public), Vec::new());
+    }
+
+    /// Reproducible release benchmark comparing per-file SVG/XML `_headers` re-parsing
+    /// against reusing a single `HeaderValidator` across HTML, SVG, and XML checks.
+    /// Run: `cargo test --release -p hermet-build prerender_validation_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn prerender_validation_bench() {
+        let base = tmp("validation-bench");
+        let pages = 200;
+        let folders = 10;
+        let svgs = 150;
+        let xmls = 150;
+
+        let setup = |name: &str| -> (PathBuf, PathBuf, String) {
+            let root = base.join(name);
+            let _ = fs::remove_dir_all(&root);
+            let public = root.join("public");
+            let out = root.join("out");
+            write(&public.join("assets/app.js"), "console.log(1);");
+            let mut cur_headers = String::from("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\nhttps://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/*\n  Cache-Control: public\n");
+            cur_headers.push_str(&hermet_syntax::prerender::svg_rule());
+            cur_headers.push_str(&hermet_syntax::prerender::xml_rule());
+            for i in 0..svgs {
+                write(&public.join(format!("icons/icon-{i:03}.svg")), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+            }
+            for i in 0..xmls {
+                write(&public.join(format!("feeds/feed-{i:03}.xml")), "<rss/>");
+            }
+            write(&public.join("_headers"), &cur_headers);
+
+            let mut staged_headers = String::new();
+            for f in 0..folders {
+                staged_headers.push_str(&format!("/sec-{f:02}/:p/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n"));
+            }
+            let html = "<!doctype html><title>p</title><script type=\"module\" src=\"/assets/app.js\"></script><p>hello</p>";
+            for i in 0..pages {
+                let folder = i % folders;
+                write(&out.join(format!("sec-{folder:02}/page-{i:04}/index.html")), html);
+            }
+            write(&out.join("_headers"), &staged_headers);
+            let combined = format!("{cur_headers}{staged_headers}");
+            (out, public, combined)
+        };
+
+        // Baseline: per-file svg_problem/xml_problem re-parsing `_headers` on every SVG/XML file
+        let (out_base, pub_base, combined) = setup("baseline");
+        let t_base = std::time::Instant::now();
+        {
+            let mut files = Vec::new();
+            walk(&out_base, &out_base, &mut files).unwrap();
+            let mut pub_files = Vec::new();
+            walk(&pub_base, &pub_base, &mut pub_files).unwrap();
+            let exists = |rel: &str| !rel.is_empty() && (out_base.join(rel).is_file() || pub_base.join(rel).is_file());
+            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+                assert_eq!(hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined), None);
+            }
+            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
+                assert_eq!(hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &combined), None);
+            }
+            let v1 = hermet_syntax::prerender::HeaderValidator::new(&combined);
+            assert!(check_pages(&out_base, &files, &v1, &exists).problems.is_empty());
+            assert!(check_pages(&pub_base, &pub_files, &v1, &exists).problems.is_empty());
+        }
+        let base_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+
+        // Post-fix: one HeaderValidator reused across HTML, SVG, and XML checks
+        let (out_opt, pub_opt, combined_opt) = setup("optimized");
+        let t_opt = std::time::Instant::now();
+        {
+            let mut files = Vec::new();
+            walk(&out_opt, &out_opt, &mut files).unwrap();
+            let mut pub_files = Vec::new();
+            walk(&pub_opt, &pub_opt, &mut pub_files).unwrap();
+            let exists = |rel: &str| !rel.is_empty() && (out_opt.join(rel).is_file() || pub_opt.join(rel).is_file());
+            let validator = hermet_syntax::prerender::HeaderValidator::new(&combined_opt);
+            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+                assert_eq!(validator.xml_problem(&format!("/{rel}")), None);
+            }
+            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
+                assert_eq!(validator.svg_problem(&format!("/{rel}")), None);
+            }
+            assert!(check_pages(&out_opt, &files, &validator, &exists).problems.is_empty());
+            assert!(check_pages(&pub_opt, &pub_files, &validator, &exists).problems.is_empty());
+        }
+        let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+
+        let speedup = base_ms / opt_ms.max(0.001);
+        eprintln!(
+            "[prerender_validation] pages={pages} svgs={svgs} xmls={xmls} baseline={base_ms:8.2} ms  opt={opt_ms:7.2} ms  speedup={speedup:5.2}x"
+        );
+        assert!(opt_ms < base_ms, "expected optimized validation ({opt_ms:.2} ms) to be faster than baseline ({base_ms:.2} ms)");
     }
 }
 

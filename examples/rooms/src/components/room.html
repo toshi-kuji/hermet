@@ -1,7 +1,7 @@
 <x-room class="room" data-room="{room}">
 <p class="status" data-status role="status">This room connects from the page, which needs JavaScript.</p>
 <p class="bells" data-bells hidden></p>
-<ol class="lines" data-lines aria-live="polite"></ol>
+<div class="lines" role="log" aria-live="polite" aria-label="Room messages" tabindex="0"><ol data-lines></ol></div>
 <template data-line><li></li></template>
 <p class="words">
 <button class="button tonal" type="button" data-word="hello" disabled>Hello</button>
@@ -24,6 +24,7 @@ customElements.define("x-room", class extends HTMLElement {
   connectedCallback() {
     this.status = this.querySelector("[data-status]");
     this.bells = this.querySelector("[data-bells]");
+    this.log = this.querySelector('[role="log"]');
     this.lines = this.querySelector("[data-lines]");
     this.line = this.querySelector("template[data-line]");
     this.buttons = [...this.querySelectorAll("button[data-word]")];
@@ -105,18 +106,21 @@ customElements.define("x-room", class extends HTMLElement {
     this.bells.hidden = bells === 0;
     this.bells.textContent = "The bell of this room has been rung " + bells + (bells === 1 ? " time." : " times.");
   }
-  add(text) {
+  add(text, stick = true) {
+    const nearBottom = this.log.scrollHeight - this.log.clientHeight - this.log.scrollTop <= 24;
     const item = this.line.content.firstElementChild.cloneNode(true);
     item.textContent = text;
     this.lines.append(item);
     while (this.lines.children.length > 50) this.lines.firstElementChild.remove();
+    if (stick && nearBottom) this.log.scrollTop = this.log.scrollHeight;
   }
   show(line) {
     switch (line.kind) {
       case "before":
         // What the room kept, for a visitor who has just come (or come back)
         this.lines.replaceChildren();
-        for (const said of line.said) this.add(said.who + ": " + this.label(said.word));
+        for (const said of line.said) this.add(said.who + ": " + this.label(said.word), false);
+        this.log.scrollTop = this.log.scrollHeight;
         this.rang(line.bells);
         break;
       case "joined":
@@ -139,7 +143,9 @@ customElements.define("x-room", class extends HTMLElement {
 <style>
 .room { display: block; margin: 0 0 24px; padding: 16px; border: 1px solid var(--md-outline-variant); border-radius: 12px; }
 .status, .bells { margin: 0 0 8px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; }
-.lines { min-height: 120px; max-height: 320px; overflow-y: auto; margin: 0 0 16px; padding: 8px 12px; list-style: none; background: var(--md-surface-container); border-radius: 8px; }
+.lines { min-height: 120px; max-height: 320px; overflow-y: auto; margin: 0 0 16px; padding: 8px 12px; background: var(--md-surface-container); border-radius: 8px; }
+.lines:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+.lines ol { margin: 0; padding: 0; list-style: none; }
 .lines li { padding: 2px 0; }
 .words { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 .actions { margin: 0; }

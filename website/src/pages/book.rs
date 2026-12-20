@@ -1,0 +1,379 @@
+//! The book is a single bilingual Markdown folder. The two contents files
+//! supply the part and chapter titles and the order of all sections.
+
+use crate::components::{FontPreload, ThemeToggle};
+use crate::manifest::Lang;
+use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+
+pub struct Book {
+    title: String,
+    path: String,
+    description: &'static str,
+    og_type: &'static str,
+    og_locale: &'static str,
+    og_image: &'static str,
+    og_alt: &'static str,
+    home: Url,
+    contents: &'static str,
+    other: Url,
+    code: &'static str,
+    language: &'static str,
+    dark: Url,
+    light: Url,
+    theme: Markup,
+    preload: Markup,
+    main: Markup,
+    skip: &'static str,
+}
+hermet::template!(Book, "pages/book.html");
+struct Cover {
+    illustration: Url,
+    start: Url,
+    label: &'static str,
+    lead: &'static str,
+    line1: &'static str,
+    line2: &'static str,
+    contents: &'static str,
+    stats: &'static str,
+    toc: Markup,
+}
+hermet::template!(Cover, "pages/cover.html");
+struct Part {
+    number: String,
+    title: String,
+    chapters: Markup,
+}
+hermet::template!(Part, "pages/part.html");
+struct Chapter {
+    number: String,
+    title: String,
+    count: String,
+    list: Markup,
+}
+hermet::template!(Chapter, "pages/chapter.html");
+struct Section {
+    url: Url,
+    number: String,
+    title: String,
+    current: &'static str,
+}
+hermet::template!(Section, "pages/section.html");
+struct Reading {
+    chapter: String,
+    name: String,
+    title: String,
+    number: String,
+    body: TrustedHtml,
+    list: Markup,
+    prev: Markup,
+    next: Markup,
+    home: Url,
+    contents: &'static str,
+    top: &'static str,
+}
+hermet::template!(Reading, "pages/reading.html");
+struct Turn {
+    url: Url,
+    label: &'static str,
+    title: String,
+    rel: &'static str,
+}
+hermet::template!(Turn, "pages/turn.html");
+
+fn url(s: &str) -> Url {
+    Url::local(s).unwrap()
+}
+fn split(s: &str) -> (&str, &str) {
+    s.split_once(" — ").or_else(|| s.split_once('　')).unwrap_or(("", s))
+}
+fn section(e: &MarkdownEntry, ja: bool) -> (&str, &str) {
+    let title = e.title();
+    if e.url().contains("review/") {
+        return (
+            if ja { "復習" } else { "Review" },
+            title
+                .split_once(" — ")
+                .or_else(|| title.split_once(' '))
+                .map_or(title, |v| v.1),
+        );
+    }
+    if e.url().contains("/appendices/") {
+        return if ja {
+            title
+                .strip_prefix("付録")
+                .unwrap_or(title)
+                .split_once(' ')
+                .unwrap_or(("", title))
+        } else {
+            split(title.strip_prefix("Appendix ").unwrap_or(title))
+        };
+    }
+    title.split_once(' ').unwrap_or(("", title))
+}
+
+pub fn page(p: &MarkdownPage<Lang>) -> Book {
+    let ja = p.locale() == Lang::Ja;
+    let tr = |en: &'static str, jp: &'static str| if ja { jp } else { en };
+    let home = tr("/book/", "/ja/book/");
+    let contents = tr("Contents", "目次");
+    let other = p
+        .url_in(if ja { Lang::En } else { Lang::Ja })
+        .expect("the book requires all languages");
+    #[cfg(not(target_arch = "wasm32"))]
+    let outline = tr(
+        include_str!("../../../docs/beginners-book/en/contents.md"),
+        include_str!("../../../docs/beginners-book/ja/contents.md"),
+    );
+    #[cfg(target_arch = "wasm32")]
+    let outline = "";
+    let entries = &p.pages()[1..];
+    let list = |group: &[MarkdownEntry]| {
+        Markup::each(group.iter().map(|e| {
+            let (number, title) = section(e, ja);
+            Section {
+                url: url(e.url()),
+                number: number.into(),
+                title: title.into(),
+                current: if e.url() == p.url() { "page" } else { "false" },
+            }
+        }))
+    };
+    let description = tr(
+        "Build a bookstore from the first line of HTML to a live site on Cloudflare. Learn Rust along the way.",
+        "ひだまり書店のサイトを作りながら、Rustを学びます。最初のHTMLから、Cloudflareでの公開まで。",
+    );
+    let cover = home == p.url();
+    let main = if cover {
+        let mut offset = 0;
+        let mut ch = 0;
+        let toc = Markup::each(outline.split("\n## ").skip(1).map(|part| {
+            let (number, title) = split(part.lines().next().unwrap());
+            let chapters = if number.is_empty() {
+                list(&entries[offset..])
+            } else {
+                Markup::each(part.split("\n### ").skip(1).map(|chapter| {
+                    ch += 1;
+                    let n = chapter.lines().filter(|l| l.starts_with("- [")).count();
+                    let rows = list(&entries[offset..offset + n]);
+                    offset += n;
+                    Chapter {
+                        number: format!("{ch:02}"),
+                        title: split(chapter.lines().next().unwrap()).1.into(),
+                        count: if ja { format!("{n}節") } else { format!("{n} sections") },
+                        list: rows,
+                    }
+                }))
+            };
+            Part {
+                number: number.into(),
+                title: title.into(),
+                chapters,
+            }
+        }));
+        Markup::of(&Cover {
+            illustration: hermet::static_url!("img/hidamari.svg"),
+            start: url(entries[0].url()),
+            label: tr("Start reading", "最初から読む"),
+            lead: description,
+            line1: tr("Getting started with", "Rustではじめる"),
+            line2: tr("web development in Rust", "Web開発入門"),
+            contents,
+            stats: tr("40 chapters · 13 appendices", "全40章・付録13編"),
+            toc,
+        })
+    } else {
+        // A chapter or the appendices are one contiguous run in contents.md.
+        fn folder(entry: &MarkdownEntry) -> &str {
+            entry
+                .url()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .nth(1)
+                .expect("section in a chapter or appendices")
+        }
+        let key = folder(p.entry());
+        let start = entries.iter().position(|e| folder(e) == key).unwrap();
+        let n = entries[start..].iter().take_while(|e| folder(e) == key).count();
+        let (chapter, name) = if let Some(num) = key.strip_prefix("chapter-") {
+            let num = num.parse::<usize>().expect("numbered chapter directory");
+            split(
+                outline
+                    .lines()
+                    .filter_map(|s| s.strip_prefix("### "))
+                    .nth(num - 1)
+                    .expect("chapter in contents.md"),
+            )
+        } else {
+            (tr("Appendices", "付録"), tr("Reference", "資料集"))
+        };
+        let (number, title) = section(p.entry(), ja);
+        let turn = |e: Option<&MarkdownEntry>, rel, label| {
+            Markup::each(e.into_iter().map(|e| Turn {
+                url: url(e.url()),
+                title: if e.url() == home {
+                    contents.to_string()
+                } else {
+                    section(e, ja).1.into()
+                },
+                rel,
+                label,
+            }))
+        };
+        Markup::of(&Reading {
+            chapter: chapter.into(),
+            name: name.into(),
+            title: title.into(),
+            number: number.into(),
+            body: p.body(),
+            list: list(&entries[start..start + n]),
+            home: url(&format!("{home}#contents")),
+            contents,
+            top: tr("Back to top", "ページ上部へ"),
+            prev: turn(p.previous(), "prev", tr("← Previous", "← 前へ")),
+            next: turn(p.next(), "next", tr("Next →", "次へ →")),
+        })
+    };
+    Book {
+        title: p.title().into(),
+        path: p.url().into(),
+        description,
+        og_type: if cover { "website" } else { "article" },
+        og_locale: tr("en_US", "ja_JP"),
+        og_image: tr("https://hermet.build/og-book-en.png", "https://hermet.build/og-book-ja.png"),
+        og_alt: tr(
+            "Getting started with web development in Rust, the Hermet Beginner’s Book. An illustration of Hidamari Books.",
+            "Hermet入門書『RustではじめるWeb開発入門』と、ひだまり書店のイラスト。",
+        ),
+        home: url(&format!("{home}#contents")),
+        contents,
+        other: url(other),
+        code: tr("ja", "en"),
+        language: tr("日本語", "English"),
+        skip: tr("Skip to content", "本文へ"),
+        dark: hermet::static_url!("img/hermet-logo-dark.webp"),
+        light: hermet::static_url!("img/hermet-logo-light.webp"),
+        theme: Markup::of(&ThemeToggle {
+            label: tr("Switch theme", "テーマを切り替える"),
+        }),
+        preload: FontPreload::markup(),
+        main,
+    }
+}
+// Adapt the print headings and reading order without changing the manuscripts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepare() -> std::io::Result<()> {
+    use std::{fs, path::Path};
+    let site = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stage = site.join(".hermet/book");
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+    for lang in ["en", "ja"] {
+        let root = site.join("../docs/beginners-book").join(lang);
+        let out = stage.join(lang);
+        fs::create_dir_all(&out)?;
+        let toc = fs::read_to_string(root.join("contents.md"))?;
+        let title = toc.lines().next().unwrap().trim_start_matches("# ");
+        fs::write(out.join("index.md"), manuscript(title, 0, ""))?;
+        for (i, line) in toc.lines().filter(|l| l.starts_with("- [")).enumerate() {
+            let name = line.split_once("](").unwrap().1.split(')').next().unwrap();
+            assert!(name.ends_with(".md") && !name.contains("..") && !name.starts_with('/'));
+            let text = fs::read_to_string(root.join(name))?;
+            let (heading, body) = text.split_once('\n').unwrap();
+            // Appendix A opens with an introduction to the whole set.
+            // Use the contents entry for the page title and retain that introduction.
+            let heading = if name == "appendices/a.md" {
+                line[3..].split_once("](").unwrap().0
+            } else {
+                heading
+            };
+            let title = heading.trim_start_matches('#').trim().replace('`', "");
+            let title = title.replace('　', " ");
+            let body = body.replace(
+                "](../../practice/src)",
+                "](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
+            );
+            let body = adapt_headings(&body);
+            let path = out.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, manuscript(&title, i + 1, &body))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn manuscript(title: &str, order: usize, body: &str) -> String {
+    let title = toml::Value::String(title.into());
+    format!("+++\ntitle = {title}\norder = {order}\n+++\n{body}")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn adapt_headings(body: &str) -> String {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+
+    // Promote print headings by one level. In headings, <h1> and Vec<Book>
+    // are literal text. Copy code spans and everything outside headings verbatim.
+    let mut out = String::with_capacity(body.len());
+    let mut cursor = 0;
+    let mut heading = false;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H3 | HeadingLevel::H4,
+                ..
+            }) => {
+                out.push_str(&body[cursor..range.start]);
+                cursor = range.start + 1; // drop the first '#'
+                heading = true;
+            }
+            Event::Code(_) if heading => {
+                out.push_str(&body[cursor..range.start].replace('<', "&lt;"));
+                cursor = range.end;
+                out.push_str(&body[range]);
+            }
+            Event::End(TagEnd::Heading(_)) if heading => {
+                out.push_str(&body[cursor..range.end].replace('<', "&lt;"));
+                cursor = range.end;
+                heading = false;
+            }
+            _ => {}
+        }
+    }
+    out.push_str(&body[cursor..]);
+    out
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_longer_closing_fence_ends_the_example() {
+        for marker in ["```", "~~~"] {
+            let example = format!("{marker}markdown\n### <inside>\n{marker}{marker}\n");
+            assert_eq!(
+                adapt_headings(&format!("{example}### <outside>\n")),
+                format!("{example}## &lt;outside>\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn heading_code_spans_keep_literal_angle_brackets() {
+        assert_eq!(
+            adapt_headings("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n"),
+            "### Vec&lt;T> and ``a ` <T>`` and ``<U>`` and `<V>` then &lt;W>\n",
+        );
+    }
+
+    #[test]
+    fn titles_round_trip_through_toml() {
+        let title = "書店 \"Cafe\u{301}\" \\ Rust\u{200b}";
+        let page = manuscript(title, 7, "Body");
+        let front = page.strip_prefix("+++\n").unwrap().strip_suffix("+++\nBody").unwrap();
+        let table: toml::Table = toml::from_str(front).unwrap();
+        assert_eq!(table["title"].as_str(), Some(title));
+        assert_eq!(table["order"].as_integer(), Some(7));
+    }
+}
