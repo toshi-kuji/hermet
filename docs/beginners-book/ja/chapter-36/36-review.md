@@ -62,7 +62,7 @@
 | 36-4 | HERMET_PRERENDER_OUT | 生成したページをいったん置くフォルダをHermetが知らせる環境変数 |
 | 36-4 | preload | 再生前にどれくらい読み込むかの希望を伝える属性 |
 | 36-4 | Rangeリクエスト | ファイルの一部の範囲だけを頼むリクエスト。途中から読む頼み方 |
-| 36-4 | Download::public_file | R2のファイルを誰にでも同じように配る入り口。Rangeに応える（第22章で初出） |
+| 36-4 | Download::public_file | R2のファイルを誰にでも同じように配るエンドポイント。Rangeに応える（第22章で初出） |
 | 36-5 | navigator.serviceWorker.ready | 今のページに対応するService Workerが使える状態になるのを待つためのもの |
 | 36-5 | Network-First | まず通信を試し、通信に失敗したときに保存分を探す取得方法 |
 | 36-6 | performance | ブラウザが測った時間などの記録を読む窓口 |
