@@ -144,7 +144,7 @@ jobs:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
         run: node scripts/check-deps.cjs
-      - name: Example stylesheet contrast checks (WCAG 2.2 AA)
+      - name: Pinned contrast pairs of the examples
         run: node scripts/check-example-contrast.cjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
         run: cargo build --locked -p hermet-build --bin hermet-check-public

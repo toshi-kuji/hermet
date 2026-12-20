@@ -1,4 +1,4 @@
-// Contrast regression checks for the example apps (knowledge-base, shop, law). Runs in CI.
+// Contrast regression checks for a pinned list of pairs in the example apps (knowledge-base, shop, law). Runs in CI.
 // Parses CSS custom properties and color declarations directly from the example stylesheets and
 // layout component, then verifies WCAG 2.2 SC 1.4.11 (>= 3.0:1 non-text) and SC 1.4.3 (>= 4.5:1 text).
 // Exits with status 1 and prints the failing file, token, hex pair, and ratio on any violation.
@@ -43,7 +43,7 @@ const contrastRatio = (c1, c2) => {
   const l2 = luminance(c2);
   const hi = Math.max(l1, l2);
   const lo = Math.min(l1, l2);
-  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+  return (hi + 0.05) / (lo + 0.05);
 };
 
 const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -188,12 +188,13 @@ const checkContrast = ({ file, label, fgExpr, bgExpr, tokens, minRatio, criterio
   const bgRgb = parseHex(bg.hex);
   const ratio = contrastRatio(fgRgb, bgRgb);
   const ok = Boolean(fgRgb && bgRgb && ratio >= minRatio);
+  const shownRatio = !ok && Number(ratio.toFixed(2)) >= minRatio ? ratio.toFixed(4) : ratio.toFixed(2);
   const tokenInfo = fg.token === bg.token ? fg.token : `${fg.token} on ${bg.token}`;
   const pairInfo = `${fg.hex || "unresolved"} vs ${bg.hex || "unresolved"}`;
   if (ok) {
-    console.log(`OK  ${file} | ${label} (${tokenInfo}, ${pairInfo}, ${ratio.toFixed(2)}:1 >= ${minRatio.toFixed(1)}:1, ${criterion})`);
+    console.log(`OK  ${file} | ${label} (${tokenInfo}, ${pairInfo}, ${shownRatio}:1 >= ${minRatio.toFixed(1)}:1, ${criterion})`);
   } else {
-    console.log(`NG  ${file} | ${label} (token=${tokenInfo}, pair=${pairInfo}, ratio=${ratio.toFixed(2)}:1 < ${minRatio.toFixed(1)}:1, ${criterion})`);
+    console.log(`NG  ${file} | ${label} (token=${tokenInfo}, pair=${pairInfo}, ratio=${shownRatio}:1 < ${minRatio.toFixed(1)}:1, ${criterion})`);
     ng++;
   }
 };
