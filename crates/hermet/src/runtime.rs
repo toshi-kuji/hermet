@@ -7075,6 +7075,32 @@ fn format_server_timing(session: SessionTiming, renderer_dur: u64, renderer_cach
 
 type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
 
+/// Internal Renderer -> Gate header carrying the hex bitset of `page_styles` indices already present in the
+/// Renderer's `<head>` (never forwarded to browsers by [`page_response_headers`]).
+const RENDERER_STYLES_HEADER: &str = "x-hermet-styles";
+
+/// Wraps a stream of Server Island patches so any scoped stylesheet `<link>` already present in the page's `<head>`
+/// (from `seen`) or emitted by an earlier fragment is skipped, preserving the `<head>` stylesheet cascade order.
+fn dedup_patch_styles(
+    patches: PatchStream,
+    page_styles: &'static [hermet_syntax::PageStyle<'static>],
+    mut seen: Vec<bool>,
+) -> PatchStream {
+    if page_styles.is_empty() {
+        return patches;
+    }
+    Box::pin(patches.map(move |item| {
+        item.map(|bytes| {
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                if let Some(deduped) = hermet_syntax::dedup_fragment_styles(text, page_styles, &mut seen) {
+                    return deduped.into_bytes();
+                }
+            }
+            bytes
+        })
+    }))
+}
+
 /// Drives `second` concurrently while `first` is streaming, buffering ready items from `second`
 /// in FIFO order so all items from `first` emit before any item from `second`.
 ///
@@ -7615,7 +7641,14 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let status = renderer_res.status_code();
             let headers = page_response_headers(app, &renderer_res, overlapped.session_timing, overlapped.renderer_dur)?;
             let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
-            let body = OverlapStream::new(renderer_res.stream()?, overlapped.patches).chain(tail);
+            let seen = if page_styles.is_empty() {
+                Vec::new()
+            } else {
+                let mask = renderer_res.headers().get(RENDERER_STYLES_HEADER)?.unwrap_or_default();
+                hermet_syntax::decode_styles_mask(&mask, page_styles.len())
+            };
+            let patches = dedup_patch_styles(overlapped.patches, page_styles, seen);
+            let body = OverlapStream::new(renderer_res.stream()?, patches).chain(tail);
             return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
         }
     };
@@ -7631,7 +7664,15 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     if is_head {
         return Ok(Response::empty()?.with_status(status).with_headers(headers));
     }
-    let patches = stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f))));
+    let page_styles = app.core.generated.page_styles;
+    let seen = if page_styles.is_empty() {
+        Vec::new()
+    } else {
+        let mask = renderer_res.headers().get(RENDERER_STYLES_HEADER)?.unwrap_or_default();
+        hermet_syntax::decode_styles_mask(&mask, page_styles.len())
+    };
+    let patches: PatchStream = Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))));
+    let patches = dedup_patch_styles(patches, page_styles, seen);
     let body = OverlapStream::new(renderer_res.stream()?, patches).chain(tail);
     Ok(Response::from_stream(body)?.with_status(status).with_headers(headers))
 }
@@ -7881,8 +7922,17 @@ async fn invalid_response(
     .await;
     let extra = fragments.iter().map(String::len).sum::<usize>() + TAIL.len();
     body.reserve(extra);
+    let mut seen = if page_styles.is_empty() {
+        Vec::new()
+    } else {
+        hermet_syntax::decode_styles_mask(&hermet_syntax::present_styles_mask(&body, page_styles), page_styles.len())
+    };
     for fragment in &fragments {
-        body.push_str(fragment);
+        if let Some(deduped) = hermet_syntax::dedup_fragment_styles(fragment, page_styles, &mut seen) {
+            body.push_str(&deduped);
+        } else {
+            body.push_str(fragment);
+        }
     }
     body.push_str(TAIL);
     let headers = Headers::new();
@@ -8839,7 +8889,12 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                     return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
                 }
             };
-            renderer_response(200, &page.cache.cache_control(), html, &tags)
+            let styles_mask = hermet_syntax::present_styles_mask(&html, app.core.generated.page_styles);
+            let res = renderer_response(200, &page.cache.cache_control(), html, &tags)?;
+            if !styles_mask.is_empty() {
+                res.headers().set(RENDERER_STYLES_HEADER, &styles_mask)?;
+            }
+            Ok(res)
         }
         Ok(None) => renderer_response(
             404,
@@ -9658,6 +9713,58 @@ mod tests {
         assert_eq!(ISLAND_FAILED, r#"<p role="alert">Could not load.</p>"#);
         assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
         assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+    }
+
+    #[test]
+    fn postprocess_and_streaming_dedup_skip_stylesheets_already_in_head() {
+        const BASE: &str = r#"<link rel="stylesheet" href="/assets/site.0000000000000000.css" integrity="sha256-BASE=">"#;
+        const CARD: &str = r#"<link rel="stylesheet" href="/assets/style-components-card.1111111111111111.css" integrity="sha256-CARD=">"#;
+        const BADGE: &str = r#"<link rel="stylesheet" href="/assets/style-components-badge.2222222222222222.css" integrity="sha256-BADGE=">"#;
+        const HERO: &str = r#"<link rel="stylesheet" href="/assets/style-pages-hero.3333333333333333.css" integrity="sha256-HERO=">"#;
+        static STYLES: &[hermet_syntax::PageStyle<'static>] = &[
+            hermet_syntax::PageStyle { classes: &["card_111111"], tag: CARD },
+            hermet_syntax::PageStyle { classes: &["badge_222222"], tag: BADGE },
+            hermet_syntax::PageStyle { classes: &["hero_333333"], tag: HERO },
+        ];
+        let head = format!("{BASE}{CARD}{BADGE}{HERO}");
+        // Page shell uses card + hero (not badge) and has two Server Islands.
+        let raw_shell = format!(
+            "<!doctype html><html><head>{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
+        );
+        let shell = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
+        assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
+
+        // Renderer encodes which styles remained in <head> (card=0, hero=2).
+        let mask = hermet_syntax::present_styles_mask(&shell, STYLES);
+        let seen = hermet_syntax::decode_styles_mask(&mask, STYLES.len());
+        assert_eq!(seen, vec![true, false, true]);
+
+        // Island "a" renders card + badge; Island "b" renders badge + hero.
+        // Expected: "a" emits ONLY badge (skips card already in <head> so layer order is preserved);
+        // "b" emits NO <link> (skips badge emitted by "a" and hero already in <head>).
+        let frag_a = "<section class=\"card_111111 badge_222222\">A</section>";
+        let frag_b = "<section class=\"badge_222222 hero_333333\">B</section>";
+        let patch_a = format!(
+            "{}<hermet-patch for=\"a\" hidden>{frag_a}<hermet-end></hermet-end></hermet-patch>\n",
+            hermet_syntax::fragment_styles(frag_a, STYLES)
+        );
+        let patch_b = format!(
+            "{}<hermet-patch for=\"b\" hidden>{frag_b}<hermet-end></hermet-end></hermet-patch>\n",
+            hermet_syntax::fragment_styles(frag_b, STYLES)
+        );
+        let raw_patches: PatchStream = Box::pin(stream::iter(vec![Ok(patch_a.into_bytes()), Ok(patch_b.into_bytes())]));
+        let mut deduped = dedup_patch_styles(raw_patches, STYLES, seen);
+        let waker = futures_util::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut chunks = Vec::new();
+        while let std::task::Poll::Ready(Some(item)) = deduped.as_mut().poll_next(&mut cx) {
+            chunks.push(String::from_utf8(item.unwrap()).unwrap());
+        }
+        assert_eq!(chunks.len(), 2);
+        let (out_a, out_b) = (&chunks[0], &chunks[1]);
+        assert!(out_a.starts_with(BADGE), "island a should prepend missing badge sheet: {out_a}");
+        assert!(!out_a.contains(CARD), "island a must not re-link card already in <head>: {out_a}");
+        assert!(out_b.starts_with("<hermet-patch for=\"b\""), "island b must skip badge (from island a) and hero (in <head>): {out_b}");
     }
 
     #[test]

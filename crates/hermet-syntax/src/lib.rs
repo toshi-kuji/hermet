@@ -1114,21 +1114,6 @@ fn used_class_tokens(html: &str) -> std::collections::HashSet<&str> {
     tokens
 }
 
-/// Takes out of a page's `<head>` the scoped stylesheets ([`PageStyle`]) whose renamed local classes the page does not use.
-/// Mirrors [`drop_unused_scripts`].
-pub fn drop_unused_styles(html: &str, head: &str, styles: &[PageStyle]) -> String {
-    if styles.is_empty() || head.is_empty() {
-        return html.to_string();
-    }
-    let Some(at) = html.find(head) else { return html.to_string() };
-    let used = used_class_tokens(html);
-    let mut page_head = head.to_string();
-    for style in styles.iter().filter(|s| !s.used_in(&used)) {
-        page_head = page_head.replacen(style.head_tag(), "", 1);
-    }
-    format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
-}
-
 /// The environment variable static generation gives the render program: the file to write the site's [`PageStyle`]s
 /// to ([`page_styles_list`]). With it set, the render program leaves every scoped stylesheet in the pages it writes,
 /// and static generation drops the unused ones after the `assemble` step ([`drop_listed_styles`]), matching [`PAGE_SCRIPTS_ENV`].
@@ -1207,6 +1192,92 @@ pub fn fragment_styles(html: &str, styles: &[PageStyle]) -> String {
     }
     let used = used_class_tokens(html);
     styles.iter().filter(|s| s.used_in(&used)).map(PageStyle::late_tag).collect()
+}
+
+/// Encodes which [`PageStyle`] tags are present in the `<head>` of `html` as a compact lowercase hex bitset
+/// (empty string when none are present). Used by the Renderer to inform the Gate which stylesheets are already
+/// linked so Server Island fragments do not re-link them out of order.
+pub fn present_styles_mask(html: &str, styles: &[PageStyle]) -> String {
+    if styles.is_empty() {
+        return String::new();
+    }
+    let head_end = find_end_tag_ci(html.as_bytes(), b"head", 0).unwrap_or(html.len());
+    let head_slice = &html[..head_end];
+    let mut bytes = vec![0u8; styles.len().div_ceil(8)];
+    let mut any = false;
+    for (idx, style) in styles.iter().enumerate() {
+        if head_slice.contains(style.head_tag()) {
+            bytes[idx / 8] |= 1 << (idx % 8);
+            any = true;
+        }
+    }
+    if !any {
+        return String::new();
+    }
+    hex(&bytes)
+}
+
+/// Decodes a hex bitset produced by [`present_styles_mask`] into a `Vec<bool>` of length `len`.
+pub fn decode_styles_mask(mask: &str, len: usize) -> Vec<bool> {
+    let mut out = vec![false; len];
+    let b = mask.as_bytes();
+    let hex_val = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    for (byte_idx, pair) in b.chunks_exact(2).enumerate() {
+        let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) else { continue };
+        let byte = (hi << 4) | lo;
+        for bit in 0..8 {
+            let idx = byte_idx * 8 + bit;
+            if idx >= len {
+                return out;
+            }
+            if (byte & (1 << bit)) != 0 {
+                out[idx] = true;
+            }
+        }
+    }
+    out
+}
+
+/// Strips any leading [`PageStyle::late_tag`] tags from a Server Island patch that are already marked in `seen`,
+/// and marks any newly kept stylesheet tags in `seen`. Returns `None` when nothing is stripped.
+pub fn dedup_fragment_styles(patch: &str, styles: &[PageStyle], seen: &mut [bool]) -> Option<String> {
+    if styles.is_empty() || patch.is_empty() {
+        return None;
+    }
+    let mut rest = patch;
+    let mut start_idx = 0;
+    let mut kept = String::new();
+    let mut dropped = false;
+    loop {
+        let matched = styles[start_idx..]
+            .iter()
+            .enumerate()
+            .find(|(_, s)| !s.late_tag().is_empty() && rest.starts_with(s.late_tag()));
+        let Some((rel, style)) = matched else { break };
+        let idx = start_idx + rel;
+        let tag = style.late_tag();
+        rest = &rest[tag.len()..];
+        start_idx = idx + 1;
+        if seen.get(idx).copied().unwrap_or(false) {
+            dropped = true;
+        } else {
+            if let Some(slot) = seen.get_mut(idx) {
+                *slot = true;
+            }
+            kept.push_str(tag);
+        }
+    }
+    if dropped {
+        kept.push_str(rest);
+        Some(kept)
+    } else {
+        None
+    }
 }
 
 /// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
@@ -3185,46 +3256,72 @@ mod tests {
 
     #[test]
     fn scoped_stylesheets_are_pruned_per_page_and_injected_for_fragments() {
-        use super::{drop_listed_styles, drop_unused_styles, fragment_styles, page_styles_list, postprocess_rendered_html, stylesheet_link, PageStyle};
+        use super::{
+            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list, postprocess_rendered_html,
+            present_styles_mask, stylesheet_link, PageStyle,
+        };
 
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
         let card_tag = stylesheet_link("/assets/style-components-card.1111111111111111.css", "CARD=");
-        let hero_tag = "<style>@layer pages {\n.hero_abcdef{color:red}\n}\n</style>";
+        let hero_tag = stylesheet_link("/assets/style-pages-hero.2222222222222222.css", "HERO=");
         let card = PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag };
-        let hero = PageStyle { classes: &["hero_abcdef"], tag: hero_tag };
+        let hero = PageStyle { classes: &["hero_abcdef"], tag: &hero_tag };
         let styles = [card, hero];
         let head = format!("{base}{card_tag}{hero_tag}");
         let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
 
-        // Plain page keeps only base stylesheet (inline <style> in <head> does NOT self-match!)
+        // Plain page keeps only base stylesheet
         let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
         let pruned_plain = postprocess_rendered_html(&plain, &[], &head, &[], &styles, None).unwrap();
         assert!(pruned_plain.contains(&base), "{pruned_plain}");
         assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
-        assert!(!pruned_plain.contains(hero_tag), "{pruned_plain}");
-        assert_eq!(drop_unused_styles(&plain, &head, &styles), format!("{pruned_plain}</body></html>"));
+        assert!(!pruned_plain.contains(&hero_tag), "{pruned_plain}");
+        assert_eq!(present_styles_mask(&pruned_plain, &styles), "");
 
         // Page using card class (even inside <template>) keeps base + card, drops hero
         let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
         let pruned_card = postprocess_rendered_html(&with_card, &[], &head, &[], &styles, None).unwrap();
-        assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(hero_tag), "{pruned_card}");
+        assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
+        let mask_card = present_styles_mask(&pruned_card, &styles);
+        assert_eq!(decode_styles_mask(&mask_card, styles.len()), vec![true, false]);
 
         // Page using both returns Cow::Borrowed on zero-edit fast path
         let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
         let kept_both = postprocess_rendered_html(&with_both, &[], &head, &[], &styles, None).unwrap();
         assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
-        assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(hero_tag));
+        assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
+        let mask_both = present_styles_mask(&kept_both, &styles);
+        assert_eq!(decode_styles_mask(&mask_both, styles.len()), vec![true, true]);
 
-        // Deferred prerender list round-trips both external <link> and multi-line inline <style>
+        // Deferred prerender list round-trips
         let list = page_styles_list(&styles);
-        assert_eq!(drop_listed_styles(&plain, &list).unwrap(), drop_unused_styles(&plain, &head, &styles));
-        assert_eq!(drop_listed_styles(&with_card, &list).unwrap(), drop_unused_styles(&with_card, &head, &styles));
+        assert_eq!(drop_listed_styles(&plain, &list).unwrap(), format!("{pruned_plain}</body></html>"));
+        assert_eq!(drop_listed_styles(&with_card, &list).unwrap(), format!("{pruned_card}</body></html>"));
         assert_eq!(drop_listed_styles(&with_both, &list), None);
 
-        // Server Island fragment injection
+        // Server Island fragment injection and deduplication against <head> + earlier fragments
         assert_eq!(fragment_styles("<p>plain</p>", &styles), "");
         assert_eq!(fragment_styles("<section class=\"card_123456\">x</section>", &styles), card_tag);
-        assert_eq!(fragment_styles("<div class=\"hero_abcdef\"><span class=\"card_title_789abc\"></span></div>", &styles), format!("{card_tag}{hero_tag}"));
+        let both_tags = fragment_styles("<div class=\"hero_abcdef\"><span class=\"card_title_789abc\"></span></div>", &styles);
+        assert_eq!(both_tags, format!("{card_tag}{hero_tag}"));
+
+        // If <head> already has card_tag, dedup_fragment_styles strips card_tag and keeps only hero_tag
+        let mut seen = decode_styles_mask(&mask_card, styles.len());
+        let patch1 = format!("{both_tags}<hermet-patch for=\"a\"></hermet-patch>");
+        assert_eq!(
+            dedup_fragment_styles(&patch1, &styles, &mut seen),
+            Some(format!("{hero_tag}<hermet-patch for=\"a\"></hermet-patch>"))
+        );
+        // A second fragment needing hero_tag also skips it now that seen[1] is true
+        let patch2 = format!("{hero_tag}<hermet-patch for=\"b\"></hermet-patch>");
+        assert_eq!(
+            dedup_fragment_styles(&patch2, &styles, &mut seen),
+            Some("<hermet-patch for=\"b\"></hermet-patch>".to_string())
+        );
+        // Zero-copy fast path when nothing is already seen
+        let mut fresh = vec![false; styles.len()];
+        assert_eq!(dedup_fragment_styles(&patch2, &styles, &mut fresh), None);
+        assert_eq!(fresh, vec![false, true]);
     }
 
     #[test]

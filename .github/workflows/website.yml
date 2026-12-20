@@ -159,9 +159,6 @@ jobs:
       - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
         working-directory: website
         run: node tests/island-scripts.cjs
-      - name: Scoped template stylesheets on prerendered pages (tests/scoped-styles.cjs)
-        working-directory: website
-        run: node tests/scoped-styles.cjs
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
