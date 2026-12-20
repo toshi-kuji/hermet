@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.12.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.13.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -2293,7 +2293,8 @@ pub async fn of(deps: Deps, address: String) -> Result<LoggedIn, Reject> {
 ```
 
 ```sql
--- db/migrations/DB/0003_hermet_logins.sql: the tables of the requests (hermet::LOGIN_TABLES_SQL).
+-- hermet::LOGIN_TABLES_SQL spans these two migrations in examples/login.
+-- db/migrations/DB/0003_hermet_logins.sql
 -- The database also needs the table of the exact limit (hermet::LIMITS_TABLE_SQL)
 CREATE TABLE hermet_logins (
   id TEXT PRIMARY KEY,
@@ -2308,6 +2309,9 @@ CREATE TABLE hermet_login_answers (
   mac TEXT NOT NULL,
   PRIMARY KEY (login, kind)
 );
+
+-- db/migrations/DB/0004_hermet_logins_expires.sql
+CREATE INDEX hermet_logins_expires ON hermet_logins (expires);
 ```
 
 **What the two forms do**
@@ -2339,7 +2343,7 @@ CREATE TABLE hermet_login_answers (
 - **The secret**, a long random value: `hermet secret put LOGIN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is there, or while it is empty, both forms answer 500. Changing it ends the requests that are open. Only Hermet reads it: `bindings().secret(…)` and `var(…)` refuse its name in the site's code (forms, APIs, Server Islands, middleware, the scheduled job), as they do a webhook's signing secret, so a handler cannot give it away.
 - **The email binding**, one that may send to any address: `bindings::send_email().allowed_sender_addresses([from])`, without `destination_address`. And the sender's address in a variable.
 - **A scheduled run, to remove the requests that expired.** An expired request cannot be answered, and its row (the address, and `next`) stays until something removes it. The first form removes every expired request when a code is asked for; on a site where that is rare, the last addresses that were typed would stay until the next login. `hermet::scheduled` removes them at each run, with or without a job of the site's (`App::cron`): give the site the scheduled entry point and a cron trigger (see [Scheduled jobs](#scheduled-jobs-and-the-purge-queue); `triggers::scheduled("7 * * * *")` is once an hour). An address then stays after its request expired until the next run whose removal succeeds: as a rule the time between two runs, and longer when a removal fails. A removal that fails is written to the Worker's log as an error and stops nothing (the purge queue is still processed); the rows wait for the next run, or the next code. Without a scheduled run nothing else changes: the flow works, and the removal waits for the next code.
-- **No index on `expires`.** The statements that remove expired requests read every open request. D1 counts an index as one more row written for each request, when it is stored and when it is removed, and a row written is billed far above a row read, so the index costs more than it saves until thousands of requests are open at the same moment. A site that has that many adds `CREATE INDEX hermet_logins_expires ON hermet_logins (expires);` to its migrations: Hermet's statements use it as they are.
+- **The expiry index.** Hermet 0.13.0 includes `hermet_logins_expires` in `hermet::LOGIN_TABLES_SQL` so D1 can find expired requests without scanning the whole table. If your database already has the tables but lacks an index on `expires`, put only the `CREATE INDEX` statement above in a new migration. Leave applied files unchanged. Existing logins still work without the index.
 - **A brake at the entrance** (`.limit(Limit::brake(BRAKE).per_client())`), so that a flood is cut before D1 and before the sender.
 - **Every part of the declaration is needed**: the two pages by the type (above); for the rest, `App::email_login` stops the Worker at startup and names what is missing. So are sessions (`App::sessions`): without them both forms answer 500 with the reason in the log, before a code is counted, sent or used.
 
@@ -3876,6 +3880,8 @@ hermet agents                               # prints the notes for AI coding age
 - Hermet's runtime is not released on crates.io (the crates named `hermet` and `hermet-macros` there are placeholders, 0.0.1, without code; only the `hermet` command and the three crates it is made of are released there). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
 
 ### Moving a site to a newer version (`hermet update`)
+
+**Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
 
 A site names the version of Hermet it builds with in its `Cargo.toml`, as `hermet new` wrote it: `hermet`, `hermet-build` and `hermet-config` at a tag of this repository, and `worker` at a commit of workers-rs. A new release of Hermet does not change a site by itself. To move a site to it:
 
