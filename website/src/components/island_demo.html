@@ -88,6 +88,7 @@ const PEOPLE = {
 };
 const DELAYS = { header: 400, cart: 900 };
 const el = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
+const shift = (pct) => "translateX(calc(max(var(--space-8), " + pct + "%) - 100%))";
 
 customElements.define("x-island-demo", class extends HTMLElement {
   connectedCallback() {
@@ -127,7 +128,7 @@ customElements.define("x-island-demo", class extends HTMLElement {
   row(name, ms) {
     const { time, bar } = this.islands[name];
     time.textContent = ms === null ? "waiting" : ms + " ms";
-    bar.style.transform = "scaleX(" + (ms === null ? 0 : Math.min(1, ms / 1000)) + ")";
+    bar.style.transform = shift(ms === null ? 0 : Math.min(100, ms / 10));
   }
 
   script() {
@@ -153,8 +154,8 @@ customElements.define("x-island-demo", class extends HTMLElement {
       // the bars of the islands still on their way grow with the clock
       frame: (t) => {
         if (pending.size === 0) return false;
-        const scale = "scaleX(" + Math.min(1, t / 1000) + ")";
-        for (const name of pending) this.islands[name].bar.style.transform = scale;
+        const transform = shift(Math.min(100, t / 10));
+        for (const name of pending) this.islands[name].bar.style.transform = transform;
       },
     };
   }
