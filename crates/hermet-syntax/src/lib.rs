@@ -365,7 +365,6 @@ pub fn postprocess_rendered_html<'a>(
 
     let b = html.as_bytes();
     let n = b.len();
-    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
 
     let mut last_body_close: Option<usize> = None;
     let mut template_depth = 0usize;
@@ -388,191 +387,119 @@ pub fn postprocess_rendered_html<'a>(
     // For check_islands (matches data_islands: mask_html(html, false, true))
     let mut islands: Vec<(usize, &'a str)> = Vec::new();
 
-    // For drop_unused_scripts (matches elements_copy: mask_html(html, true, false))
+    // For drop_unused_scripts (matches start tags outside comments, attributes, and <script>/<style> bodies)
     let track_scripts = !head.is_empty() && !scripts.is_empty();
     let mut first_used_pos: Vec<usize> = if track_scripts { vec![usize::MAX; scripts.len()] } else { Vec::new() };
     let mut remaining_scripts = if track_scripts { scripts.len() } else { 0 };
 
-    let mut i = 0;
-    while i < n {
-        if b[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        // Comment: <!-- ... -->
-        if b[i..].starts_with(b"<!--") {
-            let body = i + 4;
-            let end = html[body..].find("-->").map_or(n, |e| body + e);
-            i = (end + 3).min(n);
-            continue;
-        }
-        // End tag: </name
-        if b[i..].starts_with(b"</") {
-            let after = &b[i + 2..];
-            if after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"body") && name_ends(b.get(i + 6)) {
-                last_body_close = Some(i);
-            } else if after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"head") && name_ends(b.get(i + 6)) {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    head_close_any = Some(i);
-                }
-                if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
-                    canon_head_close = Some(i);
-                }
-            } else if after.len() >= 8 && after[..8].eq_ignore_ascii_case(b"template") && name_ends(b.get(i + 10)) {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    template_closes_in_head.push(i);
-                }
-                template_depth = template_depth.saturating_sub(1);
-            } else if after.len() >= 8
-                && after[..8].eq_ignore_ascii_case(b"noscript")
-                && name_ends(b.get(i + 10))
-                && head_open_any.is_some()
-                && head_close_any.is_none()
-            {
-                noscript_closes_in_head.push(i);
-            }
-            i += 2;
-            continue;
-        }
-        if !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            i += 1;
-            continue;
-        }
-        // Start tag: <name ...>
-        let tag_start = i;
-        let name_start = i + 1;
-        let mut j = name_start;
-        while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
-            j += 1;
-        }
-        let tag_name = &html[name_start..j];
-        let tag_name_ended = j < n;
+    let mut cur_tag_start = 0usize;
+    let mut want_data_island = false;
+    let mut want_canonical_link = false;
+    let mut seen_rel = false;
 
-        if tag_name_ended {
-            if tag_name.eq_ignore_ascii_case("head") {
-                if head_open_any.is_none() {
-                    head_open_any = Some(tag_start);
+    scan_html(html, |ev| {
+        match ev {
+            HtmlEvent::EndTag { pos, name, ended: true } => {
+                if name.eq_ignore_ascii_case("body") {
+                    last_body_close = Some(pos);
+                } else if name.eq_ignore_ascii_case("head") {
+                    if head_open_any.is_some() && head_close_any.is_none() {
+                        head_close_any = Some(pos);
+                    }
+                    if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
+                        canon_head_close = Some(pos);
+                    }
+                } else if name.eq_ignore_ascii_case("template") {
+                    if head_open_any.is_some() && head_close_any.is_none() {
+                        template_closes_in_head.push(pos);
+                    }
+                    template_depth = template_depth.saturating_sub(1);
+                } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                    noscript_closes_in_head.push(pos);
                 }
-                if template_depth == 0 && canon_head_open.is_none() {
-                    canon_head_open = Some(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("body") {
-                if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
-                    first_body_in_head_any = Some(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("template") {
-                if head_open_any.is_some() && head_close_any.is_none() {
-                    template_opens_in_head.push(tag_start);
-                }
-            } else if tag_name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
-                noscript_opens_in_head.push(tag_start);
             }
+            HtmlEvent::StartTag { pos, name, ended } => {
+                if ended {
+                    if name.eq_ignore_ascii_case("head") {
+                        if head_open_any.is_none() {
+                            head_open_any = Some(pos);
+                        }
+                        if template_depth == 0 && canon_head_open.is_none() {
+                            canon_head_open = Some(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("body") {
+                        if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
+                            first_body_in_head_any = Some(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("template") {
+                        if head_open_any.is_some() && head_close_any.is_none() {
+                            template_opens_in_head.push(pos);
+                        }
+                    } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                        noscript_opens_in_head.push(pos);
+                    }
 
-            if remaining_scripts > 0 {
-                for (idx, script) in scripts.iter().enumerate() {
-                    if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| tag_name.eq_ignore_ascii_case(el)) {
-                        first_used_pos[idx] = tag_start;
-                        remaining_scripts -= 1;
-                        if remaining_scripts == 0 {
-                            break;
+                    if remaining_scripts > 0 {
+                        for (idx, script) in scripts.iter().enumerate() {
+                            if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                                first_used_pos[idx] = pos;
+                                remaining_scripts -= 1;
+                                if remaining_scripts == 0 {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
+                cur_tag_start = pos;
+                want_data_island = template_depth == 0;
+                want_canonical_link = canonical.is_some()
+                    && !has_canonical_link
+                    && template_depth == 0
+                    && canon_head_open.is_some()
+                    && canon_head_close.is_none()
+                    && pos >= head_raw_text_end
+                    && name.eq_ignore_ascii_case("link");
+                seen_rel = false;
             }
-        }
-
-        let want_data_island = template_depth == 0;
-        let want_canonical_link = canonical.is_some()
-            && !has_canonical_link
-            && template_depth == 0
-            && canon_head_open.is_some()
-            && canon_head_close.is_none()
-            && tag_start >= head_raw_text_end
-            && tag_name.eq_ignore_ascii_case("link");
-        let mut seen_rel = false;
-
-        // Read attributes
-        loop {
-            while j < n && (ws(b[j]) || b[j] == b'/') {
-                j += 1;
-            }
-            if j >= n {
-                break;
-            }
-            if b[j] == b'>' {
-                j += 1;
-                break;
-            }
-            let attr_start = j;
-            // A leading '=' is part of the attribute name (matches mask_html and data_islands)
-            j += 1;
-            while j < n && !ws(b[j]) && !matches!(b[j], b'=' | b'>' | b'/') {
-                j += 1;
-            }
-            let attr_name = &html[attr_start..j];
-            let mut k = j;
-            while k < n && ws(b[k]) {
-                k += 1;
-            }
-            if k >= n || b[k] != b'=' {
-                if want_canonical_link && !seen_rel && attr_name.eq_ignore_ascii_case("rel") {
-                    seen_rel = true;
+            HtmlEvent::Attr { name, value } => match value {
+                None => {
+                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                        seen_rel = true;
+                    }
                 }
-                continue;
-            }
-            k += 1;
-            while k < n && ws(b[k]) {
-                k += 1;
-            }
-            let (val_start, val_end, next_j) = if k < n && (b[k] == b'"' || b[k] == b'\'') {
-                let q = b[k] as char;
-                let end = html[k + 1..].find(q).map_or(n, |e| k + 1 + e);
-                (k + 1, end, (end + 1).min(n))
-            } else {
-                let mut e = k;
-                while e < n && !ws(b[e]) && b[e] != b'>' {
-                    e += 1;
+                Some(val) => {
+                    if want_data_island && name.eq_ignore_ascii_case("data-island") {
+                        islands.push((cur_tag_start, &html[val.clone()]));
+                    }
+                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                        seen_rel = true;
+                        if rel_has_canonical(&html[val]) {
+                            has_canonical_link = true;
+                        }
+                    }
                 }
-                (k, e, e)
-            };
-            if want_data_island && attr_name.eq_ignore_ascii_case("data-island") {
-                islands.push((tag_start, &html[val_start..val_end]));
-            }
-            if want_canonical_link && !seen_rel && attr_name.eq_ignore_ascii_case("rel") {
-                seen_rel = true;
-                if rel_has_canonical(&html[val_start..val_end]) {
-                    has_canonical_link = true;
+            },
+            HtmlEvent::StartTagEnd { pos, name, end } => {
+                if name.eq_ignore_ascii_case("template") {
+                    template_depth += 1;
+                } else if canonical.is_some()
+                    && !has_canonical_link
+                    && template_depth == 0
+                    && canon_head_open.is_some()
+                    && canon_head_close.is_none()
+                    && pos >= head_raw_text_end
+                {
+                    if let Some(raw_name) = head_raw_text_name(name) {
+                        let raw_end = find_end_tag_ci_or_eof(b, raw_name, end).unwrap_or(n);
+                        head_raw_text_end = head_raw_text_end.max(raw_end);
+                    }
                 }
             }
-            j = next_j;
+            HtmlEvent::Comment { .. } | HtmlEvent::RawText { .. } | HtmlEvent::EndTag { ended: false, .. } => {}
         }
-
-        if tag_name.eq_ignore_ascii_case("script") {
-            let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
-            i = end.max(j);
-            continue;
-        }
-        if tag_name.eq_ignore_ascii_case("style") {
-            let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
-            i = end.max(j);
-            continue;
-        }
-        if tag_name.eq_ignore_ascii_case("template") {
-            template_depth += 1;
-        } else if canonical.is_some()
-            && !has_canonical_link
-            && template_depth == 0
-            && canon_head_open.is_some()
-            && canon_head_close.is_none()
-            && tag_start >= head_raw_text_end
-        {
-            if let Some(raw_name) = head_raw_text_name(tag_name) {
-                let end = find_end_tag_ci_or_eof(b, raw_name, j).unwrap_or(n);
-                head_raw_text_end = head_raw_text_end.max(end);
-            }
-        }
-        i = j.max(i + 1);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
 
     let cut_end = last_body_close.unwrap_or(n);
     let cut_html = &html[..cut_end];
@@ -817,13 +744,29 @@ pub fn module_script(src: &str, integrity: &str) -> String {
     format!("<script type=\"module\" src=\"{src}\" integrity=\"sha256-{integrity}\"></script>")
 }
 
-/// Walks `html` in a single zero-copy forward pass and invokes `on_tag` with each start-tag name slice whose name ends
-/// before EOF (`name_ends`).
+/// Events emitted by [`scan_html`] during a single zero-copy forward pass over HTML.
+enum HtmlEvent<'a> {
+    /// Body of `<!-- ... -->`: byte range `body..end` (excluding `<!--` and `-->`).
+    Comment { body: usize, end: usize },
+    /// End tag `</name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
+    EndTag { pos: usize, name: &'a str, ended: bool },
+    /// Start tag `<name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
+    StartTag { pos: usize, name: &'a str, ended: bool },
+    /// Attribute on the current start tag. `value` is `Some(range)` when `=` was present.
+    Attr { name: &'a str, value: Option<std::ops::Range<usize>> },
+    /// End of a non-`<script>`/non-`<style>` start tag (`end` is byte offset after `>`, or `html.len()`).
+    StartTagEnd { pos: usize, name: &'a str, end: usize },
+    /// Body of `<script>` or `<style>` up to its matching end tag (or EOF).
+    RawText { start: usize, end: usize },
+}
+
+/// Shared zero-copy HTML tag scanner backing [`mask_html`], [`postprocess_rendered_html`], and script-module pruning.
 ///
-/// Mirrors the lexical rules of `mask_html(html, true, false)` and [`postprocess_rendered_html`]: skips HTML comments,
-/// quoted and unquoted attribute values, and `<script>` / `<style>` bodies (via [`find_end_tag_ci`]), while visiting
-/// start tags inside `<template>` (cloned by a Client Island, or a declarative shadow root).
-fn scan_start_tags<'a>(html: &'a str, mut on_tag: impl FnMut(&'a str) -> std::ops::ControlFlow<()>) {
+/// Walks `html` once in a forward pass, skipping HTML comments (`<!-- ... -->`), quoted and unquoted attribute values
+/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`find_end_tag_ci`]).
+/// Start tags inside `<template>` are visited normally; callers that ignore `<template>` track nesting depth via
+/// `StartTagEnd` and `EndTag`.
+fn scan_html<'a>(html: &'a str, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
     let b = html.as_bytes();
     let n = b.len();
     let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
@@ -834,10 +777,21 @@ fn scan_start_tags<'a>(html: &'a str, mut on_tag: impl FnMut(&'a str) -> std::op
         if b[i..].starts_with(b"<!--") {
             let body = i + 4;
             let end = html[body..].find("-->").map_or(n, |e| body + e);
+            if on_event(HtmlEvent::Comment { body, end }).is_break() {
+                return;
+            }
             i = (end + 3).min(n);
             continue;
         }
         if b[i..].starts_with(b"</") {
+            let name_start = i + 2;
+            let mut j = name_start;
+            while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
+                j += 1;
+            }
+            if on_event(HtmlEvent::EndTag { pos: i, name: &html[name_start..j], ended: j < n }).is_break() {
+                return;
+            }
             i += 2;
             continue;
         }
@@ -845,17 +799,16 @@ fn scan_start_tags<'a>(html: &'a str, mut on_tag: impl FnMut(&'a str) -> std::op
             i += 1;
             continue;
         }
-        // Start tag: name
+        let tag_start = i;
         let name_start = i + 1;
         let mut j = name_start;
         while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
             j += 1;
         }
         let tag_name = &html[name_start..j];
-        if j < n && on_tag(tag_name).is_break() {
+        if on_event(HtmlEvent::StartTag { pos: tag_start, name: tag_name, ended: j < n }).is_break() {
             return;
         }
-        // Skip attributes (so `>` or `<x-…>` inside attribute values is not treated as a tag)
         loop {
             while j < n && (ws(b[j]) || b[j] == b'/') {
                 j += 1;
@@ -867,43 +820,61 @@ fn scan_start_tags<'a>(html: &'a str, mut on_tag: impl FnMut(&'a str) -> std::op
                 j += 1;
                 break;
             }
-            // A leading '=' is part of the attribute name (matching mask_html)
+            let attr_start = j;
+            // A leading '=' is part of the attribute name.
             j += 1;
             while j < n && !ws(b[j]) && !matches!(b[j], b'=' | b'>' | b'/') {
                 j += 1;
             }
+            let attr_name = &html[attr_start..j];
             let mut k = j;
             while k < n && ws(b[k]) {
                 k += 1;
             }
             if k >= n || b[k] != b'=' {
+                if on_event(HtmlEvent::Attr { name: attr_name, value: None }).is_break() {
+                    return;
+                }
                 continue;
             }
             k += 1;
             while k < n && ws(b[k]) {
                 k += 1;
             }
-            if k < n && (b[k] == b'"' || b[k] == b'\'') {
+            let (val_range, next_j) = if k < n && (b[k] == b'"' || b[k] == b'\'') {
                 let q = b[k] as char;
                 let end = html[k + 1..].find(q).map_or(n, |e| k + 1 + e);
-                j = (end + 1).min(n);
+                (k + 1..end, (end + 1).min(n))
             } else {
                 let mut e = k;
                 while e < n && !ws(b[e]) && b[e] != b'>' {
                     e += 1;
                 }
-                j = e;
+                (k..e, e)
+            };
+            if on_event(HtmlEvent::Attr { name: attr_name, value: Some(val_range) }).is_break() {
+                return;
             }
+            j = next_j;
         }
         if tag_name.eq_ignore_ascii_case("script") {
             let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
+            if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
+                return;
+            }
             i = end.max(j);
             continue;
         }
         if tag_name.eq_ignore_ascii_case("style") {
             let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
+            if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
+                return;
+            }
             i = end.max(j);
             continue;
+        }
+        if on_event(HtmlEvent::StartTagEnd { pos: tag_start, name: tag_name, end: j }).is_break() {
+            return;
         }
         i = j.max(i + 1);
     }
@@ -943,22 +914,25 @@ impl TagPrefilter {
     fn may_match(&self, tag_name: &str) -> bool {
         let bytes = tag_name.as_bytes();
         let len = bytes.len();
-        if len < self.min_len || len > self.max_len {
-            return false;
-        }
-        let bit = 1u32 << (bytes[0].to_ascii_lowercase() - b'a');
-        if (self.first_alpha_mask & bit) == 0 {
-            return false;
-        }
-        if self.all_have_hyphen && !bytes.contains(&b'-') {
-            return false;
-        }
-        true
+        len >= self.min_len
+            && len <= self.max_len
+            && (self.first_alpha_mask & (1u32 << (bytes[0].to_ascii_lowercase() - b'a'))) != 0
+            && (!self.all_have_hyphen || bytes.contains(&b'-'))
     }
 }
 
-/// Marks which `ElementScript` entries appear as start tags in `html`, returning the number of matched entries.
-fn mark_used_element_scripts(html: &str, scripts: &[ElementScript], used: &mut [bool]) -> usize {
+/// Marks which `ElementScript` entries appear as real start tags in `html` (via [`scan_html`]), returning the matched
+/// slice and count. Unlike substring search on masked HTML, `<x-name` inside another tag's attributes (e.g.
+/// `<div <x-chart>>` or after a missing `>`) is not treated as a start tag.
+fn with_used_element_scripts<R>(html: &str, scripts: &[ElementScript], f: impl FnOnce(&[bool], usize) -> R) -> R {
+    let mut inline = [false; 64];
+    let mut heap = Vec::new();
+    let used: &mut [bool] = if scripts.len() <= inline.len() {
+        &mut inline[..scripts.len()]
+    } else {
+        heap.resize(scripts.len(), false);
+        &mut heap
+    };
     let mut prefilter = TagPrefilter::new();
     let mut remaining = 0usize;
     for script in scripts {
@@ -970,25 +944,27 @@ fn mark_used_element_scripts(html: &str, scripts: &[ElementScript], used: &mut [
         }
     }
     let total = remaining;
-    if remaining == 0 {
-        return 0;
-    }
-    scan_start_tags(html, |tag_name| {
-        if !prefilter.may_match(tag_name) {
-            return std::ops::ControlFlow::Continue(());
-        }
-        for (idx, script) in scripts.iter().enumerate() {
-            if !used[idx] && script.elements.iter().any(|el| tag_name.eq_ignore_ascii_case(el)) {
-                used[idx] = true;
-                remaining -= 1;
-                if remaining == 0 {
-                    return std::ops::ControlFlow::Break(());
+    if remaining > 0 {
+        scan_html(html, |ev| {
+            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
+                return std::ops::ControlFlow::Continue(());
+            };
+            if !prefilter.may_match(name) {
+                return std::ops::ControlFlow::Continue(());
+            }
+            for (idx, script) in scripts.iter().enumerate() {
+                if !used[idx] && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                    used[idx] = true;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return std::ops::ControlFlow::Break(());
+                    }
                 }
             }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    total - remaining
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    f(used, total - remaining)
 }
 
 /// Takes out of a page's `<head>` the scripts of [`ElementScript`]s whose elements the page does not have.
@@ -1001,29 +977,22 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
         return html.to_string();
     }
     let Some(at) = html.find(head) else { return html.to_string() };
-    let mut inline = [false; 64];
-    let mut heap = Vec::new();
-    let used: &mut [bool] = if scripts.len() <= inline.len() {
-        &mut inline[..scripts.len()]
-    } else {
-        heap.resize(scripts.len(), false);
-        &mut heap
-    };
-    mark_used_element_scripts(html, scripts, used);
-    let mut page_head = head.to_string();
-    for (idx, script) in scripts.iter().enumerate() {
-        if !used[idx] {
-            let tag = script.head_tag();
-            if let Some(pos) = page_head.find(&tag) {
-                page_head.replace_range(pos..pos + tag.len(), "");
+    with_used_element_scripts(html, scripts, |used, _| {
+        let mut page_head = head.to_string();
+        for (idx, script) in scripts.iter().enumerate() {
+            if !used[idx] {
+                let tag = script.head_tag();
+                if let Some(pos) = page_head.find(&tag) {
+                    page_head.replace_range(pos..pos + tag.len(), "");
+                }
             }
         }
-    }
-    let mut out = String::with_capacity(html.len() - head.len() + page_head.len());
-    out.push_str(&html[..at]);
-    out.push_str(&page_head);
-    out.push_str(&html[at + head.len()..]);
-    out
+        let mut out = String::with_capacity(html.len() - head.len() + page_head.len());
+        out.push_str(&html[..at]);
+        out.push_str(&page_head);
+        out.push_str(&html[at + head.len()..]);
+        out
+    })
 }
 
 /// The environment variable static generation gives the render program: the file to write the site's [`ElementScript`]s
@@ -1055,10 +1024,10 @@ pub fn page_scripts_lines(file: &str, scripts: &[ElementScript]) -> String {
     scripts.iter().map(|s| format!("{PAGE_LINE}\t{file}\t{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
 }
 
-/// Pre-parsed entry from a scripts list: its exact `<script>` tag and lowercase custom element names.
+/// Pre-parsed entry from a scripts list: its exact `<script>` tag and space-separated custom element names.
 struct ListedScript {
     tag: String,
-    elements: Vec<String>,
+    elements: String,
 }
 
 fn parse_listed_script(line: &str) -> Option<ListedScript> {
@@ -1066,58 +1035,18 @@ fn parse_listed_script(line: &str) -> Option<ListedScript> {
     let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else {
         return None;
     };
-    Some(ListedScript {
-        tag: module_script(src, integrity),
-        elements: elements.split(' ').filter(|name| !name.is_empty()).map(str::to_string).collect(),
-    })
-}
-
-enum ElementNames<'a> {
-    Slice(&'a [String]),
-    SpaceSeparated(&'a str),
-}
-
-impl ElementNames<'_> {
-    fn add_to_prefilter(&self, prefilter: &mut TagPrefilter) -> bool {
-        let mut any = false;
-        match self {
-            Self::Slice(names) => {
-                for name in *names {
-                    if !name.is_empty() {
-                        prefilter.insert(name);
-                        any = true;
-                    }
-                }
-            }
-            Self::SpaceSeparated(s) => {
-                for name in s.split(' ') {
-                    if !name.is_empty() {
-                        prefilter.insert(name);
-                        any = true;
-                    }
-                }
-            }
-        }
-        any
-    }
-
-    fn matches(&self, tag_name: &str) -> bool {
-        match self {
-            Self::Slice(names) => names.iter().any(|name| tag_name.eq_ignore_ascii_case(name)),
-            Self::SpaceSeparated(s) => s.split(' ').any(|name| !name.is_empty() && tag_name.eq_ignore_ascii_case(name)),
-        }
-    }
+    Some(ListedScript { tag: module_script(src, integrity), elements: elements.to_string() })
 }
 
 struct ScriptCandidate<'a> {
     tag: std::borrow::Cow<'a, str>,
     first_pos: usize,
-    elements: ElementNames<'a>,
+    elements: &'a str,
     used: bool,
 }
 
-/// Scans `html` once for start tags matching `candidates`, then removes all unused candidate script tags in a single
-/// allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
+/// Scans `html` once via [`scan_html`] for real start tags matching `candidates`, then removes all unused candidate
+/// script tags in a single allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
 fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) -> Option<String> {
     if candidates.is_empty() {
         return None;
@@ -1125,17 +1054,25 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) ->
     let mut prefilter = TagPrefilter::new();
     let mut remaining = 0usize;
     for candidate in candidates.iter() {
-        if candidate.elements.add_to_prefilter(&mut prefilter) {
+        let mut any = false;
+        for name in candidate.elements.split(' ').filter(|name| !name.is_empty()) {
+            prefilter.insert(name);
+            any = true;
+        }
+        if any {
             remaining += 1;
         }
     }
     if remaining > 0 {
-        scan_start_tags(html, |tag_name| {
-            if !prefilter.may_match(tag_name) {
+        scan_html(html, |ev| {
+            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
+                return std::ops::ControlFlow::Continue(());
+            };
+            if !prefilter.may_match(name) {
                 return std::ops::ControlFlow::Continue(());
             }
             for candidate in candidates.iter_mut() {
-                if !candidate.used && candidate.elements.matches(tag_name) {
+                if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
                     candidate.used = true;
                     remaining -= 1;
                     if remaining == 0 {
@@ -1221,7 +1158,7 @@ impl ScriptsList {
                 candidates.push(ScriptCandidate {
                     tag: std::borrow::Cow::Borrowed(&entry.tag),
                     first_pos,
-                    elements: ElementNames::Slice(&entry.elements),
+                    elements: &entry.elements,
                     used: false,
                 });
             }
@@ -1242,12 +1179,7 @@ pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
         let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
         let tag = module_script(src, integrity);
         if let Some(first_pos) = html.find(&tag) {
-            candidates.push(ScriptCandidate {
-                tag: std::borrow::Cow::Owned(tag),
-                first_pos,
-                elements: ElementNames::SpaceSeparated(elements),
-                used: false,
-            });
+            candidates.push(ScriptCandidate { tag: std::borrow::Cow::Owned(tag), first_pos, elements, used: false });
         }
     }
     drop_script_candidates(html, &mut candidates)
@@ -1260,24 +1192,18 @@ pub fn fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
     if scripts.is_empty() {
         return String::new();
     }
-    let mut inline = [false; 64];
-    let mut heap = Vec::new();
-    let used: &mut [bool] = if scripts.len() <= inline.len() {
-        &mut inline[..scripts.len()]
-    } else {
-        heap.resize(scripts.len(), false);
-        &mut heap
-    };
-    if mark_used_element_scripts(html, scripts, used) == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    for (idx, script) in scripts.iter().enumerate() {
-        if used[idx] {
-            out.push_str(&script.late_tag());
+    with_used_element_scripts(html, scripts, |used, matched| {
+        if matched == 0 {
+            return String::new();
         }
-    }
-    out
+        let mut out = String::new();
+        for (idx, script) in scripts.iter().enumerate() {
+            if used[idx] {
+                out.push_str(&script.late_tag());
+            }
+        }
+        out
+    })
 }
 
 /// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
@@ -1637,113 +1563,37 @@ fn rfind_tag(lower: &str, pat: &str) -> Option<usize> {
 ///   so placeholder matching does not count it either (so a placeholder no fragment can reach is not accepted and cached with 200)
 /// Both added 2026-11-18 after review feedback.
 fn mask_html(html: &str, attrs: bool, templates: bool) -> String {
-    let lower = html.to_ascii_lowercase();
-    let lb = lower.as_bytes();
-    let n = lb.len();
     let mut out = html.as_bytes().to_vec();
-    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+    let blank = |out: &mut [u8], from: usize, to: usize| {
         for b in &mut out[from..to.max(from)] {
             *b = b' ';
         }
     };
-    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
     let mut depth = 0usize;
     let mut template_body = 0usize;
-    let mut i = 0;
-    while i < n {
-        if lb[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        if lb[i..].starts_with(b"<!--") {
-            let body = i + 4;
-            let end = lower[body..].find("-->").map_or(n, |e| body + e);
-            blank(&mut out, body, end);
-            i = (end + 3).min(n);
-            continue;
-        }
-        if lb[i..].starts_with(b"</") {
-            if templates && depth > 0 && lb[i + 2..].starts_with(b"template") && name_ends(lb.get(i + 10)) {
+    scan_html(html, |ev| {
+        match ev {
+            HtmlEvent::Comment { body, end } => blank(&mut out, body, end),
+            HtmlEvent::EndTag { pos, name, ended: true } if templates && depth > 0 && name.eq_ignore_ascii_case("template") => {
                 depth -= 1;
                 if depth == 0 {
-                    blank(&mut out, template_body, i);
+                    blank(&mut out, template_body, pos);
                 }
             }
-            i += 2;
-            continue;
-        }
-        if !lb.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            i += 1;
-            continue;
-        }
-        // Start tag: name
-        let name_start = i + 1;
-        let mut j = name_start;
-        while j < n && !ws(lb[j]) && lb[j] != b'>' && lb[j] != b'/' {
-            j += 1;
-        }
-        let name = &lower[name_start..j];
-        // Attributes
-        loop {
-            while j < n && (ws(lb[j]) || lb[j] == b'/') {
-                j += 1;
-            }
-            if j >= n {
-                break;
-            }
-            if lb[j] == b'>' {
-                j += 1;
-                break;
-            }
-            let attr_start = j;
-            while j < n && !ws(lb[j]) && !matches!(lb[j], b'>' | b'/') && !(lb[j] == b'=' && j > attr_start) {
-                j += 1;
-            }
-            let mut k = j;
-            while k < n && ws(lb[k]) {
-                k += 1;
-            }
-            if k >= n || lb[k] != b'=' {
-                continue;
-            }
-            k += 1;
-            while k < n && ws(lb[k]) {
-                k += 1;
-            }
-            if k < n && (lb[k] == b'"' || lb[k] == b'\'') {
-                let q = lb[k] as char;
-                let end = lower[k + 1..].find(q).map_or(n, |e| k + 1 + e);
-                if attrs {
-                    blank(&mut out, k + 1, end);
+            HtmlEvent::Attr { value: Some(range), .. } if attrs => blank(&mut out, range.start, range.end),
+            HtmlEvent::RawText { start, end } => blank(&mut out, start, end),
+            HtmlEvent::StartTagEnd { name, end, .. } if templates && name.eq_ignore_ascii_case("template") => {
+                if depth == 0 {
+                    template_body = end;
                 }
-                j = (end + 1).min(n);
-            } else {
-                let mut e = k;
-                while e < n && !ws(lb[e]) && lb[e] != b'>' {
-                    e += 1;
-                }
-                if attrs {
-                    blank(&mut out, k, e);
-                }
-                j = e;
+                depth += 1;
             }
+            _ => {}
         }
-        if name == "script" || name == "style" {
-            let end = find_tag(&lower, &format!("</{name}"), j).unwrap_or(n);
-            blank(&mut out, j, end);
-            i = end.max(j);
-            continue;
-        }
-        if templates && name == "template" {
-            if depth == 0 {
-                template_body = j;
-            }
-            depth += 1;
-        }
-        i = j.max(i + 1);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
     if templates && depth > 0 {
-        blank(&mut out, template_body, n);
+        blank(&mut out, template_body, html.len());
     }
     // Only bytes between ASCII delimiters were blanked, so it is still valid UTF-8
     String::from_utf8(out).unwrap_or_else(|_| html.to_string())
@@ -3308,6 +3158,24 @@ mod tests {
             assert_eq!(three_scripts_list.drop_unused("index.html", &html), expected_listed, "ScriptsList::drop_unused mismatch on {body:?}");
         }
 
+        // Malformed HTML where `<x-name` appears inside another tag (as an attribute name or part of another tag name,
+        // e.g. a forgotten `>`): `scan_html` requires a real start tag, so it drops/omits the script (unlike the old
+        // substring search on masked text, which matched `<x-chart` inside another tag and kept the script).
+        for malformed in [
+            "<div <x-chart>>",
+            "<div class=\"a\" <x-chart></x-chart>",
+            "<x-foo<x-chart>>",
+        ] {
+            let html = three_page(malformed);
+            assert_eq!(fragment_scripts(malformed, &three_scripts), "", "malformed {malformed:?} should not match");
+            let dropped = drop_unused_scripts(&html, &three_head, &three_scripts);
+            assert!(!dropped.contains("/assets/chart.1.js"), "malformed {malformed:?} should drop chart script: {dropped}");
+            assert_eq!(drop_listed_scripts(&html, &three_list).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
+            assert_eq!(three_scripts_list.drop_unused("index.html", &html).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
+            // Confirm this is where the old substring-on-masked-text scanner differed (old kept the script).
+            assert_eq!(legacy_fragment_scripts(malformed, &three_scripts), chart.late_tag(), "legacy kept script on {malformed:?}");
+        }
+
         // Duplicate script lines: single tag in HTML (removed once, no overlapping-range panic)
         let dup_list = format!("{three_list}{three_list}malformed\tline\n");
         let plain_three = three_page("<p>plain</p>");
@@ -4503,14 +4371,18 @@ mod tests {
                 let actual = fragment_scripts(&frag, &scripts);
                 assert_eq!(actual, expected);
 
-                let (leg_allocs, leg_bytes, leg_us) = measure_bench(iters, || {
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
                     std::hint::black_box(legacy_fragment_scripts(&frag, &scripts));
-                });
-                let (new_allocs, new_bytes, new_us) = measure_bench(iters, || {
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_new = std::time::Instant::now();
+                for _ in 0..iters {
                     std::hint::black_box(fragment_scripts(&frag, &scripts));
-                });
+                }
+                let new_us = t_new.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
                 println!(
-                    "fragment_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us ({leg_allocs:.1} allocs, {leg_bytes:.0} B) -> new={new_us:.1} us ({new_allocs:.1} allocs, {new_bytes:.0} B) [{:.2}x speedup]",
+                    "fragment_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> new={new_us:.1} us ({:.2}x speedup)",
                     frag.len(),
                     leg_us / new_us,
                 );
@@ -4526,17 +4398,23 @@ mod tests {
                 assert_eq!(drop_listed_scripts(&page, &list), expected);
                 assert_eq!(parsed_list.drop_unused("index.html", &page), expected);
 
-                let (leg_allocs, leg_bytes, leg_us) = measure_bench(iters, || {
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
                     std::hint::black_box(legacy_drop_listed_scripts(&page, &list));
-                });
-                let (listed_allocs, listed_bytes, listed_us) = measure_bench(iters, || {
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_listed = std::time::Instant::now();
+                for _ in 0..iters {
                     std::hint::black_box(drop_listed_scripts(&page, &list));
-                });
-                let (pre_allocs, pre_bytes, pre_us) = measure_bench(iters, || {
+                }
+                let listed_us = t_listed.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+                let t_pre = std::time::Instant::now();
+                for _ in 0..iters {
                     std::hint::black_box(parsed_list.drop_unused("index.html", &page));
-                });
+                }
+                let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
                 println!(
-                    "drop_listed_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us ({leg_allocs:.1} allocs, {leg_bytes:.0} B) -> drop_listed={listed_us:.1} us ({listed_allocs:.1} allocs, {listed_bytes:.0} B, {:.2}x) | ScriptsList={pre_us:.1} us ({pre_allocs:.1} allocs, {pre_bytes:.0} B, {:.2}x)",
+                    "drop_listed_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | ScriptsList={pre_us:.1} us ({:.2}x)",
                     page.len(),
                     leg_us / listed_us,
                     leg_us / pre_us,
@@ -4544,59 +4422,7 @@ mod tests {
             }
         }
     }
-
-    fn measure_bench(iters: usize, mut f: impl FnMut()) -> (f64, f64, f64) {
-        BENCH_ALLOC_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
-        BENCH_ALLOC_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
-        BENCH_ALLOC_BYTES.store(0, std::sync::atomic::Ordering::SeqCst);
-        let t = std::time::Instant::now();
-        for _ in 0..iters {
-            f();
-        }
-        let elapsed_us = t.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
-        let allocs = BENCH_ALLOC_COUNT.load(std::sync::atomic::Ordering::SeqCst) as f64 / iters as f64;
-        let bytes = BENCH_ALLOC_BYTES.load(std::sync::atomic::Ordering::SeqCst) as f64 / iters as f64;
-        BENCH_ALLOC_ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
-        (allocs, bytes, elapsed_us)
-    }
 }
-
-#[cfg(test)]
-static BENCH_ALLOC_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(test)]
-static BENCH_ALLOC_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-static BENCH_ALLOC_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-struct CountingAlloc;
-
-#[cfg(test)]
-unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        if BENCH_ALLOC_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-            BENCH_ALLOC_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            BENCH_ALLOC_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
-        }
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        if BENCH_ALLOC_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-            BENCH_ALLOC_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            BENCH_ALLOC_BYTES.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
-        }
-        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[cfg(test)]
-#[global_allocator]
-static GLOBAL_TEST_ALLOC: CountingAlloc = CountingAlloc;
 
 #[cfg(test)]
 mod page_language_tests {
