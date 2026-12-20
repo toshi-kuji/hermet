@@ -395,8 +395,10 @@ pub(crate) struct FolderScript {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(unused_imports)]
-pub(crate) use read::{read, read_with_cache, SiteScanCache};
+pub(crate) use read::{read_with_cache, SiteScanCache};
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use read::read;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod read {
@@ -490,14 +492,15 @@ mod read {
         SiteScan { scoped, global, scripts }
     }
 
-    /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
-    /// the file (and the line, where there is one).
-    #[allow(dead_code)]
-    pub(crate) fn read(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
+    /// Convenience wrapper around [`read_with_cache`] using a fresh [`SiteScanCache`], for tests.
+    #[cfg(test)]
+    pub(super) fn read(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>) -> Result<super::FolderRead, String> {
         read_with_cache(folder, standard, languages, &mut SiteScanCache::default())
     }
 
-    /// Like [`read`], reusing `cache` for site template scans across multiple Markdown folders under the same root.
+    /// The generated pages of a folder, in the folder's order, reusing `cache` for site template scans across
+    /// multiple Markdown folders under the same root. The error lists every problem of every file, each with the file
+    /// (and the line, where there is one).
     pub(crate) fn read_with_cache(folder: &Markdown, standard: bool, languages: Option<&[super::FolderLanguage]>, cache: &mut SiteScanCache) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
         let mut warnings = Vec::new();
@@ -3294,6 +3297,121 @@ mod tests {
         assert_eq!(ids_pub, ids_draft);
         assert_eq!(h1_pub, h1_draft);
         assert!(!events_pub.is_empty());
+    }
+
+    /// Times `App::write_prerendered` on a synthetic multi-folder Markdown site (20 folders with custom `layout.html`
+    /// CSS/`<script>` and `style.css`, 60 site templates under `src/`, 500 Markdown pages; 1 warmup + 5 measured runs).
+    /// Run with:
+    /// `cargo test --locked --release -p hermet --features markdown --lib markdown::tests::multi_folder_prerender_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual multi-folder markdown prerender benchmark"]
+    fn multi_folder_prerender_timing() {
+        use std::time::Instant;
+
+        fn collect_files(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    collect_files(&path, root, out);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    out.push((rel, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+
+        let dir = temp("multi-folder-prerender-bench");
+        std::fs::create_dir_all(dir.join("src/pages")).unwrap();
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/modules")).unwrap();
+        std::fs::write(
+            dir.join("src/global.css"),
+            ".site-global { color: #111; }\n@keyframes site-global-fade { from { opacity: 0; } to { opacity: 1; } }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/modules/helper.js"), "export const ok = 1;\n").unwrap();
+
+        for i in 0..40 {
+            let html = format!(
+                "<!doctype html><html><head><title>Page {i}</title></head><body><main class=\"page-{i}\"><h1>Page {i}</h1></main></body></html>\n\
+<style>\n.page-{i} {{ padding: 1rem; }}\n@keyframes page-kf-{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n"
+            );
+            std::fs::write(dir.join(format!("src/pages/page-{i:02}.html")), html).unwrap();
+        }
+        for i in 0..20 {
+            let html = format!(
+                "<x-comp-{i} class=\"comp-{i}\"><slot></slot></x-comp-{i}>\n\
+<style>\n.comp-{i} {{ display: block; }}\n@keyframes comp-kf-{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"x-comp-{i}\">customElements.define(\"x-comp-{i}\", class extends HTMLElement {{}});</script>\n"
+            );
+            std::fs::write(dir.join(format!("src/components/comp-{i:02}.html")), html).unwrap();
+        }
+
+        let mut app = crate::App::new(&WITH_STYLE_SRC);
+        for f in 0..20 {
+            let name = format!("sec{f:02}");
+            let layout = format!(
+                "<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"sec-{f}\">{{nav}}{{body}}{{pagination}}</main></body></html>\n\
+<style>\n.sec-{f} {{ max-width: 48rem; }}\n@keyframes sec-kf-{f} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n</style>\n\
+<script for=\"x-sec-{f}\">customElements.define(\"x-sec-{f}\", class extends HTMLElement {{}});</script>\n"
+            );
+            let style = format!("@keyframes sec-style-kf-{f} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}\n");
+            let mut owned: Vec<(String, String)> = vec![
+                ("layout.html".to_string(), layout),
+                ("style.css".to_string(), style),
+                ("index.md".to_string(), format!("# Section {f}\n\nOverview of section {f} with `code` and a [first page](p01.md).\n\n## Summary\n\nDetails for section {f}.\n")),
+            ];
+            for p in 1..25 {
+                let next_link = if p < 24 { format!("[next](p{:02}.md)", p + 1) } else { "[index](index.md)".to_string() };
+                let body = format!(
+                    "+++\norder = {p}\n+++\n# Section {f} Page {p}\n\n\
+Paragraph with `inline_code_{f}_{p}`, **bold**, and {next_link}[^note].\n\n\
+## Details\n\n\
+| Key | Value |\n| --- | --- |\n| folder | `{f}` |\n| page | `{p}` |\n\n\
+### Notes\n\n\
+More prose for section {f}, page {p}.\n\n\
+[^note]: Footnote for section {f}, page {p}.\n"
+                );
+                owned.push((format!("p{p:02}.md"), body));
+            }
+            let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let at: &'static str = Box::leak(format!("/{name}/").into_boxed_str());
+            let folder = folder_of(&dir, &name, &refs).at(at);
+            app = app.markdown(folder, super::page);
+        }
+
+        let mut runs_ms = Vec::with_capacity(5);
+        let mut digest = String::new();
+        for run in 0..6 {
+            let out = dir.join(format!("out-{run}"));
+            let started = Instant::now();
+            let count = crate::with_head(Some(""), || app.write_prerendered(&out)).unwrap();
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(count, 500);
+            if run == 0 {
+                let mut files = Vec::new();
+                collect_files(&out, &out, &mut files);
+                let mut combined = Vec::new();
+                for (rel, bytes) in files {
+                    combined.extend_from_slice(rel.as_bytes());
+                    combined.push(0);
+                    combined.extend_from_slice(&bytes);
+                    combined.push(0);
+                }
+                digest = hermet_syntax::hex(&hermet_syntax::sha256(&combined));
+            } else {
+                runs_ms.push(elapsed_ms);
+            }
+            std::fs::remove_dir_all(&out).unwrap();
+        }
+
+        let mut sorted = runs_ms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median = sorted[sorted.len() / 2];
+        let mean = runs_ms.iter().sum::<f64>() / runs_ms.len() as f64;
+        eprintln!("multi_folder_prerender_timing (20 folders, 60 site templates, 500 pages): median {median:.2} ms, mean {mean:.2} ms, runs {runs_ms:?}, sha256 {digest}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     pub(super) fn sha(text: &str) -> String {
