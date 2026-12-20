@@ -212,21 +212,150 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
     Ok((generated, own))
 }
 
-/// Writes the files of `generated` ([`crate::Generated::files`]) to `out`, each once: a file that is there with the same body is left.
+// Number of times `write_file` checked or wrote a static asset on disk on the current thread (for tests).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static ASSET_DISK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Writes one file of `generated` ([`crate::Generated::files`]) to `out`, once: a file that is there with the same body is left.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_files(out: &std::path::Path, generated: &crate::Generated) -> Result<(), String> {
-    for (path, body) in generated.files {
-        let file = out.join(path.trim_start_matches('/'));
-        match std::fs::read(&file) {
-            Ok(there) if there == body.as_bytes() => continue,
-            Ok(_) => return Err(format!("{path} is already in the output folder with another body")),
-            Err(_) => {}
-        }
-        let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
-        std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
-        std::fs::write(&file, body).map_err(io)?;
+fn write_file(out: &std::path::Path, path: &str, body: &str) -> Result<(), String> {
+    #[cfg(test)]
+    ASSET_DISK_CHECKS.with(|n| n.set(n.get() + 1));
+    let file = out.join(path.trim_start_matches('/'));
+    match std::fs::read(&file) {
+        Ok(there) if there == body.as_bytes() => return Ok(()),
+        Ok(_) => return Err(format!("{path} is already in the output folder with another body")),
+        Err(_) => {}
     }
-    Ok(())
+    let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+    std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
+    std::fs::write(&file, body).map_err(io)
+}
+
+/// Session writer for static generation (`App::write_prerendered`): keeps buffered append handles for `out/_headers`
+/// and `PAGE_SCRIPTS_ENV`, and remembers which static assets in `generated.files` have already been verified on disk
+/// so a multi-page build scales linearly in page count.
+///
+/// Because each verified asset path is cached for the lifetime of the session, it is not re-read from disk on later
+/// pages; this assumes page files written during the session do not overwrite asset paths (which only arises for a
+/// hand-built `Generated` whose page file equals an asset path).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrerenderWriter<'a> {
+    out: &'a std::path::Path,
+    scripts_list: Option<std::path::PathBuf>,
+    headers: Option<std::io::BufWriter<std::fs::File>>,
+    scripts: Option<std::io::BufWriter<std::fs::File>>,
+    written_files: std::collections::HashMap<&'static str, &'static str>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> PrerenderWriter<'a> {
+    /// Starts a session writing into `out`, reading `PAGE_SCRIPTS_ENV` once.
+    /// Neither `out/_headers` nor `scripts_list` is created until the first page is written.
+    pub(crate) fn new(out: &'a std::path::Path) -> Self {
+        let list = std::env::var_os(hermet_syntax::PAGE_SCRIPTS_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
+        Self::with_scripts_list(out, list)
+    }
+
+    fn with_scripts_list(out: &'a std::path::Path, scripts_list: Option<std::path::PathBuf>) -> Self {
+        Self {
+            out,
+            scripts_list,
+            headers: None,
+            scripts: None,
+            written_files: std::collections::HashMap::new(),
+        }
+    }
+
+    fn write_files(&mut self, generated: &crate::Generated) -> Result<(), String> {
+        for &(path, body) in generated.files {
+            let key = path.trim_start_matches('/');
+            if let Some(&existing) = self.written_files.get(key) {
+                if existing == body {
+                    continue;
+                }
+                return Err(format!("{path} is already in the output folder with another body"));
+            }
+            write_file(self.out, path, body)?;
+            self.written_files.insert(key, body);
+        }
+        Ok(())
+    }
+
+    /// Writes one already-rendered HTML page, its static assets, its `page-scripts` entries, and its `_headers` rule.
+    pub(crate) fn write_html(&mut self, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
+        use hermet_syntax::prerender::{format_rule, output_file};
+        use std::io::Write;
+        let named = output_file(path).map_err(|why| format!("generated URL {why}"))?;
+        let file = self.out.join(&named);
+        if file.exists() {
+            return Err(format!("generated URL {path:?} is duplicated (URLs that differ only by a trailing / can map to the same file)"));
+        }
+        // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
+        // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
+        // insert the canonical URL, and append the closing tags the Gate streams
+        let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
+        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, canonical)
+            .map_err(|why| format!("{path}: {why}"))?;
+        // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
+        // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
+        if let Some(list) = self.scripts_list.as_deref() {
+            let io = |e: std::io::Error| format!("cannot write {}: {e}", list.display());
+            let writer = match &mut self.scripts {
+                Some(writer) => writer,
+                None => {
+                    let listed = std::fs::OpenOptions::new().create(true).append(true).open(list).map_err(io)?;
+                    let empty = listed.metadata().map_err(io)?.len() == 0;
+                    let mut writer = std::io::BufWriter::new(listed);
+                    if empty {
+                        writer.write_all(hermet_syntax::page_scripts_list(generated.page_scripts).as_bytes()).map_err(io)?;
+                    }
+                    self.scripts.insert(writer)
+                }
+            };
+            writer.write_all(hermet_syntax::page_scripts_lines(&named, own).as_bytes()).map_err(io)?;
+        }
+        self.write_files(generated)?;
+        let html = format!("{body}{TAIL}");
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+        std::fs::create_dir_all(file.parent().unwrap_or(self.out)).map_err(io)?;
+        std::fs::write(&file, html).map_err(io)?;
+        // The same values, in the same order, as the headers the Gate adds to page responses (where runtime returns the
+        // Renderer response), except Cache-Control: a generated page is the same for everyone
+        let headers = [
+            ("content-security-policy", generated.csp),
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "strict-origin-when-cross-origin"),
+            ("cache-control", GENERATED_CACHE_CONTROL),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let rules = self.out.join("_headers");
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", rules.display());
+        let writer = match &mut self.headers {
+            Some(writer) => writer,
+            None => {
+                let file = std::fs::OpenOptions::new().create(true).append(true).open(&rules).map_err(io)?;
+                self.headers.insert(std::io::BufWriter::new(file))
+            }
+        };
+        writer.write_all(format_rule(path, &headers).as_bytes()).map_err(io)
+    }
+
+    /// Flushes any buffered `scripts_list` and `out/_headers` writers opened during the session.
+    pub(crate) fn finish(mut self) -> Result<(), String> {
+        use std::io::Write;
+        if let Some(writer) = &mut self.scripts {
+            let list = self.scripts_list.as_deref().expect("scripts writer opened from scripts_list");
+            writer.flush().map_err(|e| format!("cannot write {}: {e}", list.display()))?;
+        }
+        if let Some(writer) = &mut self.headers {
+            let rules = self.out.join("_headers");
+            writer.flush().map_err(|e| format!("cannot write {}: {e}", rules.display()))?;
+        }
+        Ok(())
+    }
 }
 
 /// The name of the environment variable static generation passes the mode's public origin in, to the render program.
@@ -325,46 +454,9 @@ pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, ow
 /// [`write_html`], with the file static generation asked the scripts list to be written to (`scripts_list`), if it did.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_html_with(out: &std::path::Path, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>, scripts_list: Option<&std::path::Path>) -> Result<(), String> {
-    use hermet_syntax::prerender::{format_rule, output_file};
-    let named = output_file(path).map_err(|why| format!("generated URL {why}"))?;
-    let file = out.join(&named);
-    if file.exists() {
-        return Err(format!("generated URL {path:?} is duplicated (URLs that differ only by a trailing / can map to the same file)"));
-    }
-    // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
-    // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
-    // insert the canonical URL, and append the closing tags the Gate streams
-    let page_scripts = if scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
-    let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, canonical)
-        .map_err(|why| format!("{path}: {why}"))?;
-    // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
-    // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
-    if let Some(list) = scripts_list {
-        use std::io::Write;
-        let io = |e: std::io::Error| format!("cannot write {}: {e}", list.display());
-        let mut listed = std::fs::OpenOptions::new().create(true).append(true).open(list).map_err(io)?;
-        let mut lines = if listed.metadata().map_err(io)?.len() == 0 { hermet_syntax::page_scripts_list(generated.page_scripts) } else { String::new() };
-        lines.push_str(&hermet_syntax::page_scripts_lines(&named, own));
-        listed.write_all(lines.as_bytes()).map_err(io)?;
-    }
-    write_files(out, generated)?;
-    let html = format!("{body}{TAIL}");
-    let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
-    std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
-    std::fs::write(&file, html).map_err(io)?;
-    // The same values, in the same order, as the headers the Gate adds to page responses (where runtime returns the
-    // Renderer response), except Cache-Control: a generated page is the same for everyone
-    let headers = [
-        ("content-security-policy", generated.csp),
-        ("x-content-type-options", "nosniff"),
-        ("referrer-policy", "strict-origin-when-cross-origin"),
-        ("cache-control", GENERATED_CACHE_CONTROL),
-    ]
-    .map(|(k, v)| (k.to_string(), v.to_string()));
-    let rules = out.join("_headers");
-    let mut text = std::fs::read_to_string(&rules).unwrap_or_default();
-    text.push_str(&format_rule(path, &headers));
-    std::fs::write(&rules, text).map_err(|e| format!("cannot write {}: {e}", rules.display()))
+    let mut writer = PrerenderWriter::with_scripts_list(out, scripts_list.map(std::path::Path::to_path_buf));
+    writer.write_html(generated, own, path, html, canonical)?;
+    writer.finish()
 }
 
 /// The value of a future that is finished the first time it is asked, `None` if it is not. A page's `load` generated at
@@ -1221,5 +1313,179 @@ mod tests {
         assert!(prerender_refusal("/p", 0, false, false, true).unwrap().contains("redirect_with"));
         let all = prerender_refusal("/p", 2, true, false, true).unwrap();
         assert!(all.contains("2 Server Island(s)") && all.contains("only_for") && all.contains("redirect_with"), "{all}");
+    }
+
+    #[test]
+    fn prerender_writer_batches_headers_scripts_and_deduplicates_assets() {
+        const PAGES: usize = 400;
+        static ASSETS: [(&str, &str); 4] = [
+            ("/assets/app.1111111111111111.js", "console.log('app');"),
+            ("/assets/chart.2222222222222222.js", "console.log('chart');"),
+            ("/assets/site.3333333333333333.css", "body { color: #111; }"),
+            ("/assets/search.4444444444444444.js", "export const ok = true;"),
+        ];
+        static WITH_ASSETS: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &ASSETS,
+            html_key: "",
+            websocket_classes: None,
+        };
+        fn paths() -> Vec<String> {
+            (0..PAGES).map(|i| format!("/p/{i}/")).collect()
+        }
+        async fn page(params: crate::RouteParams) -> crate::Result<Option<Note>> {
+            Ok(params.get("n").map(|n| Note(format!("page {n}"))))
+        }
+
+        // App::write_prerendered checks/writes each unique asset on disk once across all N pages (O(F), not O(N * F))
+        let out = out_dir("session-scale");
+        ASSET_DISK_CHECKS.with(|n| n.set(0));
+        let app = crate::App::new(&WITH_ASSETS).page(crate::Page::at("/p/{n}", page).prerender_each(paths));
+        assert_eq!(app.write_prerendered(&out), Ok(PAGES));
+        assert_eq!(ASSET_DISK_CHECKS.with(|n| n.get()), ASSETS.len(), "each unique asset should touch disk once per App::write_prerendered session");
+
+        for (path, body) in ASSETS {
+            assert_eq!(std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap(), body);
+        }
+        assert_eq!(std::fs::read_to_string(out.join("p/0/index.html")).unwrap(), "<!doctype html><html><head></head><body><p>page 0</p></body></html>\n");
+        assert_eq!(std::fs::read_to_string(out.join(format!("p/{}/index.html", PAGES - 1))).unwrap(), format!("<!doctype html><html><head></head><body><p>page {}</p></body></html>\n", PAGES - 1));
+        let headers = std::fs::read_to_string(out.join("_headers")).unwrap();
+        let expected_urls: Vec<String> = (0..PAGES).map(|i| format!("/p/{i}/")).collect();
+        let actual_urls: Vec<&str> = headers.lines().filter(|l| l.starts_with('/')).collect();
+        assert_eq!(actual_urls, expected_urls);
+        assert_eq!(headers.matches("content-security-policy: default-src 'none'").count(), PAGES);
+        let _ = std::fs::remove_dir_all(&out);
+
+        // PrerenderWriter with scripts_list writes site scripts once and buffers per-page lines + _headers
+        static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.2222222222222222.js", integrity: "AAA=" }];
+        static WITH_SCRIPTS: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &SCRIPTS,
+            files: &ASSETS,
+            html_key: "",
+            websocket_classes: None,
+        };
+        let own_script = crate::ElementScript { elements: &["x-toc"], src: "/assets/hermet/markdown.5.js", integrity: "BBB=" };
+        let session_out = out_dir("session-scripts");
+        let list = session_out.join("page-scripts");
+        ASSET_DISK_CHECKS.with(|n| n.set(0));
+        let mut writer = PrerenderWriter::with_scripts_list(&session_out, Some(list.clone()));
+        for i in 0..100 {
+            let own = if i % 25 == 0 { std::slice::from_ref(&own_script) } else { &[] };
+            writer.write_html(&WITH_SCRIPTS, own, &format!("/s/{i}/"), "<!doctype html><html><head></head><body>ok</body></html>", None).unwrap();
+        }
+        writer.finish().unwrap();
+        assert_eq!(ASSET_DISK_CHECKS.with(|n| n.get()), ASSETS.len());
+        let expected_scripts = "/assets/chart.2222222222222222.js\tAAA=\tx-chart\n\
+            page\ts/0/index.html\t/assets/hermet/markdown.5.js\tBBB=\tx-toc\n\
+            page\ts/25/index.html\t/assets/hermet/markdown.5.js\tBBB=\tx-toc\n\
+            page\ts/50/index.html\t/assets/hermet/markdown.5.js\tBBB=\tx-toc\n\
+            page\ts/75/index.html\t/assets/hermet/markdown.5.js\tBBB=\tx-toc\n";
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), expected_scripts);
+        let session_headers = std::fs::read_to_string(session_out.join("_headers")).unwrap();
+        assert_eq!(session_headers.lines().filter(|l| l.starts_with('/')).count(), 100);
+        let _ = std::fs::remove_dir_all(&session_out);
+
+        // Zero written pages creates neither out/_headers nor scripts_list
+        let empty_out = out_dir("session-empty");
+        let empty_list = empty_out.join("page-scripts");
+        PrerenderWriter::with_scripts_list(&empty_out, Some(empty_list.clone())).finish().unwrap();
+        assert!(!empty_out.join("_headers").exists());
+        assert!(!empty_list.exists());
+        let _ = std::fs::remove_dir_all(&empty_out);
+
+        // Standalone write_prerendered appends _headers rules in order across many pages
+        let standalone_out = out_dir("standalone-append");
+        for i in 0..200 {
+            write_prerendered(&standalone_out, &GENERATED, &format!("/solo/{i}"), &Doc("<!doctype html><html><head></head><body>s</body></html>")).unwrap();
+        }
+        let standalone_headers = std::fs::read_to_string(standalone_out.join("_headers")).unwrap();
+        let expected_solo: Vec<String> = (0..200).map(|i| format!("/solo/{i}")).collect();
+        assert_eq!(standalone_headers.lines().filter(|l| l.starts_with('/')).collect::<Vec<_>>(), expected_solo);
+        let _ = std::fs::remove_dir_all(&standalone_out);
+    }
+
+    #[test]
+    fn prerender_writer_detects_asset_conflicts_in_session_and_on_disk() {
+        static FOLDER_A: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[("/assets/shared.js", "export const v = 1;")],
+            html_key: "",
+            websocket_classes: None,
+        };
+        static FOLDER_B: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[("/assets/shared.js", "export const v = 2;")],
+            html_key: "",
+            websocket_classes: None,
+        };
+        static FOLDER_B_NO_SLASH: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[("assets/shared.js", "export const v = 2;")],
+            html_key: "",
+            websocket_classes: None,
+        };
+
+        // Two folders/Generated values with conflicting bodies for the same asset path in one session
+        let out = out_dir("conflict-session");
+        let mut writer = PrerenderWriter::with_scripts_list(&out, None);
+        writer.write_html(&FOLDER_A, &[], "/a/", "<!doctype html><html><head></head><body>a</body></html>", None).unwrap();
+        let why = writer.write_html(&FOLDER_B, &[], "/b/", "<!doctype html><html><head></head><body>b</body></html>", None).unwrap_err();
+        assert!(why.contains("another body"), "{why}");
+        let why_no_slash = writer.write_html(&FOLDER_B_NO_SLASH, &[], "/b2/", "<!doctype html><html><head></head><body>b2</body></html>", None).unwrap_err();
+        assert!(why_no_slash.contains("another body"), "{why_no_slash}");
+        assert_eq!(std::fs::read_to_string(out.join("assets/shared.js")).unwrap(), "export const v = 1;");
+        let _ = std::fs::remove_dir_all(&out);
+
+        // Pre-existing conflicting asset on disk stops App::write_prerendered with "another body"
+        let on_disk = out_dir("conflict-disk");
+        std::fs::create_dir_all(on_disk.join("assets")).unwrap();
+        std::fs::write(on_disk.join("assets/shared.js"), "pre-existing different body").unwrap();
+        let why = crate::App::new(&FOLDER_A).page(crate::Page::at("/", home).prerender()).write_prerendered(&on_disk).unwrap_err();
+        assert!(why.contains("another body"), "{why}");
+        assert_eq!(std::fs::read_to_string(on_disk.join("assets/shared.js")).unwrap(), "pre-existing different body");
+        let _ = std::fs::remove_dir_all(&on_disk);
+
+        // Pre-existing identical asset on disk succeeds and only checks disk once across multiple pages
+        let same_disk = out_dir("same-disk");
+        std::fs::create_dir_all(same_disk.join("assets")).unwrap();
+        std::fs::write(same_disk.join("assets/shared.js"), "export const v = 1;").unwrap();
+        ASSET_DISK_CHECKS.with(|n| n.set(0));
+        let app = crate::App::new(&FOLDER_A).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into(), "/notes/b".into()]));
+        assert_eq!(app.write_prerendered(&same_disk), Ok(2));
+        assert_eq!(ASSET_DISK_CHECKS.with(|n| n.get()), 1);
+        let _ = std::fs::remove_dir_all(&same_disk);
+
+        // Standalone write_html_with remains stateless and detects external disk changes between calls
+        let solo = out_dir("conflict-standalone");
+        write_html_with(&solo, &FOLDER_A, &[], "/x/", "<!doctype html><html><head></head><body>x</body></html>", None, None).unwrap();
+        std::fs::write(solo.join("assets/shared.js"), "modified externally").unwrap();
+        let why = write_html_with(&solo, &FOLDER_A, &[], "/y/", "<!doctype html><html><head></head><body>y</body></html>", None, None).unwrap_err();
+        assert!(why.contains("another body"), "{why}");
+        let _ = std::fs::remove_dir_all(&solo);
     }
 }
