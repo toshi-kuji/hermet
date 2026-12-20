@@ -942,7 +942,7 @@ Next: [how this site is made, and how to change it](about.md).
 /// `content/about.md`: the second page, which says how to add a page and how to change the site. The new site is its
 /// own first lesson. What it says is kept true by the test that builds a new site (tests/deploy_rust.rs) for the
 /// files it names, and by people for the rest, as the notes for AI coding agents are.
-const MARKDOWN_ABOUT_MD: &str = r#"+++
+const MARKDOWN_ABOUT_MD: &str = r##"+++
 title = "How this site is made"
 description = "How to add a page to this site, and how to change its look, its HTML and what a page is made of"
 order = 2
@@ -1030,8 +1030,9 @@ Add the file `content/layout.html`: a whole HTML document, with the places where
 {hermet:head}
 </head>
 <body>
+<a class="md-skip-link" href="#md-content">Skip to main content</a>
 <header>{nav}</header>
-<main class="md-content">{body}</main>
+<main id="md-content" class="md-content" tabindex="-1">{body}</main>
 <footer>{pagination}</footer>
 </body>
 </html>
@@ -1052,7 +1053,7 @@ in Rust, can take the place of the standard page and put each file into a templa
 
 [The guide](https://hermet.build/guide) explains each of these, and `AGENTS.md` in this site has notes for AI
 coding agents.
-"#;
+"##;
 
 /// What `AGENTS.md` of a site of Markdown pages says after the notes of every site: what is true of this site. It is
 /// after the last line of the notes, so `hermet update` replaces the notes and leaves this.
