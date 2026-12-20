@@ -1612,9 +1612,17 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\" aria-label=\"Footnotes\">\n");
+            match site.language {
+                Some(lang) if !lang.eq_ignore_ascii_case("en") => {
+                    html.push_str("<ol lang=\"");
+                    crate::escape_attr(lang, &mut html);
+                    html.push_str("\">\n");
+                }
+                _ => html.push_str("<ol>\n"),
+            }
             for (label, n) in numbered {
-                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
                     Some((note, _)) => note,
                     None => {
@@ -1903,7 +1911,7 @@ mod tests {
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\" aria-label=\"Footnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
         );
     }
@@ -2021,8 +2029,33 @@ mod tests {
         assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"Footnotes\">"), "{html}");
-        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\" aria-label=\"Footnotes\">\n<ol>\n"), "{html}");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
+    }
+
+    #[test]
+    fn footnotes_in_languages_mark_english_labels_and_restore_list_lang() {
+        let dir = temp("footnotes-languages");
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("en/index.md", "# Docs\n\nText[^1].\n\n[^1]: Note.\n"),
+                ("ja/index.md", "# ドキュメント\n\n本文[^1]。\n\n[^1]: 脚注。\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
+        let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
+        let en = page("/docs/").body();
+        let en = en.as_str();
+        assert!(en.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\" aria-label=\"Footnotes\">\n<ol>\n"), "{en}");
+        assert!(en.contains("<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>"), "{en}");
+        let ja = page("/ja/docs/").body();
+        let ja = ja.as_str();
+        assert!(ja.contains("<section class=\"footnotes\" role=\"doc-endnotes\" lang=\"en\" aria-label=\"Footnotes\">\n<ol lang=\"ja\">\n"), "{ja}");
+        assert!(ja.contains("<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>"), "{ja}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

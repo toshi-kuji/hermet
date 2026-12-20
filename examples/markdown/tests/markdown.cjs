@@ -81,7 +81,7 @@ check("the navigation lists the folder's pages, in its order, with the current o
 check("the pages before and after", writing.includes('<a href="/docs/" rel="prev">Previous: Markdown sample</a>') && writing.includes('<a href="/docs/guide/" rel="next">Next: The guide</a>'));
 check("a table, with the alignment of its columns as classes", writing.includes('<th scope="col" class="align-right">Right</th>') && writing.includes('<td class="align-center">b</td>'));
 check("a code block, with its language as the class and its text escaped", writing.includes('<pre><code class="language-rust">fn main() {\n    println!("&lt;converted&gt; &amp; escaped");'));
-check("footnotes, each with a link back", writing.includes('<section class="footnotes" role="doc-endnotes" aria-label="Footnotes">') && writing.includes('<sup id="c-fnref:2"><a href="#c-fn:2" role="doc-noteref">2</a></sup>') && writing.includes('<li id="c-fn:2">') && writing.includes('<a href="#c-fnref:2" role="doc-backlink" aria-label="Back to reference 2"><span aria-hidden="true">\u21a9\ufe0e</span></a>'));
+check("footnotes, each with a link back", writing.includes('<section class="footnotes" role="doc-endnotes" lang="en" aria-label="Footnotes">') && writing.includes('<sup id="c-fnref:2"><a href="#c-fn:2" role="doc-noteref">2</a></sup>') && writing.includes('<li id="c-fn:2">') && writing.includes('<a href="#c-fnref:2" role="doc-backlink" lang="en" aria-label="Back to reference 2"><span aria-hidden="true">\u21a9\ufe0e</span></a>'));
 
 // 2. Links
 check("a link to a file of the folder with a heading", home.includes('<a href="/docs/guide/links/#c-links-between-pages">links between pages</a>'));
