@@ -357,7 +357,9 @@ pub fn prepare() -> std::io::Result<()> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = adapt_body(body);
+            let body = adapt_body(body).map_err(|err| {
+                std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
+            })?;
             let path = out.join(name);
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, manuscript(&title, i + 1, &body))?;
@@ -373,7 +375,7 @@ fn manuscript(title: &str, order: usize, body: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn adapt_body(body: &str) -> String {
+fn adapt_body(body: &str) -> std::io::Result<String> {
     use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
     // Promote print headings by one level. In headings, <h1> and Vec<Book>
@@ -395,7 +397,10 @@ fn adapt_body(body: &str) -> String {
                     continue;
                 };
                 let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
-                let kind = if source.is_dir() { "tree" } else { "blob" };
+                let metadata = source.metadata().map_err(|err| {
+                    std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
+                })?;
+                let kind = if metadata.is_dir() { "tree" } else { "blob" };
                 out.push_str(&body[cursor..range.start]);
                 out.push_str(label);
                 out.push_str(&format!("(https://github.com/toshi-kuji/hermet/{kind}/v0.13.0/{path})"));
@@ -423,7 +428,7 @@ fn adapt_body(body: &str) -> String {
         }
     }
     out.push_str(&body[cursor..]);
-    out
+    Ok(out)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -435,7 +440,7 @@ mod tests {
         for marker in ["```", "~~~"] {
             let example = format!("{marker}markdown\n### <inside>\n{marker}{marker}\n");
             assert_eq!(
-                adapt_body(&format!("{example}### <outside>\n")),
+                adapt_body(&format!("{example}### <outside>\n")).unwrap(),
                 format!("{example}## &lt;outside>\n"),
             );
         }
@@ -444,7 +449,7 @@ mod tests {
     #[test]
     fn heading_code_spans_keep_literal_angle_brackets() {
         assert_eq!(
-            adapt_body("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n"),
+            adapt_body("#### Vec<T> and ``a ` <T>`` and ``<U>`` and `<V>` then <W>\n").unwrap(),
             "### Vec&lt;T> and ``a ` <T>`` and ``<U>`` and `<V>` then &lt;W>\n",
         );
     }
@@ -453,11 +458,18 @@ mod tests {
     fn source_links_leave_code_examples_alone() {
         let link = "[login](../../../../examples/login)";
         let example = format!("`{link}`\n\n```md\n{link}\n```\n");
-        assert_eq!(adapt_body(&example), example);
+        assert_eq!(adapt_body(&example).unwrap(), example);
         assert_eq!(
-            adapt_body("[files](../../practice/src)"),
+            adapt_body("[files](../../practice/src)").unwrap(),
             "[files](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
         );
+    }
+
+    #[test]
+    fn missing_source_links_fail_even_with_a_prose_label() {
+        let err = adapt_body("[the Markdown example](../../../../examples/markdown/no-such-page.rs)").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("examples/markdown/no-such-page.rs"));
     }
 
     #[test]

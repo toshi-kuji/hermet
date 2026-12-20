@@ -17,12 +17,20 @@ const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m 
 // and paths in commands do not each need their own link.
 function checkExamples(html, ref, page) {
   const prose = html.replace(/<pre\b[^>]*>.*?<\/pre>/gs, "");
-  const links = new Set(hrefs(prose));
+  const linked = new Set();
+  // Validate destinations independently of the text a reader clicks.
+  for (const href of hrefs(prose)) {
+    const match = href.match(/^https:\/\/github\.com\/toshi-kuji\/hermet\/(tree|blob)\/([^/]+)\/(examples\/[^?#]+)/);
+    if (!match) continue;
+    const [, kind, revision, sample] = match;
+    const target = fs.statSync(path.join(__dirname, "../..", sample), { throwIfNoEntry: false });
+    assert.ok(target, page + " links to a missing path: " + sample);
+    assert.equal(kind, target.isDirectory() ? "tree" : "blob", page + " " + href);
+    assert.equal(revision, ref, page + " " + href);
+    linked.add(sample);
+  }
   for (const [, sample] of prose.matchAll(/<code>(?:hermet\/)?(examples\/[\w./-]+)<\/code>/g)) {
-    const target = fs.statSync(path.join(__dirname, "../..", sample));
-    const kind = target.isDirectory() ? "tree" : "blob";
-    const url = `https://github.com/toshi-kuji/hermet/${kind}/${ref}/${sample}`;
-    assert.ok(links.has(url), page + " missing " + url);
+    assert.ok(linked.has(sample), page + " missing link to " + sample);
   }
 }
 for (const file of fs.readdirSync(path.join(__dirname, "../.hermet/public/guide"))) {
