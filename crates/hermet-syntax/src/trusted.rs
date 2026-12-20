@@ -12,7 +12,8 @@
 //! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
 //!   allowed in it is `&amp;` (query separator)
 //! - `<img>`: `src` is a same-site path, and `alt` is required
-//! - `role`: the three values a converter writes on footnotes, each on its own tags (`<a href>`; `<div>`, `<section>`)
+//! - `role`: the three values a converter writes on footnotes (`<a href>`; `<div>`, `<section>`), plus `region` on `<div>` for a scrollable region such as a wrapped table
+//! - `tabindex`: `"0"` only, on `<div>` and `<pre>` only (so a scrollable table wrapper or code block can be focused and scrolled from the keyboard without JavaScript)
 //! - Attributes are quoted with `"`. End tags are required. Only nesting that browsers do not rearrange is allowed
 //! - Comments, `<!`, `<?`, unknown tags such as `<svg>`, unquoted attributes, and unknown character references are rejected as unreadable
 
@@ -55,18 +56,26 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tr", &["td", "th"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
-/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, `aria-hidden` is `"true"` or `"false"`, and `tabindex` is `"0"` or `"-1"`.
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden", "tabindex"];
+/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
+const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden"];
 /// The values of `role`, each with the tags that may carry it: the ones a Markdown converter writes on footnotes
-/// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module. They say what the element
-/// is to a screen reader: the link to a note, the link back from a note (each an `<a>` with `href`: a link that leads
-/// there), and the section of notes (a `<div>` or `<section>`). A role on another tag (a paragraph called a link), and a
+/// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module, plus `region` on `<div>`
+/// (a named scrollable region such as a wrapped Markdown table). They say what the element is to a screen reader: the
+/// link to a note, the link back from a note (each an `<a>` with `href`: a link that leads there), the section of notes
+/// (a `<div>` or `<section>`), and a named region (`<div>`). A role on another tag (a paragraph called a link), and a
 /// role that changes how an element is operated (`button`, `dialog`) or hides it (`presentation`), do not pass.
-const ROLES: &[(&str, &[&str])] = &[("doc-noteref", &["a"]), ("doc-backlink", &["a"]), ("doc-endnotes", &["div", "section"])];
+const ROLES: &[(&str, &[&str])] = &[
+    ("doc-noteref", &["a"]),
+    ("doc-backlink", &["a"]),
+    ("doc-endnotes", &["div", "section"]),
+    ("region", &["div"]),
+];
 /// Attributes allowed per tag.
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
+    ("div", &["tabindex"]),
     ("img", &["src", "alt", "width", "height"]),
+    ("pre", &["tabindex"]),
     ("td", &["colspan", "rowspan", "headers"]),
     ("th", &["colspan", "rowspan", "scope", "headers"]),
     ("ol", &["start"]),
@@ -164,7 +173,7 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
         "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
-        "tabindex" => matches!(v, "0" | "-1").then_some(()).ok_or_else(|| format!("tabindex must be 0 or -1: {v:?}")),
+        "tabindex" => (v == "0").then_some(()).ok_or_else(|| format!("tabindex must be 0: {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
             if ROLES.iter().any(|(role, tags)| *role == v && tags.contains(&tag)) {
@@ -506,8 +515,7 @@ mod tests {
             // &#34; is the same " as &quot; (the form Go's standard escaping uses; code blocks in fhl output)
             "<pre class=\"highlight\"><code class=\"language-toml\"><span class=\"s2\">&#34;tcp-socket&#34;</span></code></pre>",
             "<pre tabindex=\"0\"><code>fn main() {}</code></pre>",
-            "<div class=\"md-table\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
-            "<h2 id=\"c-sec-1\" tabindex=\"-1\">Heading</h2>",
+            "<div class=\"md-table\" role=\"region\" aria-label=\"a\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
             "<p title=\"a &#34;b&#34;\">x</p>",
         ];
         for h in ok {
@@ -587,8 +595,9 @@ mod tests {
             "<p aria-hidden=\"False\">a</p>",
             "<p aria-hidden=\"true \">a</p>",
             "<p aria-hidden=\"1\">a</p>",
-            // tabindex: only "0" or "-1"
+            // tabindex: only "0", and only on <div> and <pre>
             "<div tabindex=\"\">a</div>",
+            "<div tabindex=\"-1\">a</div>",
             "<div tabindex=\"1\">a</div>",
             "<div tabindex=\"2\">a</div>",
             "<div tabindex=\"-2\">a</div>",
@@ -597,7 +606,14 @@ mod tests {
             "<div tabindex=\"00\">a</div>",
             "<div tabindex=\" 0\">a</div>",
             "<div tabindex=\"0 \">a</div>",
+            "<pre tabindex=\"-1\"><code>x</code></pre>",
             "<pre tabindex=\"abc\"><code>x</code></pre>",
+            "<p tabindex=\"0\">a</p>",
+            "<h2 id=\"c-sec-1\" tabindex=\"0\">Heading</h2>",
+            "<section tabindex=\"0\"><p>a</p></section>",
+            "<span tabindex=\"0\">a</span>",
+            "<a href=\"/x\" tabindex=\"0\">a</a>",
+            "<table tabindex=\"0\"><tbody><tr><td>a</td></tr></tbody></table>",
             // scope: only row, col, rowgroup, colgroup, and only on <th>
             "<table><tbody><tr><th scope=\"\">a</th></tr></tbody></table>",
             "<table><tbody><tr><th scope=\"auto\">a</th></tr></tbody></table>",
@@ -653,6 +669,8 @@ mod tests {
             "<section role=\"doc-backlink\">a</section>",
             "<ol role=\"doc-endnotes\"><li>a</li></ol>",
             "<article role=\"doc-endnotes\">a</article>",
+            "<p role=\"region\" aria-label=\"x\">a</p>",
+            "<section role=\"region\" aria-label=\"x\"><p>a</p></section>",
             "<svg><script>x</script></svg>",
             "<math></math>",
             "<!-- c -->",
@@ -742,10 +760,10 @@ mod tests {
             "<p aria-hidden=\"TRUE\">a</p>",
             "<p aria-labelledby=\"sec-1\">a</p>",
             "<p aria-describedby=\"\">a</p>",
-            "<div class=\"md-table\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
-            "<section tabindex=\"-1\"><p>a</p></section>",
+            "<div class=\"md-table\" role=\"region\" aria-label=\"a\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
+            "<section tabindex=\"0\"><p>a</p></section>",
+            "<div tabindex=\"-1\">a</div>",
             "<div tabindex=\"1\">a</div>",
-            "<div tabindex=\"-2\">a</div>",
             "<div tabindex=\"\">a</div>",
         ];
         for h in cases {
@@ -758,7 +776,7 @@ mod tests {
         );
         assert_eq!(
             validate_trusted_html("<div role=\"doc-noteref\">x</div>").unwrap_err(),
-            "role on <div> must be doc-endnotes: doc-noteref",
+            "role on <div> must be doc-endnotes or region: doc-noteref",
         );
         assert_eq!(
             validate_trusted_html("<table><tbody><tr><th scope=\"invalid\">a</th></tr></tbody></table>").unwrap_err(),
@@ -782,15 +800,15 @@ mod tests {
         );
         assert_eq!(
             validate_trusted_html("<div tabindex=\"1\">a</div>").unwrap_err(),
-            "tabindex must be 0 or -1: \"1\"",
+            "tabindex must be 0: \"1\"",
         );
         assert_eq!(
-            validate_trusted_html("<div tabindex=\"-2\">a</div>").unwrap_err(),
-            "tabindex must be 0 or -1: \"-2\"",
+            validate_trusted_html("<div tabindex=\"-1\">a</div>").unwrap_err(),
+            "tabindex must be 0: \"-1\"",
         );
         assert_eq!(
             validate_trusted_html("<div tabindex=\"\">a</div>").unwrap_err(),
-            "tabindex must be 0 or -1: \"\"",
+            "tabindex must be 0: \"\"",
         );
     }
 }

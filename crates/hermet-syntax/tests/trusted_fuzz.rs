@@ -38,7 +38,7 @@ const FRAGMENTS: &[&str] = &[
     "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
     "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">",
     "<p aria-hidden=\"true\">", "<span aria-hidden=\"false\">", "<p aria-hidden=\"yes\">", "<p aria-hidden=\"TRUE\">", "<p aria-hidden=\"\">",
-    "<div tabindex=\"0\">", "<pre tabindex=\"0\">", "<h2 tabindex=\"-1\">", "<div tabindex=\"1\">", "<div tabindex=\"-2\">", "<div tabindex=\"\">",
+    "<div role=\"region\" aria-label=\"Table\" tabindex=\"0\">", "<pre tabindex=\"0\">", "<div tabindex=\"-1\">", "<p tabindex=\"0\">", "<p role=\"region\">", "<div tabindex=\"1\">", "<div tabindex=\"\">",
     "<section aria-labelledby=\"c-sec-1 c-sec-2\">", "<section aria-labelledby=\"sec-1\">", "<section aria-labelledby=\"c-sec-1  c-sec-2\">",
     "<p aria-describedby=\"c-fn:1\">", "<p aria-describedby=\"\">", "<p aria-describedby=\"c-fn:1\tc-fn:2\">", "<p aria-describedby=\"c-a:~:b\">",
     "<p role=\"note\">",
@@ -203,7 +203,12 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
         1 => a.push_str(&format!(" id=\"c-{}\"", IDS[(rng.next() % IDS.len() as u64) as usize])),
         _ => {}
     }
-    if (tag == "div" || tag == "section") && rng.next() % 4 == 0 { a.push_str(" role=\"doc-endnotes\""); }
+    if tag == "div" && rng.next() % 4 == 0 {
+        let role = if rng.next() % 2 == 0 { "doc-endnotes" } else { "region" };
+        a.push_str(&format!(" role=\"{role}\""));
+    } else if tag == "section" && rng.next() % 4 == 0 {
+        a.push_str(" role=\"doc-endnotes\"");
+    }
     if rng.next() % 8 == 0 { a.push_str(" aria-label=\"脚注 &amp; Footnotes\""); }
     if rng.next() % 8 == 0 {
         let id1 = IDS[(rng.next() % IDS.len() as u64) as usize];
@@ -222,9 +227,8 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
         let v = if rng.next() % 2 == 0 { "true" } else { "false" };
         a.push_str(&format!(" aria-hidden=\"{v}\""));
     }
-    if rng.next() % 8 == 0 {
-        let v = if rng.next() % 2 == 0 { "0" } else { "-1" };
-        a.push_str(&format!(" tabindex=\"{v}\""));
+    if (tag == "div" || tag == "pre") && rng.next() % 4 == 0 {
+        a.push_str(" tabindex=\"0\"");
     }
     if rng.next() % 4 == 0 { a.push_str(" class=\"note small\""); }
     if rng.next() % 6 == 0 { a.push_str(" title=\"&amp; &quot;注&quot;\""); }

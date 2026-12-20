@@ -1464,7 +1464,9 @@ mod read {
                     Tag::Table(alignments) => {
                         w.alignments = alignments;
                         w.body_open = false;
-                        w.push("<div class=\"md-table\" tabindex=\"0\"><table>\n");
+                        w.table_headers.clear();
+                        w.out.push(String::new());
+                        w.table_head_buffered = true;
                     }
                     Tag::TableHead => {
                         w.in_head = true;
@@ -1480,6 +1482,9 @@ mod read {
                         w.push("<tr>");
                     }
                     Tag::TableCell => {
+                        if w.in_head {
+                            w.table_headers.push(String::new());
+                        }
                         let class = match w.alignments.get(w.column) {
                             Some(Alignment::Left) => " class=\"align-left\"",
                             Some(Alignment::Center) => " class=\"align-center\"",
@@ -1547,6 +1552,12 @@ mod read {
                         }
                     }
                     TagEnd::Table => {
+                        if w.table_head_buffered {
+                            let buffered = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            w.push("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n");
+                            w.push(&buffered);
+                        }
                         if w.body_open {
                             w.push("</tbody>\n");
                         }
@@ -1555,6 +1566,16 @@ mod read {
                     TagEnd::TableHead => {
                         w.in_head = false;
                         w.push("</tr>\n</thead>\n");
+                        if w.table_head_buffered {
+                            let thead = w.out.pop().unwrap_or_default();
+                            w.table_head_buffered = false;
+                            let label = table_region_label(&w.table_headers);
+                            let mut open = String::from("<div class=\"md-table\" role=\"region\" aria-label=\"");
+                            crate::escape_attr(&label, &mut open);
+                            open.push_str("\" tabindex=\"0\"><table>\n");
+                            w.push(&open);
+                            w.push(&thead);
+                        }
                     }
                     TagEnd::TableRow => w.push("</tr>\n"),
                     TagEnd::TableCell => {
@@ -1583,6 +1604,11 @@ mod read {
                 },
                 Event::Text(text) => w.text(&text),
                 Event::Code(code) => {
+                    if w.in_head {
+                        if let Some(cell) = w.table_headers.last_mut() {
+                            cell.push_str(&code);
+                        }
+                    }
                     if let Some((_, _, alt)) = w.image.as_mut() {
                         alt.push_str(&code);
                     } else {
@@ -1666,6 +1692,25 @@ mod read {
         column: usize,
         in_head: bool,
         body_open: bool,
+        table_head_buffered: bool,
+        table_headers: Vec<String>,
+    }
+
+    /// Accessible name for a wrapped Markdown table region (`<div class="md-table" role="region" aria-label="…">`):
+    /// the plain text of its non-empty header cells joined by `, `, or `"Table"` when every header cell is empty.
+    fn table_region_label(headers: &[String]) -> String {
+        let mut parts = Vec::new();
+        for cell in headers {
+            let normalized: String = cell.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !normalized.is_empty() {
+                parts.push(normalized);
+            }
+        }
+        if parts.is_empty() {
+            "Table".to_string()
+        } else {
+            parts.join(", ")
+        }
     }
 
     impl Writer {
@@ -1676,6 +1721,11 @@ mod read {
         }
 
         fn text(&mut self, text: &str) {
+            if self.in_head {
+                if let Some(cell) = self.table_headers.last_mut() {
+                    cell.push_str(text);
+                }
+            }
             if let Some((_, _, alt)) = self.image.as_mut() {
                 alt.push_str(text);
                 return;
@@ -1899,12 +1949,34 @@ mod tests {
                 "<blockquote>\n<p>quoted</p>\n</blockquote>\n<hr>\n",
                 "<pre tabindex=\"0\"><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
                 "<pre tabindex=\"0\"><code>indented\n</code></pre>\n",
-                "<div class=\"md-table\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
+                "<div class=\"md-table\" role=\"region\" aria-label=\"a, b, c\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
                 "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
             )
+        );
+    }
+
+    #[test]
+    fn table_region_label_from_headers() {
+        // Inline code, emphasis, and special characters are escaped in aria-label and pass TrustedHtml.
+        let html = ok("# T\n\n| `A` & *B* | \"C\" & \\<D> |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"A &amp; B, &quot;C&quot; &amp; &lt;D&gt;\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Non-ASCII headers are kept in the document's language.
+        let html = ok("# 項目\n\n| 項目 | 状態 |\n|---|---|\n| 設定 | 完了 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"項目, 状態\" tabindex=\"0\"><table>\n"),
+            "{html}"
+        );
+        // Empty header cells fall back to "Table".
+        let html = ok("# Empty\n\n|   |   |\n|---|---|\n| 1 | 2 |\n");
+        assert!(
+            html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n"),
+            "{html}"
         );
     }
 
