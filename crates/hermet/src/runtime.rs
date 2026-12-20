@@ -5869,8 +5869,10 @@ impl<L: SiteLocale> App<L> {
         let languages: Option<Vec<crate::markdown::FolderLanguage>> = None;
         // The pages of the folders of Markdown, in each folder's order
         #[cfg(feature = "markdown")]
+        let mut site_cache = crate::markdown::SiteScanCache::default();
+        #[cfg(feature = "markdown")]
         for folder in &self.core.markdown {
-            let read = crate::markdown::read(&folder.folder, folder.standard, languages.as_deref())?;
+            let read = crate::markdown::read_with_cache(&folder.folder, folder.standard, languages.as_deref(), &mut site_cache)?;
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
