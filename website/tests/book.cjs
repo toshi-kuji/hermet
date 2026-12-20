@@ -13,6 +13,9 @@ for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"])
   assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
 }
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
+// A manually published 0.12 site predates the book's release tag.
+const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
+const bookRef = /^version = "0\.12\./m.test(manifest) ? "82b4394580755cfeab1a8d6c4958af5a321e04d4" : "v0.13.0";
 // Each example mentioned in prose needs a link on that page. Repeated paths
 // and paths in commands do not each need their own link.
 function checkExamples(html, ref, page) {
@@ -109,10 +112,10 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     } else {
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
-      checkExamples(body, "v0.13.0", url);
+      checkExamples(body, bookRef, url);
       // Chapter 9 names the sample in prose instead of spelling out the path.
       if (page === "chapter-09/09-01/") {
-        assert.ok(hrefs(body).includes("https://github.com/toshi-kuji/hermet/tree/v0.13.0/examples/markdown"), url);
+        assert.ok(hrefs(body).includes(`https://github.com/toshi-kuji/hermet/tree/${bookRef}/examples/markdown`), url);
       }
       // Markdown examples may contain literal **. In prose, punctuation next
       // to Japanese particles can leave the delimiters visible to readers.

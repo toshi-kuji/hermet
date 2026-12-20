@@ -374,6 +374,18 @@ fn manuscript(title: &str, order: usize, body: &str) -> String {
     format!("+++\ntitle = {title}\norder = {order}\n+++\n{body}")
 }
 
+// The 0.12 site can publish a preview before the book's release tag exists.
+// Pin that preview to the reviewed sources on main. Later releases of the
+// website must keep linking to the version used by the book.
+#[cfg(not(target_arch = "wasm32"))]
+fn book_source_ref(site_version: &str) -> &'static str {
+    if site_version.starts_with("0.12.") {
+        "82b4394580755cfeab1a8d6c4958af5a321e04d4"
+    } else {
+        "v0.13.0"
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn adapt_body(body: &str) -> std::io::Result<String> {
     use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
@@ -403,7 +415,8 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
                 let kind = if metadata.is_dir() { "tree" } else { "blob" };
                 out.push_str(&body[cursor..range.start]);
                 out.push_str(label);
-                out.push_str(&format!("(https://github.com/toshi-kuji/hermet/{kind}/v0.13.0/{path})"));
+                let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
+                out.push_str(&format!("(https://github.com/toshi-kuji/hermet/{kind}/{revision}/{path})"));
                 cursor = range.end;
             }
             Event::Start(Tag::Heading {
@@ -459,10 +472,18 @@ mod tests {
         let link = "[login](../../../../examples/login)";
         let example = format!("`{link}`\n\n```md\n{link}\n```\n");
         assert_eq!(adapt_body(&example).unwrap(), example);
+        let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
         assert_eq!(
             adapt_body("[files](../../practice/src)").unwrap(),
-            "[files](https://github.com/toshi-kuji/hermet/tree/v0.13.0/docs/beginners-book/practice/src)",
+            format!("[files](https://github.com/toshi-kuji/hermet/tree/{revision}/docs/beginners-book/practice/src)"),
         );
+    }
+
+    #[test]
+    fn book_sources_stay_pinned_after_release() {
+        assert_eq!(book_source_ref("0.12.0"), "82b4394580755cfeab1a8d6c4958af5a321e04d4");
+        assert_eq!(book_source_ref("0.13.0"), "v0.13.0");
+        assert_eq!(book_source_ref("0.14.0"), "v0.13.0");
     }
 
     #[test]
