@@ -94,11 +94,22 @@ customElements.define("x-island-demo", class extends HTMLElement {
     if (this.dataset.ready) return;
     this.dataset.ready = "1";
     this.person = "member";
+    this.islands = Object.fromEntries(Object.keys(DELAYS).map((name) => {
+      const slot = this.querySelector('[data-slot="' + name + '"]');
+      const row = this.querySelector('[data-row="' + name + '"]');
+      return [name, {
+        slot,
+        body: slot.querySelector("[data-body]"),
+        time: row.querySelector("[data-time]"),
+        bar: row.querySelector("[data-bar]"),
+      }];
+    }));
+    const buttons = Array.from(this.querySelectorAll("[data-as]"));
     const stage = this.closest("x-stage");
     customElements.whenDefined("x-stage").then(() => stage.use(() => this.script()));
-    for (const button of this.querySelectorAll("[data-as]")) button.addEventListener("click", () => {
+    for (const button of buttons) button.addEventListener("click", () => {
       this.person = button.dataset.as;
-      for (const other of this.querySelectorAll("[data-as]")) other.setAttribute("aria-pressed", String(other === button));
+      for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
       stage.start();
     });
   }
@@ -114,30 +125,36 @@ customElements.define("x-island-demo", class extends HTMLElement {
 
   // ms is null while the island is on its way
   row(name, ms) {
-    const row = this.querySelector('[data-row="' + name + '"]');
-    row.querySelector("[data-time]").textContent = ms === null ? "waiting" : ms + " ms";
-    row.querySelector("[data-bar]").style.width = (ms === null ? 0 : Math.min(100, ms / 10)) + "%";
+    const { time, bar } = this.islands[name];
+    time.textContent = ms === null ? "waiting" : ms + " ms";
+    bar.style.transform = "scaleX(" + (ms === null ? 0 : Math.min(1, ms / 1000)) + ")";
   }
 
   script() {
-    const names = Object.keys(DELAYS), slot = (name) => this.querySelector('[data-slot="' + name + '"]');
+    const names = Object.keys(DELAYS);
+    const pending = new Set(names);
     for (const name of names) {
-      slot(name).dataset.state = "loading";
-      slot(name).removeAttribute("data-new");
-      slot(name).querySelector("[data-body]").replaceChildren(el("span", "Loading…"));
+      const { slot, body } = this.islands[name];
+      slot.dataset.state = "loading";
+      slot.removeAttribute("data-new");
+      body.replaceChildren(el("span", "Loading…"));
       this.row(name, null);
     }
     return {
       end: 900 + 1400,
       steps: names.map((name) => [DELAYS[name], (t) => {
-        slot(name).querySelector("[data-body]").replaceChildren(...this.content(name));
-        slot(name).dataset.state = "filled";
-        slot(name).setAttribute("data-new", "");
+        const { slot, body } = this.islands[name];
+        pending.delete(name);
+        body.replaceChildren(...this.content(name));
+        slot.dataset.state = "filled";
+        slot.setAttribute("data-new", "");
         this.row(name, Math.round(t));
       }]),
       // the bars of the islands still on their way grow with the clock
       frame: (t) => {
-        for (const name of names) if (slot(name).dataset.state === "loading") this.querySelector('[data-row="' + name + '"] [data-bar]').style.width = Math.min(100, t / 10) + "%";
+        if (pending.size === 0) return false;
+        const scale = "scaleX(" + Math.min(1, t / 1000) + ")";
+        for (const name of pending) this.islands[name].bar.style.transform = scale;
       },
     };
   }

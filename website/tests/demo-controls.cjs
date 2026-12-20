@@ -6,6 +6,7 @@
 //  - clicking a visitor button in the Server Islands demo starts playback and ends with "Play <demo> again"
 //  - omitting data-label on [data-play] falls back to "demo" rather than "undefined"
 //  - under normal motion, scrolling a demo into view auto-plays and transitions through Pause, Resume, and Play again
+//  - island arrival bars animate via transform: scaleX(...) without inline style.width and avoid per-frame layouts
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
@@ -35,6 +36,30 @@ const readButtons = (page) =>
       ariaLabel: btn.getAttribute("aria-label"),
     })),
   );
+
+const readBars = (page) =>
+  page.evaluate(() => {
+    const shared = document.querySelector('x-island-demo .hm-arrival__bar[data-at="0"]');
+    const sharedStyle = shared ? getComputedStyle(shared) : null;
+    return {
+      shared: shared
+        ? {
+            inlineWidth: shared.style.width,
+            computedTransform: sharedStyle.transform,
+            computedWidth: sharedStyle.width,
+          }
+        : null,
+      islands: Array.from(document.querySelectorAll("x-island-demo [data-bar]")).map((bar) => ({
+        row: bar.closest("[data-row]")?.dataset.row ?? null,
+        inlineWidth: bar.style.width,
+        inlineTransform: bar.style.transform,
+        computedTransform: getComputedStyle(bar).transform,
+      })),
+    };
+  });
+
+const pickMetrics = (list) => Object.fromEntries(list.map((m) => [m.name, m.value]));
+const SCALE_X_RE = /^scaleX\((0(\.\d+)?|1)\)$/;
 
 (async () => {
   const launchOpts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
@@ -93,6 +118,21 @@ const readButtons = (page) =>
           timelineAx ? { role: timelineAx.role && timelineAx.role.value, name: timelineAx.name && timelineAx.name.value } : null,
         );
 
+        // Static SSR / reduced-motion bar state uses scaleX without inline style.width
+        const staticBars = await readBars(page);
+        check(
+          "reduced-motion /: static island bars use scaleX(0.4)/(0.9) and Shared HTML bar stays 8px",
+          staticBars.shared !== null &&
+            staticBars.shared.inlineWidth === "" &&
+            staticBars.shared.computedTransform === "none" &&
+            staticBars.shared.computedWidth === "8px" &&
+            staticBars.islands.length === 2 &&
+            staticBars.islands.every((b) => b.inlineWidth === "") &&
+            staticBars.islands[0].computedTransform === "matrix(0.4, 0, 0, 1, 0, 0)" &&
+            staticBars.islands[1].computedTransform === "matrix(0.9, 0, 0, 1, 0, 0)",
+          staticBars,
+        );
+
         // Click the Server Islands demo play button: Play -> Pause -> Resume -> Pause -> Play again
         const islandPlay = page.locator("x-island-demo [data-play]");
         await islandPlay.click();
@@ -101,6 +141,14 @@ const readButtons = (page) =>
           "reduced-motion /: clicking play sets Pause label",
           playing.state === "playing" && playing.ariaLabel === "Pause Server Islands demo",
           playing,
+        );
+
+        const playingBars = await readBars(page);
+        check(
+          "reduced-motion /: during playback island bars use scaleX transform without inline style.width",
+          playingBars.islands.length === 2 &&
+            playingBars.islands.every((b) => b.inlineWidth === "" && SCALE_X_RE.test(b.inlineTransform)),
+          playingBars.islands,
         );
 
         await islandPlay.click();
@@ -130,7 +178,18 @@ const readButtons = (page) =>
           finished,
         );
 
+        const finishedBars = await readBars(page);
+        check(
+          "reduced-motion /: after playback island bars keep scaleX transform without inline style.width",
+          finishedBars.islands.length === 2 &&
+            finishedBars.islands.every((b) => b.inlineWidth === "" && SCALE_X_RE.test(b.inlineTransform)),
+          finishedBars.islands,
+        );
+
         // Clicking a visitor button calls stage.start() and updates label to Pause -> Play again
+        // Measure CDP LayoutCount, RecalcStyleCount, and ScriptDuration across a full 2.3s playback
+        await cdp.send("Performance.enable");
+        const perfBefore = pickMetrics((await cdp.send("Performance.getMetrics")).metrics);
         await page.locator('x-island-demo [data-as="vip"]').click();
         const visitorPlaying = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
         check(
@@ -142,11 +201,31 @@ const readButtons = (page) =>
           () => document.querySelector("x-island-demo [data-play]").dataset.state === "idle",
           { timeout: 10000 },
         );
+        const perfAfter = pickMetrics((await cdp.send("Performance.getMetrics")).metrics);
+        const perfDelta = {
+          layoutCount: perfAfter.LayoutCount - perfBefore.LayoutCount,
+          layoutDurationMs: Number(((perfAfter.LayoutDuration - perfBefore.LayoutDuration) * 1000).toFixed(2)),
+          recalcStyleCount: perfAfter.RecalcStyleCount - perfBefore.RecalcStyleCount,
+          recalcStyleDurationMs: Number(((perfAfter.RecalcStyleDuration - perfBefore.RecalcStyleDuration) * 1000).toFixed(2)),
+          scriptDurationMs: Number(((perfAfter.ScriptDuration - perfBefore.ScriptDuration) * 1000).toFixed(2)),
+        };
+        check(
+          "reduced-motion /: full island demo playback avoids per-frame layouts (LayoutCount <= 15)",
+          perfDelta.layoutCount <= 15,
+          perfDelta,
+        );
         const visitorFinished = await islandPlay.evaluate((b) => ({ state: b.dataset.state, ariaLabel: b.getAttribute("aria-label") }));
         check(
           "reduced-motion /: visitor playback finishes with 'Play Server Islands demo again'",
           visitorFinished.state === "idle" && visitorFinished.ariaLabel === "Play Server Islands demo again",
           visitorFinished,
+        );
+        const visitorBars = await readBars(page);
+        check(
+          "reduced-motion /: visitor playback restarts and completes bars with scaleX without inline style.width",
+          visitorBars.islands.length === 2 &&
+            visitorBars.islands.every((b) => b.inlineWidth === "" && SCALE_X_RE.test(b.inlineTransform)),
+          visitorBars.islands,
         );
 
         // Fallback when data-label is omitted on [data-play]

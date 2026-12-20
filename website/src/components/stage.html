@@ -50,7 +50,7 @@ customElements.define("x-stage", class extends HTMLElement {
     this.#t += Math.min(now - this.#last, 100);
     this.#last = now;
     while (this.#next < this.#steps.length && this.#steps[this.#next][0] <= this.#t) this.#steps[this.#next++][1](this.#t);
-    if (this.#frame) this.#frame(this.#t);
+    if (this.#frame && this.#frame(this.#t) === false) this.#frame = null;
     if (this.#next >= this.#steps.length && this.#t >= this.#end) { this.#state = "idle"; this.#show(); return; }
     this.#raf = requestAnimationFrame(this.#loop);
   };
