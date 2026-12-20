@@ -438,6 +438,7 @@ pub(crate) fn i18n_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
         ("src/pages/article.rs", I18N_ARTICLE_RS.to_string()),
         ("src/pages/article.html", I18N_ARTICLE_HTML.to_string()),
         ("src/pages/article_link.html", I18N_ARTICLE_LINK_HTML.to_string()),
+        ("src/pages/article_current.html", I18N_ARTICLE_CURRENT_HTML.to_string()),
         ("src/pages/article_language.html", I18N_ARTICLE_LANGUAGE_HTML.to_string()),
         ("content/en/index.md", I18N_EN_INDEX_MD.to_string()),
         ("content/en/two-languages.md", I18N_EN_TWO_LANGUAGES_MD.to_string()),
@@ -641,47 +642,10 @@ body {
   color: #1f2328;
   background: #fbfbfa;
 }
-body > header,
 main {
   max-width: 36rem;
   margin: 0 auto;
   padding: 5rem 1.5rem;
-}
-body > header {
-  padding-bottom: 0;
-}
-body > header + main {
-  padding-top: 2rem;
-}
-.skip-link {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  top: 1rem;
-  left: 1rem;
-  z-index: 1000;
-  width: auto;
-  height: auto;
-  padding: 0.5rem 1rem;
-  overflow: visible;
-  clip-path: none;
-  border-radius: 0.25rem;
-  background: #0b57d0;
-  color: #ffffff;
-  text-decoration: none;
-  outline: 2px solid #1f2328;
-  outline-offset: 2px;
-}
-main[tabindex="-1"]:focus:not(:focus-visible) {
-  outline: none;
 }
 h1 {
   margin: 0 0 1rem;
@@ -690,10 +654,6 @@ h1 {
 }
 a {
   color: #0b57d0;
-}
-a[aria-current="page"] {
-  font-weight: 700;
-  color: inherit;
 }
 code {
   padding: 0.1em 0.35em;
@@ -708,12 +668,6 @@ code {
   }
   a {
     color: #8ab4f8;
-  }
-  .skip-link:focus,
-  .skip-link:focus-visible {
-    background: #8ab4f8;
-    color: #15171a;
-    outline-color: #e6e8eb;
   }
   code {
     background: #2a2d31;
@@ -859,10 +813,10 @@ const BLOG_POST_HTML: &str = r##"<!doctype html>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to main content</a>
-<header>
+<header class="top">
 <nav aria-label="Site"><a href="/">Home</a> · <a href="/blog/">Blog</a></nav>
 </header>
-<main id="main-content" tabindex="-1">
+<main class="main" id="main-content" tabindex="-1">
 <article>
 {body}
 </article>
@@ -871,7 +825,15 @@ const BLOG_POST_HTML: &str = r##"<!doctype html>
 </body>
 </html>
 <style>
+  .skip-link { position: fixed; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .skip-link:focus, .skip-link:focus-visible { top: 1rem; left: 1rem; z-index: 1000; width: auto; height: auto; padding: 0.5rem 1rem; overflow: visible; clip-path: none; border-radius: 0.25rem; background: #0b57d0; color: #ffffff; text-decoration: none; outline: 2px solid #1f2328; outline-offset: 2px; }
+  .top { max-width: 36rem; margin: 0 auto; padding: 5rem 1.5rem 0; }
+  .main { padding-top: 2rem; }
+  .main:focus:not(:focus-visible) { outline: none; }
   .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
+  @media (prefers-color-scheme: dark) {
+    .skip-link:focus, .skip-link:focus-visible { background: #8ab4f8; color: #15171a; outline-color: #e6e8eb; }
+  }
 </style>
 "##;
 
@@ -1285,10 +1247,15 @@ hermet::template!(Article, "pages/article.html");
 pub struct Link {
     href: Url,
     text: String,
-    /// `"page"` when this link is the current page, `"false"` otherwise (`aria-current`)
-    current: &'static str,
 }
 hermet::template!(Link, "pages/article_link.html");
+
+/// The link to the current page in the list of pages (`article_current.html`).
+pub struct CurrentLink {
+    href: Url,
+    text: String,
+}
+hermet::template!(CurrentLink, "pages/article_current.html");
 
 /// A link to the same page in another language (`article_language.html`).
 pub struct LanguageLink {
@@ -1303,13 +1270,15 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
     // The language of the file's folder: `Lang::Ja` for content/ja/index.md. The words come from it (src/lang.rs)
     let lang = page.locale();
     let url = |url: &str| Url::local(url).expect("a page's URL is a path of the site");
-    let link = |to: &MarkdownEntry, text: String| Link {
-        href: url(to.url()),
-        text,
-        current: if to.url() == page.url() { "page" } else { "false" },
-    };
+    let link = |to: &MarkdownEntry, text: String| Link { href: url(to.url()), text };
     // The pages of this language, in the order of `order` at the top of each file
-    let pages = page.pages().iter().map(|to| link(to, to.title().to_string()));
+    let pages = page.pages().iter().map(|to| {
+        if to.url() == page.url() {
+            Markup::of(&CurrentLink { href: url(to.url()), text: to.title().to_string() })
+        } else {
+            Markup::of(&link(to, to.title().to_string()))
+        }
+    });
     // The other languages that have this page: `url_in` is `None` where the file is missing, and no link is written
     let languages = Lang::ALL.iter().filter(|other| **other != lang).filter_map(|other| page.url_in(*other).map(|to| LanguageLink { href: url(to), tag: other.tag(), name: other.name() }));
     // The pages before and after, in this language: each is a page, or `None` at an end
@@ -1343,7 +1312,7 @@ const I18N_ARTICLE_HTML: &str = r##"<!doctype html>
 <nav class="pages" aria-label="{pages_label}">{pages}</nav>
 <div class="languages">{languages}</div>
 </header>
-<main id="main-content" tabindex="-1">
+<main class="main" id="main-content" tabindex="-1">
 <article>
 {body}
 </article>
@@ -1352,14 +1321,24 @@ const I18N_ARTICLE_HTML: &str = r##"<!doctype html>
 </body>
 </html>
 <style>
-  .top { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+  .skip-link { position: fixed; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .skip-link:focus, .skip-link:focus-visible { top: 1rem; left: 1rem; z-index: 1000; width: auto; height: auto; padding: 0.5rem 1rem; overflow: visible; clip-path: none; border-radius: 0.25rem; background: #0b57d0; color: #ffffff; text-decoration: none; outline: 2px solid #1f2328; outline-offset: 2px; }
+  .top { display: flex; justify-content: space-between; gap: 1rem; max-width: 36rem; margin: 0 auto 1rem; padding: 5rem 1.5rem 0; }
   .pages { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+  .pages a[aria-current="page"] { font-weight: 700; color: inherit; }
   .languages { margin: 0; white-space: nowrap; }
+  .main { padding-top: 2rem; }
+  .main:focus:not(:focus-visible) { outline: none; }
   .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
+  @media (prefers-color-scheme: dark) {
+    .skip-link:focus, .skip-link:focus-visible { background: #8ab4f8; color: #15171a; outline-color: #e6e8eb; }
+  }
 </style>
 "##;
 
-const I18N_ARTICLE_LINK_HTML: &str = "<a href=\"{href}\" aria-current=\"{current}\">{text}</a>\n";
+const I18N_ARTICLE_LINK_HTML: &str = "<a href=\"{href}\">{text}</a>\n";
+
+const I18N_ARTICLE_CURRENT_HTML: &str = "<a href=\"{href}\" aria-current=\"page\">{text}</a>\n";
 
 /// The link to the same page in another language: `lang` says which language its text is in, and `hreflang` which
 /// language it leads to.
@@ -1632,9 +1611,10 @@ mod tests {
         let (post, html) = (text("src/pages/post.rs"), text("src/pages/post.html"));
         assert!(post.contains("pub fn page(page: &MarkdownPage) -> Post") && post.contains("link(\"Previous\", to)") && post.contains("link(\"Next\", to)") && post.contains("change \"Next\" to \"Next article\""), "{post}");
         assert!(html.starts_with("<!doctype html>") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>") && html.contains("{body}") && html.contains("{turn}") && html.contains("<a href=\"/blog/\">"), "{html}");
-        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n<header>\n<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
+        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n<header class=\"top\">\n<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main class=\"main\" id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
+        assert!(html.contains(".skip-link") && html.contains(".top {") && html.contains(".main:focus:not(:focus-visible)"), "{html}");
         let css = text("src/global.css");
-        assert!(css.contains(".skip-link") && css.contains("body > header,") && css.contains("a[aria-current=\"page\"]"), "{css}");
+        assert!(!css.contains(".skip-link") && !css.contains("body > header") && !css.contains("aria-current"), "{css}");
         assert_eq!(text("src/pages/post_link.html"), "<a href=\"{href}\">{label}: {title}</a>\n");
         // The index comes first and links to each post by its file; the posts follow in their order
         let index = text("content/blog/index.md");
@@ -1664,7 +1644,7 @@ mod tests {
             names,
             [
                 "Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "src/lang.rs", "src/global.css",
-                "src/pages/mod.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_language.html", "content/en/index.md",
+                "src/pages/mod.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_current.html", "src/pages/article_language.html", "content/en/index.md",
                 "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md",
             ]
         );
@@ -1696,9 +1676,11 @@ mod tests {
         // The document says its language with Hermet's values, and names its lists in the page's language
         let html = text("src/pages/article.html");
         assert!(html.starts_with("<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>"), "{html}");
-        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">{skip_label}</a>\n<header class=\"top\">\n") && html.contains("</header>\n<main id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
+        assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">{skip_label}</a>\n<header class=\"top\">\n") && html.contains("</header>\n<main class=\"main\" id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
+        assert!(html.contains(".skip-link") && html.contains(".pages a[aria-current=\"page\"]") && html.contains(".main:focus:not(:focus-visible)"), "{html}");
         assert!(html.contains("aria-label=\"{pages_label}\">{pages}</nav>") && html.contains("{languages}") && html.contains("{body}") && html.contains("aria-label=\"{turn_label}\">{turn}</nav>"), "{html}");
-        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\" aria-current=\"{current}\">{text}</a>\n");
+        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\">{text}</a>\n");
+        assert_eq!(text("src/pages/article_current.html"), "<a href=\"{href}\" aria-current=\"page\">{text}</a>\n");
         assert_eq!(text("src/pages/article_language.html"), "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n");
         // The content: a file at the same path in both folders is one page in two languages. Each first page links to
         // the pages of its own language, by their files

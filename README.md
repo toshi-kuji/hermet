@@ -205,7 +205,7 @@ With `--template blog`, the new site is the minimal site with a blog beside its 
 | `content/blog/index.md` | The first page of the blog, at `/blog/`: a list of links to the posts, written by hand |
 | `content/blog/first-post.md`, `content/blog/second-post.md` | Two short posts, at `/blog/first-post/` and `/blog/second-post/`. `order` at the top of each file places it |
 | `src/pages/post.rs` | The page function (`page`): it gives the title, the converted Markdown and the links to the pages before and after to `post.html`. The words of the links ("Previous", "Next") are here |
-| `src/pages/post.html` | The HTML of a page of the blog: a whole document, with the links to the home page and the blog, and a `<style>` of its own |
+| `src/pages/post.html` | The HTML of a page of the blog: a whole document, with a skip link, `<header>` navigation to the home page and the blog, `<main>` for the post, and a `<style>` of its own |
 | `src/pages/post_link.html` | One link to the page before or after |
 
 Four files of the minimal site differ: `Cargo.toml` has `features = ["markdown"]` on the `hermet` dependency, `src/manifest.rs` has the line `.markdown(hermet::markdown!("content/blog").at("/blog/"), post::page)`, `src/pages/mod.rs` names `post`, and `src/pages/home.html` links to `/blog/`.
@@ -248,7 +248,7 @@ cd my-guide
 hermet dev                  # the English pages at http://127.0.0.1:8787, and the Japanese ones at /ja/
 ```
 
-With `--template i18n`, the new site is in two languages ([Serving a site in its languages](#serving-a-site-in-its-languages)): English is the default language and has no prefix, and Japanese is at `/ja/…`. Its pages are one folder of Markdown with a folder for each language, in a page of the site's own. `hermet check --full` and `hermet build` pass on it as it is made (20 files).
+With `--template i18n`, the new site is in two languages ([Serving a site in its languages](#serving-a-site-in-its-languages)): English is the default language and has no prefix, and Japanese is at `/ja/…`. Its pages are one folder of Markdown with a folder for each language, in a page of the site's own. `hermet check --full` and `hermet build` pass on it as it is made (21 files).
 
 | File | URL | Contents |
 |---|---|---|
@@ -258,11 +258,11 @@ With `--template i18n`, the new site is in two languages ([Serving a site in its
 
 | File | Contents |
 |---|---|
-| `src/lang.rs` | The languages (`enum Lang`, with `hermet::Locale`), and the words of the site's own HTML in each: the name of each language, the names of the lists for a screen reader, "Next article" and "次の記事". Each word is a `match` that names both languages, with no `_` arm |
+| `src/lang.rs` | The languages (`enum Lang`, with `hermet::Locale`), and the words of the site's own HTML in each: the name of each language, the skip link ("Skip to main content" and "本文へスキップ"), the names of the lists for a screen reader, "Next article" and "次の記事". Each word is a `match` that names both languages, with no `_` arm |
 | `src/manifest.rs` | `App<Lang>`, `.locales()`, and the folder: `.markdown(hermet::markdown!("content").at("/"), article::page)` |
 | `src/pages/article.rs` | The page function. It takes `&MarkdownPage<Lang>`: `page.locale()` is the page's language, `page.pages()`, `page.previous()` and `page.next()` are the pages of that language, and `page.url_in(other)` is the same page in another language, or `None` |
-| `src/pages/article.html` | The HTML of a page: a whole document with `<html lang="{hermet:lang}" dir="{hermet:dir}">`, the list of pages, the link to the other language, and the links to the articles before and after |
-| `src/pages/article_link.html`, `src/pages/article_language.html` | One link to a page of the same language, and one to the same page in another language (with `lang` and `hreflang`) |
+| `src/pages/article.html` | The HTML of a page: a whole document with `<html lang="{hermet:lang}" dir="{hermet:dir}">`, a skip link, `<header>` with the list of pages and the link to the other language, `<main>` with the article and the links to the articles before and after, and a `<style>` of its own |
+| `src/pages/article_link.html`, `src/pages/article_current.html`, `src/pages/article_language.html` | One link to a page of the same language, one for the current page (with `aria-current="page"`), and one to the same page in another language (with `lang` and `hreflang`) |
 
 The rest is what every site has, with `features = ["markdown", "locales"]` on the `hermet` dependency and the CSS of the minimal site (`src/global.css`).
 
