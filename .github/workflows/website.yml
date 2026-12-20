@@ -40,11 +40,13 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/beginners-book/**"
       - "crates/**"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
+      - "docs/beginners-book/**"
       - "crates/**"
       - ".github/workflows/website.yml"
   workflow_dispatch:
@@ -151,6 +153,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Book contents, navigation, languages and page URLs
+        working-directory: website
+        run: node tests/book.cjs
       - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
         working-directory: website
         run: node tests/island-scripts.cjs

@@ -17,7 +17,7 @@ path = "src/bin/render.rs"
 # The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
 test = false
 
-# Serve the site's combined CSS as a single hashed file (/assets/site.<hash>.css) cached across all 23 pages
+# Serve the site's combined CSS as a single hashed file (/assets/site.<hash>.css) cached across all pages
 [package.metadata.hermet]
 css = "external"
 
@@ -28,9 +28,14 @@ native = "hermet-website"
 # The site is built with the Hermet of this repository, at the same commit (paths, not a released tag): a change to the
 # framework and the change it needs here go in one pull request, and a release publishes the two together
 [dependencies]
-hermet = { path = "../crates/hermet" }
+hermet = { path = "../crates/hermet", features = ["markdown", "locales"] }
 # The same commit of workers-rs as the crates use (the root Cargo.toml)
 worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }
+
+# Prepare the book with the same Markdown and TOML parsers as Hermet.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+toml = "1.2"
 
 [build-dependencies]
 hermet-build = { path = "../crates/hermet-build" }

@@ -3,3 +3,4 @@
 pub mod faq;
 pub mod guide;
 pub mod home;
+pub mod book;

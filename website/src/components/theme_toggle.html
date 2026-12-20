@@ -1,5 +1,5 @@
 <x-theme-toggle>
-  <button class="theme" type="button" aria-label="Switch theme"><svg class="half" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
+  <button class="theme" type="button" aria-label="{label}"><svg class="half" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
 </x-theme-toggle>
 <style>
 .theme { display: inline-flex; align-items: center; justify-content: center; width: var(--control-default); height: var(--control-default); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
@@ -16,7 +16,12 @@ customElements.define("x-theme-toggle", class extends HTMLElement {
     this.dataset.ready = "1";
     const root = document.documentElement, button = this.querySelector("button");
     const current = () => root.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-    const label = () => button.setAttribute("aria-label", "Switch to " + (current() === "dark" ? "light" : "dark") + " theme");
+    const label = () => {
+      const light = current() === "dark";
+      button.setAttribute("aria-label", root.lang === "ja"
+        ? (light ? "ライトテーマに切り替える" : "ダークテーマに切り替える")
+        : (light ? "Switch to light theme" : "Switch to dark theme"));
+    };
     try {
       const saved = localStorage.getItem("hermet-theme");
       if (saved === "light" || saved === "dark") root.dataset.theme = saved;

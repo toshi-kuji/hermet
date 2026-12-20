@@ -177,7 +177,7 @@ const isVisibleSkipLink = (state, href, text) =>
       }
     }
 
-    const expectedNavLinks = ["Guide", "Q&A", "Docs", "GitHub"];
+    const expectedNavLinks = ["Guide", "Book", "Q&A", "Docs", "GitHub"];
     for (const path of ["/", "/guide", "/guide/pages", "/faq"]) {
       const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
       const errors = [];
@@ -251,7 +251,7 @@ const isVisibleSkipLink = (state, href, text) =>
           { innerWidth: layout.innerWidth, header: layout.header, nav: layout.nav },
         );
         check(
-          `${path} (320x568): all four header nav links are visible and within viewport`,
+          `${path} (320x568): all header nav links are visible and within viewport`,
           layout.links.length === expectedNavLinks.length &&
             expectedNavLinks.every((label, i) => {
               const link = layout.links[i];
