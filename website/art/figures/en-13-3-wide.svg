@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 418" lang="en" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="740" height="418" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="740" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H740" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="28" y="33" font-size="18" font-weight="700" fill="var(--ink)" text-anchor="start" class="">One count per book</text>
+<text x="712" y="32" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">Client Island</text>
+<g transform="translate(28 73) scale(1)">
+<rect x="0" y="0" width="684" height="134" fill="var(--paper)" stroke="var(--line)" rx="10" stroke-width="1"/>
+<g transform="translate(25 19) scale(1.34)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="120" y="40" font-size="19" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Rust for Beginners</text>
+<text x="120" y="65" font-size="13" font-weight="500" fill="var(--grey)" text-anchor="start" class="m">&lt;x-counter&gt;</text>
+<rect x="494.0" y="52" width="148" height="28" fill="var(--warm)" stroke="none" rx="6" stroke-width="1"/>
+<text x="568" y="71" font-size="17" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">count = 2</text>
+<path d="M494 66H462V62H222V75M384 62V75" stroke="var(--rust)" stroke-width="1.6" fill="none"/>
+<circle cx="222" cy="75" r="3" fill="var(--rust)" stroke="none" stroke-width="1.6"/>
+<circle cx="384" cy="75" r="3" fill="var(--rust)" stroke="none" stroke-width="1.6"/>
+<rect x="120" y="81" width="210" height="43" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="1.3"/>
+<text x="225.0" y="108" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">Add one copy · Selected 2</text>
+<rect x="340" y="81" width="97" height="43" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="1.3"/>
+<text x="388" y="108" font-size="15" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Reset to 0</text>
+</g>
+<g transform="translate(28 226) scale(1)">
+<rect x="0" y="0" width="684" height="134" fill="var(--paper)" stroke="var(--line)" rx="10" stroke-width="1"/>
+<g transform="translate(25 19) scale(1.34)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="var(--mint)"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+<path d="M23 37Q15 32 23 27Q27 16 38 21Q49 21 45 30Z" stroke="var(--ink)" stroke-width="1.3" fill="#ff9828"/>
+<path d="M22 45l21 -4M22 49l15 -3" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+</g>
+<text x="120" y="40" font-size="19" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Introduction to Cloudflare</text>
+<text x="120" y="65" font-size="13" font-weight="500" fill="var(--grey)" text-anchor="start" class="m">&lt;x-counter&gt;</text>
+<rect x="494.0" y="52" width="148" height="28" fill="var(--mint)" stroke="none" rx="6" stroke-width="1"/>
+<text x="568" y="71" font-size="17" font-weight="600" fill="var(--green)" text-anchor="middle" class="m">count = 1</text>
+<path d="M494 66H462V62H222V75M384 62V75" stroke="var(--green)" stroke-width="1.6" fill="none"/>
+<circle cx="222" cy="75" r="3" fill="var(--green)" stroke="none" stroke-width="1.6"/>
+<circle cx="384" cy="75" r="3" fill="var(--green)" stroke="none" stroke-width="1.6"/>
+<rect x="120" y="81" width="210" height="43" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="1.3"/>
+<text x="225.0" y="108" font-size="15" font-weight="600" fill="var(--green)" text-anchor="middle" class="">Add one copy · Selected 1</text>
+<rect x="340" y="81" width="97" height="43" fill="var(--bg)" stroke="var(--ink)" rx="6" stroke-width="1.3"/>
+<text x="388" y="108" font-size="15" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Reset to 0</text>
+</g>
+<rect x="0" y="370" width="740" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 370H740" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="370.0" y="399" font-size="16" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Both buttons update the count for their own book</text>
+</svg>

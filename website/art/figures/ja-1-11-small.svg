@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 456" lang="ja" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="456" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="17" y="33" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">表紙が届くまで</text>
+<text x="333" y="32" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="end" class="m">CDN</text>
+<text x="18" y="82" font-size="16" font-weight="700" fill="var(--ink)" text-anchor="start" class="">1人目</text>
+<rect x="254.0" y="63" width="72" height="28" fill="var(--warm)" stroke="none" rx="6" stroke-width="1"/>
+<text x="290" y="82" font-size="14" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">MISS</text>
+<g transform="translate(43 145) scale(0.87)">
+<circle cx="0" cy="0" r="28" fill="var(--warm)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="#ff9828"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-21 -7 -15 -15Q-13 -23 -4 -21Q3 -26 8 -21Q20 -22 14 -6L12 -3L8 -14Q2 -6 -9 -9Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--ink)"/>
+<path d="M-8 12Q0 23 8 12" stroke="var(--ink)" stroke-width="1.25" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<g transform="translate(175 145) scale(0.88)">
+<path d="M-30 23V-13L-21 -24H21L30 -13V23Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--paper)"/>
+<rect x="-30" y="-13" width="60" height="36" fill="var(--mint)" stroke="var(--ink)" rx="2" stroke-width="1.8"/>
+<rect x="-26" y="-10" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="-7" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<rect x="-26" y="6" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="9" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<path d="M-36 23H37M-22 -19H22" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+</g>
+<g transform="translate(306 145) scale(0.43)">
+<rect x="-51" y="-41" width="102" height="94" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-56" y="-46" width="112" height="6" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="2"/>
+<rect x="-43" y="-34" width="86" height="20" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.5"/>
+<text x="0" y="-20" font-size="12" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">HIDAMARI</text>
+<rect x="-39" y="6" width="36" height="47" fill="var(--bg)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-33" y="14" width="23" height="23" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="1.4"/>
+<path d="M-31 42h19M-26 25l6 -6M-24 30l6 -6M-7 36v5" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<rect x="4" y="7" width="39" height="37" fill="var(--mint)" stroke="var(--ink)" rx="0" stroke-width="1.7"/>
+<path d="M8 40V28h6v12M17 40V23h6v17M27 26l6 -2l5 14l-6 2z" stroke="var(--ink)" stroke-width="1.45" fill="#ff9828"/>
+<path d="M6 40H41M28 29l5 -2" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<path d="M-54 -12h12L-49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-42 -12h12L-35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-30 -12h12L-21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-18 -12h12L-7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-6 -12h12L7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M6 -12h12L21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M18 -12h12L35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M30 -12h12L49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M42 -12h12L63 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-63 5h126M-54 -12h108" stroke="var(--ink)" stroke-width="1.8" fill="none"/>
+<path d="M-51 -35h-24v15M-73 -28l8 -7" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<rect x="-84" y="-24" width="23" height="20" fill="#ff9828" stroke="var(--ink)" rx="2" stroke-width="1.7"/>
+<path d="M-80 -18q4 -2 7 1q3 -3 8 -1v9q-5 -2 -8 0q-3 -2 -7 0zM-73 -17v8" stroke="#182438" stroke-width="1.1" fill="#fff"/>
+<g transform="translate(72 43) scale(1)">
+<path d="M-7 -4q-14 -5 -10 -15q10 2 11 13M-3 -6q-8 -21 0 -24q10 9 1 23M0 -5q4 -16 14 -16Q17 -10 0 -5" stroke="var(--ink)" stroke-width="1.6" fill="var(--mint)"/>
+<path d="M-14 -6H9L6 10H-10Z" stroke="var(--ink)" stroke-width="1.6" fill="var(--warm)"/>
+<path d="M-14 -2H9M3 2v4" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+</g>
+<path d="M78 130L140 130" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M133 135L140 130l-7 -5" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M140 160L78 160" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<path d="M85 155L78 160l7 5" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<g transform="translate(99.0 147) scale(0.39)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="109.0" y="119" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">要求</text>
+<path d="M210 130L263 130" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M256 135L263 130l-7 -5" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M263 160L210 160" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<path d="M217 155L210 160l7 5" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<g transform="translate(226.5 147) scale(0.39)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="236.5" y="119" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">取得</text>
+<text x="43" y="199" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">ブラウザ</text>
+<text x="175" y="199" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">近くの拠点</text>
+<text x="306" y="199" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">書店</text>
+<text x="175" y="220" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">表紙のコピーを保存</text>
+<rect x="0" y="230" width="350" height="178" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<text x="18" y="260" font-size="16" font-weight="700" fill="var(--ink)" text-anchor="start" class="">2人目</text>
+<rect x="254.0" y="241" width="72" height="28" fill="var(--mint)" stroke="none" rx="6" stroke-width="1"/>
+<text x="290" y="260" font-size="14" font-weight="600" fill="var(--green)" text-anchor="middle" class="m">HIT</text>
+<g transform="translate(43 323) scale(0.87)">
+<circle cx="0" cy="0" r="28" fill="var(--mint)" stroke="none" stroke-width="1.6"/>
+<path d="M-20 20Q-19 10 -4 9L4 9Q19 10 20 20Q0 35 -20 20Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--mint)"/>
+<path d="M-5 5L-5 12Q0 17 5 12V4" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-12 -5Q-19 -8 -15 -1L-12 1Q-10 10 0 10Q9 10 12 1Q18 -1 15 -5L12 -5Q13 -20 0 -19Q-14 -19 -12 -5Z" stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"/>
+<path d="M-13 -5Q-20 -22 -4 -22Q8 -25 12 -18Q18 -14 13 -5L7 -13Q0 -6 -9 -9L-12 -5" stroke="var(--ink)" stroke-width="1.5" fill="var(--ink)"/>
+<path d="M-11 -4h8v3q0 5 -8 1ZM3 -4h8v4q-8 4 -8 -1ZM-3 -3h6" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+<path d="M-11 15l4 8M10 15l-4 8" stroke="var(--ink)" stroke-width="1.1" fill="none"/>
+<circle cx="-6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<circle cx="6" cy="-2" r="1" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+<path d="M-3 4q3 2 6 0" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<g transform="translate(175 323) scale(0.88)">
+<path d="M-30 23V-13L-21 -24H21L30 -13V23Z" stroke="var(--ink)" stroke-width="1.7" fill="var(--paper)"/>
+<rect x="-30" y="-13" width="60" height="36" fill="var(--mint)" stroke="var(--ink)" rx="2" stroke-width="1.8"/>
+<rect x="-26" y="-10" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="-7" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<rect x="-26" y="6" width="52" height="13" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.3"/>
+<rect x="-8" y="9" width="16" height="6" fill="#ff9828" stroke="var(--ink)" rx="1" stroke-width="1.1"/>
+<path d="M-36 23H37M-22 -19H22" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+</g>
+<g opacity=".4">
+<g transform="translate(306 323) scale(0.43)">
+<rect x="-51" y="-41" width="102" height="94" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-56" y="-46" width="112" height="6" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="2"/>
+<rect x="-43" y="-34" width="86" height="20" fill="var(--bg)" stroke="var(--ink)" rx="1" stroke-width="1.5"/>
+<text x="0" y="-20" font-size="12" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">HIDAMARI</text>
+<rect x="-39" y="6" width="36" height="47" fill="var(--bg)" stroke="var(--ink)" rx="0" stroke-width="2"/>
+<rect x="-33" y="14" width="23" height="23" fill="var(--paper)" stroke="var(--ink)" rx="0" stroke-width="1.4"/>
+<path d="M-31 42h19M-26 25l6 -6M-24 30l6 -6M-7 36v5" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<rect x="4" y="7" width="39" height="37" fill="var(--mint)" stroke="var(--ink)" rx="0" stroke-width="1.7"/>
+<path d="M8 40V28h6v12M17 40V23h6v17M27 26l6 -2l5 14l-6 2z" stroke="var(--ink)" stroke-width="1.45" fill="#ff9828"/>
+<path d="M6 40H41M28 29l5 -2" stroke="var(--ink)" stroke-width="1.4" fill="none"/>
+<path d="M-54 -12h12L-49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-42 -12h12L-35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-30 -12h12L-21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-18 -12h12L-7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M-6 -12h12L7 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M6 -12h12L21 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M18 -12h12L35 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M30 -12h12L49 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M42 -12h12L63 5v3a7 6 0 0 1 -14 0v-3Z" stroke="var(--ink)" stroke-width="1.4" fill="#ff9828"/>
+<path d="M-63 5h126M-54 -12h108" stroke="var(--ink)" stroke-width="1.8" fill="none"/>
+<path d="M-51 -35h-24v15M-73 -28l8 -7" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<rect x="-84" y="-24" width="23" height="20" fill="#ff9828" stroke="var(--ink)" rx="2" stroke-width="1.7"/>
+<path d="M-80 -18q4 -2 7 1q3 -3 8 -1v9q-5 -2 -8 0q-3 -2 -7 0zM-73 -17v8" stroke="#182438" stroke-width="1.1" fill="#fff"/>
+<g transform="translate(72 43) scale(1)">
+<path d="M-7 -4q-14 -5 -10 -15q10 2 11 13M-3 -6q-8 -21 0 -24q10 9 1 23M0 -5q4 -16 14 -16Q17 -10 0 -5" stroke="var(--ink)" stroke-width="1.6" fill="var(--mint)"/>
+<path d="M-14 -6H9L6 10H-10Z" stroke="var(--ink)" stroke-width="1.6" fill="var(--warm)"/>
+<path d="M-14 -2H9M3 2v4" stroke="var(--ink)" stroke-width="1.2" fill="none"/>
+</g>
+<path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
+</g>
+</g>
+<path d="M78 308L140 308" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M133 313L140 308l-7 -5" stroke="var(--rust)" stroke-width="1.7" fill="none"/>
+<path d="M140 338L78 338" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<path d="M85 333L78 338l7 5" stroke="var(--green)" stroke-width="1.7" fill="none"/>
+<g transform="translate(99.0 325) scale(0.39)">
+<path d="M1 7L41 0L51 6V62L10 69L1 63Z" stroke="var(--ink)" stroke-width="1.6" fill="#ff9828"/>
+<path d="M1 7l9 6L51 6L41 0Z" stroke="var(--ink)" stroke-width="1.4" fill="var(--bg)"/>
+<path d="M10 14v54M15 13v54M8 7l30 -5M6 10v50" stroke="var(--ink)" stroke-width="1.15" fill="none"/>
+<path d="M20 23l25 -4v14l-25 4Z" stroke="var(--ink)" stroke-width="1.25" fill="#faf8f4"/>
+<text transform="translate(23 33) skewY(-9)" fill="#182438" font-weight="700" font-size="9">Rust</text>
+<path d="M23 43l18 -3M28 47l8 -1M31 58l6 -1" stroke="#182438" stroke-width="1.2" fill="none"/>
+</g>
+<text x="109.0" y="297" font-size="13" font-weight="600" fill="var(--rust)" text-anchor="middle" class="">要求</text>
+<text x="43" y="377" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">ブラウザ</text>
+<text x="175" y="377" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">同じ拠点</text>
+<text x="306" y="377" font-size="13" font-weight="600" fill="var(--grey)" text-anchor="middle" class="">書店</text>
+<text x="175" y="398" font-size="13" font-weight="600" fill="var(--green)" text-anchor="middle" class="">保存済みの表紙を返す</text>
+<rect x="0" y="408" width="350" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 408H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="175.0" y="437" font-size="13" font-weight="600" fill="var(--green)" text-anchor="middle" class="">書店まで届くリクエストは最初の1回だけ</text>
+</svg>

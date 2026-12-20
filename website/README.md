@@ -85,9 +85,11 @@ For the website, the render program draws the diagrams listed in `src/pages/book
 To add one, put a fenced `text` block immediately before its numbered caption in both editions and
 add its number to the list. The build checks that each number occurs once in each edition.
 Tables, code samples, command output and unlisted text blocks stay selectable. Wide diagrams scroll
-within their frame on small screens. Figures 1-20 through 1-22 use separate wide and narrow illustrations
-in `public/figures/`. Update these files and their descriptions in `src/pages/book/figures.rs` when
-the examples change.
+within their frame on small screens. Some figures use custom illustrations in `art/figures/`. The render
+program copies them to `/figures/` alongside the diagrams it draws from the manuscripts. Each has
+a wide and a narrow SVG in both English and Japanese. When an example changes, update the artwork
+and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.cjs`
+checks that both layouts appear in both editions.
 
 Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
 Run `node tests/book.cjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.

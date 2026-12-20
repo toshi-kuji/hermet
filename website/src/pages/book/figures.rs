@@ -8,7 +8,7 @@ const DIAGRAMS: &str = include_str!("diagrams.txt");
 
 #[derive(Default)]
 pub struct Figures {
-    // The three illustrated spreads have their own artwork in public/figures.
+    // The illustrated figures have their own artwork in art/figures.
     files: BTreeMap<String, Option<String>>,
 }
 
@@ -73,6 +73,7 @@ impl Figures {
     }
 
     pub fn write(self, root: &Path) -> io::Result<()> {
+        let artwork = Path::new(env!("CARGO_MANIFEST_DIR")).join("art/figures");
         let dir = root.join("figures");
         fs::create_dir_all(&dir)?;
         for lang in ["en", "ja"] {
@@ -80,7 +81,14 @@ impl Figures {
                 let name = format!("{lang}-{id}");
                 match self.files.get(&name) {
                     Some(Some(svg)) => fs::write(dir.join(format!("{name}.svg")), svg)?,
-                    Some(None) => (),
+                    Some(None) => {
+                        for size in ["wide", "small"] {
+                            let file = format!("{name}-{size}.svg");
+                            fs::copy(artwork.join(&file), dir.join(&file)).map_err(|e| {
+                                io::Error::new(e.kind(), format!("art/figures/{file}: {e}"))
+                            })?;
+                        }
+                    }
                     None => return Err(io::Error::other(format!("missing diagram {name}"))),
                 }
             }
@@ -91,12 +99,32 @@ impl Figures {
 
 fn illustration(lang: &str, id: &str) -> Option<&'static str> {
     Some(match (lang, id) {
+        ("ja", "1-11") => "1人目が表紙を頼むと、近くの拠点が書店から画像を取り寄せて保存する。2人目にはその拠点からコピーを返す。",
+        ("ja", "1-18") => "田中さん用のページを丸ごと保存すると、鈴木さんが同じ /books/1 を開いたときに田中さんの名前とカートの2冊が表示されてしまう。",
+        ("ja", "1-19") => "共有する商品ページには書名、著者、価格を載せ、あいさつとカートの冊数を入れる場所を空けておく。",
         ("ja", "1-20") => "Gate は訪問者を確認し、Renderer には /books/1 だけを渡す。Renderer は共有 HTML を返す。",
         ("ja", "1-21") => "鈴木さんには共有の商品ページ、あいさつ、カート（5）の順で、1つのレスポンスが届く。",
         ("ja", "1-22") => "鈴木さんのために生成した共有 HTML を田中さんにも使う。Gate はあいさつとカートを一人ずつ用意する。",
+        ("ja", "10-12") => "ブラウザから Gate に届いた GET /clock は、キャッシュにないため Renderer まで進む。生成した HTML をエッジに60秒保存し、Gate はブラウザに private, no-store で返す。",
+        ("ja", "10-13") => "Gate はエッジに保存された有効な HTML を取得し、ブラウザに private, no-store で返す。Renderer は呼ばれず、表示時刻は前回と同じ。",
+        ("ja", "11-5") => "ページ作成時刻は10時のまま。Server Island が届くと「アクセス時刻を確認中です。」の行が15時のアクセス時刻に変わる。",
+        ("ja", "13-3") => "「はじめてのRust」は2冊、「Cloudflare入門」は1冊。各本の増やすボタンと戻すボタンは、その本の count だけを操作する。",
+        ("ja", "29-9") => "印刷係が依頼票7番を D1 に記録したあと、完了を知らせる前に処理が中断する。行は残り、キューから同じ7番が再配達される。",
+        ("ja", "33-3") => "あきさんのブラウザ内の Service Worker は、端末の Cache Storage と通信先のサイトにアクセスできる。Cloudflare Workers は書店側で必要に応じて動く。",
+        ("ja", "34-1") => "全員が /books/1 で同じ本と価格を見る。ヘッダーには田中さんならカート2冊、鈴木さんなら5冊、初めての人にはログインの案内が出る。",
+        ("en", "1-11") => "The edge fetches the cover from the store for the first reader and saves a copy. It serves the second reader from that copy.",
+        ("en", "1-18") => "Caching the whole /books/1 page for Tanaka exposes Tanaka’s greeting and cart count of 2 to Suzuki.",
+        ("en", "1-19") => "The shared product page contains the title, author and price. It reserves space for each reader’s greeting and cart count.",
         ("en", "1-20") => "Gate checks the visitor and sends only /books/1 to Renderer, which returns the shared HTML.",
         ("en", "1-21") => "Suzuki receives the book page, greeting and cart count in that order in one response.",
         ("en", "1-22") => "Tanaka gets the same shared HTML as Suzuki. Gate prepares a separate greeting and cart count for each reader.",
+        ("en", "10-12") => "On a miss, GET /clock goes through Gate and the edge cache to Renderer. The edge stores the generated HTML for 60 seconds. Gate replies to the browser with private, no-store.",
+        ("en", "10-13") => "On a hit, the edge returns saved HTML to Gate without calling Renderer. Gate replies with private, no-store. The clock shows the cached time.",
+        ("en", "11-5") => "The page creation time stays at 10:00:00. The Server Island replaces “Checking access time…” with the access time of 15:00:00.",
+        ("en", "13-3") => "Rust for Beginners has a count of 2 and Introduction to Cloudflare has 1. Each pair of add and reset buttons controls only its own book’s count.",
+        ("en", "29-9") => "The print handler writes ticket 7 to D1 and stops before it can confirm completion. The row remains and the queue delivers ticket 7 again.",
+        ("en", "33-3") => "The Service Worker in Aki’s browser can use local Cache Storage or reach the store over the network. Cloudflare Workers run on the store side when needed.",
+        ("en", "34-1") => "Everyone sees the same book and price at /books/1. The header shows Tanaka a cart count of 2, Suzuki a count of 5 and a new visitor a sign-in link.",
         _ => return None,
     })
 }

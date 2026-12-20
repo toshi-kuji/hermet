@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 606" lang="ja" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<style>
+svg{--bg:#fff;--ink:#182438;--paper:#faf8f4;--line:#ded7ce;--grey:#535d6d;--rust:#a84400;--warm:#fdecdd;--green:#08794c;--mint:#e5f8ef;--dot:#ded7ce}
+@media(prefers-color-scheme:dark){svg{--bg:#111827;--ink:#cbd1da;--paper:#172132;--line:#344155;--grey:#b5c1d3;--rust:#ffac52;--warm:#39291f;--green:#53deb0;--mint:#11362f;--dot:#435068}}
+text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
+.m{font-family:"IBM Plex Mono","DejaVu Sans Mono",monospace}
+</style>
+<defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".95" fill="var(--dot)"/></pattern></defs>
+<rect x="0" y="0" width="350" height="606" fill="var(--bg)" stroke="none" rx="0" stroke-width="1"/>
+<rect x="0" y="0" width="350" height="52" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 52H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="17" y="33" font-size="15" font-weight="700" fill="var(--ink)" text-anchor="start" class="">アクセス時刻を表示する</text>
+<text x="175" y="84" font-size="16" font-weight="650" fill="var(--rust)" text-anchor="middle" class="">共有 HTML</text>
+<g transform="translate(27 102) scale(1)">
+<g transform="translate(0 0) scale(1)">
+<rect x="0" y="0" width="296" height="176" fill="var(--bg)" stroke="var(--ink)" rx="9" stroke-width="1.5"/>
+<path d="M0 29H296" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<circle cx="13" cy="15" r="2.2" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="21" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="29" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="158.0" y="19" font-size="12" font-weight="500" fill="var(--grey)" text-anchor="middle" class="m">/clock</text>
+</g>
+<text x="18" y="60" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="start" class="">ひだまり書店の時計</text>
+<g transform="translate(36 91) scale(0.64)">
+<circle cx="0" cy="0" r="29" fill="var(--warm)" stroke="var(--ink)" stroke-width="1.8"/>
+<circle cx="0" cy="0" r="25" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.2"/>
+<path transform="rotate(0)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(30)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(60)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(90)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(120)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(150)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(180)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(210)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(240)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(270)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(300)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(330)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path d="M0 -15V0" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<path d="M0 0L-10 -6" stroke="var(--rust)" stroke-width="3" fill="none"/>
+<circle cx="0" cy="0" r="2.6" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<text x="68" y="96" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">ページを作った時刻</text>
+<text x="272" y="96" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="end" class="m">10:00:00</text>
+<rect x="11" y="118" width="274" height="46" rx="6" stroke="var(--rust)" fill="var(--warm)" stroke-dasharray="4 4"/>
+<circle cx="28" cy="141" r="2.6" fill="var(--rust)" stroke="none" stroke-width="1.6"/>
+<circle cx="36" cy="141" r="2.6" fill="var(--rust)" stroke="none" stroke-width="1.6"/>
+<circle cx="44" cy="141" r="2.6" fill="var(--rust)" stroke="none" stroke-width="1.6"/>
+<text x="68" y="146" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="start" class="">アクセス時刻を確認中です。</text>
+</g>
+<text x="175" y="343" font-size="16" font-weight="650" fill="var(--green)" text-anchor="middle" class="">部品が届いたあと</text>
+<g transform="translate(27 361) scale(1)">
+<g transform="translate(0 0) scale(1)">
+<rect x="0" y="0" width="296" height="176" fill="var(--bg)" stroke="var(--ink)" rx="9" stroke-width="1.5"/>
+<path d="M0 29H296" stroke="var(--ink)" stroke-width="1.3" fill="none"/>
+<circle cx="13" cy="15" r="2.2" fill="#ff9828" stroke="none" stroke-width="1.6"/>
+<circle cx="21" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<circle cx="29" cy="15" r="2.2" fill="var(--grey)" stroke="none" stroke-width="1.6"/>
+<text x="158.0" y="19" font-size="12" font-weight="500" fill="var(--grey)" text-anchor="middle" class="m">/clock</text>
+</g>
+<text x="18" y="60" font-size="17" font-weight="700" fill="var(--ink)" text-anchor="start" class="">ひだまり書店の時計</text>
+<g transform="translate(36 91) scale(0.64)">
+<circle cx="0" cy="0" r="29" fill="var(--warm)" stroke="var(--ink)" stroke-width="1.8"/>
+<circle cx="0" cy="0" r="25" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.2"/>
+<path transform="rotate(0)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(30)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(60)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(90)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(120)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(150)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(180)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(210)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(240)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(270)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(300)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(330)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path d="M0 -15V0" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<path d="M0 0L-10 -6" stroke="var(--rust)" stroke-width="3" fill="none"/>
+<circle cx="0" cy="0" r="2.6" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<text x="68" y="96" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">ページを作った時刻</text>
+<text x="272" y="96" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="end" class="m">10:00:00</text>
+<rect x="11" y="118" width="274" height="46" fill="var(--mint)" stroke="var(--green)" rx="6" stroke-width="1"/>
+<g transform="translate(36 141) scale(0.58)">
+<circle cx="0" cy="0" r="29" fill="var(--warm)" stroke="var(--ink)" stroke-width="1.8"/>
+<circle cx="0" cy="0" r="25" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.2"/>
+<path transform="rotate(0)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(30)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(60)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(90)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(120)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(150)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(180)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(210)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(240)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(270)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(300)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path transform="rotate(330)" d="M0 -20v2" stroke="var(--grey)" stroke-width="1.6"/>
+<path d="M0 -15V0" stroke="var(--ink)" stroke-width="2" fill="none"/>
+<path d="M0 0H12" stroke="var(--rust)" stroke-width="3" fill="none"/>
+<circle cx="0" cy="0" r="2.6" fill="var(--ink)" stroke="none" stroke-width="1.6"/>
+</g>
+<text x="68" y="146" font-size="15" font-weight="600" fill="var(--green)" text-anchor="start" class="">アクセス時刻</text>
+<text x="272" y="146" font-size="15" font-weight="600" fill="var(--green)" text-anchor="end" class="m">15:00:00</text>
+</g>
+<path d="M55 289L55 325" stroke="var(--green)" stroke-width="2" fill="none"/>
+<path d="M60 318L55 325l-5 -7" stroke="var(--green)" stroke-width="2" fill="none"/>
+<text x="175" y="312" font-size="14" font-weight="600" fill="var(--green)" text-anchor="middle" class="">今回の HTML が届く</text>
+<rect x="0" y="558" width="350" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
+<path d="M0 558H350" stroke="var(--line)" stroke-width="1" fill="none"/>
+<text x="175.0" y="587" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">変わるのはアクセス時刻の行だけ</text>
+</svg>
