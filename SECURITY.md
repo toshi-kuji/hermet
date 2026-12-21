@@ -1,7 +1,8 @@
 # Security policy
 
-Hermet is an early prototype. It has had no independent security audit, and it is provided as is, without warranty
-(see [LICENSE](LICENSE)). What it enforces (which data may reach HTML that is cached for everyone, what a GET may do,
+Hermet is under active development. We welcome responsible disclosure of security issues.
+
+What it enforces (which data may reach HTML that is cached for everyone, what a GET may do,
 the Content-Security-Policy it writes, and so on) is described in the [README](README.md) and checked by its own tests.
 
 ## Supported versions
