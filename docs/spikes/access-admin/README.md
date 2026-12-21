@@ -87,6 +87,8 @@ requests to the binding.
 
 ## Decision after the edge checks
 
+See the [JWT probe](jwt/README.md) for the alternative tested with Static Assets.
+
 - Keep #136 fail-closed. An Access login can succeed while the Worker sees
   no identity. Resolve the Static Assets case before committing to a
   context-only API. WARP remains untested on a registered device.

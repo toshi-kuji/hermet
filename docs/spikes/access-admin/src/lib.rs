@@ -37,3 +37,10 @@ async fn main(_req: Request, env: Env, ctx: Context) -> Result<Response> {
 async fn operation(_req: Request, _env: Env, _ctx: Context) -> Result<Response> {
     Response::ok("named-fetch")
 }
+
+// Only the JWT probe calls this export. No request header carries the verified
+// fields into Rust. Return a presence flag without retaining any personal data.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn inspect_person(subject: &str, email: &str) -> bool {
+    !subject.trim().is_empty() && !email.trim().is_empty()
+}
