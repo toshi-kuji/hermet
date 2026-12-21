@@ -71,8 +71,14 @@ included in the response.
 | Request | Result |
 | --- | --- |
 | Signed out, /check | 302 to Access |
+| Browser after Access login, /check | 200 person (confirmed by the tester) |
 | Temporary service token, /sample.txt | 200 with the constant asset |
 | Same service token, /check | 403 service twice |
+
+The signed-in result confirms that the assets-enabled Worker verified the
+application JWT and passed the subject and email to Rust. The temporary
+Worker, Access application, policies and service token were removed and
+checked for absence.
 
 A static file can still be served without running the handler. Keep
 person-only data out of static output. The token check establishes identity
