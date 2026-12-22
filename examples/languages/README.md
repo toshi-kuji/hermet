@@ -4,15 +4,16 @@ A site in two languages, English and Japanese, with a prefix on every language (
 generated at build time, each in the languages it was written in: post `a` in both, `b` in English only, `c` in
 Japanese only. A post's URL in a language it was not written in is a 404, with no page of another language in its
 place. A path without a language (`/posts/a`) is redirected to the visitor's language among those the post was
-written in. A folder of Markdown, `content/docs/`, has a folder per language: its pages are at `/en/docs/…` and
-`/ja/docs/…`, and one page of each language has no translation.
+written in. A generated page in both languages names each of them for search engines (`hreflang` and `x-default`), and
+a page in one language names none. A folder of Markdown, `content/docs/`, has a folder per language: its pages are at
+`/en/docs/…` and `/ja/docs/…`, and one page of each language has no translation.
 
 Not deployed. It is the code to read for a site in more than one language, and `tests/local.py` checks it on
 `hermet dev`.
 
 | File | What it is |
 |---|---|
-| `cloudflare.rs` | Mode default: static generation and the public origin (for the canonical URLs and `sitemap.xml`). Mode local-checks: the same site with the routes for checks, built without static generation |
+| `cloudflare.rs` | Mode default: static generation and the public origin (for the canonical URLs, the `hreflang` links and `sitemap.xml`). Mode local-checks: the same site with the routes for checks, built without static generation |
 | `src/lang.rs` | The languages: `#[derive(hermet::Locale)]`, `#[locale(prefix = "all")]` |
 | `src/posts.rs` | The posts and their texts in each language, and the list of URLs to generate: each post in each language it was written in, made with `Lang::url` |
 | `src/manifest.rs` | `App<Lang>` with `.locales()`: the top page (`.prerender()`), the posts (`.prerender_each(posts::urls)`), a page rendered on request with a Server Island, a page at its path only (`.unlocalized()`), and the folder of Markdown (`App::markdown`, in the standard page) |

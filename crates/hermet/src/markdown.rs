@@ -533,6 +533,13 @@ impl<L> MarkdownPage<L> {
         &self.path
     }
 
+    /// The URL of this page in each language of the site, in the order of its declaration: `None` where the folder has
+    /// no such page. Empty on a site without languages.
+    #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+    pub(crate) fn urls(&self) -> &[Option<String>] {
+        &self.urls
+    }
+
     /// The page's language, as the folder read it.
     #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
     pub(crate) fn language(&self) -> Option<FolderLanguage> {

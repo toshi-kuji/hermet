@@ -77,6 +77,10 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.ok(html.includes(`<html lang="${lang}" dir="ltr">`), url);
     assert.ok(html.includes(`href="${alternate + page}" lang="${other}" hreflang="${other}"`), url);
     assert.ok(html.includes(`rel="canonical" href="https://hermet.build${url}"`), url);
+    // Each page names both languages for search engines, and the English page as the default
+    const languages = [...html.split("</head>")[0].matchAll(/<link rel="alternate" hreflang="([^"]+)" href="([^"]+)">/g)].map((m) => [m[1], m[2]]);
+    const english = "https://hermet.build/book/" + page;
+    assert.deepEqual(languages, [["en", english], ["ja", "https://hermet.build/ja/book/" + page], ["x-default", english]], url);
     const head = html.slice(0, html.indexOf("</head>"));
     const meta = new Map(Array.from(head.matchAll(/<meta (?:property|name)="([^"]+)" content="([^"]*)">/g), m => [m[1], m[2]]));
     assert.equal(meta.get("og:site_name"), "Hermet", url);

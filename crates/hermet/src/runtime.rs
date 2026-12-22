@@ -5782,6 +5782,10 @@ impl<L: SiteLocale> App<L> {
     /// every language, the languages each URL of a list was written in go to the file static generation names
     /// ([`hermet_syntax::langs_record::ENV`]), which it puts into the Worker for the redirect of a path without a
     /// language. A site without such pages writes no such file.
+    ///
+    /// With a public origin, a page written in more than one language names the URL of each in its `<head>`
+    /// (`<link rel="alternate" hreflang="ja" href="…">`), and the default language's as `x-default` when it was written
+    /// in it. Only what is written here is named: a page of another language that the Worker renders is not.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
         let record = std::env::var_os(hermet_syntax::langs_record::ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
@@ -5805,15 +5809,26 @@ impl<L: SiteLocale> App<L> {
         // On a site whose default language has no prefix: only the URLs of the login flows' `then` in a list go to it
         #[cfg(feature = "locales")]
         let thens = self.listed_thens();
-        for page in &self.core.pages {
-            let Some(prerender) = page.prerender else { continue };
-            let at = page.pattern.source();
-            // How the manifest named the URL, for the messages below
-            let (paths, named, to_do) = match prerender {
-                Prerender::ThisPath => (self.urls_of_path(page, &at), "is generated at this URL with .prerender()", "Change one of the paths"),
-                Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
-                Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
-            };
+        // Every URL first: a page names the other languages it is written in, which are written after it too
+        let planned: Vec<_> = (self.core.pages.iter())
+            .filter_map(|page| {
+                let prerender = page.prerender?;
+                let at = page.pattern.source();
+                // How the manifest named the URL, for the messages below
+                let (paths, named, to_do) = match prerender {
+                    Prerender::ThisPath => (self.urls_of_path(page, &at), "is generated at this URL with .prerender()", "Change one of the paths"),
+                    Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
+                    Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
+                };
+                Some((page, at, paths, named, to_do))
+            })
+            .collect();
+        #[cfg(feature = "locales")]
+        let alternates = match (self.core.locales, origin.as_deref()) {
+            (Some(hooks), Some(origin)) => alternates_of(hooks, origin, planned.iter().flat_map(|(page, _, paths, _, _)| paths.iter().map(move |url| (*page, url.path.as_str())))),
+            _ => Default::default(),
+        };
+        for (page, at, paths, named, to_do) in planned {
             for PrerenderUrl { path, modified } in paths {
                 // Checked for every URL, also one the sitemap leaves out: a wrong date should not wait for the day the page is listed
                 if let Some(date) = &modified {
@@ -5895,7 +5910,14 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                writer.write_html(self.core.generated, &[], &path, &html, canonical.as_deref())?;
+                #[cfg(feature = "locales")]
+                let links = match (self.core.locales, alternates.get(route)) {
+                    (Some(hooks), Some(urls)) => alternate_links(hooks, urls, canonical.as_deref()),
+                    _ => Vec::new(),
+                };
+                #[cfg(not(feature = "locales"))]
+                let links = Vec::new();
+                writer.write_html_in_languages(self.core.generated, &[], &path, &html, canonical.as_deref(), &links)?;
                 #[cfg(feature = "locales")]
                 if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route)), language) {
                     *record.entry(without.to_string()).or_default() |= 1_u64 << language.index;
@@ -5970,7 +5992,17 @@ impl<L: SiteLocale> App<L> {
                 if field_refused {
                     return Err(format!("{path}: a page of the Markdown of {} ({}): {}", folder.folder.shown(), page.entry().source(), crate::locale::FIELD_WITHOUT_LANGUAGE));
                 }
-                crate::with_head(head, || writer.write_html(generated, script.as_slice(), path, &html, canonical.as_deref()))
+                // The languages the folder has the page in
+                #[cfg(feature = "locales")]
+                let urls: Vec<(usize, String)> = match origin.as_deref() {
+                    Some(origin) => page.urls().iter().enumerate().filter_map(|(index, url)| Some((index, format!("{origin}{}", url.as_deref()?)))).collect(),
+                    None => Vec::new(),
+                };
+                #[cfg(feature = "locales")]
+                let links = self.core.locales.map_or_else(Vec::new, |hooks| alternate_links(hooks, &urls, canonical.as_deref()));
+                #[cfg(not(feature = "locales"))]
+                let links = Vec::new();
+                crate::with_head(head, || writer.write_html_in_languages(generated, script.as_slice(), path, &html, canonical.as_deref(), &links))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));
@@ -8792,6 +8824,45 @@ fn language_of_url<'a>(hooks: &crate::locale::LocaleHooks, url: &'a str) -> std:
         None => Ok((default, url)),
         Some(_) => Err("it names no language, and every language of the site has a prefix. Write the URL in its language, with Lang::url".to_string()),
     }
+}
+
+/// On a site with languages: for each page's path without a language, the languages static generation writes it in, with
+/// the absolute URL of each. `urls` is every generated URL with its page. A URL whose page is in no language, or names
+/// another canonical URL than its own address (or none), is not in it: search is not sent to that page. A URL that
+/// cannot be written is left out here, and the build stops at it when it is its turn.
+#[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+fn alternates_of<'a>(hooks: &crate::locale::LocaleHooks, origin: &str, urls: impl Iterator<Item = (&'a Page, &'a str)>) -> std::collections::HashMap<String, Vec<(usize, String)>> {
+    let mut found = std::collections::HashMap::<String, Vec<(usize, String)>>::new();
+    for (page, path) in urls.filter(|(page, _)| page.langs != PageLangs::UNLOCALIZED) {
+        let Ok((index, without)) = language_of_url(hooks, path) else { continue };
+        let route = match without.strip_suffix('/').unwrap_or(without) {
+            "" => "/",
+            route => route,
+        };
+        let Some(params) = page.pattern.matches(route).filter(|_| page.langs.has(index)) else { continue };
+        let own = format!("{origin}{path}");
+        if page.canonical_url(Some(origin), path, &params).as_ref() == Some(&own) {
+            found.entry(route.to_string()).or_default().push((index, own));
+        }
+    }
+    found
+}
+
+/// The `hreflang` links of a page whose canonical URL is `canonical`, from the languages it is written in (`urls`): each
+/// language in the order of the site's declaration, then `x-default` for the default language when the page is in it.
+/// None for a page in one language, for a page that is not among `urls` itself (each page of a set names itself too),
+/// and when a language has two URLs for it: nothing says which one is the page.
+#[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+fn alternate_links<'a>(hooks: &crate::locale::LocaleHooks, urls: &'a [(usize, String)], canonical: Option<&str>) -> Vec<(&'static str, &'a str)> {
+    let mut urls: Vec<(usize, &str)> = urls.iter().map(|(index, url)| (*index, url.as_str())).collect();
+    urls.sort_unstable();
+    let twice = urls.windows(2).any(|pair| pair[0].0 == pair[1].0);
+    if urls.len() < 2 || twice || !urls.iter().any(|(_, url)| Some(*url) == canonical) {
+        return Vec::new();
+    }
+    let default = usize::from((hooks.default_locale)().index);
+    let x_default = urls.iter().find(|(index, _)| *index == default).map(|(_, url)| ("x-default", *url));
+    urls.iter().map(|(index, url)| ((hooks.locale_at)(*index).tag, *url)).chain(x_default).collect()
 }
 
 /// On a site with languages: why a URL generated for what is in no language (a page marked `.unlocalized()`, a page
@@ -11691,7 +11762,7 @@ mod tests {
             );
             assert_eq!(app.write_prerendered_with(&out, Some(&record)), Ok(8));
             assert!(!out.join("about.html").exists(), "not in English");
-            assert_eq!(read(&out, "ja/about.html"), "<html lang=\"ja\" dir=\"ltr\"><head><link rel=\"canonical\" href=\"https://example.com/ja/about\"></head><body>campaign</body></html>\n");
+            assert_eq!(read(&out, "ja/about.html"), "<html lang=\"ja\" dir=\"ltr\"><head><link rel=\"canonical\" href=\"https://example.com/ja/about\"><link rel=\"alternate\" hreflang=\"ja\" href=\"https://example.com/ja/about\"><link rel=\"alternate\" hreflang=\"ar\" href=\"https://example.com/ar/about\"></head><body>campaign</body></html>\n");
             assert!(read(&out, "ar/about.html").starts_with("<html lang=\"ar\" dir=\"rtl\">"));
             // The top page of a language is /ja
             assert!(read(&out, "index.html").starts_with("<html lang=\"en\"") && read(&out, "ja.html").starts_with("<html lang=\"ja\"") && read(&out, "ar.html").contains("dir=\"rtl\""));
@@ -11709,6 +11780,141 @@ mod tests {
             // The default language has no prefix: its URL is the path, and no record is needed
             assert!(!record.exists());
             let _ = std::fs::remove_dir_all(&out);
+        }
+
+        /// The `hreflang` links of a written page, as `(hreflang, path on the public origin)`
+        fn languages_named(out: &std::path::Path, file: &str) -> Vec<(String, String)> {
+            let html = read(out, file);
+            html.split("<link rel=\"alternate\" hreflang=\"")
+                .skip(1)
+                .map(|link| {
+                    let (language, rest) = link.split_once("\" href=\"https://example.com").unwrap();
+                    (language.to_string(), rest.split_once("\">").unwrap().0.to_string())
+                })
+                .collect()
+        }
+
+        fn named(links: &[(&str, &str)]) -> Vec<(String, String)> {
+            links.iter().map(|(language, path)| (language.to_string(), path.to_string())).collect()
+        }
+
+        static WITH_ORIGIN: crate::Generated =
+            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+
+        /// A generated page names the languages it is written in (#382), itself among them, and no other: never a guess
+        #[test]
+        fn a_generated_page_names_the_languages_it_is_written_in() {
+            async fn by_hand(_ctx: context::BundledPage<Lang>) -> crate::Result<ByHand> {
+                Ok(ByHand)
+            }
+            struct ByHand;
+            impl crate::Islands for ByHand {}
+            impl crate::DocumentTemplate for ByHand {}
+            impl crate::Template for ByHand {
+                fn __hermet_render(&self, out: &mut String) {
+                    out.push_str("<html><head><link hreflang=\"fr\" rel=\"alternate\" href=\"https://example.fr/\"></head><body></body></html>");
+                }
+            }
+            let out = out_dir("alternates");
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN)
+                    .locales::<Lang>()
+                    .page(Page::at("/", article).prerender())
+                    // Written in another order than the languages are declared in; 2 has no page in the default language,
+                    // 3 is in one language only, and 4 is a folder in one language and a file in the other
+                    .page(Page::at("/articles/{id}", article).prerender_each(|| {
+                        ["/ar/articles/1", "/ja/articles/1", "/articles/1", "/ar/articles/2", "/ja/articles/2", "/ja/articles/3", "/articles/4/", "/ja/articles/4"].map(String::from).into()
+                    }))
+                    // Its languages are at the same path in two pages of the manifest
+                    .page(Page::at("/split", article).prerender().only_in([Lang::En]))
+                    // Another address than its own, and none
+                    .page(Page::at("/copy", article).prerender().canonical(|_| Url::local("/split")))
+                    .page(Page::at("/hidden", article).prerender().canonical(|_| None))
+                    .page(Page::at("/one", campaign).prerender().unlocalized())
+                    .page(Page::at("/by-hand", by_hand).prerender())
+                    // Rendered on request: no page is written, and no other page names it
+                    .page(Page::at("/live", article).cache(Cache::None)),
+            );
+            app.write_prerendered_with(&out, None).unwrap();
+            let all = |path: &str, top: &str| named(&[("en", path), ("ja", &format!("/ja{top}")), ("ar", &format!("/ar{top}")), ("x-default", path)]);
+            // Every page of a set names the same set
+            for file in ["index.html", "ja.html", "ar.html"] {
+                assert_eq!(languages_named(&out, file), all("/", ""), "{file}");
+            }
+            for file in ["articles/1.html", "ja/articles/1.html", "ar/articles/1.html"] {
+                assert_eq!(languages_named(&out, file), all("/articles/1", "/articles/1"), "{file}");
+            }
+            // Not in the default language: no x-default, and no other language stands in for it
+            for file in ["ja/articles/2.html", "ar/articles/2.html"] {
+                assert_eq!(languages_named(&out, file), named(&[("ja", "/ja/articles/2"), ("ar", "/ar/articles/2")]), "{file}");
+            }
+            // The URL each was written at
+            for file in ["articles/4/index.html", "ja/articles/4.html"] {
+                assert_eq!(languages_named(&out, file), named(&[("en", "/articles/4/"), ("ja", "/ja/articles/4"), ("x-default", "/articles/4/")]), "{file}");
+            }
+            for file in ["ja/articles/3.html", "split.html", "copy.html", "ja/copy.html", "hidden.html", "ja/hidden.html", "one.html"] {
+                assert_eq!(languages_named(&out, file), [], "{file}");
+            }
+            // The site's own list is left as it is, and nothing is added to it
+            assert_eq!(read(&out, "ja/by-hand.html"), "<html><head><link hreflang=\"fr\" rel=\"alternate\" href=\"https://example.fr/\"><link rel=\"canonical\" href=\"https://example.com/ja/by-hand\"></head><body></body></html>\n");
+            // Each page's canonical URL is its own, and every URL named is in the sitemap
+            assert!(read(&out, "ja/articles/1.html").contains("<link rel=\"canonical\" href=\"https://example.com/ja/articles/1\"><link rel=\"alternate\""));
+            let sitemap = read(&out, "sitemap.xml");
+            for file in ["ja.html", "ja/articles/1.html", "ja/articles/2.html", "ja/articles/4.html"] {
+                for (_, path) in languages_named(&out, file) {
+                    assert!(sitemap.contains(&format!("<loc>https://example.com{path}</loc>")), "{path}: {sitemap}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&out);
+        }
+
+        #[test]
+        fn a_generated_page_names_no_language_without_a_public_origin_or_when_a_language_has_two_urls() {
+            let out = out_dir("alternates-none");
+            let site = |generated| App::new(generated).locales::<Lang>().page(Page::at("/articles/{id}", article).prerender_each(|| ["/articles/1", "/ja/articles/1", "/ja/articles/1/"].map(String::from).into()));
+            __erase_app(site(&GENERATED)).write_prerendered_with(&out.join("no-origin"), None).unwrap();
+            assert!(!read(&out, "no-origin/articles/1.html").contains("<link"));
+            __erase_app(site(&WITH_ORIGIN)).write_prerendered_with(&out.join("twice"), None).unwrap();
+            for file in ["twice/articles/1.html", "twice/ja/articles/1.html", "twice/ja/articles/1/index.html"] {
+                assert_eq!(languages_named(&out, file), [], "{file}");
+            }
+            let _ = std::fs::remove_dir_all(&out);
+        }
+
+        /// With a prefix on every language, x-default is the default language's page, not the path that redirects
+        #[test]
+        fn x_default_is_the_default_languages_page_on_a_site_with_a_prefix_on_every_language() {
+            let out = out_dir("alternates-prefixed");
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/about", status).prerender()));
+            app.write_prerendered_with(&out, Some(&out.join("record.bin"))).unwrap();
+            for file in ["en/about.html", "ja/about.html"] {
+                assert_eq!(languages_named(&out, file), named(&[("en", "/en/about"), ("ja", "/ja/about"), ("x-default", "/en/about")]), "{file}");
+            }
+            let _ = std::fs::remove_dir_all(&out);
+        }
+
+        #[cfg(feature = "markdown")]
+        #[test]
+        fn a_page_of_a_folder_of_markdown_names_the_languages_the_folder_has_it_in() {
+            let dir = out_dir("alternates-markdown");
+            for (file, text) in [("en/index.md", "# Docs\n"), ("ja/index.md", "# ドキュメント\n"), ("en/next.md", "# Next\n"), ("ja/only.md", "# だけ\n"), ("ar/only.md", "# فقط\n")] {
+                let file = dir.join("content").join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
+            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            let out = dir.join("out");
+            crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, None)).unwrap();
+            for file in ["docs/index.html", "ja/docs/index.html"] {
+                assert_eq!(languages_named(&out, file), named(&[("en", "/docs/"), ("ja", "/ja/docs/"), ("x-default", "/docs/")]), "{file}");
+            }
+            for file in ["ja/docs/only/index.html", "ar/docs/only/index.html"] {
+                assert_eq!(languages_named(&out, file), named(&[("ja", "/ja/docs/only/"), ("ar", "/ar/docs/only/")]), "{file}");
+            }
+            assert_eq!(languages_named(&out, "docs/next/index.html"), []);
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

@@ -13,7 +13,8 @@
 #     at its end first goes to the path without it (308), as on every site
 #  4. The page rendered on request is in each language, with its Server Island in the language of the page
 #  5. The page marked .unlocalized() is at its path only
-#  6. The sitemap lists the URLs that were written
+#  6. The sitemap lists the URLs that were written. A generated page has its canonical URL, and names the languages it
+#     was written in (hreflang, x-default) when they are more than one
 #  7. The folder of Markdown (content/docs/en/, content/docs/ja/): each page at the URL of its language, with its lang,
 #     its links and its navigation in that language; a page one language has not is a 404 in it; a path without a
 #     language goes to a language the folder has the page in (308 first for a / at its end), and a path under the
@@ -88,6 +89,20 @@ if MODE == "default":
     docs = ["/en/docs/", "/en/docs/start/", "/en/docs/english-only/", "/ja/docs/", "/ja/docs/start/", "/ja/docs/japanese-only/"]
     check("sitemap.xml lists the URLs that were written", sorted(listed) == sorted(["/en", "/ja", "/en/posts/a", "/ja/posts/a", "/en/posts/b", "/ja/posts/c"] + docs), listed)
 
+    # ... and in each page's <head>: its own canonical URL, and the languages it was written in
+    def head_links(path):
+        head = get(path)[2].split("</head>")[0]
+        canonical = re.findall(r'<link rel="canonical" href="https://languages\.example([^"]*)">', head)
+        return canonical, re.findall(r'<link rel="alternate" hreflang="([^"]*)" href="https://languages\.example([^"]*)">', head)
+    for en, ja in [("/en", "/ja"), ("/en/posts/a", "/ja/posts/a"), ("/en/docs/", "/ja/docs/"), ("/en/docs/start/", "/ja/docs/start/")]:
+        for path in [en, ja]:
+            canonical, languages = head_links(path)
+            check(f"{path}: canonical is itself, and hreflang en, ja and x-default (the English page)", canonical == [path] and languages == [("en", en), ("ja", ja), ("x-default", en)], (canonical, languages))
+            check(f"{path}: each URL it names is in the sitemap", all(url in listed for _, url in languages), languages)
+    for path in ["/en/posts/b", "/ja/posts/c", "/en/docs/english-only/", "/ja/docs/japanese-only/"]:
+        check(f"{path}: written in one language, so canonical and no hreflang", head_links(path) == ([path], []), head_links(path))
+    check("/en/hello, rendered on request: canonical and no hreflang", head_links("/en/hello") == (["/en/hello"], []), head_links("/en/hello"))
+
     # 7. The folder of Markdown in both languages
     for path, lang, title in [("/en/docs/", "en", "Documentation"), ("/en/docs/start/", "en", "Getting started"), ("/en/docs/english-only/", "en", "Notes in English only"),
                               ("/ja/docs/", "ja", "ドキュメント"), ("/ja/docs/start/", "ja", "はじめに"), ("/ja/docs/japanese-only/", "ja", "日本語だけのメモ")]:
@@ -95,7 +110,7 @@ if MODE == "default":
         check(f"{path}: 200, lang={lang} dir=ltr, {title}", code == 200 and f'<html lang="{lang}" dir="ltr">' in body and f"<title>{title}</title>" in body, f"{code} {body[:300]}")
     _, _, start_ja = get("/ja/docs/start/")
     check("a relative link is to the page of the same language", '<a href="/ja/docs/">ドキュメント</a>' in start_ja and '<a href="/ja/docs/japanese-only/">日本語だけのメモ</a>' in start_ja, start_ja)
-    check("{nav} has the pages of the page's language only", '<a href="/ja/docs/start/" aria-current="page">はじめに</a>' in start_ja and "/en/docs/" not in start_ja, start_ja)
+    check("{nav} has the pages of the page's language only", '<a href="/ja/docs/start/" aria-current="page">はじめに</a>' in start_ja and "/en/docs/" not in start_ja.split("</head>")[1], start_ja)
     _, _, home_ja = get("/ja/docs/")
     check("a link by its path to another language, with its heading", '<a href="/en/docs/start/#c-install">/en/docs/start/</a>' in home_ja, home_ja)
     # (with a / at its end, a URL no file answers goes first to the path without it, as on every site)

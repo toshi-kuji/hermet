@@ -294,6 +294,20 @@ impl<'a> PrerenderWriter<'a> {
 
     /// Writes one already-rendered HTML page, its static assets, its `page-scripts` entries, and its `_headers` rule.
     pub(crate) fn write_html(&mut self, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
+        self.write_html_in_languages(generated, own, path, html, canonical, &[])
+    }
+
+    /// [`Self::write_html`], with the languages the page is in: the `hreflang` and the absolute URL of each, written into
+    /// its `<head>` ([`hermet_syntax::insert_alternates`]). Empty: none is written.
+    pub(crate) fn write_html_in_languages(
+        &mut self,
+        generated: &crate::Generated,
+        own: &[crate::ElementScript],
+        path: &str,
+        html: &str,
+        canonical: Option<&str>,
+        alternates: &[(&str, &str)],
+    ) -> Result<(), String> {
         use hermet_syntax::prerender::{format_rule, output_file};
         use std::io::Write;
         let named = output_file(path).map_err(|why| format!("generated URL {why}"))?;
@@ -308,6 +322,13 @@ impl<'a> PrerenderWriter<'a> {
         let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
         let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, page_styles, canonical)
             .map_err(|why| format!("{path}: {why}"))?;
+        let body = match alternates {
+            [] => body,
+            links => match hermet_syntax::insert_alternates(&body, links).map_err(|why| format!("{path}: {why}"))? {
+                Some(with_links) => with_links.into(),
+                None => body,
+            },
+        };
         // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
         // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
         if let Some(list) = self.scripts_list.as_deref() {

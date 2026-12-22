@@ -1488,6 +1488,39 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Writes the languages a page is in into its rendered HTML: a `<link rel="alternate" hreflang="…" href="…">` for each
+/// of `links` (the `hreflang` and the absolute URL), in their order, as the last things in `<head>`.
+///
+/// Called on HTML that passed [`check_rendered_html`], with the same reading of the document as [`insert_canonical`].
+/// `Ok(None)` when the head already has a `<link rel="alternate">` with an `hreflang`: the site writes the page's
+/// languages itself, and a second list beside it could say something else. `Err` for a document without `<head>…</head>`.
+pub fn insert_alternates(html: &str, links: &[(&str, &str)]) -> Result<Option<String>, String> {
+    let lower = mask_html(html, true, true).to_ascii_lowercase();
+    let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
+    let Some((open, close)) = head else {
+        return Err("the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into());
+    };
+    let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
+        e.name == "link"
+            && e.attrs.iter().any(|(name, _)| name == "hreflang")
+            && e.attrs.iter().any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("alternate")))
+    });
+    if written {
+        return Ok(None);
+    }
+    let mut out = String::with_capacity(html.len() + links.iter().map(|(language, url)| language.len() + url.len() + 48).sum::<usize>());
+    out.push_str(&html[..close]);
+    for (language, url) in links {
+        out.push_str("<link rel=\"alternate\" hreflang=\"");
+        escape_xml(language, "&#39;", &mut out);
+        out.push_str("\" href=\"");
+        escape_xml(url, "&#39;", &mut out);
+        out.push_str("\">");
+    }
+    out.push_str(&html[close..]);
+    Ok(Some(out))
+}
+
 /// Writes an inline script into a page's HTML: `<script>{script}</script>` as the last thing in `<head>`.
 /// `Ok(None)` when the head already has it, as a script the browser runs.
 ///
@@ -3366,6 +3399,24 @@ mod tests {
         assert_eq!(add_modules("<b>", "x", &[]).unwrap(), ("<b>".to_string(), "x".to_string()));
         assert!(add_modules("<script type=\"importmap\">{}</script>", &policy("'none'"), &m).unwrap_err().contains("not in the form"));
         assert!(add_modules("", "default-src 'none'", &m).unwrap_err().contains("no script-src"));
+    }
+
+    /// The languages of a page are written at the end of `<head>`, in the order given, with their values escaped; a head
+    /// that lists them already is left alone, and a link that only looks like one (a feed, a comment, a template) is not one
+    #[test]
+    fn the_languages_of_a_page_are_written_once() {
+        use super::insert_alternates;
+        let links = [("en", "https://example.com/a&b"), ("x-default", "https://example.com/\"")];
+        let written = "<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/a&amp;b\"><link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.com/&quot;\">";
+        for head in ["", "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\">", "<!-- <link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"> </head> -->", "<link rel=\"license\" hreflang=\"fr\" href=\"/fr\">"] {
+            assert_eq!(insert_alternates(&format!("<html><head>{head}</head><body></body></html>"), &links), Ok(Some(format!("<html><head>{head}{written}</head><body></body></html>"))));
+        }
+        for own in ["<link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\">", "<LINK HREFLANG=fr REL='nofollow Alternate' href=/fr>"] {
+            assert_eq!(insert_alternates(&format!("<html><head>{own}</head><body></body></html>"), &links), Ok(None), "{own}");
+        }
+        // A link in the body is not in the head
+        assert!(insert_alternates("<html><head></head><body><a hreflang=\"fr\" rel=\"alternate\" href=\"/fr\">fr</a></body></html>", &links).unwrap().is_some());
+        assert!(insert_alternates("<html><body></body></html>", &links).unwrap_err().contains("no <head>"));
     }
 
     /// A JSON-LD data block (`Markup::json_ld` in hermet; Issue #145) in a rendered page: what the Renderer does to a
