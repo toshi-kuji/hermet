@@ -10,7 +10,7 @@
 //!  4. Commit the event record, the update of the **per-subscription state**, and the lock removal in the same D1 batch. Each is conditional on "the token is still ours"
 //!  5. **Entitlements are decided at read time from the user's active subscriptions** (`plan`). With one row per user, when a resubscription
 //!     changes the subscription ID, a late cancellation of the old subscription removes the new subscription's entitlement (fixed on 2026-11-20 after review feedback)
-use hermet::{GetDeps, Query, Reject, Session, WebhookBody, WebhookDeps};
+use hermet::{context, Reject, WebhookBody, WebhookDeps};
 use serde::{Deserialize, Serialize};
 use worker::{D1Database, Delay};
 
@@ -258,8 +258,8 @@ pub struct SecretCheck {
 
 /// `GET /checks/webhook-secret`: for checks (tests/api-get.cjs). Tries to read the webhook signing secret (set in production) from a normal
 /// handler's `Bindings`. Hermet refuses, so both are false (no values are returned).
-pub async fn webhook_secret_check(deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<SecretCheck, Reject> {
-    let b = deps.bindings();
+pub async fn webhook_secret_check(ctx: context::ApiGet) -> Result<SecretCheck, Reject> {
+    let b = ctx.bindings();
     let readable = |name: &str| b.secret(name).is_ok() || b.var(name).is_ok();
     Ok(SecretCheck { secret: b.secret(SECRET).is_ok(), var: b.var(SECRET).is_ok(), or_only: readable(OR_ONLY), plain: readable(PLAIN) })
 }
@@ -273,10 +273,10 @@ pub async fn noop(_deps: WebhookDeps, _body: WebhookBody) -> Result<(), Reject> 
 
 /// `GET /api/plan`: the logged-in user's current entitlement. **paid if there is at least one active subscription** (decided at read time from the per-subscription state).
 /// `?view=per-user` returns, for comparison, the result of the one-row-per-user pattern (/webhooks/check-per-user).
-pub async fn plan(deps: GetDeps, session: Option<Session>, query: Query) -> Result<Plan, Reject> {
-    let s = session.ok_or(Reject::Login)?;
-    let db = deps.bindings().d1(DB)?;
-    if query.get("view") == Some("per-user") {
+pub async fn plan(ctx: context::ApiGet) -> Result<Plan, Reject> {
+    let s = ctx.session().ok_or(Reject::Login)?;
+    let db = ctx.bindings().d1(DB)?;
+    if ctx.query().get("view") == Some("per-user") {
         let row: Option<Plan> = db.prepare("SELECT plan FROM plans WHERE user_id = ?1").bind(&[s.user.id.as_str().into()])?.first(None).await?;
         return Ok(row.unwrap_or(Plan { plan: "free".to_string() }));
     }

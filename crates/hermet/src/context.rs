@@ -13,6 +13,8 @@
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
 //! | [`Form`] | a form's handler registered with `Form::with_context` | `session()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
+//! | [`ApiGet`] | the handler of a GET API (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
+//! | [`ApiPost`] | the handler of a POST API (`Api::post`), beside the body | `session()`, `shared()`, and the methods of `Deps` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
@@ -35,8 +37,12 @@
 //! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::ServerIsland` is
 //! `context::ServerIsland<NoLocale>`. A site without languages writes the types without it, as above.
 //!
-//! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
-//! and the two forms can be mixed in one site, one manifest and one template.
+//! A context holds what Hermet gives the handler. What the visitor sent in the body of a request is apart from it, as the
+//! argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`.
+//!
+//! A page and a Server Island also accept the functions of before (`load(shared, params)`, an Island with
+//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. An API takes its
+//! context only.
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`.
@@ -77,6 +83,60 @@
 //! fn sessions(ctx: hermet::context::ServerIsland) { let _ = ctx.sessions(); }
 //! ```
 //!
+//! ```compile_fail,E0599
+//! // A GET API cannot end a session: a GET arrives when someone merely follows a link
+//! fn sessions(ctx: hermet::context::ApiGet) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor purge the shared cache
+//! fn purge(ctx: hermet::context::ApiGet) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send an email
+//! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+//! fn email(ctx: hermet::context::ApiGet) { let _ = ctx.email(MAIL); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send to a queue
+//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! fn queue(ctx: hermet::context::ApiGet) { let _ = ctx.queue(JOBS); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Only a Server Island is on a page that a login can return to
+//! fn login_url(ctx: hermet::context::ApiGet) { let _ = ctx.login_url(); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! // There is no way from it to what a POST has
+//! fn deps(ctx: &hermet::context::ApiGet) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A POST API has no query: its values come in the body
+//! fn query(ctx: hermet::context::ApiPost) { let _ = ctx.query(); }
+//! ```
+//!
+//! ```compile_fail,E0631
+//! // The handler of a GET API cannot take what a POST may do
+//! async fn list(_ctx: hermet::context::ApiPost) -> Result<u8, hermet::Reject> { Ok(0) }
+//! let _ = hermet::Api::get("/api/list", list);
+//! ```
+//!
+//! ```compile_fail,E0593
+//! // An API takes its context, not the arguments of before
+//! async fn list(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _query: hermet::Query) -> Result<u8, hermet::Reject> { Ok(0) }
+//! let _ = hermet::Api::get("/api/list", list);
+//! ```
+//!
+//! ```compile_fail,E0593
+//! async fn add(_deps: hermet::Deps, _session: Option<hermet::Session>, _body: hermet::ApiBody) -> Result<hermet::Json<u8>, hermet::Reject> { Ok(hermet::Json::new(0)) }
+//! let _ = hermet::Api::post("/api/add", add);
+//! ```
+//!
 //! ```compile_fail,E0451
 //! // A context is made by Hermet, not by the site
 //! fn make(params: hermet::RouteParams) -> hermet::context::BundledPage { hermet::context::BundledPage { params } }
@@ -107,13 +167,23 @@
 //! fn island_with_query(ctx: context::ServerIslandWithQuery) {
 //!     let _: (&Query, Option<&Session>) = (ctx.query(), ctx.session());
 //! }
+//! fn api_get(ctx: context::ApiGet) {
+//!     let _ = ctx.bindings();
+//!     let _: (Option<&Session>, &Query, &Shared, Option<String>) = (ctx.session(), ctx.query(), ctx.shared(), ctx.cookie("cart"));
+//! }
+//! async fn api_post(ctx: context::ApiPost) {
+//!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
+//!     let _: (Option<&Session>, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
+//! }
 //!
 //! // A method of the same name is written the same way on every context
 //! fn find(_shared: &Shared, _id: &str) {}
-//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland) {
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost) {
 //!     find(page.shared(), "1");
 //!     find(member.shared(), "1");
 //!     find(island.shared(), "1");
+//!     find(get.shared(), "1");
+//!     find(post.shared(), "1");
 //! }
 //! ```
 
@@ -417,6 +487,84 @@ impl<L: Locale> Form<L> {
         M: FnOnce(crate::PageMain<V>) -> U,
     {
         crate::InvalidPage::in_layout_in(self.locale, view, layout)
+    }
+}
+
+/// What the handler of a GET API receives ([`crate::Api::get`]).
+///
+/// It can read and write the site's data, and it cannot start or end a session, purge the shared cache, or send an email
+/// or a message to a queue: a GET arrives when someone merely follows a link (the session cookie is `SameSite=Lax`), and
+/// from prefetching. What needs the visitor's intent goes in a form or [`crate::Api::post`].
+pub struct ApiGet {
+    deps: GetDeps,
+    session: Option<Session>,
+    query: Query,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl ApiGet {
+    pub(crate) fn new(deps: GetDeps, session: Option<Session>, query: Query) -> Self {
+        ApiGet { deps, session, query, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session, or `None` for a guest: who they are (`session.user`) and their member type
+    /// (`session.member`).
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The query of the request: `ctx.query().get("slug")` for `/api/favorites?slug=kenpo`.
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// A cookie of the request (a cart, and the like). Who the visitor is comes from [`ApiGet::session`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.deps.cookie(name)
+    }
+}
+
+/// What the handler of a POST API receives ([`crate::Api::post`]), beside the body ([`crate::ApiBody`]). The methods of
+/// [`Deps`](crate::Deps) are on it (`ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`).
+pub struct ApiPost {
+    deps: crate::Deps,
+    session: Option<Session>,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl ApiPost {
+    pub(crate) fn new(deps: crate::Deps, session: Option<Session>) -> Self {
+        ApiPost { deps, session, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session, or `None` for a guest, as it was when the request arrived.
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`, and the others.
+impl std::ops::Deref for ApiPost {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
     }
 }
 

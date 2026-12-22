@@ -196,7 +196,7 @@ async fn members(_deps: Deps, _session: Option<Session>, _form: FormData) -> std
     Ok(Redirect::to(LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?))
 }
 
-async fn up(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<&'static str, Reject> {
+async fn up(_ctx: context::ApiGet) -> std::result::Result<&'static str, Reject> {
     Ok("up")
 }
 
@@ -403,7 +403,7 @@ async fn mixed(ctx: context::Form<Lang>, _form: FormData) -> std::result::Result
 }
 
 /// `GET /checks/island-calls`: how many times the Islands of `Mixed` were called
-async fn island_calls(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<u32, Reject> {
+async fn island_calls(_ctx: context::ApiGet) -> std::result::Result<u32, Reject> {
     Ok(ISLAND_CALLS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -433,7 +433,7 @@ async fn no_language(_deps: Deps, _session: Option<Session>, form: FormData) -> 
 }
 
 /// `GET /checks/no-language`: an API that renders the part, with the field where no language is known
-async fn no_language_api(_deps: hermet::GetDeps, _session: Option<Session>, _query: hermet::Query) -> std::result::Result<String, Reject> {
+async fn no_language_api(_ctx: context::ApiGet) -> std::result::Result<String, Reject> {
     Ok(hermet::Template::to_html(&Part))
 }
 

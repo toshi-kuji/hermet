@@ -172,7 +172,7 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{ApiBody, Closing, Deps, FormData, GetDeps, Json, LocalUrl, Member, OperationId, Query, Redirect, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
+    use hermet::{context, ApiBody, Closing, Deps, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -181,8 +181,8 @@ mod gate {
     pub const FREE: Member = Member::new("free");
 
     /// `GET /whoami` → the user of the request's session, or "guest".
-    pub async fn whoami(_deps: GetDeps, session: Option<Session>, _query: Query) -> Result<String, Reject> {
-        Ok(session.map_or("guest".to_string(), |session| format!("{} ({})", session.user.id, session.member.name())))
+    pub async fn whoami(ctx: context::ApiGet) -> Result<String, Reject> {
+        Ok(ctx.session().map_or("guest".to_string(), |session| format!("{} ({})", session.user.id, session.member.name())))
     }
 
     #[derive(Deserialize)]
@@ -203,21 +203,21 @@ mod gate {
 
     /// `POST /login` → starts a session (which ends the one of the request's cookie). With `with`, the answer says
     /// the state of the closing of the earlier session's connections.
-    pub async fn login(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+    pub async fn login(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Login = body.json()?;
         let member = if ask.member.as_deref() == Some("free") { FREE } else { PAID };
         let user = User { id: ask.user };
         if let Some(fault) = &ask.marker_fault {
-            deps.sessions().test_marker_fault(fault);
+            ctx.sessions().test_marker_fault(fault);
         }
         let values: Vec<(&str, &str)> = ask.value_key.iter().map(|key| (key.as_str(), "x")).collect();
         if ask.with == Some(true) {
-            let started = deps.sessions().start_with_disconnect(user, member, &values).await?;
+            let started = ctx.sessions().start_with_disconnect(user, member, &values).await?;
             return Ok(Json::new(Closed { closing: state(started.closing), retry: started.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(started.cookie));
         }
         let cookie = match ask.seconds {
-            Some(seconds) => deps.sessions().start_expiring_in(user, member, &values, seconds).await?,
-            None => deps.sessions().start(user, member, &values).await?,
+            Some(seconds) => ctx.sessions().start_expiring_in(user, member, &values, seconds).await?,
+            None => ctx.sessions().start(user, member, &values).await?,
         };
         Ok(Json::new(Closed::default()).set_cookie(cookie))
     }
@@ -252,15 +252,15 @@ mod gate {
     }
 
     /// `POST /logout` → ends the session of the request's cookie.
-    pub async fn logout(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+    pub async fn logout(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Logout = body.json()?;
         if let Some(fault) = &ask.marker_fault {
-            deps.sessions().test_marker_fault(fault);
+            ctx.sessions().test_marker_fault(fault);
         }
         if !ask.with {
-            return Ok(Json::new(Closed::default()).set_cookie(deps.sessions().end().await?));
+            return Ok(Json::new(Closed::default()).set_cookie(ctx.sessions().end().await?));
         }
-        let ended = deps.sessions().end_with_disconnect().await?;
+        let ended = ctx.sessions().end_with_disconnect().await?;
         Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
     }
 
@@ -285,15 +285,15 @@ mod gate {
 
     /// `POST /forget` → takes the stored session of the request's cookie out of the session KV and changes nothing
     /// else (`hermet`'s feature `test-faults`): the next request comes with an ID the session KV does not show.
-    pub async fn forget(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
-        deps.sessions().test_forget_session().await?;
+    pub async fn forget(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        ctx.sessions().test_forget_session().await?;
         Ok(Json::new("forgotten"))
     }
 
     /// `POST /remember` → puts the stored session back that `/forget` took out, whatever happened to its key since:
     /// what a location shows that has not seen a logout's deletion yet.
-    pub async fn remember(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
-        deps.sessions().test_remember_session().await?;
+    pub async fn remember(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        ctx.sessions().test_remember_session().await?;
         Ok(Json::new("remembered"))
     }
 
@@ -303,9 +303,9 @@ mod gate {
     }
 
     /// `POST /retry` → goes on with the closing of an ended session's connections.
-    pub async fn retry(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+    pub async fn retry(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Retry = body.json()?;
-        Ok(Json::new(match deps.sessions().retry_session_disconnect(&SessionDisconnect::from_text(ask.value)).await {
+        Ok(Json::new(match ctx.sessions().retry_session_disconnect(&SessionDisconnect::from_text(ask.value)).await {
             Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
             Err(_) => Closed { error: Some("not a value".to_string()), ..Closed::default() },
         }))
@@ -323,15 +323,15 @@ mod gate {
     }
 
     /// `POST /revoke` → revokes a user's sessions.
-    pub async fn revoke(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+    pub async fn revoke(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Revoke = body.json()?;
         let user = User { id: ask.user };
         if let Some(wait_ms) = ask.as_before_after_ms {
-            deps.sessions().test_revoke_user_as_gate_of_before(&user, wait_ms).await?;
+            ctx.sessions().test_revoke_user_as_gate_of_before(&user, wait_ms).await?;
             return Ok(Json::new(Closed::default()));
         }
         if !ask.with {
-            deps.sessions().revoke_user(&user).await?;
+            ctx.sessions().revoke_user(&user).await?;
             return Ok(Json::new(Closed::default()));
         }
         let operation = match ask.operation.as_deref().map(OperationId::parse) {
@@ -339,7 +339,7 @@ mod gate {
             Some(operation) => operation,
             None => None,
         };
-        Ok(Json::new(match deps.sessions().revoke_user_with_disconnect(&user, operation.as_ref()).await {
+        Ok(Json::new(match ctx.sessions().revoke_user_with_disconnect(&user, operation.as_ref()).await {
             Ok(revoked) => Closed { closing: state(revoked.closing), operation: Some(revoked.operation.to_string()), ..Closed::default() },
             Err(RevokeError::Operation(refused)) => Closed { error: Some(refused.to_string()), ..Closed::default() },
             Err(RevokeError::Failed(reject)) => return Err(reject),
@@ -354,19 +354,19 @@ mod gate {
     }
 
     /// `POST /disconnect` → takes a user out of a room of the members' route.
-    pub async fn disconnect(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+    pub async fn disconnect(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Disconnect = body.json()?;
         let Some(operation) = OperationId::parse(&ask.operation) else {
             return Ok(Json::new(Closed { error: Some("not an operation ID".to_string()), ..Closed::default() }));
         };
-        Ok(Json::new(match deps.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
+        Ok(Json::new(match ctx.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
             Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
             Err(e) => Closed { error: Some(e.to_string()), ..Closed::default() },
         }))
     }
 
     /// `GET /operation` → a new operation ID.
-    pub async fn operation(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<String, Reject> {
+    pub async fn operation(_ctx: context::ApiGet) -> Result<String, Reject> {
         Ok(OperationId::generate()?.to_string())
     }
 
@@ -377,9 +377,9 @@ mod gate {
     }
 
     /// `POST /fault` → makes a room of the members' route fail in a chosen way (`hermet`'s feature `test-faults`).
-    pub async fn fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    pub async fn fault(ctx: context::ApiPost, body: ApiBody) -> Result<Json<&'static str>, Reject> {
         let ask: Fault = body.json()?;
-        deps.room(routes::MEMBERS, &ask.room).test_fault(&ask.fault).await?;
+        ctx.room(routes::MEMBERS, &ask.room).test_fault(&ask.fault).await?;
         Ok(Json::new("set"))
     }
 
@@ -397,18 +397,18 @@ mod gate {
     /// `POST /record-counts` → what the record of a user's connections did since it was last asked (`hermet`'s
     /// feature `test-faults`): the calls it answered, its writes of the record and of its alarm, the runs of its
     /// alarm, and the size of the record as stored now. A JSON object, as text.
-    pub async fn record_counts(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<String>, Reject> {
+    pub async fn record_counts(ctx: context::ApiPost, body: ApiBody) -> Result<Json<String>, Reject> {
         let ask: OfUser = body.json()?;
-        Ok(Json::new(deps.sessions().test_record_counts(&User { id: ask.user }).await?))
+        Ok(Json::new(ctx.sessions().test_record_counts(&User { id: ask.user }).await?))
     }
 
     /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
     /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`. Or its next writes of the user's time of
     /// revocation to the session store: `store-fail:<n>`, `store-limit:<n>` (as KV refuses for its rate), and
     /// `store-slow-<ms>:<n>` (the write waits first).
-    pub async fn record_fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    pub async fn record_fault(ctx: context::ApiPost, body: ApiBody) -> Result<Json<&'static str>, Reject> {
         let ask: RecordFault = body.json()?;
-        deps.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
+        ctx.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
         Ok(Json::new("set"))
     }
 
@@ -419,27 +419,27 @@ mod gate {
 
     /// `POST /lost` → when a room of the members' route lost each notice under the fault `lose-notices` (Unix
     /// milliseconds).
-    pub async fn lost(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<u64>>, Reject> {
+    pub async fn lost(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Vec<u64>>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
+        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
     }
 
     /// `POST /checks` → how many keys a room of the members' route read from the session KV in each check of its
     /// members' sessions, since a fault was last set on it.
-    pub async fn checks(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<usize>>, Reject> {
+    pub async fn checks(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Vec<usize>>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_checks().await?))
+        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_checks().await?))
     }
 
     /// `POST /deserializations` → how many times a room of the members' route deserialized a socket's `Kept`
     /// attachment since a fault was last set on it.
-    pub async fn deserializations(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<usize>, Reject> {
+    pub async fn deserializations(ctx: context::ApiPost, body: ApiBody) -> Result<Json<usize>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_deserializations().await?))
+        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_deserializations().await?))
     }
 
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code, or the record's alone.
-    pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
+    pub async fn classes(_ctx: context::ApiGet) -> Result<&'static str, Reject> {
         Ok(if cfg!(hermet_websocket_classes) {
             "exported"
         } else if cfg!(hermet_revocation_record) {
@@ -450,8 +450,8 @@ mod gate {
     }
 
     /// `GET /bindings` → what the site's code is answered when it asks for Hermet's bindings to the two classes.
-    pub async fn bindings(deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<Vec<String>, Reject> {
-        Ok(["HERMET_WEBSOCKET_ROOM", "HERMET_WEBSOCKET_REGISTRY"].into_iter().map(|name| match deps.bindings().durable_object(name) {
+    pub async fn bindings(ctx: context::ApiGet) -> Result<Vec<String>, Reject> {
+        Ok(["HERMET_WEBSOCKET_ROOM", "HERMET_WEBSOCKET_REGISTRY"].into_iter().map(|name| match ctx.bindings().durable_object(name) {
             Ok(_) => "given".to_string(),
             Err(e) => e.to_string(),
         }).collect())
@@ -476,7 +476,7 @@ mod gate {
     }
 
     /// `POST /notify` → a handler sends to a room, and answers with what the send answered.
-    pub async fn notify(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Notified>, Reject> {
+    pub async fn notify(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Notified>, Reject> {
         let ask: Notify = body.json()?;
         let text = match ask.bytes {
             // The JSON of a Notice is its text with 11 bytes around it: {"text":""}
@@ -485,10 +485,10 @@ mod gate {
             None => ask.text.unwrap_or_default(),
         };
         let sent = match ask.route.as_str() {
-            "rooms" => deps.room(routes::ROOMS, &ask.room).send(&Notice { text }).await,
-            "members" => deps.room(routes::MEMBERS, &ask.room).send(&Notice { text }).await,
-            "text" => deps.room(routes::TEXT, &ask.room).send(&text).await,
-            _ => deps.room(routes::NOWHERE, &ask.room).send(&text).await,
+            "rooms" => ctx.room(routes::ROOMS, &ask.room).send(&Notice { text }).await,
+            "members" => ctx.room(routes::MEMBERS, &ask.room).send(&Notice { text }).await,
+            "text" => ctx.room(routes::TEXT, &ask.room).send(&text).await,
+            _ => ctx.room(routes::NOWHERE, &ask.room).send(&text).await,
         };
         let (result, size) = match sent {
             Ok(()) => ("sent", None),

@@ -4,7 +4,7 @@
 //! The cart is user data, a table of the shop's one database, read and written through `Deps` (plan chapter 13, D27).
 //! The signed-in user determines whose cart it is, so only signed-in users can use the cart.
 
-use hermet::{login_location, ApiBody, Bindings, Deps, FormData, Json, LocalUrl, Redirect, Reject, Session, Url};
+use hermet::{context, login_location, ApiBody, Bindings, Deps, FormData, Json, LocalUrl, Redirect, Reject, Session, Url};
 use serde::{Deserialize, Serialize};
 use worker::{wasm_bindgen::JsValue, D1Database};
 
@@ -133,13 +133,13 @@ pub struct AddResponse {
 }
 
 /// JSON API: `POST /api/cart` (`{"product_id":"1","qty":2}`; qty is optional) → `{"count":n}`. 401 for guests, 400 for a product that is sold out.
-pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
-    let s = session.ok_or(Reject::Login)?;
+pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
+    let s = ctx.session().ok_or(Reject::Login)?;
     let req: AddRequest = body.json()?;
     let qty = quantity(req.qty.map(|n| n.to_string()).as_deref())?;
     // Sold out: 400. The buy form's script then sends the form itself (components/buy.html), and the form's handler
     // brings the visitor back to the product page
-    let Added::Count(count) = add_item(&deps, &s.user.id, &req.product_id, qty).await? else { return Err(Reject::BadRequest) };
+    let Added::Count(count) = add_item(&ctx, &s.user.id, &req.product_id, qty).await? else { return Err(Reject::BadRequest) };
     Ok(Json::new(AddResponse { count }))
 }
 

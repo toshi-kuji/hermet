@@ -2,7 +2,7 @@
 //! route. A site that turns its languages on keeps their URLs: none of them gets a language.
 
 use hermet::{
-    App, ClosedConnection, Connection, GetDeps, Query, Reject, Result, Room, RoomDeps, RouteParams, Session, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
+    context, App, ClosedConnection, Connection, GetDeps, Reject, Result, Room, RoomDeps, RouteParams, Session, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,8 +33,8 @@ pub struct Answer {
     q: Option<String>,
 }
 
-async fn api(_deps: GetDeps, _session: Option<Session>, query: Query) -> std::result::Result<Answer, Reject> {
-    Ok(Answer { route: "api", q: query.get("q").map(str::to_string) })
+async fn api(ctx: context::ApiGet) -> std::result::Result<Answer, Reject> {
+    Ok(Answer { route: "api", q: ctx.query().get("q").map(str::to_string) })
 }
 
 #[derive(Deserialize)]

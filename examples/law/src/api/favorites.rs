@@ -1,5 +1,5 @@
 //! Favorite articles. This is user data, a table of the site's one database, read and written from `Deps` (plan chapter 13, D27).
-use hermet::{login_location, Bindings, Deps, FormData, GetDeps, LocalUrl, Query, Redirect, Reject, Session, Url};
+use hermet::{context, login_location, Bindings, Deps, FormData, LocalUrl, Redirect, Reject, Session, Url};
 use serde::{Deserialize, Serialize};
 
 /// Name of the D1 binding for user data.
@@ -68,9 +68,9 @@ pub struct Favorites {
 
 /// GET API: `GET /api/favorites?slug=kenpo` → the article numbers the user has in their favorites for the statute (plan 12.1, D32 stage 1).
 /// An example of returning on-open data (9.1) from a read-only GET. Guests get 401; 400 without slug. It only reads; it writes nothing.
-pub async fn list(deps: GetDeps, session: Option<Session>, query: Query) -> Result<Favorites, Reject> {
-    let slug = query.get("slug").filter(|s| !s.is_empty()).ok_or(Reject::BadRequest)?;
-    let s = session.ok_or(Reject::Login)?;
-    let nums = nums(deps.bindings(), &s.user.id, slug).await?;
+pub async fn list(ctx: context::ApiGet) -> Result<Favorites, Reject> {
+    let slug = ctx.query().get("slug").filter(|s| !s.is_empty()).ok_or(Reject::BadRequest)?;
+    let s = ctx.session().ok_or(Reject::Login)?;
+    let nums = nums(ctx.bindings(), &s.user.id, slug).await?;
     Ok(Favorites { slug: slug.to_string(), nums })
 }

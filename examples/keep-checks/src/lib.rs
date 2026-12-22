@@ -109,17 +109,17 @@ pub mod pages {
 }
 
 mod gate {
-    use hermet::{ApiBody, Deps, GetDeps, Json, Purge, Query, Reject, Session, Url};
+    use hermet::{context, ApiBody, Json, Purge, Reject, Url};
 
     /// `GET /build` → the value of KEEP_CHECK_BUILD this Worker was built with.
-    pub async fn build(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
+    pub async fn build(_ctx: context::ApiGet) -> Result<&'static str, Reject> {
         Ok(option_env!("KEEP_CHECK_BUILD").unwrap_or(""))
     }
 
     /// `POST /purge` → purges `/kept` and answers the outcome.
-    pub async fn purge(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<String>, Reject> {
+    pub async fn purge(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<String>, Reject> {
         let page = Url::local("/kept").ok_or(Reject::BadRequest)?;
-        let outcome = deps.purge(&[Purge::Page(page)]).await?;
+        let outcome = ctx.purge(&[Purge::Page(page)]).await?;
         Ok(Json::new(format!("{outcome:?}")))
     }
 }
