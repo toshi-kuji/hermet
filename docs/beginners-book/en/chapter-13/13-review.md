@@ -22,7 +22,7 @@ Figure 13-9  Tanaka’s screen has a 2 under the greeting and a 2 under the book
 
 When Tanaka sends this URL to Suzuki—who is signed in under Suzuki’s own account with 5 books in the cart—Suzuki’s screen splits into three categories:
 
-- **Shared HTML (Shared Renderer)**: The title (*Rust for Beginners*), author (Taro Yamada), price (¥2,800), and stock label are identical for all visitors and belong in shared cached HTML (as verified in 13-1).
+- **Shared HTML (Renderer)**: The title (*Rust for Beginners*), author (Taro Yamada), price (¥2,800), and stock label are identical for all visitors and belong in shared cached HTML (as verified in 13-1).
 - **Server Island (Gate)**: “Hello, Suzuki” and “Cart (5)” are generated per request after identifying the user, just like the access time in 13-2. The shared HTML placeholder never contains the previous visitor’s name.
 - **Client Island (Browser)**: The quantity below the book lives only in Tanaka’s browser state and is not in the URL—just as the second tab started at 0 in 13-4. Suzuki starts at the initial default (1 copy).
 
@@ -65,7 +65,7 @@ If an item is out of stock, “Cart (2)” remains unchanged and the server repo
 
 #### 1 The price and the shelf time
 
-No—regenerated HTML shows the same price if the price has not changed. Embed a creation timestamp read only when generating the HTML, wait a few seconds, and reload to compare. Locally you can also check whether the `x-hermet-shared-renderer-cache` response header is `HIT` as in Chapter 10 (in production, values other than `MISS` and `HIT` can appear, so read it alongside the timestamp).
+No—regenerated HTML shows the same price if the price has not changed. Embed a creation timestamp read only when generating the HTML, wait a few seconds, and reload to compare. Locally you can also check whether the `x-hermet-renderer-cache` response header is `HIT` as in Chapter 10 (in production, values other than `MISS` and `HIT` can appear, so read it alongside the timestamp).
 
 #### 2 One copy each
 

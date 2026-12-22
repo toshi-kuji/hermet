@@ -1,7 +1,7 @@
 ## Chapter 26 review — A day that started with a bookmark
 
 When signed-out Tanaka opened their `/account` bookmark, the server redirected them to `/login?next=/account` even though Tanaka’s row remained in `members`.
-After Suzuki registered as a second member, both users opened `/club` and received the same shared meeting time (`x-hermet-shared-renderer-cache: HIT`) paired with their own display name and email address without mixing.
+After Suzuki registered as a second member, both users opened `/club` and received the same shared meeting time (`x-hermet-renderer-cache: HIT`) paired with their own display name and email address without mixing.
 Access to members-only pages depends on the current request’s session and Gate authorization rules—not on table row counts or which link a visitor clicked.
 
 ### Four-point diagnostic reference
@@ -11,7 +11,7 @@ Access to members-only pages depends on the current request’s session and Gate
 | Which user ID and role were assigned at sign-in | `User` and role constant returned by `of` in `src/members.rs` |
 | Which roles may access a page or form | `.only_for([...])` and `.sessions(...).members([...])` in `src/manifest.rs` |
 | Source of personal info rendered on screen | `session` passed to `who` in `src/pages/account.rs` |
-| Whether the shared shell was served from cache | `x-hermet-shared-renderer-cache` in DevTools Network (browser `Cache-Control` is always `private, no-store`) |
+| Whether the shared shell was served from cache | `x-hermet-renderer-cache` in DevTools Network (browser `Cache-Control` is always `private, no-store`) |
 
 When access is denied, check the short screen message and HTTP status code (`302`, `401`, `403`, or `500`) first to narrow down the cause.
 

@@ -39,7 +39,7 @@ The Rust program is compiled to Wasm ahead of time before deployment; it is neve
 
 Apply the three questions from Section 1-8:
 
-- **Book description (Sharing: yes)**: Identical for all users, so the Shared Renderer includes it in shared HTML.
+- **Book description (Sharing: yes)**: Identical for all users, so the Renderer includes it in shared HTML.
 - **Member name in greeting (Personalization: yes)**: Varies per user, so the Gate renders it per request in a Server Island.
 - **Selected quantity before adding to cart (In the browser: yes)**: Temporary browser-local state, so a Client Island manages it.
 
@@ -116,7 +116,7 @@ If you later append "By an author you bought before" to the description, that li
 |---|---|---|
 | 1-8 | Web framework | Tool providing architecture and common capabilities for web applications |
 | 1-8 | Gate | Hermet entry point that receives every request and handles user identification |
-| 1-8 | Shared Renderer | Hermet role that generates shared HTML without access to user identity |
+| 1-8 | Renderer | Hermet role that generates shared HTML without access to user identity |
 | 1-8 | Server Island | Component rendered in the Gate per request for user-specific HTML |
 | 1-8 | Streaming | Sending response chunks incrementally as they become ready |
 | 1-8 | Client Island | Component using browser JavaScript to handle local UI interactions |

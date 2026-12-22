@@ -114,6 +114,6 @@ This button sends nothing to the server, so separate screens cannot aggregate co
 
 ### On to the next chapter
 
-We now have all three building blocks: Shared Renderer cache (shared), Server Island (per-request), and Client Island (in-browser interaction). In Chapter 13, we assemble a Hidamari Books product page to practice choosing the right rendering model for each part of a page.
+We now have all three building blocks: Renderer cache (shared), Server Island (per-request), and Client Island (in-browser interaction). In Chapter 13, we assemble a Hidamari Books product page to practice choosing the right rendering model for each part of a page.
 
 Next up — Chapter 13 — Choosing how to display each part of a page

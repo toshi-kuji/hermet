@@ -89,8 +89,7 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 </g>
 <path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
 </g>
-<text x="303" y="140" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Shared</text>
-<text x="303" y="154" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Renderer</text>
+<text x="303" y="147" font-size="13" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Renderer</text>
 <path d="M303 159V413" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
 </g>
 <path d="M48 186L122 186" stroke="var(--rust)" stroke-width="2" fill="none"/>
@@ -119,5 +118,5 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 <text x="175.0" y="396" font-size="14" font-weight="600" fill="var(--green)" text-anchor="middle" class="">The cached time stays the same</text>
 <rect x="0" y="430" width="350" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
 <path d="M0 430H350" stroke="var(--line)" stroke-width="1" fill="none"/>
-<text x="175.0" y="459" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Gate returns HTML without calling Shared Renderer</text>
+<text x="175.0" y="459" font-size="13" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Gate returns HTML without calling Renderer</text>
 </svg>

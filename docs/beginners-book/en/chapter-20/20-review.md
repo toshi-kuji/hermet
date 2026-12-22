@@ -12,7 +12,7 @@ When saved data and rendered output disagree, check these six points to isolate 
 |---|---|
 | What is currently saved in the DB? | Direct query of row `id = 1` in `notices` |
 | Which URL served stale output? | The page path and response body after reloading |
-| Was the response served from cache? | `x-hermet-shared-renderer-cache` (`HIT` / `MISS`) for that request |
+| Was the response served from cache? | `x-hermet-renderer-cache` (`HIT` / `MISS`) for that request |
 | What was targeted for purging? | `Purge::Page` or `Purge::Tag` call inside `save` |
 | Was the purge request accepted? | Return value (`PurgeOutcome`) of `deps.purge` |
 | Did the visitor receive the update? | Response body when the visitor reloads the page |
@@ -31,7 +31,7 @@ Whenever you design a page that reads a database row, decide at the same time wh
 
 ### Answers and explanations
 
-1. Check the direct D1 query via `hermet dev d1` for `id = 1` and the reloaded `/board` response (body and `x-hermet-shared-renderer-cache`). If D1 has 3 p.m. while `/board` returns 2 p.m. with `HIT`, the save succeeded and a stale cache entry was served.
+1. Check the direct D1 query via `hermet dev d1` for `id = 1` and the reloaded `/board` response (body and `x-hermet-renderer-cache`). If D1 has 3 p.m. while `/board` returns 2 p.m. with `HIT`, the save succeeded and a stale cache entry was served.
 2. A request arriving while the cache is empty reads the old 2 p.m. value from D1 and re-caches it. Updating D1 to 3 p.m. immediately afterward leaves the newly cached 2 p.m. page active until TTL expires.
 3. `Purge::Page` targets a specific URL path rather than a handler function, so `/today` is unaffected and keeps serving its cached entry.
 4. Add `.tags(|_| vec![String::from("notice")])` to the new page in `manifest.rs`. Verify by confirming a `HIT` on the new page, updating the notice, and reloading all three pages before TTL expiry to confirm `MISS` and the new message.
@@ -45,7 +45,7 @@ Whenever you design a page that reads a database row, decide at the same time wh
 |---|---|---|
 | 20-1 | `Shared::first` | Method reading the first matching row from shared D1 into `Option<T>` |
 | 20-3 | Purge | Explicitly removing/invalidating unexpired entries from a cache |
-| 20-3 | `Deps::purge` | Method requesting a purge of the Shared Renderer cache |
+| 20-3 | `Deps::purge` | Method requesting a purge of the Renderer cache |
 | 20-3 | `Purge` | Enum specifying purge targets (by path or tag) |
 | 20-3 | `PurgeOutcome` | Enum representing the outcome of a purge request |
 | 20-4 | `Purge::Page` | Variant targeting a single URL path for purging |

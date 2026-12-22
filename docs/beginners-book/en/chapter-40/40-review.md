@@ -61,7 +61,7 @@ Halving CPU time brings it to 18 million milliseconds—within the 30-million-mi
 
 #### 7. `Cache::Ttl` behavior after deployment
 
-The Shared Renderer cache starts empty after every deployment. Even though the one-day TTL has not elapsed, the first request after deployment reassembles the page—unless the page explicitly uses `.keep_across_deploys(version)`.
+The Renderer cache starts empty after every deployment. Even though the one-day TTL has not elapsed, the first request after deployment reassembles the page—unless the page explicitly uses `.keep_across_deploys(version)`.
 
 #### 8. Worker rollback vs. D1 data restoration
 

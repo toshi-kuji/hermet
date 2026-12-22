@@ -1,7 +1,7 @@
 ## 第26章のふり返り　お気に入りから始まった一日
 
 ログアウト済みの田中さんがお気に入りから `/account` を開くと、会員レコードが `members` に残っていても `/login?next=/account` へ誘導されました。
-その後、2人目の鈴木さんが登録されたあとも、同じ `/club` 上で共通の開催時刻（`x-hermet-shared-renderer-cache: HIT`）とそれぞれの表示名・メールアドレスが混ざらずに表示されました。
+その後、2人目の鈴木さんが登録されたあとも、同じ `/club` 上で共通の開催時刻（`x-hermet-renderer-cache: HIT`）とそれぞれの表示名・メールアドレスが混ざらずに表示されました。
 会員限定ページの制御は「テーブルの行数」や「経由したリンク」ではなく、リクエストごとのセッションとGateの認可ルールで決まります。
 
 ### 確認対象と参照先の4点整理
@@ -11,7 +11,7 @@
 | どの会員ID・ロールでログインさせたか | `src/members.rs` の `of` が返す `User` とロール定数 |
 | どのロールにそのページ・フォームを許可しているか | `src/manifest.rs` の `.only_for([...])` と `.sessions` の `.members([...])` |
 | 画面に表示する個人情報の取得元 | `src/pages/account.rs` の `who` が受け取る `session` |
-| 共通HTMLがキャッシュ再利用されたか | 開発者ツール「Network」の `x-hermet-shared-renderer-cache`（ブラウザ向け `Cache-Control` は常に `private, no-store`） |
+| 共通HTMLがキャッシュ再利用されたか | 開発者ツール「Network」の `x-hermet-renderer-cache`（ブラウザ向け `Cache-Control` は常に `private, no-store`） |
 
 アクセスが拒否された場合は、まず画面のメッセージとステータスコード（`302`・`401`・`403`・`500`）を切り分けることで原因箇所を特定できます。
 

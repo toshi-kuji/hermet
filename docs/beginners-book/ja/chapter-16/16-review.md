@@ -22,7 +22,7 @@
 3. 書名に含まれる `<b>` がHTMLタグとして解釈されず文字のまま表示されるのは、どの行の働きによるものですか。
 4. 「入門」を検索した直後に「Rust」で再検索し、『はじめてのRust』が表示されたあとで先の「入門」の通信がエラーになりました。画面には何を残し、どの処理で判定しますか。
 5. HTTP 200で正しいJSON `{"titles":"入門"}` が返ってきた場合、文字列長が2なので「2件」と表示してよいですか。
-6. `/api/books?q=Rust` を2回続けて開いたとき、2回目のレスポンスは第10章のページと同様にShared Rendererキャッシュから返されますか。
+6. `/api/books?q=Rust` を2回続けて開いたとき、2回目のレスポンスは第10章のページと同様にRendererキャッシュから返されますか。
 
 ### 解答と考え方
 
@@ -31,7 +31,7 @@
 3. `item.textContent = title;` です。要素自体は `document.createElement("li")` で作成し、書名は常にプレーンテキストとして `textContent` に設定するため、HTMLタグとして解釈されません。
 4. 『はじめてのRust』を残します。`catch` ブロック内でも `if (mine !== turn) return;` を評価しているため、古いリクエストの失敗ではエラーメッセージも表示しません。
 5. 表示してはなりません。`Array.isArray(reply.titles)` が `false` となるため「返事の形式が違います。」と表示して終了します。1件であっても配列 `{"titles":["入門"]}` とするAPI契約をクライアント側でも検証します。
-6. いいえ。`Api::get` で登録したエンドポイントはShared Rendererを通らずGateのみで応答するため、Shared Rendererキャッシュには保存されません。レスポンスには `Cache-Control: private, no-store` が付き、リクエストごとに `search` が実行されます。
+6. いいえ。`Api::get` で登録したエンドポイントはRendererを通らずGateのみで応答するため、Rendererキャッシュには保存されません。レスポンスには `Cache-Control: private, no-store` が付き、リクエストごとに `search` が実行されます。
 
 ### この章の用語
 

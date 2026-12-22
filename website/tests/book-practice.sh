@@ -11,6 +11,11 @@ cd hidamari
 # Replace the directory, so a generated file cannot fill a gap in the book.
 mv src ../hidamari-hello
 cp -R "$repo/docs/beginners-book/practice/src" src
+# The book installs Hermet 0.13.0, and its files are those of that version. Here
+# they run on this checkout, where the entry point has its new name.
+sed -i.old -e 's/"Renderer"/"SharedRenderer"/' -e 's/fn renderer(/fn shared_renderer(/' \
+    -e 's/hermet::renderer(/hermet::shared_renderer(/' src/lib.rs
+rm src/lib.rs.old
 
 hermet check --full
 hermet build

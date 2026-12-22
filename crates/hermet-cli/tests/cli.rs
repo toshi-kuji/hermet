@@ -666,8 +666,8 @@ fn update_gives_the_entry_point_its_new_name_where_the_file_is_as_hermet_new_wro
     let number = |text: &str| edited.lines().position(|l| l.contains(text)).unwrap() + 1;
     let lines = [
         format!("  src/lib.rs:{}  \"Renderer\" -> \"SharedRenderer\"", number("entrypoint =")),
-        format!("  src/lib.rs:{}  fn renderer( -> fn shared_renderer(", number("fn renderer(")),
-        format!("  src/lib.rs:{}  hermet::renderer( -> hermet::shared_renderer(", number("hermet::renderer(")),
+        format!("  src/lib.rs:{}  fn renderer -> fn shared_renderer", number("fn renderer(")),
+        format!("  src/lib.rs:{}  hermet::renderer -> hermet::shared_renderer", number("hermet::renderer(")),
     ];
     for args in [&["update", "--plan"][..], &["update"], &["update"]] {
         let (code, out, err) = hermet(args, &site);
