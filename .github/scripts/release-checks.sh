@@ -9,6 +9,8 @@
 #                                        A version that is given must be that one
 #   release-checks.sh places vX.Y.Z      every place that names the version names this one (the list is at the top of
 #                                        release.yml)
+#   release-checks.sh baseline vX.Y.Z    the Cloudflare versions of this release are recorded, compared and reviewed, and
+#                                        agree with the repository (cloudflare-baseline.md; asks no server)
 #   release-checks.sh tag vX.Y.Z         the tag does not exist yet (asks the repository, GITHUB_REPOSITORY)
 #   release-checks.sh locks              the three lock files match the crates
 #   release-checks.sh package            the crates can be packaged (builds them; no token must be in the environment)
@@ -73,6 +75,13 @@ case "${1:-}" in
     echo "Every place names $number."
     ;;
 
+  baseline)
+    version=${2:-}
+    well_formed "$version"
+    here=$(cd "$(dirname "$0")" && pwd)
+    (cd "$root" && python3 "$here/cloudflare-baseline.py" check "${version#v}")
+    ;;
+
   tag)
     version=${2:-}
     well_formed "$version"
@@ -108,6 +117,6 @@ case "${1:-}" in
     ;;
 
   *)
-    fail "Usage: release-checks.sh version [vX.Y.Z] | places vX.Y.Z | tag vX.Y.Z | locks | package"
+    fail "Usage: release-checks.sh version [vX.Y.Z] | places vX.Y.Z | baseline vX.Y.Z | tag vX.Y.Z | locks | package"
     ;;
 esac

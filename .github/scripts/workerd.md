@@ -19,7 +19,8 @@ Two read-only jobs run on Linux x64:
 
 A failed check stops publication. Investigate a difference before changing
 Hermet or its fixtures. The workflow never updates the fixtures or merges a PR.
-The version named in the comparison scripts is the source of the fixtures.
+The version named in the comparison scripts is the source of the fixtures. It
+moves with a release ([cloudflare-baseline.md](cloudflare-baseline.md)).
 
 Only the proposal job on main can push and open a PR. In **Settings → Actions →
 General → Workflow permissions**, the repository must allow GitHub Actions to
