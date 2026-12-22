@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests release-checks.sh on copies of the files that name the version: the repository as it is passes, and each place
 # left at another version is found and named. Also reads the two workflows for the checks they run. Builds nothing and
-# asks no server (`locks`, `package` and `tag` are run by the workflows themselves). Needs bash, sed and grep.
+# asks no server (`locks`, `package` and `tag` are run by the workflows themselves; test-cloudflare-baseline.py has the cases of `baseline`). Needs bash, sed and grep.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -80,6 +80,8 @@ done
 # The other checks stop before they do anything when they are called wrongly
 out=$(bash "$checks" tag "$number" 2>&1); rc=$?
 [ "$rc" != 0 ] && grep -q -F "must look like v1.2.3" <<< "$out" && echo "ok    tag refuses a version without the v" || { echo "FAIL  tag: exit $rc: $out"; failed=1; }
+out=$(ROOT="$work/site" bash "$checks" baseline "$version" 2>&1); rc=$?
+[ "$rc" != 0 ] && grep -q -F ".github/cloudflare-baseline.json is missing" <<< "$out" && echo "ok    a release without its Cloudflare versions is refused" || { echo "FAIL  baseline: exit $rc: $out"; failed=1; }
 out=$(CARGO_REGISTRY_TOKEN=a-token bash "$checks" package 2>&1); rc=$?
 [ "$rc" != 0 ] && grep -q -F "packaged without the token" <<< "$out" && echo "ok    package refuses to run with the crates.io token" || { echo "FAIL  package with the token: exit $rc: $out"; failed=1; }
 out=$(bash "$checks" 2>&1); rc=$?
@@ -88,10 +90,10 @@ out=$(bash "$checks" 2>&1); rc=$?
 # Both workflows run the same checks, from this one script: the release all of them before the tag, the pull request
 # the same ones
 calls() { sed -n 's/^.*bash \.github\/scripts\/release-checks\.sh \([a-z]*\).*$/\1/p' "$1" | sort -u | tr '\n' ' '; }
-want="locks package places tag version "
+want="baseline locks package places tag version "
 for workflow in release.yml release-checks.yml; do
   got=$(calls "$here/../workflows/$workflow")
-  [ "$got" = "$want" ] && echo "ok    $workflow runs version, places, tag, locks and package" || { echo "FAIL  the checks $workflow runs: $got"; failed=1; }
+  [ "$got" = "$want" ] && echo "ok    $workflow runs version, places, baseline, tag, locks and package" || { echo "FAIL  the checks $workflow runs: $got"; failed=1; }
 done
 # In the Release workflow they come before the tag is made
 release="$here/../workflows/release.yml"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # The front of hermet dev (src/dev/front.js: _redirects, the file for a URL, _headers) against the answers Wrangler
-# 4.172.1 gave for the same public files (pub/), URL by URL (urls.txt) and for GET, HEAD and POST (2026-12-09).
+# 4.172.1 gave for the same public files (pub/), URL by URL (urls.txt) and for GET, HEAD and POST.
 #   bash run.sh            compares front.js, run by workerd alone, with expected.txt; exit 1 on any difference
 #   bash run.sh record     writes expected.txt from wrangler dev (WRANGLER names its executable); only for a new Wrangler
 # workerd is the one hermet dev downloaded (the newest under the cache folder), or HERMET_WORKERD_BIN.

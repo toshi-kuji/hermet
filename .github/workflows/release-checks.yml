@@ -9,7 +9,7 @@ name: Release checks
 # the Release workflow. Merging the pull request does not release either; the Release workflow is run by hand on main.
 #
 # When the checks run. The workflow starts for a pull request that changes a crate's or the website's Cargo.toml (the
-# version is there), or the checks themselves. The job then looks at what the pull request changes:
+# version is there), the Cloudflare versions of the release (.github/cloudflare-baseline.json), or the checks themselves. The job then looks at what the pull request changes:
 #   - a version changes in any of those manifests (a package's own, or where one crate names another): the checks
 #     run. The one for the tag runs when the version in crates/hermet-cli/Cargo.toml, the version of the release,
 #     is among them; a pull request that sets the version elsewhere and leaves that file out is stopped by the
@@ -17,6 +17,9 @@ name: Release checks
 #   - no version changes and the script or one of the two workflows changed: the checks run, so that a change to
 #     them is tried, except the one for the tag (the version is the released one, and its tag exists);
 #   - neither (a dependency was added to a crate, say): only the check of the places runs.
+# The Cloudflare versions (cloudflare-baseline.md) are checked when the version of the release or their file changes,
+# over the whole pull request, so after a later commit too: against the npm registry as it was when they were taken,
+# then against the repository. Between releases the pin may be newer than the last release's file.
 # The check of the places (every manifest, the install lines and the guide name one version) runs in every case: it
 # costs a few file reads, and it does not depend on how the step above reads the pull request.
 # A manual run (workflow_dispatch, on any branch) runs the checks except the one for the tag.
@@ -25,7 +28,10 @@ on:
     paths:
       - "crates/*/Cargo.toml"
       - "website/Cargo.toml"
+      - ".github/cloudflare-baseline.json"
+      - ".github/scripts/*cloudflare-baseline.py"
       - ".github/scripts/release-checks.sh"
+      - ".github/workflows/cloudflare-baseline.yml"
       - ".github/workflows/release-checks.yml"
       - ".github/workflows/release.yml"
   workflow_dispatch:
@@ -57,6 +63,10 @@ jobs:
         run: |
           version=$(bash .github/scripts/release-checks.sh version)
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ] && ! git diff --quiet HEAD^1 HEAD -- .github/cloudflare-baseline.json; then
+            echo "The Cloudflare versions of the release change: they are checked."
+            echo "baseline=yes" >> "$GITHUB_OUTPUT"
+          fi
           if [ "$EVENT" != pull_request ]; then
             echo "A manual run: the checks run for $version, except the one for the tag."
             echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"; exit 0
@@ -99,6 +109,16 @@ jobs:
         env:
           VERSION: ${{ steps.what.outputs.version }}
         run: bash .github/scripts/release-checks.sh places "$VERSION"
+      - name: Test the checks of the Cloudflare versions
+        run: python3 .github/scripts/test-cloudflare-baseline.py
+      - name: The Cloudflare versions of this release are recorded, compared and reviewed
+        if: steps.what.outputs.tag == 'yes' || steps.what.outputs.baseline == 'yes'
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: bash .github/scripts/release-checks.sh baseline "$VERSION"
+      - name: They were the latest stable ones when they were taken
+        if: steps.what.outputs.tag == 'yes' || steps.what.outputs.baseline == 'yes'
+        run: python3 .github/scripts/cloudflare-baseline.py verify
       - name: The lock files match the crates
         if: steps.what.outputs.run == 'yes'
         run: bash .github/scripts/release-checks.sh locks
