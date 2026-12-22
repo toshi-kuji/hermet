@@ -77,7 +77,7 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
     let worker_build = tools.join("worker-build");
     write_executable(
         &worker_build,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nmkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {};\\n' > build/index.js\nprintf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\001' > build/index_bg.wasm\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nmkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {};\\n' > build/index.js\nprintf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' > build/index_bg.wasm\n",
     );
     // Stand-in workerd for the check of the manifest: it answers the check's path with the value of its configuration
     let check_workerd = tools.join("check-workerd");
