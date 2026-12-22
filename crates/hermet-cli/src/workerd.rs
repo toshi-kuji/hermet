@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-/// The pinned version (the one Wrangler 4.176.0, the version Hermet is compared with, ships)
+/// The workerd version shipped with Wrangler 4.176.0.
 pub(crate) const VERSION: &str = "1.20261216.1";
 
 /// What `workerd --version` prints for [`VERSION`]
