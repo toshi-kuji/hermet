@@ -10,6 +10,11 @@ name: Release
 # dependency on Hermet at the tag of the CLI's own version, and the README's install line names the same version: a
 # tag that does not match would point new sites at the wrong crates.
 #
+# Manual check before the release PR: choose the Wrangler release for comparison and confirm that it ships
+# the workerd pinned in crates/hermet-cli/src/workerd.rs. Run .github/scripts/compare-wrangler.sh with that
+# pair for Static Assets, R2, D1 and KV. Review any differences before updating the recordings. Align the
+# comparison version in the test scripts, CI, README and guide, and record the result in the release PR.
+#
 # The checks before the tag (.github/scripts/release-checks.sh: the places below name one version, the tag does not
 # exist yet, the lock files match, the crates can be packaged) also run on the pull request that changes the version
 # (release-checks.yml), so a place left at the old version or a crate that cannot be packaged shows there, before the

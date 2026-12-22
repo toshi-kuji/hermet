@@ -2,7 +2,7 @@
 
 > Hermet is a Rust web framework for Cloudflare Workers. HTML that is the same for everyone is cached, the parts that differ per user are streamed apart from it as Server Islands, and the build checks the boundary between the two. Pages are HTML templates bound to Rust types; behavior in the browser is added with Client Islands (Custom Elements). The `hermet` command checks, builds, runs locally and deploys a site without Node.js or Wrangler.
 
-Hermet is an early prototype and its API will change. The guide below is for people who use Hermet and Cloudflare Workers for the first time; it assumes the basics of Rust and HTML. The README in the repository holds the detailed rules and limits of each feature.
+Hermet is under active development and its API will change. The guide below is for people who use Hermet and Cloudflare Workers for the first time; it assumes the basics of Rust and HTML. The README in the repository holds the detailed rules and limits of each feature.
 
 <!-- chapters -->
 
