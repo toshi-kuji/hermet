@@ -144,7 +144,7 @@ fn path_with_worker_build() -> std::ffi::OsString {
 }
 
 /// The stand-in `workerd` the check of the manifest runs in: it answers the check's path with the value in its
-/// configuration, as the Renderer of a real Worker does. In a site with `manifest-panics`, it prints a panic and answers
+/// configuration, as the Shared Renderer of a real Worker does. In a site with `manifest-panics`, it prints a panic and answers
 /// 500, as a Worker whose manifest stops; with `manifest-answers-wrong`, it answers another value; with
 /// `manifest-redirects`, it answers with a redirect; with
 /// `files-change-during-the-check`, it changes the site's `build/index.js` while it answers.
@@ -159,7 +159,7 @@ printf '%s' \"${HERMET_MODE-unset}\" > built-with-mode
 if [ -e fail-build ]; then exit 3; fi
 mkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {}; // %s\\n' \"$HERMET_MODE\" > build/index.js
 if [ -e old-hermet ]; then printf '\\000asm\\001\\000\\000\\000' > build/index_bg.wasm
-else printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\001' > build/index_bg.wasm; fi
+else printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' > build/index_bg.wasm; fi
 if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
 ";
 
@@ -1576,9 +1576,9 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     let mut child = shell(&format!("{} && {} --port {port}", steps[0], steps[1]), &base, &repo, &log);
     let greeting = "<h1>Hello, Hermet!</h1>";
     let page = wait_for(&mut child, port, "/", |status, body| status.contains(" 200") && body.contains(greeting));
-    // The path `hermet build` asks the Renderer to check the manifest (#398) is not reachable from outside: the Gate has
+    // The path `hermet build` asks the Shared Renderer to check the manifest (#398) is not reachable from outside: the Gate has
     // no route there
-    let check = page.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1")).map(|(status, _)| status);
+    let check = page.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/2")).map(|(status, _)| status);
     // The page is a file the build wrote. (It is waited for: a build after the first one takes the file away until
     // it has written the new one.)
     let file = base.join("first/.hermet/public/index.html");
@@ -1628,7 +1628,7 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// `hermet build` starts the Worker it has made in workerd and asks its Renderer whether it completed its manifest
+/// `hermet build` starts the Worker it has made in workerd and asks its Shared Renderer whether it completed its manifest
 /// (#398), with the real tools.
 ///
 /// - The check builds nothing but the manifest: a middleware that stops when it is built, and a page's load, a form and
@@ -1699,7 +1699,7 @@ pub async fn never_post(_deps: hermet::Deps, _session: Option<hermet::Session>, 
     let log = base.join("gate.log");
     let mut child = shell(&format!("export CARGO_TERM_COLOR=never; hermet dev --no-watch --port {port}"), &site, &repo, &log);
     let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
-    let check = home.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1"));
+    let check = home.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/2"));
     stop(child);
     let output = fs::read_to_string(&log).unwrap_or_default();
     assert!(home.is_some() && output.contains(".dev.vars: HERMET_MANIFEST_CHECK"), "{output}");
@@ -1823,7 +1823,7 @@ pub async fn with_island(_ctx: hermet::context::BundledPage) -> hermet::Result<W
 /// the pages of the build before away first).
 /// A site built with the feature `locales` that declares no languages, whose page's `load` renders a part with
 /// `{hermet:lang-field}`: the manifest sees the page's own templates and not the part, and the field has no language to
-/// write. The Renderer answers 500 with `no-store`, each time, so the page is not cached with a form that would be refused
+/// write. The Shared Renderer answers 500 with `no-store`, each time, so the page is not cached with a form that would be refused
 /// (#302). The other pages of the site are as they were.
 #[test]
 fn a_page_with_the_language_field_and_no_language_is_a_500_that_is_not_cached() {
@@ -1877,8 +1877,8 @@ pub async fn load(_ctx: context::BundledPage) -> Result<Option<FieldView>> {
     for (n, answer) in [("first", first), ("second", second)] {
         let (status, head, body) = answer.unwrap_or_else(|| panic!("/field: no {n} answer:\n{output}"));
         assert!(status.contains(" 500"), "/field, {n}: {status}\n{head}\n{body}\n{output}");
-        assert!(head.contains("\r\nx-hermet-renderer-cache-control: no-store"), "/field, {n}: the Renderer's answer is not stored\n{head}");
-        assert!(!head.contains("\r\nx-hermet-renderer-cache: hit"), "/field, {n}: not a copy from the cache\n{head}");
+        assert!(head.contains("\r\nx-hermet-shared-renderer-cache-control: no-store"), "/field, {n}: the Shared Renderer's answer is not stored\n{head}");
+        assert!(!head.contains("\r\nx-hermet-shared-renderer-cache: hit"), "/field, {n}: not a copy from the cache\n{head}");
         assert!(!body.contains("<form") && !body.contains("hermet-lang"), "/field, {n}: no form that would be refused\n{body}");
     }
     assert!(output.contains("/field: a template writes {hermet:lang-field} where no page's language is known"), "the reason is in the log:\n{output}");

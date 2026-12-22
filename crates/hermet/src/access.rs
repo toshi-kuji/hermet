@@ -4,8 +4,8 @@
 //! - `Member`: which member type the person is. The site defines and names the types. The Gate uses it only for `only_for` checks
 //! - `Session`: these two together, for a signed-in person. The site's session.rs builds it from the cookie
 //!
-//! A page declares which member types may enter with `only_for`. There is one Renderer (HTML), and it does not vary by member type.
-//! The Gate decides whether to serve the page before it calls the Renderer.
+//! A page declares which member types may enter with `only_for`. There is one Shared Renderer (HTML), and it does not vary by member type.
+//! The Gate decides whether to serve the page before it calls the Shared Renderer.
 
 use crate::Url;
 

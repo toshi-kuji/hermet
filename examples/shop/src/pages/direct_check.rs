@@ -23,7 +23,7 @@ pub async fn by_id(params: RouteParams) -> Result<Option<DirectView>> {
     })
 }
 
-/// `load(Member) -> Result<View>`: one Renderer per member type.
+/// `load(Member) -> Result<View>`: one Shared Renderer per member type.
 pub async fn for_member(member: Member) -> Result<DirectView> {
     Ok(DirectView { check: "member", text: format!("member type: {}", member.name()) })
 }
@@ -79,7 +79,7 @@ pub async fn context_bundled(ctx: context::BundledPage) -> Result<DirectView> {
     Ok(DirectView { check: "context-bundled", text: format!("bundled page {}", ctx.params().require("id")?) })
 }
 
-/// `load(context::MemberPage)` behind `only_for`: one Renderer per member type.
+/// `load(context::MemberPage)` behind `only_for`: one Shared Renderer per member type.
 pub async fn context_member(ctx: context::MemberPage) -> Result<DirectView> {
     let _shared: &Shared = ctx.shared();
     Ok(DirectView { check: "context-member", text: format!("member type: {}", ctx.member().name()) })

@@ -6,7 +6,7 @@
 //! as checked HTML (`hermet::built_html`, the allowlist that HTML read from D1 passes; a render program alone has it).
 //! The generation command checks the finished HTML before applying it to .hermet/public.
 //!
-//! This Worker (the production Wasm) contains only the Gate and Renderer entry points. No guide rendering code goes in.
+//! This Worker (the production Wasm) contains only the Gate and Shared Renderer entry points. No guide rendering code goes in.
 
 use worker::*;
 
@@ -18,8 +18,8 @@ async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
-/// Renderer: cache enabled.
-#[event(fetch, entrypoint = "Renderer")]
-async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+/// Shared Renderer: cache enabled.
+#[event(fetch, entrypoint = "SharedRenderer")]
+async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }

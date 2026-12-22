@@ -70,8 +70,10 @@ const USAGE: &str = "Usage:
       hermet, hermet-build and hermet-config, the commit of worker). All of them or none: a dependency that is not as
       hermet new wrote it (a path, a branch, a commit, another repository) or is at a newer tag is named, and nothing
       is written. --plan (or --dry-run) shows the lines and writes nothing. Calls no network and builds nothing;
-      Cargo.lock follows at the next build. The site's code is not touched: read the release notes, then run
-      hermet check --full, which compiles the code with the new version
+      Cargo.lock follows at the next build. The site's code is not touched, except for the entry point Renderer, which
+      is now SharedRenderer: a src/lib.rs as hermet new wrote it gets the new name, and in any other file the lines to
+      change are printed. Read the release notes, then run hermet check --full, which compiles the code with the new
+      version
       The notes for AI coding agents (hermet agents) in the files under the site folder are replaced with the ones of
       this hermet; notes whose text was changed are named and kept as they are
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
@@ -86,8 +88,8 @@ const USAGE: &str = "Usage:
       Run the checks of check --deploy and the build (worker-build, or static generation) for that mode (default
       without it), and write the build record (.hermet/build-record.json).
       Before the record is written, the built Worker is started once in workerd (as hermet dev runs it) and its
-      Renderer is asked whether it completed its manifest: a manifest that stops (a route declared twice, …) stops the
-      build, with its message. Only the Renderer runs, with no storage, no secrets and no network; the middleware,
+      Shared Renderer is asked whether it completed its manifest: a manifest that stops (a route declared twice, …) stops the
+      build, with its message. Only the Shared Renderer runs, with no storage, no secrets and no network; the middleware,
       Loads, forms and APIs are not called. The builds of hermet deploy and hermet dev check it in the same way.
       Needs no Cloudflare token and calls no API. Deploy the result with hermet deploy --no-build --mode <name>
       The Worker build also writes that mode's configuration for Wrangler, .hermet/wrangler/<name>.json. To run the
@@ -96,7 +98,7 @@ const USAGE: &str = "Usage:
   hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--dir <site folder>]
       Build that mode as hermet build does (--no-build: use the build in place) and serve it on this machine with
       workerd alone, at http://127.0.0.1:<n> (8787): no Node.js, no Wrangler, nothing sent to Cloudflare. Public files,
-      each D1, KV and R2 binding, and the Renderer's cache and purge are local stand-ins; their data stays in
+      each D1, KV and R2 binding, and the Shared Renderer's cache and purge are local stand-ins; their data stays in
       .hermet/dev/<name>/state (--fresh empties it). The files of db/migrations/<BINDING> not applied yet are applied
       to the local database. Local secret values come from .dev.vars (NAME=value lines) in the site folder.
       workerd is the pinned version: downloaded once to the cache folder and checked by SHA-256, or the executable

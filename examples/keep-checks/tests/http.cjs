@@ -18,7 +18,7 @@ function request(base, path, method = "GET") {
   const placeholders = names(/<p data-island="([^"]*)"/g);
   const filled = names(/<hermet-patch for="([^"]*)"/g);
   const who = (body.match(/id="who">([^<]*)</) || [])[1];
-  return { status: Number(head.split(" ")[1]), cache: header("x-hermet-renderer-cache"), made, body, placeholders, filled, who, colo: (header("cf-ray") || "").split("-").pop() };
+  return { status: Number(head.split(" ")[1]), cache: header("x-hermet-shared-renderer-cache"), made, body, placeholders, filled, who, colo: (header("cf-ray") || "").split("-").pop() };
 }
 
 let failed = 0;

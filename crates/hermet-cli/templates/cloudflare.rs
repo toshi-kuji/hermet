@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site: the Worker's name, what it connects to, its vars and cron.
 // Hermet reads it at every build and every `hermet check`, `hermet build` and `hermet deploy` (there is no wrangler.toml).
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 pub fn site() -> Site {

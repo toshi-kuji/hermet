@@ -226,7 +226,7 @@ The accounts visible to a token are those in `/accounts` that are also in `/memb
 
 ### Telling worker-build builds apart
 
-worker-build 0.9.0 from crates.io does not write the Renderer entrypoint (named `Shell` until 2026-11-25), even though the version number is the same. It is told apart by linking the `worker-build` that actually runs (the first one found on PATH) to cargo's install records (`cargo install --list --root <that root>`) and looking at where it was installed from (since 2026-11-22). When they cannot be linked (for example, it was placed by something other than `cargo install`), only a warning is printed.
+worker-build 0.9.0 from crates.io does not write the Shared Renderer entrypoint (named `Shell` until 2026-11-25, and `Renderer` until 2026-12-22), even though the version number is the same. It is told apart by linking the `worker-build` that actually runs (the first one found on PATH) to cargo's install records (`cargo install --list --root <that root>`) and looking at where it was installed from (since 2026-11-22). When they cannot be linked (for example, it was placed by something other than `cargo install`), only a warning is printed.
 
 ## The site's Service Worker
 

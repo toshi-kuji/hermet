@@ -14,7 +14,7 @@
 //! Wrangler's shape ([`Resolved::wrangler_json`]). `hermet-build` and the CLI take that as "one resolved environment":
 //! their checks and the upload metadata are built from it, and it is what `wrangler dev` is given as `wrangler.json`.
 //!
-//! What the site does not write: the Gate and Renderer cache settings, `main`, and the public directory. Hermet adds them,
+//! What the site does not write: the Gate and Shared Renderer cache settings, `main`, and the public directory. Hermet adds them,
 //! so they cannot be wrong.
 //!
 //! No external dependencies (JSON is written by hand), so building the runner stays fast.
@@ -570,7 +570,7 @@ pub mod triggers {
 }
 
 /// What a Worker exports beside its entry points: the values given to [`Worker::exports`]. As `exports` in Cloudflare's
-/// `cloudflare.config.ts`; of its kinds, Hermet has the Durable Object class (the Gate and the Renderer are written by
+/// `cloudflare.config.ts`; of its kinds, Hermet has the Durable Object class (the Gate and the Shared Renderer are written by
 /// Hermet).
 pub mod exports {
     /// One entry of a Worker's exports: a Durable Object class, or what became of one.
@@ -1544,7 +1544,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
     }
     // The Durable Object classes. A class's name is the name of a Rust type and a key of the Worker's exports, beside
-    // the Gate (`default`) and the Renderer
+    // the Gate (`default`) and the Shared Renderer
     for (i, class) in worker.classes.iter().enumerate() {
         let name = class.class.as_str();
         if is_placeholder(name) {
@@ -1555,8 +1555,8 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
             return Err(ConfigError::Invalid(format!("the class name {name:?} in Worker::exports is not usable: a letter or _ first, then letters, digits and _ (the name of the Rust type with #[durable_object])")));
         }
-        if name == "default" || name == "Renderer" {
-            return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is an entry point of Hermet's (the Gate is the default export, and the Renderer is Renderer). Give the class another name")));
+        if name == "default" || name == "SharedRenderer" {
+            return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is an entry point of Hermet's (the Gate is the default export, and the Shared Renderer is SharedRenderer). Give the class another name")));
         }
         if is_websocket_class(name) {
             return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is a class of Hermet's (the site's WebSocket routes run on it). Worker::websockets(…) declares it; give a class of the site's another name")));
@@ -2088,8 +2088,8 @@ impl Resolved {
     /// inherit. `hermet-build` and the CLI build their checks and the Worker upload metadata from it, and `wrangler dev` is
     /// given it as its configuration file.
     ///
-    /// Written by Hermet, never by the site: `main`, `[cache]`, the Gate (`exports.default`, cache off) and Renderer
-    /// (`exports.Renderer`, cache on) settings, and the binding the Worker reads its own version from
+    /// Written by Hermet, never by the site: `main`, `[cache]`, the Gate (`exports.default`, cache off) and Shared Renderer
+    /// (`exports.SharedRenderer`, cache on) settings, and the binding the Worker reads its own version from
     /// ([`WORKER_VERSION_BINDING`]). `assets` is not in it: whether the site has public files is known from the site,
     /// and the reader adds `assets.directory` together with [`Resolved::assets_json`].
     pub fn wrangler_json(&self) -> String {
@@ -2098,7 +2098,7 @@ impl Resolved {
         let strings = |list: &[String]| Json::Arr(list.iter().map(|s| Json::Str(s.clone())).collect());
         let cache = |on: bool| obj(vec![("enabled", Json::Bool(on))]);
         // The Worker's cache is shared by its versions (`cross_version_cache`): what a response is kept under is then
-        // decided by Hermet alone, through the props the Gate calls the Renderer with (the version, or for a page
+        // decided by Hermet alone, through the props the Gate calls the Shared Renderer with (the version, or for a page
         // that is kept across deploys, what that page was made of). The version comes from the binding below
         let shared_cache = obj(vec![("enabled", Json::Bool(true)), ("cross_version_cache", Json::Bool(true))]);
         let mut top = vec![("name", text(&self.worker.name)), ("main", text("build/index.js"))];
@@ -2124,8 +2124,8 @@ impl Resolved {
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
         top.push(("cache", shared_cache));
-        // The Gate and the Renderer, then the site's Durable Object classes in the shape the Worker upload takes them
-        let mut exports = vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("Renderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))];
+        // The Gate and the Shared Renderer, then the site's Durable Object classes in the shape the Worker upload takes them
+        let mut exports = vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("SharedRenderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))];
         for class in &self.worker.classes {
             let mut entry = vec![("type", text("durable-object"))];
             if let Some(storage) = &class.storage {
@@ -2280,7 +2280,7 @@ impl Resolved {
 }
 
 /// The binding Hermet adds to every Worker: Cloudflare's version metadata (`version_metadata`), from which the Gate
-/// reads the ID of the version it runs as. The ID goes into what the Renderer's responses are cached under, so that a
+/// reads the ID of the version it runs as. The ID goes into what the Shared Renderer's responses are cached under, so that a
 /// deploy starts from an empty cache for everything except the pages that chose to be kept across deploys. A site
 /// cannot give a binding of its own this name.
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
@@ -2697,8 +2697,8 @@ mod tests {
         // The cache is shared by the Worker's versions: Hermet puts the version, or what a kept page was made of, in the key itself
         assert!(json.contains(r#""cache":{"enabled":true,"cross_version_cache":true}"#), "{json}");
         assert!(json.contains(r#""version_metadata":{"binding":"HERMET_WORKER_VERSION"}"#), "{json}");
-        // The Gate bypasses the cache, the Renderer goes through it
-        assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}}"#), "{json}");
+        // The Gate bypasses the cache, the Shared Renderer goes through it
+        assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}}"#), "{json}");
         // Public files: not in the Wrangler-shaped configuration (the reader adds the directory when the site has them)
         assert!(!json.contains("\"assets\""), "{json}");
     }
@@ -2729,7 +2729,7 @@ mod tests {
             concat!(
                 r#"{"name":"w","main":"build/index.js","account_id":"acc","compatibility_date":"2026-11-13","compatibility_flags":["global_fetch_strictly_public"],"#,
                 r#""workers_dev":true,"preview_urls":false,"build":{"command":"worker-build --release --features x"},"cache":{"enabled":true,"cross_version_cache":true},"#,
-                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"#,
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"#,
                 r#""vars":{"GREETING":"hi \"there\"","LIMITS":{"max":3}},"#,
                 r#""d1_databases":[{"binding":"DB","database_id":"d","database_name":"dn"}],"kv_namespaces":[{"binding":"KV","id":"k"}],"#,
                 r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"b","jurisdiction":"eu"}],"triggers":{"crons":["0 * * * *"]},"observability":{"enabled":true}}"#
@@ -2750,7 +2750,7 @@ mod tests {
             small.wrangler_json(),
             concat!(
                 r#"{"name":"w","main":"build/index.js","compatibility_date":"2026-11-13","build":{"command":"worker-build --release"},"cache":{"enabled":true,"cross_version_cache":true},"#,
-                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"triggers":{"crons":[]}}"#
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"triggers":{"crons":[]}}"#
             )
         );
         assert_eq!(small.assets_json(), "{}");
@@ -3210,11 +3210,11 @@ mod tests {
         const COUNTER: DurableObject = DurableObject::binding("COUNTER");
         let w = || Worker::new("w");
         let counter = || exports::durable_object("Counter").storage("sqlite");
-        // The class goes beside the Gate and the Renderer in the shape the upload takes, and the binding in Wrangler's
+        // The class goes beside the Gate and the Shared Renderer in the shape the upload takes, and the binding in Wrangler's
         let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13").unwrap().wrangler_json();
         assert!(
             json.contains(concat!(
-                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}},"#,
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}},"#,
                 r#""Counter":{"type":"durable-object","storage":"sqlite"}}"#
             )),
             "{json}"
@@ -3234,7 +3234,7 @@ mod tests {
         assert!(!json.contains("durable_objects"), "{json}");
         // A site without a class: the exports are the two of Hermet's, as before
         let json = check(w(), "2026-11-13").unwrap().wrangler_json();
-        assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"#) && !json.contains("durable"), "{json}");
+        assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}},"#) && !json.contains("durable"), "{json}");
         // The list replaces the one set before
         let json = check(w().exports([counter()]).exports([exports::durable_object("Room").storage("sqlite")]), "2026-11-13").unwrap().wrangler_json();
         assert!(json.contains("\"Room\"") && !json.contains("\"Counter\""), "{json}");
@@ -3258,7 +3258,7 @@ mod tests {
             (w().exports([exports::durable_object("my-class").storage("sqlite")]), "the class name \"my-class\" in Worker::exports is not usable"),
             (w().exports([exports::durable_object("").storage("sqlite")]), "the class name \"\" in Worker::exports is not usable"),
             (w().exports([exports::durable_object("<class>").storage("sqlite")]), "the class name \"<class>\" in Worker::exports is still a placeholder (<…>)"),
-            (w().exports([exports::durable_object("Renderer").storage("sqlite")]), "the class name Renderer in Worker::exports is an entry point of Hermet's"),
+            (w().exports([exports::durable_object("SharedRenderer").storage("sqlite")]), "the class name SharedRenderer in Worker::exports is an entry point of Hermet's"),
             (w().exports([exports::durable_object("default").storage("sqlite")]), "the class name default in Worker::exports is an entry point of Hermet's"),
             // A rename names a class the Worker exports
             (w().exports([exports::durable_object("Counter").renamed_to("Room")]), "the class Counter is renamed to Room, which Worker::exports does not declare with a storage: add exports::durable_object(\"Room\").storage(…) to the list"),
@@ -3280,13 +3280,13 @@ mod tests {
         let w = || Worker::new("w");
         let counter = || exports::durable_object("Counter").storage("sqlite");
         let all = |state: WebSockets| check(w().websockets(state), "2026-11-13").unwrap();
-        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer,
+        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Shared Renderer,
         // and the two bindings Hermet reaches them through in both. The variable says which of the two states it is
         for (state, word) in [(WebSockets::Enabled, "enabled"), (WebSockets::DisabledKeepData, "disabled-keep-data")] {
             let (resolved, json) = (all(state), all(state).wrangler_json());
             assert!(
                 json.contains(concat!(
-                    r#""Renderer":{"type":"worker","cache":{"enabled":true}},"#,
+                    r#""SharedRenderer":{"type":"worker","cache":{"enabled":true}},"#,
                     r#""HermetWebSocketRoom":{"type":"durable-object","storage":"sqlite"},"HermetWebSocketRegistry":{"type":"durable-object","storage":"sqlite"}}"#
                 )),
                 "{json}"

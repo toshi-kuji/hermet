@@ -2,7 +2,7 @@
 # Usage: python3 tests/reading.py [base URL]   (default: the public demo)
 # It logs in as the demo users alice, bob, carol and nobody-kb (each login writes a session to the Worker's KV); it writes
 # nothing else. Expects the sample data of db/migrations/ and nothing more.
-#  1. The list and an article: 200 from the Renderer (shared HTML), the second request of each a HIT in its cache; an
+#  1. The list and an article: 200 from the Shared Renderer (shared HTML), the second request of each a HIT in its cache; an
 #     unknown article: 404
 #  1b. A tag's page: the cached HTML is the default view and is byte-for-byte the same whatever the query; the Island
 #     registered with query("sort", "page") sends another view only when those two ask for one
@@ -34,19 +34,19 @@ SAME = ["sec-fetch-site: same-origin"]
 # The first request may be a MISS or a HIT (an earlier run may have filled the cache); the second must be a HIT
 for rnd in (1, 2):
     s, h, b = req("/")
-    cache = h.get("x-hermet-renderer-cache")
-    check(f"/ round {rnd}: 200, 7 rows, header island, from the Renderer cache ({'HIT' if rnd == 2 else 'MISS or HIT'})",
+    cache = h.get("x-hermet-shared-renderer-cache")
+    check(f"/ round {rnd}: 200, 7 rows, header island, from the Shared Renderer cache ({'HIT' if rnd == 2 else 'MISS or HIT'})",
           s == 200 and b.count('<li class="row">') == 7 + 1 and 'for="header"' in b and (cache == "HIT" if rnd == 2 else cache in ("MISS", "HIT")),
-          f"{s} rows={b.count('<li class=\"row\">')} (7 articles + the search Island's template row) renderer={cache}")
+          f"{s} rows={b.count('<li class=\"row\">')} (7 articles + the search Island's template row) shared_renderer={cache}")
 for rnd in (1, 2):
     s, h, b = req("/articles/purging-by-tag")
-    cache = h.get("x-hermet-renderer-cache")
-    check(f"article round {rnd}: 200, title, 2 paragraphs, tags, from the Renderer cache ({'HIT' if rnd == 2 else 'MISS or HIT'})",
+    cache = h.get("x-hermet-shared-renderer-cache")
+    check(f"article round {rnd}: 200, title, 2 paragraphs, tags, from the Shared Renderer cache ({'HIT' if rnd == 2 else 'MISS or HIT'})",
           s == 200 and "Purging cached pages by tag</h1>" in b and b.count('class="tag"') == 2 and (cache == "HIT" if rnd == 2 else cache in ("MISS", "HIT")),
-          f"{s} renderer={cache}")
+          f"{s} shared_renderer={cache}")
 s, h, b = req("/articles/no-such-article")
 check("unknown article: 404", s == 404, f"{s}")
-# A tag's pages: the Renderer's HTML is the default view and is the same whatever the query; the Island gets sort and page
+# A tag's pages: the Shared Renderer's HTML is the default view and is the same whatever the query; the Island gets sort and page
 def split(body):
     # (the Patcher's own script in <head> mentions <hermet-patch> in a comment: split at a real fragment)
     shared, _, rest = body.partition("<hermet-patch for=")
@@ -58,15 +58,15 @@ s, h, b = req("/tags/cache")
 s, h, b = req("/tags/cache")
 base_shared, patches = split(b)
 check("/tags/cache: 200, a HIT, the default view (newest first, page 1) in the shared HTML, no Island sent for it",
-      s == 200 and h.get("x-hermet-renderer-cache") == "HIT" and h.get("cache-control") == "private, no-store"
+      s == 200 and h.get("x-hermet-shared-renderer-cache") == "HIT" and h.get("cache-control") == "private, no-store"
       and titles(base_shared) == ["Purging cached pages by tag", "Caching until the next deploy"] and "articles" not in patches and "header" in patches,
-      f"{s} {h.get('x-hermet-renderer-cache')} {titles(base_shared)} patches={sorted(patches)}")
+      f"{s} {h.get('x-hermet-shared-renderer-cache')} {titles(base_shared)} patches={sorted(patches)}")
 def tag_view(query, want_titles, name, extra=lambda html: True):
     s, h, b = req("/tags/cache" + query)
     shared, patches = split(b)
     got = titles(patches.get("articles", "")) if "articles" in patches else None
-    check(name, s == 200 and h.get("x-hermet-renderer-cache") == "HIT" and shared == base_shared and got == want_titles and extra(patches.get("articles", "")),
-          f"{s} {h.get('x-hermet-renderer-cache')} same shared HTML={shared == base_shared} island={got}")
+    check(name, s == 200 and h.get("x-hermet-shared-renderer-cache") == "HIT" and shared == base_shared and got == want_titles and extra(patches.get("articles", "")),
+          f"{s} {h.get('x-hermet-shared-renderer-cache')} same shared HTML={shared == base_shared} island={got}")
 tag_view("?sort=oldest", ["Shared HTML and Islands", "Caching until the next deploy"], "?sort=oldest: the same cached HTML, the Island sends the oldest two",
          lambda html: 'href="/tags/cache?sort=oldest&amp;page=2"' in html and ">Previous<" not in html)
 tag_view("?page=2", ["Shared HTML and Islands"], "?page=2: the Island sends the third article, with Previous and no Next",

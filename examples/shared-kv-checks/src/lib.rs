@@ -1,6 +1,6 @@
 //! A test site, not a sample (2026-11-27): the read and write boundary of a shared-data KV, for tests/shared-kv.cjs.
 //!
-//! - `App::shared_kv(NOTICES)`: the Renderer's loads read it through `Shared::kv_text`, `kv_json`, `kv_bytes`, `kv_html`
+//! - `App::shared_kv(NOTICES)`: the Shared Renderer's loads read it through `Shared::kv_text`, `kv_json`, `kv_bytes`, `kv_html`
 //! - The Gate (a form, an API, a Server Island) gets the same KV from `Bindings::kv(NOTICES)` (since 2026-11-28; refused
 //!   before) and can read it through `Deps::shared()` too
 //! - The scheduled job writes it with `CronDeps::shared_kv`
@@ -64,10 +64,10 @@ mod worker_entry {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
-    /// Renderer: cache enabled.
-    #[event(fetch, entrypoint = "Renderer")]
-    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+    /// Shared Renderer: cache enabled.
+    #[event(fetch, entrypoint = "SharedRenderer")]
+    async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// The scheduled job: writes the shared-data KV (gate::cron).

@@ -1,5 +1,5 @@
 // hermet-patch / hermet-end (plan 8.1)
-// Moves the fragments the Gate streams after the Renderer into the data-island elements.
+// Moves the fragments the Gate streams after the Shared Renderer into the data-island elements.
 // When the <hermet-end> at the end of a fragment is connected, the contents of its parent <hermet-patch> have been fully read.
 // Loaded with a plain <script> in <head> (no defer, no module) so it takes effect in order as the HTML streams in.
 "use strict";

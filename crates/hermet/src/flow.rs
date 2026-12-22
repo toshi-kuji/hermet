@@ -168,7 +168,7 @@ mod tests {
         let mut h = ExtraHeaders::new();
         assert!(h.add("permissions-policy", "camera=()").is_ok());
         assert!(h.add("X-Site-Version", "42").is_ok());
-        for name in ["Content-Security-Policy", "cache-control", "Set-Cookie", "location", "content-type", "cf-cache-status", "x-hermet-renderer-cache", "cache-tag"] {
+        for name in ["Content-Security-Policy", "cache-control", "Set-Cookie", "location", "content-type", "cf-cache-status", "x-hermet-shared-renderer-cache", "cache-tag"] {
             assert_eq!(h.add(name, "x"), Err(HeaderRefused::Owned(name.to_ascii_lowercase())), "{name}");
         }
         // Not on the allow list: CORS, anything that changes caching or body handling, unknown headers

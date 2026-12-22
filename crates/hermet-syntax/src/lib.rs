@@ -757,10 +757,10 @@ fn rel_has_canonical(raw: &str) -> bool {
     }
 }
 
-/// Checks the Renderer runs before returning the rendered page (plan 8.1, 8.4). Returns what is actually sent (cut after the last `</body>`).
+/// Checks the Shared Renderer runs before returning the rendered page (plan 8.1, 8.4). Returns what is actually sent (cut after the last `</body>`).
 ///
 /// The Gate streams the end tags after the Island fragments (D1), so the checks run on the cut HTML (anything placed after `</body>`
-/// is not sent, so it is not counted). In order: placeholders against registrations, then placement of `{hermet:head}`. If either fails, the Renderer returns 500 without caching.
+/// is not sent, so it is not counted). In order: placeholders against registrations, then placement of `{hermet:head}`. If either fails, the Shared Renderer returns 500 without caching.
 /// `head` is the string rendered for `{hermet:head}`. It is empty if the build produced no JS, and then placement is not checked.
 pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -> Result<&'a str, String> {
     // Find the last </body>, including uppercase or with whitespace (</BODY>, </body >). Do not cut at text inside <style>, <script>, comments, or attribute values
@@ -774,7 +774,7 @@ pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -
 }
 
 /// A Client Island's JS that is loaded only on the pages that have its element (`<script for="x-chart">`; Issue #53):
-/// the custom elements it is for, and the file. The build lists them in `Generated`; the Renderer and the Gate read a
+/// the custom elements it is for, and the file. The build lists them in `Generated`; the Shared Renderer and the Gate read a
 /// page's HTML against the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ElementScript<'a> {
@@ -788,7 +788,7 @@ pub struct ElementScript<'a> {
 
 impl ElementScript<'_> {
     /// The `<script>` of this file in `{hermet:head}`: the same form as every Client Island's. The build writes the head
-    /// with it and the Renderer finds it there with it, so there is one place that says how it is written.
+    /// with it and the Shared Renderer finds it there with it, so there is one place that says how it is written.
     pub fn head_tag(&self) -> String {
         module_script(self.src, self.integrity)
     }
@@ -1268,7 +1268,7 @@ pub fn fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
 }
 
 /// A scoped template stylesheet that is only needed on pages containing one of its renamed local classes.
-/// Mirrors [`ElementScript`]: the Renderer (or static generation after `assemble`) drops unused ones from
+/// Mirrors [`ElementScript`]: the Shared Renderer (or static generation after `assemble`) drops unused ones from
 /// `{hermet:head}`, and the Gate prepends any needed by a streamed Server Island fragment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageStyle<'a> {
@@ -2840,7 +2840,7 @@ const K: [u32; 64] = [
 ];
 
 /// The binding every Worker gets from Hermet's configuration: Cloudflare's version metadata, from which the Gate and the
-/// Renderer read the ID of the version they run as (`hermet-config` writes it under the same name, and refuses a site's
+/// Shared Renderer read the ID of the version they run as (`hermet-config` writes it under the same name, and refuses a site's
 /// binding of that name; a test of `hermet-build` compares the two).
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 
@@ -2872,23 +2872,24 @@ pub const WEBSOCKET_BINDING_PREFIX: &str = "HERMET_WEBSOCKET_";
 /// then the ID. The runtime's macro writes it under this name, and `hermet build` reads it there.
 pub const WEBSOCKET_ROUTES_SECTION: &str = "hermet_websocket_routes";
 
-/// The Renderer's internal path that `hermet build` asks once, in the `workerd` it starts for the Worker it has just
-/// built, to know that the Worker completes its manifest (#398). The Renderer is a named entry point: nothing outside
+/// The Shared Renderer's internal path that `hermet build` asks once, in the `workerd` it starts for the Worker it has just
+/// built, to know that the Worker completes its manifest (#398). The Shared Renderer is a named entry point: nothing outside
 /// the Worker reaches this path. The number at the end is the version of what is asked and answered.
-pub const MANIFEST_CHECK_PATH: &str = "/__hermet/manifest-check/1";
+pub const MANIFEST_CHECK_PATH: &str = "/__hermet/manifest-check/2";
 
-/// The text binding whose value the Renderer answers [`MANIFEST_CHECK_PATH`] with: a random value that `hermet build`
+/// The text binding whose value the Shared Renderer answers [`MANIFEST_CHECK_PATH`] with: a random value that `hermet build`
 /// makes for each check and gives only to the `workerd` it starts, never in the request. Without the binding (every
 /// Worker that `hermet build` did not start for the check), the path is what any other path without a route is.
 pub const MANIFEST_CHECK_BINDING: &str = "HERMET_MANIFEST_CHECK";
 
 /// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the
-/// version of the check (1). The runtime writes it beside the Renderer, and `hermet build` reads it before it starts
+/// version of the check. The runtime writes it beside the Shared Renderer, and `hermet build` reads it before it starts
 /// `workerd`, so that a Worker built with a Hermet older than the check is told apart from one whose check failed.
 pub const MANIFEST_CHECK_SECTION: &str = "hermet_manifest_check";
 
-/// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for.
-pub const MANIFEST_CHECK_VERSION: u8 = 1;
+/// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for. Version 1 was asked of
+/// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.
+pub const MANIFEST_CHECK_VERSION: u8 = 2;
 
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -3419,7 +3420,7 @@ mod tests {
         assert!(insert_alternates("<html><body></body></html>", &links).unwrap_err().contains("no <head>"));
     }
 
-    /// A JSON-LD data block (`Markup::json_ld` in hermet; Issue #145) in a rendered page: what the Renderer does to a
+    /// A JSON-LD data block (`Markup::json_ld` in hermet; Issue #145) in a rendered page: what the Shared Renderer does to a
     /// page before it returns it leaves the block as it is, in the head and in the body, and what the block says is
     /// not read as the page's own tags.
     #[test]
@@ -3472,7 +3473,7 @@ mod tests {
         // Not elements: a longer name, text, an attribute value, a comment, the title in <head>
         assert_eq!(trimmed("<x-chart-legend></x-chart-legend><x-menus></x-menus>"), (false, false));
         assert_eq!(trimmed("<p>&lt;x-chart&gt; <a title=\"<x-menu>\">x</a></p><!-- <x-chart> -->"), (false, false));
-        // The trimmed page still passes the Renderer's check with the head it now has
+        // The trimmed page still passes the Shared Renderer's check with the head it now has
         let html = page("<x-chart></x-chart>");
         let out = drop_unused_scripts(&html, &head, &scripts);
         let now = head.replacen(&menu.head_tag(), "", 1);
@@ -4271,7 +4272,7 @@ mod tests {
     }
 
     #[test]
-    fn renderer_html_checks() {
+    fn shared_renderer_html_checks() {
         let head = "<script>HP</script>";
         let page = |head_part: &str, body: &str| format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>");
         // What is returned stops just before the last </body>
@@ -4771,7 +4772,7 @@ mod tests {
         assert_postprocess_parity(inert, &[], "", &[], Some("https://example.com/"));
         assert_postprocess_parity("<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>", &[], "", &[], Some("https://example.com/"));
 
-        // renderer_html_checks cases
+        // shared_renderer_html_checks cases
         let hp = "<script>HP</script>";
         let doc = |head_part: &str, body: &str| format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>");
         assert_postprocess_parity(&doc(hp, "<p>x</p>"), &[], hp, &[], None);

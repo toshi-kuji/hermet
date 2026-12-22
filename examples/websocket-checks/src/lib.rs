@@ -583,10 +583,10 @@ mod worker_entry {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
-    /// Renderer: cache enabled.
-    #[event(fetch, entrypoint = "Renderer")]
-    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+    /// Shared Renderer: cache enabled.
+    #[event(fetch, entrypoint = "SharedRenderer")]
+    async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     // Hermet's two classes for WebSocket routes, in the modes whose state has the Worker export them. A room runs

@@ -2273,12 +2273,12 @@ impl WebSocketRoomObject {
 }
 
 /// Hermet's two Durable Object classes for the site's WebSocket routes, written into the site's code: once, in
-/// `src/lib.rs`, beside the Gate and the Renderer, with the site's manifest.
+/// `src/lib.rs`, beside the Gate and the Shared Renderer, with the site's manifest.
 ///
 /// ```ignore
 /// #[cfg(target_arch = "wasm32")]
 /// mod worker_entry {
-///     // … the Gate and the Renderer
+///     // … the Gate and the Shared Renderer
 ///     hermet::websocket_classes!(manifest::app());
 /// }
 /// ```
@@ -2298,7 +2298,7 @@ impl WebSocketRoomObject {
 ///
 /// The site declares neither class in `Worker::exports` and writes no binding for them.
 ///
-/// The site's package needs `worker` among its dependencies, as it does for the Gate and the Renderer.
+/// The site's package needs `worker` among its dependencies, as it does for the Gate and the Shared Renderer.
 #[macro_export]
 macro_rules! websocket_classes {
     ($app:expr) => {

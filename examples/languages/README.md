@@ -35,7 +35,7 @@ Not deployed. It is the code to read for a site in more than one language, and `
    the Gate answers 404.
 4. `GET /posts/b` with `Accept-Language: ja`: the Gate finds that `/posts/b` was written in English only, and
    redirects (302) to `/en/posts/b`. `GET /posts/zzz`: written in no language, so a 404, with no redirect.
-5. `GET /ja/hello`: the Renderer renders the page in Japanese, and the Server Island on it gets Japanese too.
+5. `GET /ja/hello`: the Shared Renderer renders the page in Japanese, and the Server Island on it gets Japanese too.
 6. The render program writes each file of `content/docs/en/` and `content/docs/ja/` at the URL of its language
    (`ja/start.md` is `/ja/docs/start/`), in that language, with a navigation of that language's pages. The paths of
    the folder's pages go into the record too: `GET /docs/start` with `Accept-Language: ja` is redirected to

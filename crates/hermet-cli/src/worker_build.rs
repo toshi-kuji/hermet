@@ -2,7 +2,7 @@
 //!
 //! A site's build runs `worker-build`. The one Hermet needs is not a release yet: it is a commit of workers-rs
 //! ([`hermet_build::WORKER_BUILD_REV`]), and the worker-build of crates.io with the same version number does not emit the
-//! Renderer entrypoint. So that nobody has to install it by hand, a command that builds (`hermet build`, `hermet dev`,
+//! Shared Renderer entrypoint. So that nobody has to install it by hand, a command that builds (`hermet build`, `hermet dev`,
 //! `hermet deploy`) installs it once, with cargo, under the cache folder
 //! (`<cache>/hermet/worker-build/<commit>/bin/worker-build`), and uses it from there.
 //!

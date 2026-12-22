@@ -9,7 +9,7 @@ pub async fn private_default(_deps: GetDeps, session: Session, _params: RoutePar
     Ok(Some(File::bytes(FileKind::Csv, format!("user\n{}\n", session.user.id).into_bytes()).download_as("me.csv")))
 }
 
-/// `GET /audio-shared/{slug}/{num}`: the same read-aloud for everyone (`Download::public_file`; cached by the Renderer, which also handles Range).
+/// `GET /audio-shared/{slug}/{num}`: the same read-aloud for everyone (`Download::public_file`; cached by the Shared Renderer, which also handles Range).
 /// Reads the public audio (`shared/{slug}/{num}.mp3`), separate from the members-only audio (`{slug}/{num}.mp3`). 404 for articles that do not exist.
 pub async fn shared(shared: Shared, params: RouteParams) -> Result<Option<File>> {
     let slug = params.require("slug")?;

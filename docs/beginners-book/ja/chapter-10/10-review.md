@@ -4,7 +4,7 @@
 
 ### 3つのキャッシュ戦略の比較と確認手順
 
-`clock::load` の実装は変えず、`src/manifest.rs` の `/clock` 行のキャッシュ指定だけを3通りに切り替えました。ローカルの `hermet dev` での観測結果は次のとおりです（右列は `x-hermet-renderer-cache-control` と `x-hermet-renderer-cache` の順）。
+`clock::load` の実装は変えず、`src/manifest.rs` の `/clock` 行のキャッシュ指定だけを3通りに切り替えました。ローカルの `hermet dev` での観測結果は次のとおりです（右列は `x-hermet-shared-renderer-cache-control` と `x-hermet-shared-renderer-cache` の順）。
 
 | 書店の人が決めること | 手元で使った指定 | もう一度開くと | 主なヘッダーの値 |
 |---|---|---|---|
@@ -14,7 +14,7 @@
 
 本番環境では次の2点がローカルと異なります。
 
-- `Cache::None` でも `x-hermet-renderer-cache` が出力され、再生成時に `EXPIRED` などの値が現れることがある。
+- `Cache::None` でも `x-hermet-shared-renderer-cache` が出力され、再生成時に `EXPIRED` などの値が現れることがある。
 - デプロイ時はバージョン付きキャッシュキーにより、`.until_deploy()` だけでなく `Cache::Ttl` を含む全ルートが新しいキャッシュから開始する。
 
 いずれの設定でもHTMLに対するブラウザ向けヘッダーは `Cache-Control: private, no-store` であり、ブラウザキャッシュで再利用されたのはハッシュ付きJS（`counter.*.js`、`Size` 列 `(memory cache)`）です。
@@ -22,12 +22,12 @@
 キャッシュの挙動を調査する際は、再読み込みしたことを確認したうえで次の3ヘッダーを切り分けて読みます。
 
 - `Cache-Control`：ブラウザがキャッシュ保存してよいか。
-- `x-hermet-renderer-cache-control`：Rendererがエッジキャッシュへ出した方針。
-- `x-hermet-renderer-cache`：実際にエッジキャッシュが `HIT` / `MISS` だったか（ローカルの `Cache::None` では出力されない）。
+- `x-hermet-shared-renderer-cache-control`：Shared Rendererがエッジキャッシュへ出した方針。
+- `x-hermet-shared-renderer-cache`：実際にエッジキャッシュが `HIT` / `MISS` だったか（ローカルの `Cache::None` では出力されない）。
 
 ### 理解度チェック
 
-1. `/clock` のレスポンスに `Cache-Control: private, no-store` と `x-hermet-renderer-cache: HIT` が同時に含まれていました。ブラウザが指示に違反したのでしょうか。
+1. `/clock` のレスポンスに `Cache-Control: private, no-store` と `x-hermet-shared-renderer-cache: HIT` が同時に含まれていました。ブラウザが指示に違反したのでしょうか。
 2. `200 OK` と `MISS` が同時に返ってきました。時計のファイルが見つからなかったのでしょうか。
 3. TTLが10秒のページが正午（12:00:00）に初回生成されました。同じ拠点へ6秒後と12秒後にアクセスした場合（途中追い出しなし・処理時間無視）、それぞれ何時何分何秒が表示されますか。
 4. TTLが10秒の `/clock` を開いたまま20秒放置しました。画面の時刻は2回変わりますか。
@@ -38,11 +38,11 @@
 
 #### 1　ブラウザキャッシュとエッジキャッシュの違い
 
-ブラウザは指示を守っています。`Cache-Control: private, no-store` はブラウザキャッシュへの保存禁止であり、`x-hermet-renderer-cache: HIT` はリクエスト先（Gateの後ろ、Rendererの前）のエッジキャッシュでヒットしたことを示します。別ユーザーの初回アクセスでもエッジキャッシュがあれば `HIT` になります。
+ブラウザは指示を守っています。`Cache-Control: private, no-store` はブラウザキャッシュへの保存禁止であり、`x-hermet-shared-renderer-cache: HIT` はリクエスト先（Gateの後ろ、Shared Rendererの前）のエッジキャッシュでヒットしたことを示します。別ユーザーの初回アクセスでもエッジキャッシュがあれば `HIT` になります。
 
 #### 2　200 OKとMISSの意味の違い
 
-ページは正常に取得できています。`200 OK` はリクエストに対してHTMLを正常に返せたことを示し、`MISS` はエッジキャッシュに有効なエントリがなくRenderer（`clock::load`）を実行したことを示します。
+ページは正常に取得できています。`200 OK` はリクエストに対してHTMLを正常に返せたことを示し、`MISS` はエッジキャッシュに有効なエントリがなくShared Renderer（`clock::load`）を実行したことを示します。
 
 #### 3　TTLの起算点と有効期限
 
@@ -65,14 +65,14 @@
 | 初出 | 言葉 | 思い出す手がかり |
 |---|---|---|
 | 10-2 | `worker::Date::now()` | Workersランタイム上で現在の日時を読み取る呼び出し |
-| 10-2 | `.cache(Cache::None)` | エッジキャッシュを再利用せずリクエストごとにRendererで生成する指定 |
+| 10-2 | `.cache(Cache::None)` | エッジキャッシュを再利用せずリクエストごとにShared Rendererで生成する指定 |
 | 10-2 | UTC | 協定世界時。コンピューター共通の基準時刻（日本標準時より9時間遅い） |
 | 10-3 | ブラウザキャッシュ | ブラウザがレスポンスをローカルに保存して再利用する仕組み |
 | 10-3 | レスポンスヘッダー | レスポンス本文に添えて扱い方などを伝えるメタ情報 |
 | 10-3 | `Cache-Control` | キャッシュへの保存可否や再利用条件を伝えるヘッダー |
 | 10-3 | `private` | 複数ユーザーで共有されるキャッシュへの保存を禁止する指定 |
 | 10-3 | `no-store` | 後続リクエストのためにキャッシュへ保存すること自体を禁止する指定 |
-| 10-3 | `x-hermet-renderer-cache-control` | Rendererが出力したキャッシュ方針を確認するためのヘッダー |
+| 10-3 | `x-hermet-shared-renderer-cache-control` | Shared Rendererが出力したキャッシュ方針を確認するためのヘッダー |
 | 10-3 | `no-cache` | 再利用前に毎回オリジンへ再検証を求める指定（保存禁止ではない） |
 | 10-3 | `immutable` | 有効期間中はファイル内容が不変であり再検証不要であることを示す指定 |
 | 10-3 | `(memory cache)` | DevToolsの「Size」列に出る、ブラウザキャッシュから返された印 |
@@ -80,10 +80,10 @@
 | 10-4 | TTL | キャッシュを有効とみなす期間（Time To Live） |
 | 10-4 | `public` | 共有キャッシュへの保存を許可する指定 |
 | 10-4 | `max-age` | キャッシュを有効とみなす秒数の指定 |
-| 10-6 | `x-hermet-renderer-cache` | エッジキャッシュの照合結果（`cf-cache-status`）をGateが転記したヘッダー |
-| 10-6 | `MISS` | 有効なキャッシュがなくRendererへ問い合わせた記録 |
+| 10-6 | `x-hermet-shared-renderer-cache` | エッジキャッシュの照合結果（`cf-cache-status`）をGateが転記したヘッダー |
+| 10-6 | `MISS` | 有効なキャッシュがなくShared Rendererへ問い合わせた記録 |
 | 10-6 | `HIT` | 有効なキャッシュが見つかり、そこから返した記録 |
-| 10-6 | `EXPIRED` | 本番環境で期限切れキャッシュをRendererで作り直したときに出る記録 |
+| 10-6 | `EXPIRED` | 本番環境で期限切れキャッシュをShared Rendererで作り直したときに出る記録 |
 | 10-7 | 有効期限 | 保存されたキャッシュをそのまま再利用できる期間の終了時点 |
 | 10-8 | キャッシュキー | キャッシュエントリを識別するキー。サイトのバージョン情報も含まれる |
 

@@ -82,7 +82,7 @@ Choosing D1 still leaves a question. Should the same function read both the cata
 | My own stars | Chapter 27’s `/shelf` and `.only_for([MEMBER])` | Limit who can open the page. Read the stars in a Server Island and narrow them down by member ID. |
 | A CSV of my shelf | Chapter 28’s `Download::private` and `.only_for([MEMBER])` | Check the member on every download and select the rows to give that person. |
 
-You pass an entire database to `.shared_d1`. Hermet can’t automatically tell that a particular column is for members only. Check both what the Renderer building the shared HTML can access and which columns the SQL actually selects. Keeping just the shared data in a separate store can limit how much member information a mistaken query could reach.
+You pass an entire database to `.shared_d1`. Hermet can’t automatically tell that a particular column is for members only. Check both what the Shared Renderer building the shared HTML can access and which columns the SQL actually selects. Keeping just the shared data in a separate store can limit how much member information a mistaken query could reach.
 
 Handle work that depends on the session on the Gate side, dividing it among Server Islands, forms, APIs, and other parts as needed. Even with `.only_for` restricting access to members, Tanaka and Suzuki are both members. To choose the rows, you need the individual ID verified through the session. This version of Hermet won’t let you register the KV namespace used for sessions with `.shared_kv` as well.
 

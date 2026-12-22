@@ -63,7 +63,7 @@ runs:
         restore-keys: |
           hermet-cli-${{ runner.os }}-
 
-    # Head of workers-rs PR #1079, which Hermet relies on. worker-build 0.9.0 from crates.io does not emit the Renderer entrypoint,
+    # Head of workers-rs PR #1079, which Hermet relies on. worker-build 0.9.0 from crates.io does not emit the Shared Renderer entrypoint,
     # so always install from this commit (same as worker in [workspace.dependencies] of Cargo.toml)
     - name: worker-build
       if: inputs.tools == 'build' || inputs.tools == 'worker-build'

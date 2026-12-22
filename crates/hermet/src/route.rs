@@ -121,7 +121,7 @@ enum Segment {
 #[derive(Debug, Clone)]
 pub struct Pattern(Vec<Segment>);
 
-/// Path prefixes Hermet uses (`/assets/`: hashed assets, `/__hermet/`: the entry point between the Gate and the Renderer).
+/// Path prefixes Hermet uses (`/assets/`: hashed assets, `/__hermet/`: the entry point between the Gate and the Shared Renderer).
 /// The manifest cannot place routes here, and the Gate does not send requests under them to page matching.
 pub const RESERVED_SEGMENTS: [&str; 3] = ["assets", "static", "__hermet"];
 
@@ -202,7 +202,7 @@ impl Pattern {
             })
     }
 
-    /// Whether it is under a path Hermet uses: `/assets/` (hashed assets, served by the Gate first) and `/__hermet/` (the entry point between the Gate and the Renderer).
+    /// Whether it is under a path Hermet uses: `/assets/` (hashed assets, served by the Gate first) and `/__hermet/` (the entry point between the Gate and the Shared Renderer).
     /// A page or form placed here would either be mistaken for an asset or never be reached.
     pub fn reserved(&self) -> bool {
         matches!(self.0.first(), Some(Segment::Fixed(f)) if RESERVED_SEGMENTS.contains(&f.as_str()))
@@ -254,7 +254,7 @@ impl Pattern {
 
 /// Picks the one route among those that answer GET (pages, public text) that matches `path` (decided 2026-11-19 after a review comment).
 /// The rule is `Pattern::beats`: the one whose fixed segment comes first wins. It does not depend on registration order or route kind.
-/// The Gate and the Renderer both choose with this, so they choose the same route. Before, public text was checked before pages, so
+/// The Gate and the Shared Renderer both choose with this, so they choose the same route. Before, public text was checked before pages, so
 /// adding public text at `/docs/{slug}` hid the `/docs/search` page. Pages among themselves were also decided by registration order.
 pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, path: &str) -> Option<(T, RouteParams)> {
     let mut best: Option<(&Pattern, T, RouteParams)> = None;

@@ -1,4 +1,4 @@
-// Checks the per-member-type Renderers (plan 7.3, P6 in 5.7, V13).
+// Checks the per-member-type Shared Renderers (plan 7.3, P6 in 5.7, V13).
 //  1. Guests are sent from /offers to the login page (only_for)
 //  2. REGULAR and VIP get different HTML
 //  3. Production only: a purge (by URL and by tag) removes both member types' entries. Also measures how long it takes to reach the world
@@ -45,7 +45,7 @@ function get(path, user, method = "GET", body) {
     status,
     location: header("location"),
     date: header("date"),
-    cache: header("x-hermet-renderer-cache"),
+    cache: header("x-hermet-shared-renderer-cache"),
     colo: (header("cf-ray") || "").split("-").pop(),
     offers: (html.match(/data-offers="([a-z]+)"/) || [])[1],
     at: (html.match(/data-rendered-at="([^"]+)"/) || [])[1],

@@ -441,16 +441,16 @@ async fn no_language_api(_deps: hermet::GetDeps, _session: Option<Session>, _que
 mod worker_entry {
     use worker::*;
 
-    /// Gate: cache disabled. Calls the Renderer for a page
+    /// Gate: cache disabled. Calls the Shared Renderer for a page
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
         hermet::gate(hermet::cached_app!(crate::app), req, env, ctx).await
     }
 
-    /// Renderer: cache enabled (hermet dev's stand-in here)
-    #[event(fetch, entrypoint = "Renderer")]
-    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(hermet::cached_app!(crate::app), req, env, ctx).await
+    /// Shared Renderer: cache enabled (hermet dev's stand-in here)
+    #[event(fetch, entrypoint = "SharedRenderer")]
+    async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::shared_renderer(hermet::cached_app!(crate::app), req, env, ctx).await
     }
 
     /// The queue: Hermet calls its consumer once per message (`translated`)

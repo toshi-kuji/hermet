@@ -12,7 +12,7 @@ Although both Aki’s profile and the business hours work locally, keep the URL 
 
 ### Pre-launch checks from an operator’s perspective
 
-- **Account-wide traffic estimates**: Separate baseline traffic from other Workers on the same account from expected announcement traffic. Note that Hermet always uses Workers Caching—under paid-plan tables, static assets and Gate-to-Renderer calls count at normal rates, while free-plan counting is undocumented.
+- **Account-wide traffic estimates**: Separate baseline traffic from other Workers on the same account from expected announcement traffic. Note that Hermet always uses Workers Caching—under paid-plan tables, static assets and the Gate’s calls to the Shared Renderer count at normal rates, while free-plan counting is undocumented.
 - **Separate destination from secrets**: Verify both the account ID and Worker name (`hidamari`), and never share an API token to confirm which account is selected.
 - **Version URL exposure**: Because Hermet enables public version URLs (`preview URLs`) by default, “we can fix it after deploying” is not safe—remove all non-public data before deploying.
 
@@ -47,7 +47,7 @@ Although both Aki’s profile and the business hours work locally, keep the URL 
 | 4-2 | Workers Free, Workers Paid | Daily-capped free plan vs. monthly base-fee + usage-based paid plan |
 | 4-2 | Static asset | Pre-built file such as prerendered HTML or JS served directly |
 | 4-2 | Workers Caching | Response caching feature always enabled on Hermet sites |
-| 4-2 | Gate, Renderer | Entry points inside a Hermet Worker for incoming requests and shared HTML rendering |
+| 4-2 | Gate, Shared Renderer | Entry points inside a Hermet Worker for incoming requests and shared HTML rendering |
 | 4-2 | UTC | Global time standard (Workers Free resets daily at midnight UTC / 9 a.m. JST) |
 | 4-2 | CPU time | Time actively executing Worker code (excludes I/O wait time) |
 | 4-2 | Millisecond | One thousandth of a second (`ms`) |

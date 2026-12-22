@@ -11,7 +11,7 @@ Nothing a visitor types is stored or shown to others: a visitor sends one of fiv
 | `cloudflare.rs` | The state of the site's WebSocket routes: `.websockets(WebSockets::Enabled)`. One mode; nothing is read from the environment |
 | `src/rooms.rs` | The route's typed constant (`ROOMS`) with the three types of its messages, the function that chooses the room at the handshake, the four callbacks that run in the room, and the form's handler that sends to a room |
 | `src/manifest.rs` | The two pages, `Form::at("/bell", rooms::ring)`, and the route at `/rooms/{room}/ws` |
-| `src/lib.rs` | The entries of the Worker (the Gate and the Renderer), and Hermet's two Durable Object classes for the routes: `hermet::websocket_classes!(manifest::app());` |
+| `src/lib.rs` | The entries of the Worker (the Gate and the Shared Renderer), and Hermet's two Durable Object classes for the routes: `hermet::websocket_classes!(manifest::app());` |
 | `src/components/room.html` | The Client Island `<x-room>`: it opens the connection from the page, shows what arrives, and sends a word when a button is pressed |
 | `src/pages/` | The home page and a room's page. Their HTML is shared and cached; nothing that is said in a room is in it |
 | `tests/local.py` | The handshake, the rooms and the form on `hermet dev`, with a WebSocket client on a plain socket |

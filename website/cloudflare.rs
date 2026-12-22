@@ -2,7 +2,7 @@
 // A static generation site (Build::prerender()): every page becomes finished HTML at build time, and there is no storage.
 // Production is mode default: the Worker hermet-website, which serves https://hermet.build . The domain is assigned to the
 // Worker in the Cloudflare dashboard, not here (website/README.md).
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 pub fn site() -> Site {

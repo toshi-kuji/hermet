@@ -121,13 +121,13 @@ const styled = (page) => page.evaluate(() => getComputedStyle(document.querySele
     // 2. Online
     const online = await open("/");
     const cached = await search(online.page, "cached");
-    check("online, the search finds the note whose text has the word", cached.found === "/notes/renderer/" && JSON.stringify(cached.links) === '["The Renderer"]', cached);
+    check("online, the search finds the note whose text has the word", cached.found === "/notes/shared-renderer/" && JSON.stringify(cached.links) === '["The Shared Renderer"]', cached);
     const none = await search(online.page, "nothing-has-this");
     check("a word no note has finds none", none.found === "" && none.links.length === 0, none);
     check("online, the site's CSS is applied", await styled(online.page));
     check("the first version is installed", await installed(online.page, v1));
     const kept = await online.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
-    check("the Service Worker stores the pages, the search box's JS, the index and the CSS file", ["/", "/notes/gate/", "/notes/islands/", "/notes/renderer/", first.box, first.index, first.css].every((p) => kept.includes(p)), kept);
+    check("the Service Worker stores the pages, the search box's JS, the index and the CSS file", ["/", "/notes/gate/", "/notes/islands/", "/notes/shared-renderer/", first.box, first.index, first.css].every((p) => kept.includes(p)), kept);
     check("the browser reported nothing (no CSP or Trusted Types violation, no error)", errors.length === 0, errors.join(" / "));
     await closeAll();
     errors.length = 0;

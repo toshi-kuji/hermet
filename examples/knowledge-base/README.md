@@ -4,8 +4,8 @@ A knowledge base. One site that uses different Hermet entry points for different
 
 | Data | Who sees it | Entry point | Cached |
 |---|---|---|---|
-| Published articles | Everyone | Pages: the list `/` and each article `/articles/{slug}`, rendered by the Renderer from the `articles` table | Yes (an hour, or until purged by the `articles` tag) |
-| A tag's articles in another order or on another page | Everyone | A Server Island of `/tags/{tag}` registered `with query("sort", "page")`. The page itself (newest first, page 1) is rendered by the Renderer and cached | The page: yes. The Island's view: never |
+| Published articles | Everyone | Pages: the list `/` and each article `/articles/{slug}`, rendered by the Shared Renderer from the `articles` table | Yes (an hour, or until purged by the `articles` tag) |
+| A tag's articles in another order or on another page | Everyone | A Server Island of `/tags/{tag}` registered `with query("sort", "page")`. The page itself (newest first, page 1) is rendered by the Shared Renderer and cached | The page: yes. The Island's view: never |
 | What a visitor searches for | That visitor | `Api::get("/api/search")`: a Client Island sends `?q=…`; the API reads the same shared data | Never |
 | A user's own posts | That user | `Download::private("/my/posts.csv")`: needs a session; reads only that user's rows in the `posts` table | Never |
 
@@ -95,7 +95,7 @@ author's text and the reasons; the editor approves a post, and it is an article 
 - **An input that is not saved.** The form's handler answers with the posting page itself, status 422
   (`Reject::Invalid`, `InvalidPage::in_layout`): the page in the site's layout, the form holding the author's text and
   the reasons. Nothing is kept anywhere for it, and the response is `private, no-store`: nothing of an author's text is
-  in the HTML the Renderer caches. It is there without JS (the header Island of that page, like any Island, needs JS:
+  in the HTML the Shared Renderer caches. It is there without JS (the header Island of that page, like any Island, needs JS:
   with JS off it stays the guest's). Until 2026-11-28 a form could answer only with a 303, and the sample held the input
   in a table (`post_inputs`: one row per author, an hour, 500 authors at most) to show it on a second page through a
   Server Island; migration 0007 drops the table (apply it only after the build without the table is deployed: the build before it writes to the table on every refused input).
@@ -111,7 +111,7 @@ author's text and the reasons; the editor approves a post, and it is an article 
 
 Checked against `hermet dev` with local storage (`sh tests/local.sh`; 2026-11-29; `tests/posting.py` 21 checks and
 `tests/publishing.py` 18 with curl, `tests/posting-browser.cjs` 9 in Chromium (JS off and on), all passed). `hermet dev`
-keeps a local stand-in for the Renderer's cache and purge, so the checks of a HIT and of the purge run locally too (until
+keeps a local stand-in for the Shared Renderer's cache and purge, so the checks of a HIT and of the purge run locally too (until
 2026-11-28 the local run was `wrangler dev`, which has neither, and they were passed over). Cloudflare's own cache and
 purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, the same checks):
 
@@ -155,7 +155,7 @@ node tests/browser.cjs [base URL]     # Chromium (Playwright): the search Island
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
 reaches the demo's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
-workerd (downloaded once), with local D1 and KV and a local stand-in for the Renderer's cache and purge. (Of the checks
+workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (Of the checks
 themselves, `tests/posting-browser.cjs` runs on Node.js with Playwright; the others are Python.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
 
@@ -192,15 +192,15 @@ deploy of 13a129f, when six pages were compared before and after and differed by
 What the checks saw:
 
 
-- The list (7 articles) and an article are 200 from the Renderer, and the second request of each is a HIT in its cache
-  (`x-hermet-renderer-cache`; the script asserts it). By hand, right after the deploy, an article no check had opened
+- The list (7 articles) and an article are 200 from the Shared Renderer, and the second request of each is a HIT in its cache
+  (`x-hermet-shared-renderer-cache`; the script asserts it). By hand, right after the deploy, an article no check had opened
   was a MISS, then a HIT. An unknown article is 404.
 - A tag's pages: `/tags/cache` is a HIT with the newest two articles in the shared HTML and no fragment for the Island.
   With `?sort=oldest`, `?page=2` or both, the shared HTML is byte-for-byte the same (still a HIT) and the Island's
   fragment holds that view; an undeclared query (`utm_source`, a broken `x=%zz`), the default spelled out, and values not
   understood (`sort=<script>…`, `page=abc`) send no fragment; a broken `sort=%zz` is dropped alone and `page=2` still
   applies; `page=2&page=1` is page 2; a page past the end is a note, not an error; unknown or malformed tags are 404. In
-  Chromium the listing is replaced, "Next" keeps the order, and without a query the Renderer's listing stays untouched;
+  Chromium the listing is replaced, "Next" keeps the order, and without a query the Shared Renderer's listing stays untouched;
   with JS off, `?sort=oldest` shows the default listing.
 - A required route value (`RouteParams::require`), by case:
 

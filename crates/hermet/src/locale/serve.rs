@@ -1,5 +1,5 @@
 //! What a site with languages adds to Hermet's runtime (Issue #302): the routing per language in the Gate and the
-//! Renderer, the language of the page being rendered, the site's default language, and what `App::locales` checks.
+//! Shared Renderer, the language of the page being rendered, the site's default language, and what `App::locales` checks.
 //! Only with the Cargo feature `locales`: the Worker of a site without it has none of this.
 
 use super::*;
@@ -109,7 +109,7 @@ impl PageLangs {
     }
 }
 
-/// The language a page is rendered in, as the Renderer and the templates need it.
+/// The language a page is rendered in, as the Shared Renderer and the templates need it.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageLocale {
@@ -119,7 +119,7 @@ pub struct PageLocale {
 }
 
 std::thread_local! {
-    /// The language and the path of the page whose `load` is being called. Set by the Renderer just before it calls the
+    /// The language and the path of the page whose `load` is being called. Set by the Shared Renderer just before it calls the
     /// `load` and put back just after (no `await` between the two): the call reads it before it returns its future.
     static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>)>> = const { std::cell::RefCell::new(None) };
     /// The language of the page whose template is being written: `{hermet:lang}` and `{hermet:dir}` read it. Set around
@@ -145,7 +145,7 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
     }
     let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path)))));
     // What the call writes before it returns its future (static generation polls it here, at once) is in the page's
-    // language; what it writes later, the Renderer's future writes in it ([`InLanguage`])
+    // language; what it writes later, the Shared Renderer's future writes in it ([`InLanguage`])
     let _rendering = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
     f();
 }
@@ -376,7 +376,7 @@ pub fn __page_dir() -> &'static str {
     written().dir
 }
 
-/// What the Gate and the Renderer find at a path without its language: a page and its languages, something that is not
+/// What the Gate and the Shared Renderer find at a path without its language: a page and its languages, something that is not
 /// a page (a file, public text), or nothing.
 pub(crate) enum Found {
     Page(PageLangs),
@@ -404,11 +404,11 @@ pub(crate) enum Routed<'a> {
     Broken(String),
 }
 
-/// What a site with languages adds to the Gate and the Renderer. `App::locales` puts it in the manifest; a manifest
+/// What a site with languages adds to the Gate and the Shared Renderer. `App::locales` puts it in the manifest; a manifest
 /// without languages has none, and none of this code is in its Worker.
 #[doc(hidden)]
 pub struct LocaleHooks {
-    /// Where a request for this path goes, with the visitor's `Accept-Language` (the Gate) or none (the Renderer)
+    /// Where a request for this path goes, with the visitor's `Accept-Language` (the Gate) or none (the Shared Renderer)
     pub(crate) route: for<'a> fn(&crate::App, &'a str, Option<&str>) -> Routed<'a>,
     /// The Gate's answer for a path the routing per language does not serve: a 404, or a redirect
     /// (`crate::runtime::gate_language`)

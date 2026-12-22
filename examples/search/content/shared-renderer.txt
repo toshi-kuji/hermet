@@ -1,0 +1,2 @@
+The Shared Renderer
+The Shared Renderer builds the shared HTML of a page. Its responses can be cached, because they hold nothing about one visitor.

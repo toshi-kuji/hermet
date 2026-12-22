@@ -3,7 +3,7 @@
 //!
 //! Without `--template`, the project is the smallest site that runs: one page at `/` that says "Hello, Hermet!", with
 //! what an owner (or an AI coding agent) starts a site from, and nothing to take out first ([`files`]). It has the Gate
-//! and Renderer entrypoints, the manifest, the page (a Rust file and its HTML), the shared layout, the CSS of the whole
+//! and Shared Renderer entrypoints, the manifest, the page (a Rust file and its HTML), the shared layout, the CSS of the whole
 //! site, the render program, the configuration in Rust (`cloudflare.rs`, taken into `build.rs`), and the notes for AI
 //! coding agents (`AGENTS.md`, crate::agents). It has no second page, no Client or Server Island, no folder of Markdown
 //! and no language: what shows those is a template.
@@ -11,7 +11,7 @@
 //! `--template <name>` (Issue #415) starts from one of [`TEMPLATES`] instead: other files, written once. The project
 //! keeps nothing of the choice, and is a Hermet project like any other afterwards.
 //!
-//! A freshly generated project passes `hermet check` and `hermet check --deploy`. The Gate and Renderer cache settings,
+//! A freshly generated project passes `hermet check` and `hermet check --deploy`. The Gate and Shared Renderer cache settings,
 //! `main` and the public directory are Hermet's to write. The configuration has the one mode `default`; how to split
 //! modes and where to deploy from (CI or by hand) is up to the site.
 
@@ -587,16 +587,16 @@ pub mod components;
 pub mod manifest;
 pub mod pages;
 
-/// Gate: cache disabled. Runs on every request and calls the Renderer.
+/// Gate: cache disabled. Runs on every request and calls the Shared Renderer.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
-/// Renderer: cache enabled. Returns only HTML that can be shared.
-#[event(fetch, entrypoint = "Renderer")]
-async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+/// Shared Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "SharedRenderer")]
+async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 "#;
 
@@ -889,16 +889,16 @@ use worker::*;
 
 pub mod manifest;
 
-/// Gate: cache disabled. Runs on every request and calls the Renderer.
+/// Gate: cache disabled. Runs on every request and calls the Shared Renderer.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
-/// Renderer: cache enabled. Returns only HTML that can be shared.
-#[event(fetch, entrypoint = "Renderer")]
-async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+/// Shared Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "SharedRenderer")]
+async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 "#;
 
@@ -1097,16 +1097,16 @@ pub mod lang;
 pub mod manifest;
 pub mod pages;
 
-/// Gate: cache disabled. Runs on every request and calls the Renderer.
+/// Gate: cache disabled. Runs on every request and calls the Shared Renderer.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
-/// Renderer: cache enabled. Returns only HTML that can be shared.
-#[event(fetch, entrypoint = "Renderer")]
-async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+/// Shared Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "SharedRenderer")]
+async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 "#;
 
@@ -1541,17 +1541,17 @@ mod tests {
     use super::*;
 
 
-    /// What a new site deploys: its Worker, built by static generation (the home page is rendered at build time), with the Gate and Renderer cache settings Hermet adds, no
+    /// What a new site deploys: its Worker, built by static generation (the home page is rendered at build time), with the Gate and Shared Renderer cache settings Hermet adds, no
     /// cron, and workers.dev on.
     #[test]
-    fn the_template_deploys_one_worker_with_the_gate_and_renderer_settings() {
+    fn the_template_deploys_one_worker_with_the_gate_and_shared_renderer_settings() {
         use hermet_build::target;
         let evaluated = hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &template::site()).unwrap();
         let after = target::Resolved::from_config_json(&evaluated.to_json(), false).unwrap();
         assert_eq!(after.name.as_deref(), Some(TEMPLATE_NAME));
         assert!(target::diagnose_resolved(&after).is_empty(), "{:?}", target::diagnose_resolved(&after));
         let metadata = after.upload_metadata("index.js", None);
-        assert!(metadata.contains(r#""cache_options":{"cross_version_cache":true,"enabled":true}"#) && metadata.contains(r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}"#) && metadata.contains(r#""exports":{"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
+        assert!(metadata.contains(r#""cache_options":{"cross_version_cache":true,"enabled":true}"#) && metadata.contains(r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}"#) && metadata.contains(r#""exports":{"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
         assert_eq!(after.schedules_json().unwrap(), "[]");
         assert_eq!(after.subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
         assert_eq!(after.main(), Some("build/index.js"));

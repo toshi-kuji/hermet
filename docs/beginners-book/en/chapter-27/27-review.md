@@ -15,7 +15,7 @@ At the start of this chapter, Suzuki saw a star next to a book title without hav
 
 Each row in `favorites` uses `user.id` tied to the member record rather than a session ID (which changes on re-login). The `/shelf` page maps to the three questions from 1-8:
 
-- **Sharing question (yes)**: Descriptions and buttons → Renderer’s shared HTML (`shelf.html`).
+- **Sharing question (yes)**: Descriptions and buttons → Shared Renderer’s shared HTML (`shelf.html`).
 - **Personalization question (yes)**: Email address and starred titles → Server Island (`mine`) where Gate reads the member’s own rows.
 - **In-browser question (yes)**: Instant color change on click → Client Island (deferred in favor of persistence).
 

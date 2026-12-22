@@ -20,7 +20,7 @@ pub fn admin_name(deps: &Deps) -> Option<String> {
     (name.len() >= 16 && crate::session::valid_name(&name)).then_some(name)
 }
 
-/// `POST /admin/purge` (scope=product with product_id, catalog, offers-page, offers) → purges the Renderer cache and returns to that page.
+/// `POST /admin/purge` (scope=product with product_id, catalog, offers-page, offers) → purges the Shared Renderer cache and returns to that page.
 /// scope=revoke with user → revokes all of that user's sessions.
 pub async fn purge(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
     let Some(secret_name) = admin_name(&deps) else {
@@ -48,7 +48,7 @@ pub async fn purge(deps: Deps, session: Option<Session>, form: FormData) -> Resu
         Some("product") => (Purge::Page(product.clone()), product),
         // All product pages
         Some("catalog") => (Purge::Tag("catalog".to_string()), product),
-        // Purge the per-member-type Renderers (/offers) by URL, to check that every member type's entry is purged (plan V13)
+        // Purge the per-member-type Shared Renderers (/offers) by URL, to check that every member type's entry is purged (plan V13)
         Some("offers-page") => (Purge::Page(offers.clone()), offers),
         // The same, purged by tag
         Some("offers") => (Purge::Tag("offers".to_string()), offers),

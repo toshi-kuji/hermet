@@ -4,7 +4,7 @@ use hermet::{Api, App, Cache, Download, Form, Page, Sessions};
 
 use crate::{api, articles, members::WRITER, pages, session};
 
-/// How long article pages stay in the Renderer cache (seconds). Publishing (stage 2) purges by the tag instead of waiting
+/// How long article pages stay in the Shared Renderer cache (seconds). Publishing (stage 2) purges by the tag instead of waiting
 const ARTICLE_TTL: u32 = 3600;
 
 fn article_tags(p: &hermet::RouteParams) -> Vec<String> {

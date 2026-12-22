@@ -78,7 +78,7 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 <text x="148" y="255" font-size="24" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Gate</text>
 <text x="148" y="285" font-size="16" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Knows the reader and the book</text>
 <text x="148" y="311" font-size="15" font-weight="400" fill="var(--grey)" text-anchor="middle" class="">Keeps the reader’s identity here</text>
-<text x="592" y="255" font-size="24" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Renderer</text>
+<text x="592" y="255" font-size="24" font-weight="700" fill="var(--ink)" text-anchor="middle" class="">Shared Renderer</text>
 <text x="592" y="285" font-size="16" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Knows only the book</text>
 <text x="592" y="311" font-size="15" font-weight="400" fill="var(--grey)" text-anchor="middle" class="">Builds the shared page</text>
 </svg>

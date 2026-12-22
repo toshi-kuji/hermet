@@ -441,7 +441,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     }
 
     // The Server Island placeholders: data-island outside <template> (a browser does not search there, so nothing would fill
-    // it), with the line each is on. The same function the Renderer checks the rendered page with (hermet-syntax)
+    // it), with the line each is on. The same function the Shared Renderer checks the rendered page with (hermet-syntax)
     let found: Vec<(&str, usize)> = data_islands(&html)
         .into_iter()
         .map(|name| {
@@ -507,7 +507,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
             Part::Attr(f) => format!("::hermet::AttrValue::write_attr(&self.{f}, out);"),
             Part::Url(f) => format!("::hermet::Url::write_attr_url(&self.{f}, out);"),
             Part::Head => "out.push_str(::hermet::head());".to_string(),
-            // The language of the page being rendered: what the Renderer set for it (a site with languages)
+            // The language of the page being rendered: what the Shared Renderer set for it (a site with languages)
             Part::PageLang => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_lang(), out);".to_string(),
             Part::PageDir => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_dir(), out);".to_string(),
             Part::LangField => "::hermet::locale::__lang_field(out);".to_string(),
@@ -524,7 +524,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
 }
 
 /// Checks the template's placeholders against its islands { … } block (prototype, 2026-11-26). A placeholder written twice is
-/// always a mistake (an Island fills one placeholder; the Renderer would return 500), with or without the block.
+/// always a mistake (an Island fills one placeholder; the Shared Renderer would return 500), with or without the block.
 fn island_problem(rel: &str, found: &[(&str, usize)], wired: Option<&(Vec<Wired>, Span)>) -> Option<Problem> {
     for (i, (name, l)) in found.iter().enumerate() {
         if let Some((_, first)) = found[..i].iter().find(|(n, _)| n == name) {

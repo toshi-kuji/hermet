@@ -22,7 +22,7 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 2. If you accidentally append an extra period to the display name, can you ship as soon as `hermet check --full --mode local` passes?
 3. A signed-out user opens `/account` and sees `200` in developer tools. What do you inspect to determine whether member data leaked?
 4. In `readers.mjs`, why check that the other user’s name is absent after already confirming your own name is present?
-5. Both users saw their own names, but `x-hermet-renderer-cache: HIT` never appeared. What remains unverified?
+5. Both users saw their own names, but `x-hermet-shared-renderer-cache: HIT` never appeared. What remains unverified?
 6. Only a note saying “Tried signing in by email” remains. What should you add for a local test record?
 7. Why should you still run `hermet check --full --mode local` even when `HERMET_MODE=local cargo test` reports `3 passed`?
 8. `hermet dev --mode local --no-build --port 8837` fails with `Failed: port 8837 on 127.0.0.1 is in use`. Will switching to `--port 8838` always fix it?

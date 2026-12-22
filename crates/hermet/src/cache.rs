@@ -1,4 +1,4 @@
-//! How long pages are cached, and the Cache-Control the Renderer sets for Workers Cache (the tree in plan chapter 4, chapter 6, 7.1).
+//! How long pages are cached, and the Cache-Control the Shared Renderer sets for Workers Cache (the tree in plan chapter 4, chapter 6, 7.1).
 //! It also runs outside Workers, so it is tested natively.
 
 /// TTL (seconds) of the until-deploy cache (`PageAt::until_deploy`). The Worker version is part of the cache key, so every deploy starts empty
@@ -13,7 +13,7 @@ pub const UNTIL_DEPLOY_TTL: u32 = 31_536_000;
 pub enum Cache {
     /// The acceptable staleness can be expressed in seconds (Q4 of the tree)
     Ttl(u32),
-    /// No staleness is acceptable. It is stored, but checked with the Renderer before every use (no-cache)
+    /// No staleness is acceptable. It is stored, but checked with the Shared Renderer before every use (no-cache)
     None,
 }
 
@@ -65,7 +65,7 @@ pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32,
     key
 }
 
-/// The props the Gate calls the Renderer with for a response that goes through the cache. Cloudflare keeps a response
+/// The props the Gate calls the Shared Renderer with for a response that goes through the cache. Cloudflare keeps a response
 /// under the entrypoint, the path and these props (`ctx.props`), and, since the Worker's cache is shared by its versions
 /// (`cross_version_cache`), not under the Worker's version: Hermet names the version here itself.
 ///
@@ -74,9 +74,9 @@ pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32,
 /// - otherwise the Worker's version, so that every deploy starts empty, as before the cache was shared; with the member
 ///   type for a page rendered once per member type.
 ///
-/// The Renderer works out the same value for what it is about to return and refuses to return it under any other
-/// ([`renderer_props_match`]), so nothing is cached under props this function did not make.
-pub fn renderer_props(version: &str, member: Option<&str>, kept: Option<&str>) -> serde_json::Value {
+/// The Shared Renderer works out the same value for what it is about to return and refuses to return it under any other
+/// ([`shared_renderer_props_match`]), so nothing is cached under props this function did not make.
+pub fn shared_renderer_props(version: &str, member: Option<&str>, kept: Option<&str>) -> serde_json::Value {
     match (kept, member) {
         (Some(kept), _) => serde_json::json!({ "kept": kept }),
         (None, Some(member)) => serde_json::json!({ "version": version, "member": member }),
@@ -84,9 +84,9 @@ pub fn renderer_props(version: &str, member: Option<&str>, kept: Option<&str>) -
     }
 }
 
-/// Whether the props a Renderer call arrived with are the ones the Gate makes for this response ([`renderer_props`]).
-pub fn renderer_props_match(received: Option<&serde_json::Value>, version: &str, member: Option<&str>, kept: Option<&str>) -> bool {
-    received == Some(&renderer_props(version, member, kept))
+/// Whether the props a Shared Renderer call arrived with are the ones the Gate makes for this response ([`shared_renderer_props`]).
+pub fn shared_renderer_props_match(received: Option<&serde_json::Value>, version: &str, member: Option<&str>, kept: Option<&str>) -> bool {
+    received == Some(&shared_renderer_props(version, member, kept))
 }
 
 /// Why `Page::keep_across_deploys` is refused on a page. `None` means the page can be kept.
@@ -117,25 +117,25 @@ pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: 
     ))
 }
 
-/// The tags the Renderer puts on its responses, and how purge is requested (plan 7.4).
+/// The tags the Shared Renderer puts on its responses, and how purge is requested (plan 7.4).
 ///
 /// Purge only affects the cache of the entrypoint that calls it. So the Gate (forms and APIs)
-/// asks the Renderer with `POST /__hermet/purge`, and the Renderer clears its own cache.
+/// asks the Shared Renderer with `POST /__hermet/purge`, and the Shared Renderer clears its own cache.
 pub const PURGE_PATH: &str = "/__hermet/purge";
 
-/// The tag put on every Renderer response.
-pub const RENDERER_TAG: &str = "hermet-renderer";
+/// The tag put on every Shared Renderer response.
+pub const SHARED_RENDERER_TAG: &str = "hermet-shared-renderer";
 
 /// What to purge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purge {
-    /// That page only. Purged by the `path:<path>` tag the Renderer puts on every page, so it does not spread by prefix match
+    /// That page only. Purged by the `path:<path>` tag the Shared Renderer puts on every page, so it does not spread by prefix match
     Page(crate::Url),
     /// Pages whose path starts with the prefix (`/products/` etc.)
     Prefix(String),
     /// A tag declared on a page (`Page::tags`)
     Tag(String),
-    /// The whole Renderer cache. Used by the scheduled job when the purge queue has grown too long. Can also be queued (plan 7.4, D38)
+    /// The whole Shared Renderer cache. Used by the scheduled job when the purge queue has grown too long. Can also be queued (plan 7.4, D38)
     Everything,
 }
 
@@ -177,7 +177,7 @@ impl Purge {
 
     /// Whether the target can be purged. `purge_body` and the queue row conversions use the same check for every kind
     /// (before, only prefix was checked, so an empty tag could normally be requested but got a 400 only when it was queued after hitting the limit).
-    /// - `Page`: a same-site path (starting with `/`). A `Url::https` URL does not match the Renderer's path tag and cannot be restored from a row, so it is refused
+    /// - `Page`: a same-site path (starting with `/`). A `Url::https` URL does not match the Shared Renderer's path tag and cannot be restored from a row, so it is refused
     /// - `Tag`: not empty (unwritable characters or overlong tags are turned into hash tags by `tag_key`, so they can be requested)
     /// - `Prefix`: the normalized form starts with `/`, with characters and length that can be written in Cache-Tag (`normalized_prefix`)
     pub fn valid(&self) -> bool {
@@ -235,9 +235,9 @@ pub fn path_tag(path: &str) -> String {
     format!("path:{}", short_hash(&page_path(path)))
 }
 
-/// Normalizes paths pointing to the same page to one form. The Gate redirects with this function too (308 if different), so it matches how the Renderer is looked up: drops everything after `#` and `?`,
+/// Normalizes paths pointing to the same page to one form. The Gate redirects with this function too (308 if different), so it matches how the Shared Renderer is looked up: drops everything after `#` and `?`,
 /// normalizes the `%xx` spelling (`normalize_path`), and drops a trailing `/` (kept when the path is just `/`).
-/// Both the Renderer response tag and the `Purge::Page` tag are built from this form, so requesting `/products/1/` or
+/// Both the Shared Renderer response tag and the `Purge::Page` tag are built from this form, so requesting `/products/1/` or
 /// `/products/1#details` purges the `/products/1` page (plan 7.2, 7.4).
 pub fn page_path(path: &str) -> String {
     let path = path.split(['#', '?']).next().unwrap_or_default();
@@ -254,7 +254,7 @@ pub fn page_path(path: &str) -> String {
 /// one of the `url` crate, which gives a request its path here (2.5.9 or later, which Cargo.toml requires: it writes `^`
 /// as `%5E`, as the URL standard does, and 2.5.8 left it; a test compares the two, so a change of the crate shows).
 ///
-/// The Renderer tags a page with the path of its request, which is always in this form. A path a site writes by hand
+/// The Shared Renderer tags a page with the path of its request, which is always in this form. A path a site writes by hand
 /// (`Purge::Page(Url::local("/tags/憲法"))`, a row of the purge queue) may hold the characters themselves; without this the
 /// two were hashed differently, the purge named a tag no page has, Cloudflare answered success, and the page stayed
 /// cached (2026-11-30). A `%` is left as it is: `normalize_path` has already settled the `%xx` that were written.
@@ -273,9 +273,9 @@ fn as_requested(path: &str) -> String {
     out
 }
 
-/// The Cache-Tag of a Renderer response. No tags are dropped.
+/// The Cache-Tag of a Shared Renderer response. No tags are dropped.
 pub fn cache_tag_header(path: &str, page_tags: &[String]) -> String {
-    let mut tags = vec![RENDERER_TAG.to_string(), path_tag(path)];
+    let mut tags = vec![SHARED_RENDERER_TAG.to_string(), path_tag(path)];
     for t in page_tags {
         let key = tag_key(t);
         if !tags.contains(&key) {
@@ -285,7 +285,7 @@ pub fn cache_tag_header(path: &str, page_tags: &[String]) -> String {
     tags.join(",")
 }
 
-/// The body the Gate sends to the Renderer (the shape of the `cache.purge()` argument). `None` if there is nothing to purge or a prefix is not a path.
+/// The body the Gate sends to the Shared Renderer (the shape of the `cache.purge()` argument). `None` if there is nothing to purge or a prefix is not a path.
 pub fn purge_body(items: &[Purge]) -> Option<String> {
     if items.contains(&Purge::Everything) {
         return Some("{\"purgeEverything\":true}".to_string());
@@ -352,8 +352,8 @@ pub fn distinct_purges(items: &[Purge]) -> Vec<Purge> {
 /// How many targets one purge can request (Cloudflare's limit: up to 100 tags and prefixes combined).
 pub const PURGE_ITEMS_PER_CALL: usize = 100;
 
-/// The body size limit (bytes) for one purge sent to the Renderer. The Renderer entry point stops reading at `BODY_LIMIT` (64 KiB), so this is smaller.
-/// A prefix can be up to 1,024 bytes, so sending 100 at once exceeds 100 KiB and the Renderer refuses with 413 (added 2026-11-18 after a review comment).
+/// The body size limit (bytes) for one purge sent to the Shared Renderer. The Shared Renderer entry point stops reading at `BODY_LIMIT` (64 KiB), so this is smaller.
+/// A prefix can be up to 1,024 bytes, so sending 100 at once exceeds 100 KiB and the Shared Renderer refuses with 413 (added 2026-11-18 after a review comment).
 pub const PURGE_BODY_MAX: usize = 60 * 1024;
 
 /// The size of `{"tags":[],"pathPrefixes":[]}` (with some margin).
@@ -412,7 +412,7 @@ pub struct QueueTake {
 }
 
 /// Takes from the front of the purge queue's rows what fits in one purge (up to 100 targets, and a body within the
-/// Renderer's limit), stopping at the first row that does not fit, which stays queued with the ones after it. A row
+/// Shared Renderer's limit), stopping at the first row that does not fit, which stays queued with the ones after it. A row
 /// naming the same pages as a row taken before it ([`purge_key`]: `/a` and `/a/`) is taken without being sent again.
 /// Each row's key is made once and looked up in a set: comparing each row with the ones before made the keys of both
 /// again for each pair, up to 4,950 pairs for 100 rows, each hashing a normalized path.
@@ -481,7 +481,7 @@ mod tests {
         }
     }
 
-    /// A path written by hand and the path of the request name the same page: the tag of a purge is the tag the Renderer
+    /// A path written by hand and the path of the request name the same page: the tag of a purge is the tag the Shared Renderer
     /// put on the page, whatever characters the path holds.
     #[test]
     fn a_purge_names_the_page_as_its_request_did() {
@@ -554,7 +554,7 @@ mod tests {
         // 100 prefixes of 1,024 bytes: one batch by count, but the body exceeds 100 KiB. Split by the body limit
         let long: Vec<Purge> = (0..100).map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020)))).collect();
         assert!(long.iter().all(|p| p.valid()), "a 1,024-byte prefix can be requested");
-        assert!(purge_body(&long).unwrap().len() > crate::BODY_LIMIT, "together they exceed the Renderer's limit");
+        assert!(purge_body(&long).unwrap().len() > crate::BODY_LIMIT, "together they exceed the Shared Renderer's limit");
         let batches = purge_batches(&long);
         assert!(batches.len() >= 2, "{batches:?}");
         let mut next = 0;
@@ -634,13 +634,13 @@ mod tests {
         let header = cache_tag_header("/products/1", &["product-1".into(), "bad tag".into(), "x,y".into(), "product-1".into()]);
         let parts: Vec<&str> = header.split(',').collect();
         assert_eq!(parts.len(), 5, "{header}");
-        assert_eq!(&parts[..3], &["hermet-renderer", p1.as_str(), "product-1"]);
+        assert_eq!(&parts[..3], &["hermet-shared-renderer", p1.as_str(), "product-1"]);
         assert!(parts[3].starts_with("h:") && parts[4].starts_with("h:") && parts[3] != parts[4]);
         // Adding and purging produce the same form
         let body = purge_body(&[Purge::Tag("x,y".into())]).unwrap();
         assert_eq!(body, format!(r#"{{"tags":["{}"]}}"#, parts[4]));
         // Tags that could mix with Hermet's forms are hashed
-        for t in ["hermet-renderer", "path:abc", "h:abc"] {
+        for t in ["hermet-shared-renderer", "path:abc", "h:abc"] {
             assert!(tag_key(t).starts_with("h:") && tag_key(t) != t, "{t}");
         }
         assert_eq!(tag_key(&"a".repeat(128)), "a".repeat(128));
@@ -682,30 +682,30 @@ mod tests {
         assert!(PURGE_QUEUE_SCHEMA.contains(PURGE_QUEUE_TABLE));
     }
 
-    /// What the Renderer's responses are kept under (Issue #165): the version for everything that ends at the deploy,
+    /// What the Shared Renderer's responses are kept under (Issue #165): the version for everything that ends at the deploy,
     /// and for a page kept across deploys a value without the version.
     #[test]
-    fn renderer_props_name_the_version_or_what_a_kept_page_was_made_of() {
+    fn shared_renderer_props_name_the_version_or_what_a_kept_page_was_made_of() {
         use serde_json::json;
-        assert_eq!(renderer_props("v1", None, None), json!({ "version": "v1" }));
-        assert_eq!(renderer_props("v1", Some("member"), None), json!({ "version": "v1", "member": "member" }));
+        assert_eq!(shared_renderer_props("v1", None, None), json!({ "version": "v1" }));
+        assert_eq!(shared_renderer_props("v1", Some("member"), None), json!({ "version": "v1", "member": "member" }));
         // A kept page: the same props under every version
         let kept = kept_key("0123abcd", 3, 3600, 60, &[]);
         assert_eq!(kept, "0123abcd.3.3600.60");
-        assert_eq!(renderer_props("v1", None, Some(&kept)), json!({ "kept": "0123abcd.3.3600.60" }));
-        assert_eq!(renderer_props("v1", None, Some(&kept)), renderer_props("v2", None, Some(&kept)));
+        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), json!({ "kept": "0123abcd.3.3600.60" }));
+        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), shared_renderer_props("v2", None, Some(&kept)));
         // Each part of the key gives another entry: the site's files, policy and templates, the page's version, and the two lengths of time
         for other in [kept_key("0123abce", 3, 3600, 60, &[]), kept_key("0123abcd", 4, 3600, 60, &[]), kept_key("0123abcd", 3, 300, 60, &[]), kept_key("0123abcd", 3, 3600, 61, &[])] {
             assert_ne!(other, kept);
         }
         // Everything else has the version, so two versions never share it
-        assert_ne!(renderer_props("v1", None, None), renderer_props("v2", None, None));
-        assert_ne!(renderer_props("v1", Some("member"), None), renderer_props("v2", Some("member"), None));
-        assert_ne!(renderer_props("v1", Some("member"), None), renderer_props("v1", Some("staff"), None));
-        // The Renderer returns a response only under the props the Gate makes for it
-        assert!(renderer_props_match(Some(&json!({ "version": "v1" })), "v1", None, None));
-        assert!(renderer_props_match(Some(&json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
-        assert!(renderer_props_match(Some(&json!({ "member": "member", "version": "v1" })), "v1", Some("member"), None));
+        assert_ne!(shared_renderer_props("v1", None, None), shared_renderer_props("v2", None, None));
+        assert_ne!(shared_renderer_props("v1", Some("member"), None), shared_renderer_props("v2", Some("member"), None));
+        assert_ne!(shared_renderer_props("v1", Some("member"), None), shared_renderer_props("v1", Some("staff"), None));
+        // The Shared Renderer returns a response only under the props the Gate makes for it
+        assert!(shared_renderer_props_match(Some(&json!({ "version": "v1" })), "v1", None, None));
+        assert!(shared_renderer_props_match(Some(&json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
+        assert!(shared_renderer_props_match(Some(&json!({ "member": "member", "version": "v1" })), "v1", Some("member"), None));
         for (received, member, kept) in [
             // No props (a call that named nothing would be shared by every version)
             (None, None, None),
@@ -720,7 +720,7 @@ mod tests {
             (Some(json!({ "kept": "0123abcd.3.3600.60" })), None, None),
             (Some(json!({ "version": "v1", "kept": "0123abcd.3.3600.60" })), None, Some("0123abcd.3.3600.60")),
         ] {
-            assert!(!renderer_props_match(received.as_ref(), "v1", member, kept), "{received:?} {member:?} {kept:?}");
+            assert!(!shared_renderer_props_match(received.as_ref(), "v1", member, kept), "{received:?} {member:?} {kept:?}");
         }
     }
 
@@ -740,10 +740,10 @@ mod tests {
         assert_eq!(key(&["a,b"]), "0123abcd.3.3600.60.a%2Cb");
         assert_ne!(key(&["a,b"]), key(&["a", "b"]));
         assert_ne!(key(&["a%2Cb"]), key(&["a,b"]));
-        // The props carry it, so the Gate and the Renderer name the same entry
+        // The props carry it, so the Gate and the Shared Renderer name the same entry
         let kept = key(&["favorite"]);
-        assert_eq!(renderer_props("v1", None, Some(&kept)), serde_json::json!({ "kept": "0123abcd.3.3600.60.favorite" }));
-        assert!(!renderer_props_match(Some(&serde_json::json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
+        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), serde_json::json!({ "kept": "0123abcd.3.3600.60.favorite" }));
+        assert!(!shared_renderer_props_match(Some(&serde_json::json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
     }
 
     #[test]

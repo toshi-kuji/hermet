@@ -70,7 +70,7 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
         assert!(
             metadata.contains(concat!(
                 r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"#,
-                r#""Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
+                r#""SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
             )),
             "{mode}: {metadata}"
         );
@@ -93,7 +93,7 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     assert_eq!(me.websockets, Some(WebSockets::DeleteData));
     assert_eq!(me.durable_object_classes(), [class("HermetWebSocketRegistry", ObjectClassState::Deleted), class("HermetWebSocketRoom", ObjectClassState::Deleted)]);
     let metadata = me.upload_metadata("index.js", None);
-    assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"Renderer":"#), "{metadata}");
+    assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"SharedRenderer":"#), "{metadata}");
     assert!(!metadata.contains("durable_object_namespace") && me.durable_object_bindings().is_empty(), "{metadata}");
     assert_eq!(cfg(&me), DECLARED);
     assert_eq!((me.hermet_classes(), me.revocation_record()), ([Some(false), Some(false)], None));
@@ -115,7 +115,7 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     assert_eq!(me.durable_object_classes(), [class("HermetWebSocketRegistry", live())]);
     assert_eq!(me.durable_object_bindings(), [("HERMET_WEBSOCKET_REGISTRY".to_string(), "HermetWebSocketRegistry".to_string())]);
     let metadata = me.upload_metadata("index.js", None);
-    assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"Renderer":"#), "{metadata}");
+    assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":"#), "{metadata}");
     assert!(metadata.contains(r#"{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#), "{metadata}");
     assert!(!metadata.contains("HermetWebSocketRoom") && !metadata.contains("HERMET_WEBSOCKET_STATE"), "{metadata}");
     assert!(!hermet_build::bindings_code(&me).contains("WEBSOCKET"), "{}", hermet_build::bindings_code(&me));
@@ -322,12 +322,12 @@ mod samples {
         let ctx = Ctx::with_env("default", []);
         let metadata = through_the_config(&rooms::site(), &ctx, true).upload_metadata("index.js", None);
         assert!(metadata.contains(r#"{"name":"HERMET_WEBSOCKET_ROOM","type":"durable_object_namespace","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#), "{metadata}");
-        assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"Renderer":"#), "{metadata}");
+        assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":"#), "{metadata}");
     }
 
     #[test]
     fn counter() {
-        // The class with its storage, beside the Gate and the Renderer, and the binding that names it; both go into
+        // The class with its storage, beside the Gate and the Shared Renderer, and the binding that names it; both go into
         // the upload as written
         modes("counter", counter::site(), []);
         let ctx = Ctx::with_env("default", []);
@@ -335,6 +335,6 @@ mod samples {
         assert!(json.contains(r#""Counter":{"type":"durable-object","storage":"sqlite"}"#) && json.contains(r#""durable_objects":{"bindings":[{"name":"COUNTER","class_name":"Counter"}]}"#), "{json}");
         let metadata = through_the_config(&counter::site(), &ctx, true).upload_metadata("index.js", None);
         assert!(metadata.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{metadata}");
-        assert!(metadata.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
+        assert!(metadata.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
     }
 }

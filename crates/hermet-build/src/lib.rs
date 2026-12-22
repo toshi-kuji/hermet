@@ -1,7 +1,7 @@
 //! Build-time processing, called from a site's build.rs (plan chapters 11 and 14).
 //!
 //! Step 1 holds only what is needed to get one vertical slice working.
-//! 1. Check wrangler.toml (Gate cache disabled, Renderer cache enabled, compatibility_date)
+//! 1. Check wrangler.toml (Gate cache disabled, Shared Renderer cache enabled, compatibility_date)
 //! 2. Check the roles given by HTML file names
 //! 3. Extract the `<script>` from files under components/ into assets named with a hash of their contents
 //! 4. Build a hash-only CSP from the SHA-256 of every `<style>` and asset
@@ -23,6 +23,7 @@ pub use hermet_syntax::client::check_script as check_client_script;
 
 pub mod credentials;
 pub mod diag;
+pub mod entry_point;
 pub mod json;
 #[cfg(feature = "experimental-island-bundle")]
 mod island_bundle;
@@ -68,7 +69,7 @@ pub fn rust_config_diagnostic(mut d: Diagnostic) -> Diagnostic {
         "wrangler.binding_same_target_dev" => "config.binding_same_target_dev",
         "wrangler.cache_disabled" => "config.cache_disabled",
         "wrangler.gate_cache_enabled" => "config.gate_cache_enabled",
-        "wrangler.renderer_cache_disabled" => "config.renderer_cache_disabled",
+        "wrangler.shared_renderer_cache_disabled" => "config.shared_renderer_cache_disabled",
         "wrangler.cross_version_cache" => "config.cross_version_cache",
         "wrangler.version_binding" => "config.version_binding",
         "wrangler.compatibility_date_old" => "config.compatibility_date_old",
@@ -409,7 +410,7 @@ pub struct FixedFile {
 }
 
 /// How to install the worker-build Hermet has verified (from commit `123b3a7` of workers-rs PR #1079).
-/// worker-build 0.9.0 from crates.io has the same version number but does not emit the named entry point (Renderer).
+/// worker-build 0.9.0 from crates.io has the same version number but does not emit the named entry point (Shared Renderer).
 pub const WORKER_BUILD_INSTALL: &str = "cargo install --git https://github.com/cloudflare/workers-rs --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked";
 
 /// The worker-build commit Hermet has verified (workers-rs PR #1079).
@@ -420,14 +421,14 @@ pub const WORKER_BUILD_REV: &str = "123b3a7023db1cea8768c93561eb459d6f273bf0";
 pub enum WorkerBuildSource {
     /// Installed from the commit Hermet has verified
     Verified,
-    /// Known incompatible: installed from crates.io (same version number 0.9.0, but does not emit the Renderer entry point)
+    /// Known incompatible: installed from crates.io (same version number 0.9.0, but does not emit the Shared Renderer entry point)
     Incompatible(String),
     /// Cannot be determined (no record, the executable cannot be tied to a record, installed from another commit, etc.). The reason
     Unverified(String),
 }
 
 /// Detects a known-incompatible worker-build (2026-11-22; "pitfall" 4 in learn-workers-rs's findings notes).
-/// worker-build 0.9.0 from crates.io has the same version number as the verified one but does not emit the Renderer entry point, so the version number alone cannot tell them apart.
+/// worker-build 0.9.0 from crates.io has the same version number as the verified one but does not emit the Shared Renderer entry point, so the version number alone cannot tell them apart.
 ///
 /// Looks at the first `worker-build` found on the same PATH as child processes (the one that actually runs) and the record cargo wrote when it installed
 /// that executable (`<root>/.crates2.json`, next to the executable's folder `<root>/bin`). cargo writes executables installed with `cargo install` and
@@ -548,7 +549,7 @@ fn classify_install_list(text: &str, bin_name: &str) -> Result<WorkerBuildSource
     }
     Ok(match head.split_once(" (") {
         None => WorkerBuildSource::Incompatible(format!(
-            "this worker-build was installed from crates.io ({head}). Hermet is verified with the one installed from workers-rs commit {} (0.9.0 on crates.io has the same version number but does not emit the Renderer entrypoint)",
+            "this worker-build was installed from crates.io ({head}). Hermet is verified with the one installed from workers-rs commit {} (0.9.0 on crates.io has the same version number but does not emit the Shared Renderer entrypoint)",
             &WORKER_BUILD_REV[..7]
         )),
         Some((_, source)) if is_verified_source(source.trim_end_matches(')')) => WorkerBuildSource::Verified,
@@ -989,7 +990,7 @@ fn lookup<'a>(table: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> 
 /// What is checked and generated.
 #[derive(Clone, Copy, PartialEq)]
 enum Site {
-    /// A Worker site (configured in cloudflare.rs; runs a Gate and a Renderer)
+    /// A Worker site (configured in cloudflare.rs; runs a Gate and a Shared Renderer)
     Worker,
     /// A package that renders static generation pages natively at build time ([`run_static`]). Not a Worker: no configuration
     Static,
@@ -1273,6 +1274,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                 if let Some(problem) = check_rust_source(&src) {
                     problems.push(Diagnostic::new("rust.hand_written_template", rel(file), problem));
                 }
+                problems.extend(entry_point::problem(rel(file), &src));
             }
             Err(e) => problems.push(unreadable(file, &e)),
         }
@@ -1633,7 +1635,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                 }
             }
             Kind::Module => {
-                // The one form of a Client Island's <script> (hermet-syntax): the Renderer finds it in the head by it
+                // The one form of a Client Island's <script> (hermet-syntax): the Shared Renderer finds it in the head by it
                 head.push_str(&hermet_syntax::module_script(&a.path, &a.integrity));
                 script_src.push(format!("'sha256-{}'", a.integrity));
             }
@@ -1701,14 +1703,14 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // The URLs of the files in public/: the manifest stops a route written at one of them (Static Assets answers first)
     // /sw.js of a site that declares a Service Worker (or its removal) is one more: static generation writes that file
     let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).chain(service_worker.is_some().then_some(service_worker::SCRIPT_URL)).collect();
-    // The Client Island JS a page gets only when it has the element (for="x-…"): the Renderer takes the others out of the
+    // The Client Island JS a page gets only when it has the element (for="x-…"): the Shared Renderer takes the others out of the
     // page's head, and the Gate sends one ahead of a Server Island's fragment that needs it. The policy does not change
     // with the page: it allows every script of the site, as before
     let page_scripts: Vec<String> = for_elements
         .iter()
         .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", a.path, a.integrity)))
         .collect();
-    // Per-template scoped stylesheets (external mode): the Renderer (or static generation after assemble) drops unused ones from
+    // Per-template scoped stylesheets (external mode): the Shared Renderer (or static generation after assemble) drops unused ones from
     // {hermet:head}, and the Gate prepends any needed by a streamed Server Island fragment. The shared base stylesheet is never listed here.
     let page_styles: Vec<String> = scoped_style_meta
         .iter()
@@ -1758,7 +1760,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
 /// - the site's public origin (the page's `rel="canonical"` is written with it),
 /// - every file the site serves, as (URL, hash of the contents): `static/`, `public/`, and the JS and CSS in `/assets/`,
 /// - every template under `src/`, as (path, hash of the file),
-/// - the version of Hermet, whose Gate finishes the HTML the Renderer returned. It is the release number of this crate
+/// - the version of Hermet, whose Gate finishes the HTML the Shared Renderer returned. It is the release number of this crate
 ///   (`CARGO_PKG_VERSION`), not a commit: a site that names Hermet by a path, a branch or a commit can build with two
 ///   different Hermets under one number, and they give the same value here. The site raises the page's version then.
 ///
@@ -2438,11 +2440,11 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
     if flag(&["exports", "default", "cache", "enabled"]) != Some(false) {
         problems.push(w("wrangler.gate_cache_enabled", "exports.default.cache.enabled", "the Gate cache is not disabled ([exports.default.cache] enabled = false)".to_string()));
     }
-    if flag(&["exports", "Renderer", "cache", "enabled"]) != Some(true) {
-        problems.push(w("wrangler.renderer_cache_disabled", "exports.Renderer.cache.enabled", "the Renderer cache is not enabled ([exports.Renderer.cache] enabled = true)".to_string()));
+    if flag(&["exports", "SharedRenderer", "cache", "enabled"]) != Some(true) {
+        problems.push(w("wrangler.shared_renderer_cache_disabled", "exports.SharedRenderer.cache.enabled", "the Shared Renderer cache is not enabled ([exports.SharedRenderer.cache] enabled = true)".to_string()));
     }
     // The cache is shared by the Worker's versions, and the Gate names the version (or, for a page kept across deploys,
-    // what the page was made of) in the props it calls the Renderer with. The two go together: without the binding the
+    // what the page was made of) in the props it calls the Shared Renderer with. The two go together: without the binding the
     // Gate has no version to name, and it answers 500 and caches nothing
     if flag(&["cache", "cross_version_cache"]) != Some(true) {
         problems.push(w("wrangler.cross_version_cache", "cache.cross_version_cache", "[cache] cross_version_cache = true is missing".to_string()));
@@ -2456,11 +2458,11 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
         Some(date) => problems.push(w("wrangler.compatibility_date_old", "compatibility_date", format!("compatibility_date is too old ({date}). Use 2025-11-17 or later"))),
         None => problems.push(w("wrangler.compatibility_date_missing", "compatibility_date", "compatibility_date is missing".to_string())),
     }
-    // Even with a recent date, the compatibility flag disable_ctx_exports removes ctx.exports, and the Gate can no longer call the Renderer
+    // Even with a recent date, the compatibility flag disable_ctx_exports removes ctx.exports, and the Gate can no longer call the Shared Renderer
     // (2026-11-20, added after an external review. Verified that workerd has this flag)
     let flags = lookup(table, &["compatibility_flags"]).and_then(|v| v.as_array());
     if flags.is_some_and(|f| f.iter().any(|v| v.as_str() == Some("disable_ctx_exports"))) {
-        problems.push(w("wrangler.disable_ctx_exports", "compatibility_flags", "disable_ctx_exports in compatibility_flags is not allowed (the Gate calls the Renderer through ctx.exports)".to_string()));
+        problems.push(w("wrangler.disable_ctx_exports", "compatibility_flags", "disable_ctx_exports in compatibility_flags is not allowed (the Gate calls the Shared Renderer through ctx.exports)".to_string()));
     }
     problems
 }
@@ -2704,9 +2706,9 @@ cross_version_cache = true
 type = "worker"
   [exports.default.cache]
   enabled = false
-[exports.Renderer]
+[exports.SharedRenderer]
 type = "worker"
-  [exports.Renderer.cache]
+  [exports.SharedRenderer.cache]
   enabled = true
 [version_metadata]
 binding = "HERMET_WORKER_VERSION"
@@ -2734,8 +2736,8 @@ binding = "HERMET_WORKER_VERSION"
         assert_eq!(check_wrangler(&gate_cached).len(), 1);
         let old = GOOD.replace("2026-11-13", "2025-09-23");
         assert!(check_wrangler(&old)[0].contains("too old"));
-        let no_renderer = GOOD.replace("[exports.Renderer.cache]", "[exports.Other.cache]");
-        assert!(check_wrangler(&no_renderer)[0].contains("Renderer"));
+        let no_shared_renderer = GOOD.replace("[exports.SharedRenderer.cache]", "[exports.Other.cache]");
+        assert!(check_wrangler(&no_shared_renderer)[0].contains("SharedRenderer"));
         assert_eq!(check_wrangler("").len(), 6);
         // The shared cache and the binding of the Worker's version: each is needed, in its exact form
         for (changed, said) in [
@@ -3718,7 +3720,7 @@ binding = "HERMET_WORKER_VERSION"
     }
 
     /// for="x-…" without load (Issue #53): the JS is in the head and the policy as every Client Island's, and Generated
-    /// lists it with its elements, for the Renderer and the Gate to match against a page's HTML
+    /// lists it with its elements, for the Shared Renderer and the Gate to match against a page's HTML
     #[cfg(not(feature = "experimental-island-bundle"))]
     #[test]
     fn client_js_for_an_element_is_listed_in_generated() {
@@ -3745,7 +3747,7 @@ binding = "HERMET_WORKER_VERSION"
         // The head and the policy are the ones from before: every page may get the script, so the policy allows it on all
         let upto = |code: &str| code.split(", page_scripts: ").next().unwrap().to_string();
         assert_eq!(upto(&code), upto(&before));
-        // The <script> in the head is the form the Renderer looks for
+        // The <script> in the head is the form the Shared Renderer looks for
         let tag = hermet_syntax::ElementScript { elements: &["x-chart"], src: &format!("/assets/chart.{hash}.js"), integrity: &integrity }.head_tag();
         assert!(code.contains(&format!("{tag:?}").trim_matches('"').to_string()), "{code}");
         let _ = fs::remove_dir_all(&root);

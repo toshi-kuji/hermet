@@ -312,8 +312,8 @@ fn the_wrangler_configuration_has_durable_objects() {
     assert!(copy.contains(r#""durable_objects":{"bindings":[{"class_name":"Room","name":"COUNTER"}]}"#), "{copy}");
     assert!(
         copy.contains(concat!(
-            r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"#,
-            r#""Room":{"storage":"sqlite","type":"durable-object"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
+            r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Room":{"storage":"sqlite","type":"durable-object"},"#,
+            r#""SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
         )),
         "{copy}"
     );

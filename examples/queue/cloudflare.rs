@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the queue the form sends to, the two queues the
 // site receives from, the database that holds each job's state, and the brake at the form's entrance.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 /// The state of each job (db/migrations/LOG)

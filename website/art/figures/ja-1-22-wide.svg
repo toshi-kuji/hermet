@@ -49,7 +49,7 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 <path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
 </g>
 <text x="182.0" y="192" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="start" class="m">CACHE MISS</text>
-<text x="182.0" y="222" font-size="16" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Renderer が生成</text>
+<text x="182.0" y="222" font-size="14" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Shared Renderer が生成</text>
 <text x="182.0" y="247" font-size="14" font-weight="500" fill="var(--grey)" text-anchor="start" class="">共有 HTML を保存</text>
 <path d="M190.0 307h12M196.0 301v12" stroke="var(--grey)" stroke-width="1.8" fill="none"/>
 <text x="196.0" y="336" font-size="15" font-weight="600" fill="var(--rust)" text-anchor="middle" class="m">Server Islands</text>

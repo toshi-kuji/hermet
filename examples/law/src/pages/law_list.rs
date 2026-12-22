@@ -1,4 +1,4 @@
-//! The list of statutes. The same HTML for everyone (Renderer cache).
+//! The list of statutes. The same HTML for everyone (Shared Renderer cache).
 use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
 
 use crate::{components::{framed, LinkRow, PageView}, laws};

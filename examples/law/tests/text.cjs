@@ -2,8 +2,8 @@
 //  1. robots.txt: text/plain, has a Sitemap line
 //  2. sitemap.xml: application/xml, parses with the browser's XML parser, and the URL count matches "list 1 + statutes + articles"
 //  3. Headers: CSP default-src 'none'; sandbox, nosniff, no-cache for the browser. No Set-Cookie
-//  4. Cached by the Renderer: the Renderer's Cache-Control (until deploy, TTL). In production the second request is a HIT (with the same CSP)
-//  5. The query is ignored (only the path reaches the Renderer). HEAD has no body. POST is 405 (Allow: GET, HEAD)
+//  4. Cached by the Shared Renderer: the Shared Renderer's Cache-Control (until deploy, TTL). In production the second request is a HIT (with the same CSP)
+//  5. The query is ignored (only the path reaches the Shared Renderer). HEAD has no body. POST is 405 (Allow: GET, HEAD)
 //  6. Opening an XML document with a deliberate <script> (/checks/xml-script.xml) directly in a browser does not run the script.
 //     For comparison, it also checks that the same XML served without CSP does run it (proof that the protection works)
 //
@@ -37,14 +37,14 @@ function curl(url, args = []) {
   const robots = curl(base + "/robots.txt");
   check("robots.txt: 200, text/plain, Sitemap line", robots.status === 200 && robots.headers["content-type"] === "text/plain; charset=utf-8" && /^Sitemap: https:\/\/\S+\/sitemap\.xml$/m.test(robots.body), { status: robots.status, ct: robots.headers["content-type"] });
   check("robots.txt headers: CSP sandbox, nosniff, no-cache, no Set-Cookie", headersOk(robots.headers), robots.headers);
-  check("robots.txt is cached by the Renderer until the next deploy", robots.headers["x-hermet-renderer-cache-control"] === "public, max-age=31536000", { renderer: robots.headers["x-hermet-renderer-cache-control"] });
+  check("robots.txt is cached by the Shared Renderer until the next deploy", robots.headers["x-hermet-shared-renderer-cache-control"] === "public, max-age=31536000", { sharedRenderer: robots.headers["x-hermet-shared-renderer-cache-control"] });
 
   // 2
   const sm = curl(base + "/sitemap.xml");
   const urls = (sm.body.match(/<url><loc>/g) || []).length;
   check("sitemap.xml: 200, application/xml", sm.status === 200 && sm.headers["content-type"] === "application/xml; charset=utf-8", { status: sm.status, ct: sm.headers["content-type"] });
   check("sitemap.xml headers: CSP sandbox, nosniff, no-cache, no Set-Cookie", headersOk(sm.headers), sm.headers);
-  check("sitemap.xml is cached by the Renderer with a TTL (3600 seconds)", sm.headers["x-hermet-renderer-cache-control"] === "public, max-age=3600", { renderer: sm.headers["x-hermet-renderer-cache-control"] });
+  check("sitemap.xml is cached by the Shared Renderer with a TTL (3600 seconds)", sm.headers["x-hermet-shared-renderer-cache-control"] === "public, max-age=3600", { sharedRenderer: sm.headers["x-hermet-shared-renderer-cache-control"] });
 
   // Do not send the local comparison server (127.0.0.1) through the proxy
   const browser = await browserType.launch(!local && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: "127.0.0.1,localhost" } } : {});
@@ -68,7 +68,7 @@ function curl(url, args = []) {
   // 4: in production the second request is a HIT, with the same CSP
   if (!local) {
     const again = curl(base + "/sitemap.xml");
-    check("the second request hits the Renderer cache (HIT) and has the same CSP", again.headers["x-hermet-renderer-cache"] === "HIT" && again.headers["content-security-policy"] === CSP, { cache: again.headers["x-hermet-renderer-cache"] });
+    check("the second request hits the Shared Renderer cache (HIT) and has the same CSP", again.headers["x-hermet-shared-renderer-cache"] === "HIT" && again.headers["content-security-policy"] === CSP, { cache: again.headers["x-hermet-shared-renderer-cache"] });
   }
 
   // 5

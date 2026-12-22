@@ -49,7 +49,7 @@
 </tr>
 <tr>
 <td data-label="Symptom">You cannot check caching or purge locally</td>
-<td data-label="What to check and how to fix it">They do not work in <code>wrangler dev</code>. When you start the site with <code>hermet dev</code>, the response header <code>x-hermet-renderer-cache</code> (<code>MISS</code> or <code>HIT</code>) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.</td>
+<td data-label="What to check and how to fix it">They do not work in <code>wrangler dev</code>. When you start the site with <code>hermet dev</code>, the response header <code>x-hermet-shared-renderer-cache</code> (<code>MISS</code> or <code>HIT</code>) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.</td>
 </tr>
 <tr>
 <td data-label="Symptom">A warning <code>site.hermet_version</code> appears</td>
@@ -122,7 +122,7 @@
 <li>A static <code>import</code> in a module, or in Client Island JS on a site that has modules (write <code>await import("name")</code>; see <a href="/guide/client#libraries">Using a library</a>)</li>
 <li><code>disable_ctx_exports</code> in <code>compatibility_flags</code>, or a compatibility date before 2025-11-17</li>
 <li>Two bindings in the same mode that point to the same storage</li>
-</ul><h2 id="mistakes-that-stop-the-worker-when-it-starts">Mistakes that stop the Worker when it starts</h2><p>These are mistakes in the manifest, which the Worker builds when it starts. Compiling the code does not run it, so <code>hermet check --full</code> does not find them. <code>hermet build</code>, and the builds of <code>hermet deploy</code> and <code>hermet dev</code>, start the Worker they have just built once, on your machine, and stop on them with <code>error [build.manifest]</code> and the manifest's message. No build record is written, so nothing is deployed. Only the Worker's Renderer runs for this: no storage, no secrets and no network, and your middleware, Loads, forms and APIs are not called.</p><ul>
+</ul><h2 id="mistakes-that-stop-the-worker-when-it-starts">Mistakes that stop the Worker when it starts</h2><p>These are mistakes in the manifest, which the Worker builds when it starts. Compiling the code does not run it, so <code>hermet check --full</code> does not find them. <code>hermet build</code>, and the builds of <code>hermet deploy</code> and <code>hermet dev</code>, start the Worker they have just built once, on your machine, and stop on them with <code>error [build.manifest]</code> and the manifest's message. No build record is written, so nothing is deployed. Only the Worker's Shared Renderer runs for this: no storage, no secrets and no network, and your middleware, Loads, forms and APIs are not called.</p><ul>
 <li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
 <li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
 <li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>

@@ -1,5 +1,5 @@
 //! The site's components: everything that is not a page (the folder gives the role; plan chapter 15, D11).
-//! Renderer components come first (the common frame, Layout, is a site component, not a Hermet mechanism: plan chapter 5, 9.1, D23),
+//! Shared Renderer components come first (the common frame, Layout, is a site component, not a Hermet mechanism: plan chapter 5, 9.1, D23),
 //! then the Server Islands (header, favorite, my_favorites: wired in the templates' `islands { … }` of the layout and the pages) and client JS.
 
 use hermet::{Closed, PageBody, PageMain, PageMarkup, Template, Url};

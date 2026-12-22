@@ -1,11 +1,11 @@
 // The same file for everyone (Download::public_file; plan 12.1, continuing D32): the public read-aloud /audio-shared/{slug}/{num}
 //  1. 200 for a guest, the whole file (audio/mpeg, Accept-Ranges, inline, Content-Length). CSP sandbox, nosniff, no Set-Cookie.
-//     The browser gets public, max-age=3600 (the shorter of the time left in the Renderer cache and one hour). The Renderer's creation time is not exposed
+//     The browser gets public, max-age=3600 (the shorter of the time left in the Shared Renderer cache and one hour). The Shared Renderer's creation time is not exposed
 //  2. Range: bytes=0-99 is 206 with Content-Range, bytes=-100 is the tail, bytes=1000- goes to the end, outside the file is 416.
 //     HEAD ignores Range: 200 with the full Content-Length (RFC 9110 §14.2; fixed on 2026-11-20 after review feedback)
 //  3. Multiple ranges, and a Range with If-Range, return the whole file with 200
-//  4. Production (with Workers Cache): the second request is a HIT in the Renderer cache. Range is also a 206 from the cache.
-//     With the check entry point whose Renderer TTL is 120 seconds (/checks/audio-ttl/…), the browser max-age shrinks to match the time left in the cache
+//  4. Production (with Workers Cache): the second request is a HIT in the Shared Renderer cache. Range is also a 206 from the cache.
+//     With the check entry point whose Shared Renderer TTL is 120 seconds (/checks/audio-ttl/…), the browser max-age shrinks to match the time left in the cache
 //     (fixed on 2026-11-20 after review feedback. Before, the original TTL was passed through, so a copy near its expiry stayed for another full TTL)
 //  5. 404 for an article that does not exist and for one without public audio. POST is 405. The members-only /audio/{slug}/{num} still gives guests 401.
 //     A public entry point that returns a key outside the location declared with App::shared_r2 (shared/ in AUDIO) is 500 (added on 2026-11-20 after review)
@@ -42,11 +42,11 @@ function curl(url, args = []) {
   const full = curl(base + AUDIO);
   const size = Number(full.headers["content-length"]);
   check("guest gets 200, audio/mpeg, Accept-Ranges, inline, Content-Length, the whole file", full.status === 200 && full.headers["content-type"] === "audio/mpeg" && full.headers["accept-ranges"] === "bytes" && full.headers["content-disposition"] === "inline" && size > 100000 && full.body.length === size, { status: full.status, size, got: full.body.length });
-  check("CSP sandbox, nosniff, no Set-Cookie. The browser gets public, max-age=3600. The creation time is not exposed", guardOk(full.headers) && browserCache(full.headers) && !full.headers["x-hermet-renderer-made-at"], { cc: full.headers["cache-control"], renderer: full.headers["x-hermet-renderer-cache-control"] });
+  check("CSP sandbox, nosniff, no Set-Cookie. The browser gets public, max-age=3600. The creation time is not exposed", guardOk(full.headers) && browserCache(full.headers) && !full.headers["x-hermet-shared-renderer-made-at"], { cc: full.headers["cache-control"], sharedRenderer: full.headers["x-hermet-shared-renderer-cache-control"] });
 
   // 2
   const r1 = curl(base + AUDIO, ["-H", "range: bytes=0-99"]);
-  check("bytes=0-99 is 206, Content-Range bytes 0-99/size, the same 100 bytes", r1.status === 206 && r1.headers["content-range"] === `bytes 0-99/${size}` && r1.body.length === 100 && r1.body.equals(full.body.subarray(0, 100)) && guardOk(r1.headers) && browserCache(r1.headers), { status: r1.status, cr: r1.headers["content-range"], cache: r1.headers["x-hermet-renderer-cache"] });
+  check("bytes=0-99 is 206, Content-Range bytes 0-99/size, the same 100 bytes", r1.status === 206 && r1.headers["content-range"] === `bytes 0-99/${size}` && r1.body.length === 100 && r1.body.equals(full.body.subarray(0, 100)) && guardOk(r1.headers) && browserCache(r1.headers), { status: r1.status, cr: r1.headers["content-range"], cache: r1.headers["x-hermet-shared-renderer-cache"] });
   const r2 = curl(base + AUDIO, ["-H", "range: bytes=-100"]);
   check("bytes=-100 is the last 100 bytes", r2.status === 206 && r2.headers["content-range"] === `bytes ${size - 100}-${size - 1}/${size}` && r2.body.equals(full.body.subarray(size - 100)), { cr: r2.headers["content-range"] });
   const r3 = curl(base + AUDIO, ["-H", "range: bytes=1000-"]);
@@ -73,11 +73,11 @@ function curl(url, args = []) {
   if (!local) {
     const again = curl(base + AUDIO, ["-I"]);
     const againRange = curl(base + AUDIO, ["-H", "range: bytes=200-299"]);
-    check("production: the second request is a HIT in the Renderer cache (Renderer TTL is 1 day)", again.headers["x-hermet-renderer-cache"] === "HIT" && /max-age=86400/.test(again.headers["x-hermet-renderer-cache-control"] || ""), { cache: again.headers["x-hermet-renderer-cache"], renderer: again.headers["x-hermet-renderer-cache-control"] });
-    check("production: Range is also a 206 from the cache (HIT)", againRange.status === 206 && againRange.headers["x-hermet-renderer-cache"] === "HIT" && againRange.body.equals(full.body.subarray(200, 300)), { status: againRange.status, cache: againRange.headers["x-hermet-renderer-cache"] });
-    // The entry point with a Renderer TTL of 120 seconds. After the first request, a second one (HIT) 4 seconds later has its max-age reduced by that much
+    check("production: the second request is a HIT in the Shared Renderer cache (Shared Renderer TTL is 1 day)", again.headers["x-hermet-shared-renderer-cache"] === "HIT" && /max-age=86400/.test(again.headers["x-hermet-shared-renderer-cache-control"] || ""), { cache: again.headers["x-hermet-shared-renderer-cache"], sharedRenderer: again.headers["x-hermet-shared-renderer-cache-control"] });
+    check("production: Range is also a 206 from the cache (HIT)", againRange.status === 206 && againRange.headers["x-hermet-shared-renderer-cache"] === "HIT" && againRange.body.equals(full.body.subarray(200, 300)), { status: againRange.status, cache: againRange.headers["x-hermet-shared-renderer-cache"] });
+    // The entry point with a Shared Renderer TTL of 120 seconds. After the first request, a second one (HIT) 4 seconds later has its max-age reduced by that much
     const ttlUrl = base + "/checks/audio-ttl/kenpo/1";
-    // max-age. no-cache (the Renderer entry just expired) counts as 0 (fixed on 2026-11-20 after review. Before, it became NaN and crashed)
+    // max-age. no-cache (the Shared Renderer entry just expired) counts as 0 (fixed on 2026-11-20 after review. Before, it became NaN and crashed)
     const maxAge = (r) => /no-cache/.test(r.headers["cache-control"] || "") ? 0 : Number((/max-age=(\d+)/.exec(r.headers["cache-control"] || "") || [])[1]);
     // Fetch a HIT twice, 3 seconds apart, and look for a pair where the second max-age is at least 2 seconds lower (up to 10 pairs). All must be 120 or less.
     // A broken implementation that returns a fixed value (always 115, say) never yields such a pair (fixed on 2026-11-20 after review. Before, one HIT at 115 or below passed).
@@ -91,13 +91,13 @@ function curl(url, args = []) {
       const b = curl(ttlUrl, ["-I"]);
       // Keep the observed values as numbers (fixed on 2026-11-20 after review. Before, numbers were re-extracted from the display strings, so a side missing
       // max-age dropped out of the check, and when both were missing it stopped with a TypeError)
-      seen.push([{ cache: a.headers["x-hermet-renderer-cache"], age: maxAge(a) }, { cache: b.headers["x-hermet-renderer-cache"], age: maxAge(b) }]);
-      const hits = a.headers["x-hermet-renderer-cache"] === "HIT" && b.headers["x-hermet-renderer-cache"] === "HIT";
+      seen.push([{ cache: a.headers["x-hermet-shared-renderer-cache"], age: maxAge(a) }, { cache: b.headers["x-hermet-shared-renderer-cache"], age: maxAge(b) }]);
+      const hits = a.headers["x-hermet-shared-renderer-cache"] === "HIT" && b.headers["x-hermet-shared-renderer-cache"] === "HIT";
       if (hits && maxAge(b) > 0 && maxAge(b) <= maxAge(a) - 2) pair = [a, b];
       else await sleep(1000);
     }
     const all = seen.flat();
-    check("production: at the entry point with a 120 s Renderer TTL, the max-age of a HIT shrinks with the time left (a pair exists where the HIT 3 s later is at least 2 s lower; every response has a numeric max-age of 0 to 120, no-cache counts as 0)", !!pair && all.every((o) => Number.isFinite(o.age) && o.age >= 0 && o.age <= 120), { seen: seen.map(([a, b]) => `${a.cache} ${a.age} → ${b.cache} ${b.age}`) });
+    check("production: at the entry point with a 120 s Shared Renderer TTL, the max-age of a HIT shrinks with the time left (a pair exists where the HIT 3 s later is at least 2 s lower; every response has a numeric max-age of 0 to 120, no-cache counts as 0)", !!pair && all.every((o) => Number.isFinite(o.age) && o.age >= 0 && o.age <= 120), { seen: seen.map(([a, b]) => `${a.cache} ${a.age} → ${b.cache} ${b.age}`) });
   }
 
   // 5

@@ -12,9 +12,9 @@
 import json, os, re, subprocess, sys, tempfile, time, uuid
 B = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8790"
 ng = 0
-# A page from the Renderer's cache: in production Cloudflare's, under hermet dev its local stand-in
+# A page from the Shared Renderer's cache: in production Cloudflare's, under hermet dev its local stand-in
 def cached(h):
-    return h.get("x-hermet-renderer-cache") == "HIT"
+    return h.get("x-hermet-shared-renderer-cache") == "HIT"
 def curl(path, method="GET", headers=(), data=None, jar=None):
     cmd = ["curl", "-s", "-D", "-", "-o", "/dev/stdout", "-H", "accept-encoding: identity", "-X", method, "-w", "\n__S__%{http_code}"]
     for h in headers: cmd += ["-H", h]
@@ -80,7 +80,7 @@ for path in ("/", f"/tags/{tag}"):
     req(path); req(path)
 home = req("/")
 check("before approval: not on the list (a cached page), not on its tag's page, not found by the search",
-      mark not in home[2] and cached(home[1]) and mark not in req(f"/tags/{tag}")[2] and search(mark) == [], f"{home[1].get('x-hermet-renderer-cache')} {search(mark)}")
+      mark not in home[2] and cached(home[1]) and mark not in req(f"/tags/{tag}")[2] and search(mark) == [], f"{home[1].get('x-hermet-shared-renderer-cache')} {search(mark)}")
 
 # 2. Who gets the review page and the approval form
 s, h, b = req("/review")

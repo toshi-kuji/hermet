@@ -1,4 +1,4 @@
-//! The table of contents of a statute (preamble, and parts, chapters, sections). The same HTML for everyone (Renderer cache).
+//! The table of contents of a statute (preamble, and parts, chapters, sections). The same HTML for everyone (Shared Renderer cache).
 //! "Your favorites" is per user, so it is layered on with a Server Island.
 use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
 

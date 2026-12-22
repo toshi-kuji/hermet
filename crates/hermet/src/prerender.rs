@@ -1,9 +1,9 @@
 //! The rules of static generation (`Page::prerender`, `Page::prerender_each`; plan 5.8, 6.1) that are tested natively.
 //!
-//! In production, Static Assets serves generated pages before the Gate. Neither the Gate nor the Renderer runs, so
-//! nothing that runs per request (Server Islands, `only_for` checks, `redirect_with`, per-member-type Renderers) can be attached.
+//! In production, Static Assets serves generated pages before the Gate. Neither the Gate nor the Shared Renderer runs, so
+//! nothing that runs per request (Server Islands, `only_for` checks, `redirect_with`, per-member-type Shared Renderers) can be attached.
 
-/// The document's closing tags. The Renderer cuts everything after the last `</body>` of the rendered page, and the Gate streams this after the Island fragments (D1).
+/// The document's closing tags. The Shared Renderer cuts everything after the last `</body>` of the rendered page, and the Gate streams this after the Island fragments (D1).
 /// Native rendering ([`write_prerendered`]) produces the same shape.
 pub(crate) const TAIL: &str = "</body></html>\n";
 
@@ -48,7 +48,7 @@ pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_memb
         return None;
     }
     Some(format!(
-        "page {pattern} cannot be prerendered: {}. In production, generated pages are served by Static Assets and neither the Gate nor the Renderer runs, so nothing that runs per request can be attached",
+        "page {pattern} cannot be prerendered: {}. In production, generated pages are served by Static Assets and neither the Gate nor the Shared Renderer runs, so nothing that runs per request can be attached",
         why.join(", ")
     ))
 }
@@ -315,7 +315,7 @@ impl<'a> PrerenderWriter<'a> {
         if file.exists() {
             return Err(format!("generated URL {path:?} is duplicated (URLs that differ only by a trailing / can map to the same file)"));
         }
-        // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
+        // Same shape as rendering in the Worker: run the Shared Renderer checks (no Server Island placeholders, placement of {hermet:head}),
         // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
         // insert the canonical URL, and append the closing tags the Gate streams
         let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
@@ -359,7 +359,7 @@ impl<'a> PrerenderWriter<'a> {
         std::fs::create_dir_all(file.parent().unwrap_or(self.out)).map_err(io)?;
         std::fs::write(&file, html).map_err(io)?;
         // The same values, in the same order, as the headers the Gate adds to page responses (where runtime returns the
-        // Renderer response), except Cache-Control: a generated page is the same for everyone
+        // Shared Renderer response), except Cache-Control: a generated page is the same for everyone
         let headers = [
             ("content-security-policy", generated.csp),
             ("x-content-type-options", "nosniff"),
@@ -702,7 +702,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
-    /// Native rendering: file names, how the document is closed (the Renderer cuts, the Gate streams), and the _headers rules
+    /// Native rendering: file names, how the document is closed (the Shared Renderer cuts, the Gate streams), and the _headers rules
     #[test]
     fn writes_the_page_and_its_headers_like_the_worker() {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
@@ -1346,7 +1346,7 @@ mod tests {
         assert!(island.contains("1 Server Island(s)"), "{island}");
         let only = prerender_refusal("/p", 0, true, false, false).unwrap();
         assert!(only.contains("only_for"), "{only}");
-        assert!(prerender_refusal("/p", 0, false, true, false).unwrap().contains("only_for"), "per-member-type Renderer");
+        assert!(prerender_refusal("/p", 0, false, true, false).unwrap().contains("only_for"), "per-member-type Shared Renderer");
         assert!(prerender_refusal("/p", 0, false, false, true).unwrap().contains("redirect_with"));
         let all = prerender_refusal("/p", 2, true, false, true).unwrap();
         assert!(all.contains("2 Server Island(s)") && all.contains("only_for") && all.contains("redirect_with"), "{all}");

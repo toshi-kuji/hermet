@@ -66,10 +66,10 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 </g>
 <path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
 </g>
-<text x="168" y="104" font-size="22" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Gate</text>
+<text x="168" y="104" font-size="20" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Gate</text>
 <text x="168" y="134" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="start" class="">訪問者と本を確認</text>
 <text x="168" y="156" font-size="14" font-weight="400" fill="var(--grey)" text-anchor="start" class="">個人情報はここまで</text>
-<text x="168" y="341" font-size="22" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Renderer</text>
+<text x="168" y="341" font-size="20" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Shared Renderer</text>
 <text x="168" y="371" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="start" class="">本の番号だけを使う</text>
 <text x="168" y="393" font-size="14" font-weight="400" fill="var(--grey)" text-anchor="start" class="">共通のページを作る</text>
 <path d="M54 195L54 301" stroke="var(--rust)" stroke-width="2" fill="none"/>

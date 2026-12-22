@@ -22,6 +22,6 @@ pub fn app() -> App {
         .page(Page::at("/", pages::home::load).until_deploy())
         // On request, cached for a day, or until the weekly job purges the tag
         .page(Page::at("/status", pages::status::load).cache(Cache::Ttl(86_400)).tags(|_| vec![STATUS_TAG.to_string()]))
-        // On request, never served stale: stored, but checked with the Renderer before every use
+        // On request, never served stale: stored, but checked with the Shared Renderer before every use
         .page(Page::at("/status/live", pages::status::load_live).cache(Cache::None))
 }

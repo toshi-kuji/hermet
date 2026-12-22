@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the Durable Object class that keeps the number,
 // and the binding the site's handlers call it through.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 /// The binding the form's handler and the page's Server Island reach the counter through

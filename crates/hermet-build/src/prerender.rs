@@ -190,7 +190,7 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
         return Err(at(Step::Config)(problem));
     }
 
-    // If worker-build is a known-incompatible one (installed from crates.io; 0.9.0 does not emit the Renderer entry point even with the same version number), stop
+    // If worker-build is a known-incompatible one (installed from crates.io; 0.9.0 does not emit the Shared Renderer entry point even with the same version number), stop
     // before touching the previous output (2026-11-22, fixed in review. Previously it cleaned up the previous pages before stopping). The build runs with the
     // same executable (absolute path) whose install source was checked
     let mut build = cfg.build.clone();

@@ -1,5 +1,5 @@
 // Cloudflare configuration of this sample (Hermet reads it from this file only). Used locally and in CI; not deployed.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 pub fn site() -> Site {

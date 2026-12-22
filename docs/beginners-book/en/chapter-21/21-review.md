@@ -14,7 +14,7 @@ When troubleshooting locally, use CLI `list` and `get` to inspect KV state and c
 
 ### Caching and eventual consistency
 
-- **Page cache**: With `Cache::Ttl(300)`, requests returning `x-hermet-renderer-cache: HIT` skip `load` and continue serving cached HTML even after KV is updated.
+- **Page cache**: With `Cache::Ttl(300)`, requests returning `x-hermet-shared-renderer-cache: HIT` skip `load` and continue serving cached HTML even after KV is updated.
 - **Eventual consistency and purges**: In Cloudflare production, KV’s own edge cache (60-second default) sits beneath the page cache. Purging a page immediately after writing to KV can still recache a stale value if KV propagation has not finished, so use KV for data that tolerates brief delay.
 - **Production writes**: While this chapter used CLI commands for writes, production sites update KV from an admin form handler or a scheduled job (covered in Chapter 23).
 

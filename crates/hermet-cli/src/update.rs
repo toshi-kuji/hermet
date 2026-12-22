@@ -24,7 +24,11 @@
 //!   build (or `hermet check`) has Cargo bring it in step and download the new crates.
 //! - **Not to an older version.** A site at a newer tag than this command is not moved back: the newer `hermet` is to be
 //!   installed. Going back on purpose is an edit by hand.
-//! - **The site's code is not touched.** What a version asks of the code is in its release notes.
+//! - **The site's code is not touched, but for one name** (Issue #318). The entry point of the Shared Renderer was
+//!   `Renderer` until 0.13.0. A `src/lib.rs` that is still, to the byte, what a released `hermet new` wrote ([`GENERATED`])
+//!   gets the new name, in the same step as the manifests. In any other file with the old name the lines to change are
+//!   named, and the file is kept: the update goes on, and the site does not build until they are changed
+//!   (`hermet_build::entry_point`). What else a version asks of the code is in its release notes.
 //! - **The notes for AI coding agents follow** (2026-12-06, #102). `hermet new` writes them to `AGENTS.md`, and
 //!   `hermet agents` prints them into any file the owner chooses; they say how a site of their version is written.
 //!   The notes found under the site folder ([`crate::agents::search`]) are replaced with the ones of this command, in
@@ -39,7 +43,7 @@ use std::{
     process::{ExitCode, Stdio},
 };
 
-use hermet_build::{credentials, json::Json};
+use hermet_build::{credentials, entry_point, json::Json};
 
 use crate::{
     agents::{self, State},
@@ -49,6 +53,54 @@ use crate::{
 
 /// Where the release notes are: each release's page lists what a site changes in its code, when there is something.
 const RELEASES: &str = "https://github.com/toshi-kuji/hermet/releases";
+
+/// The SHA-256 of each `src/lib.rs` that a released `hermet new` wrote with the old entry point `Renderer` (line endings
+/// as `\n`; no line of the file depends on the site's name). The list is complete: a later `hermet new` writes
+/// `SharedRenderer`.
+const GENERATED: [&str; 6] = [
+    "46b8a5d9b8bcb2ed7ac81363173e3ca3134f38d7f900efc8f664d01deed32157", // 0.1.0 to 0.8.0
+    "ac4591252478b9be877bd4db6af8efa246d0400071b9bb50834d1b4509a00d3e", // 0.9.0
+    "8bd925991b61ad8040f86ce7eb7c29850a32228347f60e55861acd6924ecefd7", // 0.10.0
+    "7ea6f6814b14aa57f86081e173e2e8ee107e804ca940c57d78f706a33964f85c", // 0.11.0 to 0.13.0
+    "b531ee4210be1ba0378ac542c4e1a1fac540e835eef0cce17f1eb514fb906200", // 0.13.0, --template docs
+    "7b73912487040e83d3ba3f0e172780b3b75bdb3d3c66b87b6b95698ea755a59f", // 0.13.0, --template i18n
+];
+
+/// A Rust file of the site that has the old entry point.
+struct OldEntry {
+    path: PathBuf,
+    shown: String,
+    text: String,
+    edits: Vec<entry_point::Edit>,
+    /// The file with the new name, when it is as `hermet new` wrote it. `None`: the owner's, named and kept
+    moved: Option<String>,
+}
+
+/// The files of the site's packages that have the old entry point ([`entry_point::old_files`]).
+fn old_entries(site: &Path, files: &[File]) -> Result<Vec<OldEntry>, String> {
+    let mut old = Vec::new();
+    for package in files.iter().filter_map(|f| f.path.parent()) {
+        for (path, text, edits) in entry_point::old_files(package)? {
+            let moved = (path == package.join("src").join("lib.rs")).then(|| moved_entry(&text, &edits)).flatten();
+            old.push(OldEntry { shown: shown(site, &path), path, text, edits, moved });
+        }
+    }
+    Ok(old)
+}
+
+/// A `src/lib.rs` as `hermet new` wrote it, with the new name in the code and in the two comments that say it. `None` for
+/// a file with any other text. Line endings stay as they are (Git may have changed them to `\r\n`).
+fn moved_entry(text: &str, edits: &[entry_point::Edit]) -> Option<String> {
+    let hash = hermet_syntax::sha256(text.replace("\r\n", "\n").as_bytes());
+    if !GENERATED.contains(&hash.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()) {
+        return None;
+    }
+    let mut out = text.to_string();
+    for edit in edits.iter().rev() {
+        out.replace_range(edit.span.clone(), edit.to);
+    }
+    Some(out.replace("calls the Renderer.", "calls the Shared Renderer.").replace("/// Renderer: ", "/// Shared Renderer: "))
+}
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let (mut plan_only, mut dir) = (false, PathBuf::from("."));
@@ -119,9 +171,22 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
             println!("  Text of your own goes outside the two lines around the notes; hermet agents prints the notes of this version.");
         }
     };
-    if decided.changes.is_empty() && old_notes.is_empty() {
-        println!("The site is already at Hermet {own} ({} in {}). Nothing to change.", count(decided.seen, "dependency", "dependencies"), count(decided.files_seen, "file", "files"));
+    // The old name of the Shared Renderer's entry point is looked for in every case too: a site moved by hand can have it
+    let old_entries = old_entries(&site, &files)?;
+    let moved: Vec<(&OldEntry, &String)> = old_entries.iter().filter_map(|e| Some((e, e.moved.as_ref()?))).collect();
+    let kept_entries = || {
+        for entry in old_entries.iter().filter(|e| e.moved.is_none()) {
+            println!("{} still has the old name of the Shared Renderer's entry point, and it is not as hermet new wrote it, so it is kept as it is. The site does not build until these lines are changed:", entry.shown);
+            for edit in &entry.edits {
+                println!("  {}:{}  {}", entry.shown, edit.line, edit.text());
+            }
+        }
+    };
+    if decided.changes.is_empty() && old_notes.is_empty() && moved.is_empty() {
+        let nothing = if old_entries.is_empty() { " Nothing to change." } else { "" };
+        println!("The site is already at Hermet {own} ({} in {}).{nothing}", count(decided.seen, "dependency", "dependencies"), count(decided.files_seen, "file", "files"));
         kept_notes();
+        kept_entries();
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -135,7 +200,11 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
             println!("  {}:{}  the notes for AI coding agents  {from} -> {own}", shown(&site, &notes[*file].0), found.line + 1);
         }
     }
+    for (entry, _) in &moved {
+        println!("  {}:{}  the entry point of the Shared Renderer  Renderer -> SharedRenderer", entry.shown, entry.edits[0].line);
+    }
     kept_notes();
+    kept_entries();
     if plan_only {
         println!("Nothing was written (--plan).");
         return Ok(ExitCode::SUCCESS);
@@ -154,13 +223,20 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
             writes.push(Write { path, shown: shown(&site, path), old: text, new: agents::replaced(text, found) });
         }
     }
+    let notes_written = writes.len() - manifests_written;
+    for (entry, new) in &moved {
+        writes.push(Write { path: &entry.path, shown: entry.shown.clone(), old: &entry.text, new: (*new).clone() });
+    }
     write_all(&writes)?;
     let mut done = Vec::new();
     if !decided.changes.is_empty() {
         done.push(format!("{} in {}", count(decided.changes.len(), "line", "lines"), count(manifests_written, "file", "files")));
     }
     if !old_notes.is_empty() {
-        done.push(format!("the notes for AI coding agents in {}", count(writes.len() - manifests_written, "file", "files")));
+        done.push(format!("the notes for AI coding agents in {}", count(notes_written, "file", "files")));
+    }
+    if !moved.is_empty() {
+        done.push(format!("the entry point of the Shared Renderer in {}", count(moved.len(), "file", "files")));
     }
     println!("Changed {}.", done.join(", and "));
     if decided.changes.is_empty() {

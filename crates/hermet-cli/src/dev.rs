@@ -16,7 +16,7 @@
 //!    - each D1 binding: a database in workerd's own SQLite (a Durable Object), kept in `.hermet/dev/<mode>/state`;
 //!    - each KV binding: a namespace kept the same way;
 //!    - each R2 binding: a bucket kept the same way (`r2.js`; compared with Wrangler's local R2 by `tests/r2/run.sh`);
-//!    - the Renderer's cache and purge: kept in memory, between the Gate and the Renderer (`entry.js`). `wrangler dev`
+//!    - the Shared Renderer's cache and purge: kept in memory, between the Gate and the Shared Renderer (`entry.js`). `wrangler dev`
 //!      has neither; here a page is a MISS then a HIT, and `Purge` removes what it names.
 //! 4. For each D1 binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied, with the same
 //!    names, order and history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file whose content changed after
@@ -1557,7 +1557,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !local.is_empty() {
         println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
     }
-    println!("  Storage: {} (--fresh empties it). The Renderer's cache and purge are local stand-ins, kept in memory", PathBuf::from(".hermet").join("dev").join(&mode).join("state").display());
+    println!("  Storage: {} (--fresh empties it). The Shared Renderer's cache and purge are local stand-ins, kept in memory", PathBuf::from(".hermet").join("dev").join(&mode).join("state").display());
     if redirects_text.is_some() {
         let found = redirect_note.as_ref().and_then(|j| j.get("redirects"));
         let rules = found.and_then(|f| f.get("rules")).and_then(Json::number).map(|n| n as u64).unwrap_or(0);

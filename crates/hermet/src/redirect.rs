@@ -1,6 +1,6 @@
 //! Redirects based on user settings, before the cache (plan 5.7, D30). It also runs outside Workers, so it is tested natively.
 //!
-//! When a page declaration has `.redirect_with(f)`, the Gate calls `f` before it calls the Renderer.
+//! When a page declaration has `.redirect_with(f)`, the Gate calls `f` before it calls the Shared Renderer.
 //! `f` receives only `Option<&Session>` and the path values, not `Deps`.
 //! Settings are kept in the session so that opening a page does not read the database (D28).
 //! It can only return "continue" or "302 to the same site"; it cannot return a body.
