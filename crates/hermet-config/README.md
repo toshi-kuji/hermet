@@ -15,4 +15,4 @@ cargo install hermet-cli --locked
 - Website and guide: <https://hermet.build>
 - Repository and full documentation: <https://github.com/toshi-kuji/hermet>
 
-Hermet is an early prototype: the API will change. License: MIT.
+Hermet is under active development and its API will change. License: MIT.
