@@ -24,7 +24,7 @@ const GROUPS: [&str; 3] = ["The big picture", "Hands-on", "When you need it"];
 
 const CHAPTERS: [Chapter; 21] = [
     Chapter { slug: "about", nav: "About this guide", title: "About this guide", summary: "Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.", group: 0, body: || Markup::of(&guide::About) },
-    Chapter { slug: "what", nav: "What Hermet is", title: "What Hermet is", summary: "What a Worker is, and how Hermet treats the three kinds of content on a page: shared HTML, content per user, and behavior in the browser.", group: 0, body: || Markup::of(&guide::What) },
+    Chapter { slug: "what", nav: "What Hermet is", title: "What Hermet is", summary: "What a Worker is, the four roles (Gate, Shared Renderer, Server Islands, Client Islands), and where each kind of data belongs: shared HTML, content per user, and state in the browser.", group: 0, body: || Markup::of(&guide::What) },
     Chapter { slug: "how", nav: "How it works", title: "How it works", summary: "The path of one request, step by step: the Gate, the Shared Renderer and its cache, and how a Server Island is added to the cached page.", group: 0, body: || Markup::of(&guide::How) },
     Chapter { slug: "state", nav: "Where state lives", title: "Where state lives", summary: "Which data the server keeps and which the browser keeps, and why most sites need no client-side store.", group: 0, body: || Markup::of(&guide::State) },
     Chapter { slug: "setup", nav: "What you need", title: "What you need", summary: "The tools to install (Rust with the wasm32-unknown-unknown target, the hermet command), when each is needed, and how long the first run takes.", group: 1, body: || Markup::of(&guide::Setup) },
