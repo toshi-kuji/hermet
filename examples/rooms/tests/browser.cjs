@@ -167,36 +167,53 @@ function check(name, ok, extra) {
   }
   check("pressing Tab reaches the message log", focusedLog);
 
-  // Scroll to the top so ArrowDown and PageDown have room to scroll down
-  const scrollByKey = async (key) => {
-    await log.evaluate((el) => {
-      el._scrollDone = new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(el.scrollTop), 5000);
-        el.addEventListener(
-          "scrollend",
-          () => {
+  // Scroll to the top so ArrowDown and PageDown have room to scroll down. The position changes at once, and the scrollend
+  // of this scroll comes later: it is waited for here, or the check of the next key would take it for its own
+  const toTop = () =>
+    log.evaluate(
+      (el) =>
+        new Promise((resolve, reject) => {
+          if (el.scrollTop === 0) return resolve(0); // already there: no scroll, and no event
+          const timer = setTimeout(() => reject(new Error(`the log did not reach the top (scrollTop ${el.scrollTop})`)), 5000);
+          const ended = () => {
+            if (el.scrollTop !== 0) return;
             clearTimeout(timer);
-            resolve(el.scrollTop);
-          },
-          { once: true },
-        );
+            el.removeEventListener("scrollend", ended);
+            resolve(0);
+          };
+          el.addEventListener("scrollend", ended);
+          el.scrollTo({ top: 0, behavior: "instant" });
+        }),
+    );
+  // Presses a key and gives where the log was before it and after it: the end of a scroll counts once the log is
+  // further down than where this key found it. After 5 seconds without that, the position is what it is
+  const scrollByKey = async (key) => {
+    const from = await log.evaluate((el) => {
+      const start = el.scrollTop;
+      el._scrollDone = new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          el.removeEventListener("scrollend", ended);
+          resolve(el.scrollTop);
+        };
+        const ended = () => el.scrollTop > start && done();
+        const timer = setTimeout(done, 5000);
+        el.addEventListener("scrollend", ended);
       });
+      return start;
     });
     await s.keyboard.press(key);
-    return log.evaluate((el) => el._scrollDone);
+    return { from, to: await log.evaluate((el) => el._scrollDone) };
   };
-  await log.evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
-  await s.waitForFunction(() => document.querySelector('x-room [role="log"]').scrollTop === 0, null, { timeout: 2000 });
-  const atTop = await log.evaluate((el) => el.scrollTop);
-  const afterArrowDown = await scrollByKey("ArrowDown");
-  check("ArrowDown scrolls the focused message log", afterArrowDown > atTop, `${atTop} -> ${afterArrowDown}`);
+  await toTop();
+  const arrowDown = await scrollByKey("ArrowDown");
+  check("ArrowDown scrolls the focused message log", arrowDown.from === 0 && arrowDown.to > 0, `${arrowDown.from} -> ${arrowDown.to}`);
 
-  const afterPageDown = await scrollByKey("PageDown");
-  check("PageDown scrolls the focused message log further", afterPageDown > afterArrowDown, `${afterArrowDown} -> ${afterPageDown}`);
+  const pageDown = await scrollByKey("PageDown");
+  check("PageDown scrolls the focused message log further", pageDown.from >= arrowDown.to && pageDown.to > pageDown.from, `${pageDown.from} -> ${pageDown.to}`);
 
   // When scrolled up, a live update from another visitor does not force scrollTop back to the bottom
-  await log.evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
-  await s.waitForFunction(() => document.querySelector('x-room [role="log"]').scrollTop === 0, null, { timeout: 2000 });
+  await toTop();
   const countBefore = await s.locator("x-room [data-lines] li").count();
   await sender.click('x-room button[data-word="hello"]');
   await s.waitForFunction((prev) => document.querySelectorAll("x-room [data-lines] li").length > prev, countBefore, { timeout: 10000 });
