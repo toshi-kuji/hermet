@@ -15,7 +15,8 @@ last release left it, and the weekly workerd update does not change it.
 1. Set the new version in the crates, then run **Cloudflare baseline of a
    release** ([cloudflare-baseline.yml](../workflows/cloudflare-baseline.yml))
    on the branch of the pull request. For the first release with a baseline,
-   give the `@cloudflare/config` version to compare with.
+   give the `@cloudflare/config` version to compare with. Later releases take it
+   from the snapshot of the release before, and another version is refused.
 2. Download the artifact `cloudflare-baseline` and apply the patch with
    `git apply baseline.patch`. It has the snapshot, the workerd pin, the places
    that name the comparison version, and Wrangler's answers. Review every

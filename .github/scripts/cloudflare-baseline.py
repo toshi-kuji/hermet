@@ -164,6 +164,14 @@ def capture(previous_config=None, refresh=None, config_diff=None):
         raise Problem(f"{BASELINE} already has the versions of Hermet {release}, and they are kept. To take new ones, give the reason: --refresh REASON.")
     if refresh and not same:
         raise Problem(f"There is no snapshot of Hermet {release} to refresh: run capture without --refresh.")
+    # What the configuration is compared with: the version of the last release, and the same one after a refresh.
+    # --previous-config is for the first snapshot only: another version would hide changes from the review
+    known = before and (before["configuration_review"]["previous"] if same else before["config"]["version"])
+    if known and previous_config and previous_config != known:
+        raise Problem(f"The configuration is compared with {CONFIG} {known}, which {BASELINE} has, and --previous-config says {previous_config}. Run capture without --previous-config.")
+    previous = known or previous_config
+    if not previous:
+        raise Problem(f"No earlier release has a snapshot, so the {CONFIG} version to compare with is not known: give it with --previous-config X.Y.Z.")
     at = now()
     wrangler, config = package("wrangler"), package(CONFIG)
     chosen, chosen_config = wrangler["dist-tags"]["latest"], config["dist-tags"]["latest"]
@@ -172,11 +180,6 @@ def capture(previous_config=None, refresh=None, config_diff=None):
         latest_at(name, data, version, at)
     runtime = ships(wrangler, chosen)
 
-    # What the configuration is compared with: the version of the last release
-    previous = before["configuration_review"]["previous"] if same else before and before["config"]["version"]
-    previous = previous_config or previous
-    if not previous:
-        raise Problem(f"No earlier release has a snapshot, so the {CONFIG} version to compare with is not known: give it with --previous-config X.Y.Z.")
     types = {version: config_types(version) for version in {previous, chosen_config}}
     diff = "".join(difflib.unified_diff(types[previous].splitlines(True), types[chosen_config].splitlines(True), f"{CONFIG} {previous}", f"{CONFIG} {chosen_config}"))
 

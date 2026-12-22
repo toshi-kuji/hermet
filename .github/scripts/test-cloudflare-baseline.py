@@ -155,6 +155,30 @@ class Baseline(unittest.TestCase):
         self.assertEqual((snapshot["hermet"], snapshot["configuration_review"]), ("99.0.0", {"previous": "1.1.0", "types_differ": False, "changes": []}))
         self.assertIsNone(snapshot["comparison"], "results of the last release are not taken over")
 
+    def test_the_configuration_a_release_is_compared_with_cannot_be_replaced(self):
+        self.complete()
+        manifest = Path("crates/hermet-cli/Cargo.toml")
+        manifest.write_text(manifest.read_text().replace(f'version = "{self.release}"', 'version = "99.0.0"', 1))
+        self.registry.publish(baseline.CONFIG, "1.2.0", timedelta(hours=1))
+        self.registry.types["1.2.0"] = "type A = 1;\ntype B = 3;\n"
+        # 1.2.0 with itself would show no change to review
+        before = baseline.BASELINE.read_text()
+        for other in ("1.2.0", "1.0.0"):
+            self.refused("is compared with @cloudflare/config 1.1.0", "capture", "--previous-config", other)
+            self.assertEqual(baseline.BASELINE.read_text(), before)
+        self.run_command("capture", "--previous-config", "1.1.0")
+        self.compare()
+        self.assertEqual(baseline.load()["configuration_review"], {"previous": "1.1.0", "types_differ": True, "changes": None})
+        self.refused("from 1.1.0 to 1.2.0 are not reviewed", "check", "99.0.0")
+        # A refresh compares with the same version, also when the configuration has moved again
+        self.registry.publish(baseline.CONFIG, "1.3.0", timedelta(minutes=30))
+        self.registry.types["1.3.0"] = "type A = 1;\ntype B = 4;\n"
+        self.refused("is compared with @cloudflare/config 1.1.0", "capture", "--refresh", "a fix", "--previous-config", "1.3.0")
+        self.run_command("capture", "--refresh", "a fix")
+        self.assertEqual(baseline.load()["configuration_review"], {"previous": "1.1.0", "types_differ": True, "changes": None})
+        self.compare()
+        self.refused("from 1.1.0 to 1.3.0 are not reviewed", "check", "99.0.0")
+
     def test_a_workerd_that_the_wrangler_does_not_ship(self):
         self.complete()
         self.edit(lambda s: s["workerd"].update(version=self.runtime))

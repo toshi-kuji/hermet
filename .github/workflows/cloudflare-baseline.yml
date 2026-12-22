@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       previous_config:
-        description: "The @cloudflare/config version to compare with. Only when no earlier release has a snapshot"
+        description: "The @cloudflare/config version to compare with. Only for the first snapshot: later ones take it from the release before"
         required: false
         type: string
         default: ""
