@@ -65,7 +65,11 @@ class Update(unittest.TestCase):
         self.assertIn(f"({new}, the one Wrangler {self.next} ships)", Path("README.md").read_text())
 
     def test_new_wrangler_same_runtime(self):
+        readme = Path("README.md")
+        expected = readme.read_text().replace(
+            f"the one Wrangler {self.old} ships", f"the one Wrangler {self.next} ships")
         pins.apply(dict(wrangler=self.next, workerd=self.runtime, hashes=self.packages))
+        self.assertEqual(readme.read_text(), expected)
         self.assertEqual(pins.current(pins.SOURCE.read_text()), (self.next, self.runtime, self.packages))
 
 

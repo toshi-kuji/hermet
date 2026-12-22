@@ -31,7 +31,7 @@ def version_line(version):
 
 
 def current(source):
-    wrangler = re.search(r"the one Wrangler ([0-9.]+),", source)[1]
+    wrangler = re.search(r"workerd version shipped with Wrangler ([0-9.]+)\.", source)[1]
     runtime = re.search(r'const VERSION: &str = "([0-9.]+)"', source)[1]
     packages = dict(PACKAGE.findall(source))
     if len(packages) != int(re.search(r"; (\d+)\] = \[", source)[1]):
@@ -76,7 +76,7 @@ def apply(candidate):
         raise ValueError("Stale candidate")
     if hashes.keys() != packages.keys() or not all(re.fullmatch("[a-f0-9]{64}", h) for h in hashes.values()):
         raise ValueError("Invalid platform checksums")
-    source = source.replace(f"Wrangler {old},", f"Wrangler {version},")
+    source = source.replace(f"workerd version shipped with Wrangler {old}.", f"workerd version shipped with Wrangler {version}.")
     source = source.replace(runtime, target).replace(version_line(runtime), version_line(target))
     source = PACKAGE.sub(lambda m: f'"{m[1]}", "{hashes[m[1]]}"', source)
     source = re.sub(r"taken on \d{4}-\d\d-\d\d from", "taken from", source)
