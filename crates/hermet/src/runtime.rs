@@ -5809,26 +5809,19 @@ impl<L: SiteLocale> App<L> {
         // On a site whose default language has no prefix: only the URLs of the login flows' `then` in a list go to it
         #[cfg(feature = "locales")]
         let thens = self.listed_thens();
-        // Every URL first: a page names the other languages it is written in, which are written after it too
-        let planned: Vec<_> = (self.core.pages.iter())
-            .filter_map(|page| {
-                let prerender = page.prerender?;
-                let at = page.pattern.source();
-                // How the manifest named the URL, for the messages below
-                let (paths, named, to_do) = match prerender {
-                    Prerender::ThisPath => (self.urls_of_path(page, &at), "is generated at this URL with .prerender()", "Change one of the paths"),
-                    Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
-                    Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
-                };
-                Some((page, at, paths, named, to_do))
-            })
-            .collect();
-        #[cfg(feature = "locales")]
-        let alternates = match (self.core.locales, origin.as_deref()) {
-            (Some(hooks), Some(origin)) => alternates_of(hooks, origin, planned.iter().flat_map(|(page, _, paths, _, _)| paths.iter().map(move |url| (*page, url.path.as_str())))),
-            _ => Default::default(),
-        };
-        for (page, at, paths, named, to_do) in planned {
+        // Every URL first, checked and with its canonical URL: a page names the other languages it is written in, which are
+        // written after it too. Page::canonical is the site's function, and each URL asks it once, so the canonical URL,
+        // the languages and the sitemap cannot say different things
+        let mut planned = Vec::new();
+        for page in &self.core.pages {
+            let Some(prerender) = page.prerender else { continue };
+            let at = page.pattern.source();
+            // How the manifest named the URL, for the messages below
+            let (paths, named, to_do) = match prerender {
+                Prerender::ThisPath => (self.urls_of_path(page, &at), "is generated at this URL with .prerender()", "Change one of the paths"),
+                Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
+                Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
+            };
             for PrerenderUrl { path, modified } in paths {
                 // Checked for every URL, also one the sitemap leaves out: a wrong date should not wait for the day the page is listed
                 if let Some(date) = &modified {
@@ -5872,58 +5865,84 @@ impl<L: SiteLocale> App<L> {
                     return Err(format!("{path}: the page at {at} {named}, and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). {to_do}"));
                 }
                 let canonical = page.canonical_url(origin.as_deref(), &path, &params);
-                if let Some(origin) = origin.as_deref().filter(|origin| canonical.as_deref() == Some(format!("{origin}{path}").as_str())) {
-                    listed.push((format!("{origin}{path}"), modified));
-                }
-                let shared = Shared { env: None, names: self.core.shared.clone() };
-                // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
-                let render = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // On a site with languages, the page is written in the URL's language, as the Renderer would
-                    // render it at that URL: its load reads the language and the URL, and its template writes them
+                let own = origin.as_deref().map(|origin| format!("{origin}{path}")).filter(|own| canonical.as_deref() == Some(own));
+                #[cfg(feature = "locales")]
+                let (route, without) = (route.to_string(), without.to_string());
+                planned.push(PlannedPage {
+                    page,
+                    named,
+                    params,
+                    canonical,
+                    own,
+                    modified,
                     #[cfg(feature = "locales")]
-                    if let (Some(hooks), Some(language)) = (self.core.locales, language) {
-                        let mut args = Some((shared, params));
-                        let mut finished = None;
-                        (hooks.with_page)(language, &path, &mut || {
-                            if let Some((shared, params)) = args.take() {
-                                finished = crate::prerender::finished((page.body.load)(shared, params, None));
-                            }
-                        });
-                        return finished;
-                    }
-                    crate::prerender::finished((page.body.load)(shared, params, None))
-                }));
-                // With a record of {hermet:lang-field} written where no language is known (a site without languages
-                // whose load renders a part with the field): the page would have a form that sends no language
-                #[cfg(feature = "locales")]
-                let (load, field_refused) = crate::locale::watched(render);
-                #[cfg(not(feature = "locales"))]
-                let load = render();
-                let html = match load {
-                    Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
-                    Ok(None) => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
-                    Ok(Some(Err(e))) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
-                    Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
-                    Ok(Some(Ok(Some(page)))) => page.0.into_html(),
-                };
-                #[cfg(feature = "locales")]
-                if field_refused {
-                    return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
-                }
-                #[cfg(feature = "locales")]
-                let links = match (self.core.locales, alternates.get(route)) {
-                    (Some(hooks), Some(urls)) => alternate_links(hooks, urls, canonical.as_deref()),
-                    _ => Vec::new(),
-                };
-                #[cfg(not(feature = "locales"))]
-                let links = Vec::new();
-                writer.write_html_in_languages(self.core.generated, &[], &path, &html, canonical.as_deref(), &links)?;
-                #[cfg(feature = "locales")]
-                if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route)), language) {
-                    *record.entry(without.to_string()).or_default() |= 1_u64 << language.index;
-                }
-                written += 1;
+                    language,
+                    #[cfg(feature = "locales")]
+                    route,
+                    #[cfg(feature = "locales")]
+                    without,
+                    path,
+                });
             }
+        }
+        #[cfg(feature = "locales")]
+        let alternates = alternates_of(&planned);
+        for planned in planned {
+            let PlannedPage { page, named, params, canonical, own, modified, path, .. } = planned;
+            #[cfg(feature = "locales")]
+            let (language, route, without) = (planned.language, planned.route, planned.without);
+            let at = page.pattern.source();
+            if let Some(own) = own {
+                listed.push((own, modified));
+            }
+            let shared = Shared { env: None, names: self.core.shared.clone() };
+            // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
+            let render = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // On a site with languages, the page is written in the URL's language, as the Renderer would
+                // render it at that URL: its load reads the language and the URL, and its template writes them
+                #[cfg(feature = "locales")]
+                if let (Some(hooks), Some(language)) = (self.core.locales, language) {
+                    let mut args = Some((shared, params));
+                    let mut finished = None;
+                    (hooks.with_page)(language, &path, &mut || {
+                        if let Some((shared, params)) = args.take() {
+                            finished = crate::prerender::finished((page.body.load)(shared, params, None));
+                        }
+                    });
+                    return finished;
+                }
+                crate::prerender::finished((page.body.load)(shared, params, None))
+            }));
+            // With a record of {hermet:lang-field} written where no language is known (a site without languages
+            // whose load renders a part with the field): the page would have a form that sends no language
+            #[cfg(feature = "locales")]
+            let (load, field_refused) = crate::locale::watched(render);
+            #[cfg(not(feature = "locales"))]
+            let load = render();
+            let html = match load {
+                Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
+                Ok(None) => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
+                Ok(Some(Err(e))) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
+                Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
+                Ok(Some(Ok(Some(page)))) => page.0.into_html(),
+            };
+            #[cfg(feature = "locales")]
+            if field_refused {
+                return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
+            }
+            #[cfg(feature = "locales")]
+            let links = match (self.core.locales, alternates.get(&route)) {
+                (Some(hooks), Some(urls)) => alternate_links(hooks, urls, canonical.as_deref()),
+                _ => Vec::new(),
+            };
+            #[cfg(not(feature = "locales"))]
+            let links = Vec::new();
+            writer.write_html_in_languages(self.core.generated, &[], &path, &html, canonical.as_deref(), &links)?;
+            #[cfg(feature = "locales")]
+            if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route.as_str())), language) {
+                *record.entry(without).or_default() |= 1_u64 << language.index;
+            }
+            written += 1;
         }
         // The languages of the site, as a folder of Markdown has them: a folder per language
         #[cfg(all(feature = "markdown", feature = "locales"))]
@@ -8826,23 +8845,38 @@ fn language_of_url<'a>(hooks: &crate::locale::LocaleHooks, url: &'a str) -> std:
     }
 }
 
+/// A URL static generation writes for a page of the manifest, checked, before any page is rendered.
+#[cfg(not(target_arch = "wasm32"))]
+struct PlannedPage<'a> {
+    page: &'a Page,
+    path: String,
+    modified: Option<String>,
+    /// How the manifest named the URL, for the messages
+    named: &'static str,
+    params: RouteParams,
+    canonical: Option<String>,
+    /// The canonical URL, when it is the page's own address: the URL for the sitemap and for `hreflang`
+    own: Option<String>,
+    /// On a site with languages, the language it is written in (the default one for a page in no language)
+    #[cfg(feature = "locales")]
+    language: Option<crate::locale::PageLocale>,
+    /// The path without its language, as the page's pattern takes it (no `/` at the end)
+    #[cfg(feature = "locales")]
+    route: String,
+    /// The path without its language, as it is written
+    #[cfg(feature = "locales")]
+    without: String,
+}
+
 /// On a site with languages: for each page's path without a language, the languages static generation writes it in, with
-/// the absolute URL of each. `urls` is every generated URL with its page. A URL whose page is in no language, or names
-/// another canonical URL than its own address (or none), is not in it: search is not sent to that page. A URL that
-/// cannot be written is left out here, and the build stops at it when it is its turn.
+/// the absolute URL of each. A URL whose page is in no language, or whose canonical URL is not its own address, is not in
+/// it: search is not sent to that page.
 #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
-fn alternates_of<'a>(hooks: &crate::locale::LocaleHooks, origin: &str, urls: impl Iterator<Item = (&'a Page, &'a str)>) -> std::collections::HashMap<String, Vec<(usize, String)>> {
+fn alternates_of(planned: &[PlannedPage]) -> std::collections::HashMap<String, Vec<(usize, String)>> {
     let mut found = std::collections::HashMap::<String, Vec<(usize, String)>>::new();
-    for (page, path) in urls.filter(|(page, _)| page.langs != PageLangs::UNLOCALIZED) {
-        let Ok((index, without)) = language_of_url(hooks, path) else { continue };
-        let route = match without.strip_suffix('/').unwrap_or(without) {
-            "" => "/",
-            route => route,
-        };
-        let Some(params) = page.pattern.matches(route).filter(|_| page.langs.has(index)) else { continue };
-        let own = format!("{origin}{path}");
-        if page.canonical_url(Some(origin), path, &params).as_ref() == Some(&own) {
-            found.entry(route.to_string()).or_default().push((index, own));
+    for url in planned.iter().filter(|url| url.page.langs != PageLangs::UNLOCALIZED) {
+        if let (Some(language), Some(own)) = (url.language, &url.own) {
+            found.entry(url.route.clone()).or_default().push((usize::from(language.index), own.clone()));
         }
     }
     found
@@ -11877,6 +11911,30 @@ mod tests {
             __erase_app(site(&WITH_ORIGIN)).write_prerendered_with(&out.join("twice"), None).unwrap();
             for file in ["twice/articles/1.html", "twice/ja/articles/1.html", "twice/ja/articles/1/index.html"] {
                 assert_eq!(languages_named(&out, file), [], "{file}");
+            }
+            let _ = std::fs::remove_dir_all(&out);
+        }
+
+        /// Page::canonical is asked once for each URL, so the head and the sitemap have one answer, also from a function
+        /// that would give another the next time
+        #[test]
+        fn the_canonical_url_of_a_generated_page_is_asked_once() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static ASKED: AtomicUsize = AtomicUsize::new(0);
+            let out = out_dir("canonical-once");
+            // Its own address the first time for each of the two URLs, and none after that
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/about", article).prerender().only_in([Lang::En, Lang::Ja]).canonical(|_| match ASKED.fetch_add(1, Ordering::Relaxed) {
+                0 => Url::local("/about"),
+                1 => Url::local("/ja/about"),
+                _ => None,
+            })));
+            app.write_prerendered_with(&out, None).unwrap();
+            assert_eq!(ASKED.load(Ordering::Relaxed), 2);
+            let sitemap = read(&out, "sitemap.xml");
+            for (file, path) in [("about.html", "/about"), ("ja/about.html", "/ja/about")] {
+                assert!(read(&out, file).contains(&format!("<link rel=\"canonical\" href=\"https://example.com{path}\">")), "{file}");
+                assert_eq!(languages_named(&out, file), named(&[("en", "/about"), ("ja", "/ja/about"), ("x-default", "/about")]), "{file}");
+                assert!(sitemap.contains(&format!("<loc>https://example.com{path}</loc>")), "{sitemap}");
             }
             let _ = std::fs::remove_dir_all(&out);
         }
