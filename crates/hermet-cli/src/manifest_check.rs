@@ -1,11 +1,11 @@
-//! The check of the manifest (#398): the Worker a build has just made is started once in `workerd`, and its Renderer is
+//! The check of the manifest (#398): the Worker a build has just made is started once in `workerd`, and its Shared Renderer is
 //! asked one internal path, before the build record is written.
 //!
 //! A site's manifest (`App::new()…`) is built when the Worker gets its first request, and the checks it makes (a route
 //! declared twice, a page whose language is missing, …) stop it there. `cargo build` and `hermet check --full` compile the
 //! code without running it, so before this check such a mistake was found by the first request in production.
 //!
-//! - Only the Renderer is started, through its named entrypoint: the Gate's middleware does not run, and no page, Load,
+//! - Only the Shared Renderer is started, through its named entrypoint: the Gate's middleware does not run, and no page, Load,
 //!   form or API is called. The Worker has one binding, the value of the check; no storage, no secret and no network
 //!   (its outbound requests go to a network service that allows nothing). It runs with the mode's compatibility date and
 //!   flags, from the exact files the build record is about to describe.
@@ -46,7 +46,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) enum Outcome {
     /// The Worker answered with this check's value: its manifest was completed
     Passed,
-    /// The Worker's Wasm has no answer to the check: it was built with a Hermet older than the check
+    /// The Worker's Wasm has no answer to the check, or to an older version of it: it was built with an older Hermet
     Unsupported,
     /// The site's manifest stopped (a panic while it was being built): the message, as the Worker printed it
     Stopped(String),
@@ -99,6 +99,8 @@ fn cannot_answer(modules: &BTreeMap<String, Module>) -> Option<Outcome> {
     match version {
         _ if !wasm => Some(Outcome::Failed("the built Worker has no Wasm file, and a Worker built with Hermet has one".to_string())),
         None => Some(Outcome::Unsupported),
+        // An older version of the check: a Worker built with an older Hermet, as one without the check
+        Some(v) if v < hermet_syntax::MANIFEST_CHECK_VERSION => Some(Outcome::Unsupported),
         Some(v) if v != hermet_syntax::MANIFEST_CHECK_VERSION => Some(Outcome::Failed(format!(
             "the built Worker answers version {v} of the check, and this hermet asks version {} (the site's hermet crate is newer than this command: install the hermet of the site's version)",
             hermet_syntax::MANIFEST_CHECK_VERSION
@@ -206,7 +208,7 @@ fn value() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The configuration of the check's `workerd`: the Worker alone, its Renderer on the socket `check`.
+/// The configuration of the check's `workerd`: the Worker alone, its Shared Renderer on the socket `check`.
 fn config(site: &Site, value: &str, port: u16) -> Result<String, String> {
     let q = capnp_string;
     // The main module first: workerd starts the Worker from the first module
@@ -218,7 +220,7 @@ fn config(site: &Site, value: &str, port: u16) -> Result<String, String> {
     Ok(format!(
         "# Written by hermet for the check of the manifest. Removed when the check ends.\n\
 using Workerd = import \"/workerd/workerd.capnp\";\n\n\
-const config :Workerd.Config = (\n  services = [\n    (name = \"site\", worker = .site),\n    (name = \"none\", network = (allow = [])),\n  ],\n  sockets = [\n    (name = \"check\", address = {address}, http = (), service = (name = \"site\", entrypoint = \"Renderer\")),\n  ],\n);\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"site\", worker = .site),\n    (name = \"none\", network = (allow = [])),\n  ],\n  sockets = [\n    (name = \"check\", address = {address}, http = (), service = (name = \"site\", entrypoint = \"SharedRenderer\")),\n  ],\n);\n\n\
 const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n    (name = {binding}, text = {value}),\n  ],\n  globalOutbound = \"none\",\n);\n",
         address = q(&format!("127.0.0.1:{port}")),
         date = q(site.compatibility_date),
@@ -367,18 +369,20 @@ mod tests {
         assert_eq!(cannot_answer(&answering()), None);
         // Built with a Hermet older than the check: told apart from its files, before anything is started
         assert_eq!(cannot_answer(&modules(wasm(&[("producers", b"x")]))), Some(Outcome::Unsupported));
+        // Version 1 was asked of the entry point under its old name, Renderer (#318): that Worker has no SharedRenderer
+        assert_eq!(cannot_answer(&modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[1])]))), Some(Outcome::Unsupported));
         let failed = |m| matches!(cannot_answer(&m), Some(Outcome::Failed(_)));
-        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[2])]))), "a version this hermet does not ask");
-        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[1, 1])]))));
+        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[hermet_syntax::MANIFEST_CHECK_VERSION + 1])]))), "a version this hermet does not ask");
+        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[hermet_syntax::MANIFEST_CHECK_VERSION; 2])]))));
         assert!(failed(modules(b"not wasm".to_vec())));
         assert!(failed(BTreeMap::from([("index.js".to_string(), Module { bytes: b"export default {}".to_vec(), mime: "application/javascript+module" })])), "no Wasm at all");
     }
 
     #[test]
-    fn the_configuration_has_the_renderer_and_nothing_else() {
+    fn the_configuration_has_the_shared_renderer_and_nothing_else() {
         let modules = answering();
         let text = config(&site(&modules), "abc", 4242).unwrap();
-        assert!(text.contains("service = (name = \"site\", entrypoint = \"Renderer\")"), "{text}");
+        assert!(text.contains("service = (name = \"site\", entrypoint = \"SharedRenderer\")"), "{text}");
         assert!(text.contains("address = \"127.0.0.1:4242\""));
         // The main module first; the one binding is the value; outbound requests go to a network that allows nothing
         assert!(text.find("worker/index.js").unwrap() < text.find("worker/index_bg.wasm").unwrap());

@@ -1,11 +1,11 @@
-//! Public text (plan 12.1, D32 stage 2): `/robots.txt` and `/sitemap.xml`. Both are cached by the Renderer.
+//! Public text (plan 12.1, D32 stage 2): `/robots.txt` and `/sitemap.xml`. Both are cached by the Shared Renderer.
 use hermet::{escape_text, Result, RouteParams, Shared, Text};
 use serde::Deserialize;
 
 use crate::laws;
 
 /// The site's URL. The sitemap and robots.txt contain URLs that include the host.
-/// Hermet does not pass the request's host to handlers (the Renderer cache does not distinguish hosts, so if the content
+/// Hermet does not pass the request's host to handlers (the Shared Renderer cache does not distinguish hosts, so if the content
 /// changed with the Host header, URLs of another host could stay in the cache). So the site keeps its own URL.
 pub const SITE_URL: &str = "https://hermet-law.zushi323.workers.dev";
 

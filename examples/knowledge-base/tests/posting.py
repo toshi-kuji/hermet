@@ -13,9 +13,9 @@
 import html, json, os, re, subprocess, sys, tempfile
 B = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8790"
 ng = 0
-# A page from the Renderer's cache: in production Cloudflare's, under hermet dev its local stand-in
+# A page from the Shared Renderer's cache: in production Cloudflare's, under hermet dev its local stand-in
 def cached(h):
-    return h.get("x-hermet-renderer-cache") == "HIT"
+    return h.get("x-hermet-shared-renderer-cache") == "HIT"
 def curl(path, method="GET", headers=(), data=None, jar=None):
     cmd = ["curl", "-s", "-D", "-", "-o", "/dev/stdout", "-H", "accept-encoding: identity", "-X", method, "-w", "\n__S__%{http_code}"]
     for h in headers: cmd += ["-H", h]
@@ -65,7 +65,7 @@ s, h, b = req("/posts/new", jar=a)
 new_shared, patches = split(b)
 check("a writer gets the empty form from the shared HTML (a HIT), with the header Island showing the name and New post",
       s == 200 and cached(h) and 'name="title" value=""' in new_shared and "<strong>mika</strong>" in patches.get("header", "") and 'href="/posts/new"' in patches.get("header", ""),
-      f"{s} {h.get('x-hermet-renderer-cache')} patches={sorted(patches)}")
+      f"{s} {h.get('x-hermet-shared-renderer-cache')} patches={sorted(patches)}")
 # 2. The failed path: a title of spaces, a body of 3,000 characters (Japanese and ASCII, with a line break)
 BODY = ("本文です。Body text.\n" * 200)[:3000]
 assert len(BODY) == 3000
@@ -81,7 +81,7 @@ check("the page has the whole body in the form, the title as it was sent, and th
       f"body kept: {kept is not None and len(html.unescape(kept.group(1)).strip())} chars")
 check("the layout's header Island comes with it, for this writer", "<strong>mika</strong>" in patches.get("header", ""), str(sorted(patches)))
 s, h, b = req("/posts/new", jar=a)
-check("/posts/new is still the same shared HTML (the empty form), with none of the text", split(b)[0] == new_shared and cached(h) and "本文です" not in b, f"{h.get('x-hermet-renderer-cache')}")
+check("/posts/new is still the same shared HTML (the empty form), with none of the text", split(b)[0] == new_shared and cached(h) and "本文です" not in b, f"{h.get('x-hermet-shared-renderer-cache')}")
 
 # 3. The saved path
 s, h, b = post(a, "Notes on caching", BODY)

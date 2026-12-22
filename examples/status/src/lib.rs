@@ -8,7 +8,7 @@
 //! | `/help/{topic}/` | at build time, served from Static Assets | `Page::prerender_each` |
 //! | `/` | on request, the same until the next deploy | `.until_deploy()` |
 //! | `/status` | on request, cached for a day or until the job purges it | `Cache::Ttl` and a tag |
-//! | `/status/live` | on request, checked with the Renderer before every use | `Cache::None` |
+//! | `/status/live` | on request, checked with the Shared Renderer before every use | `Cache::None` |
 //!
 //! - **D1 (`STATUS_DB`)**: the services' states, which must change at once. The weekly job keeps the last 10 snapshots
 //!   (the eleventh overwrites the oldest) and queues a purge of `/status` in the same run.
@@ -42,10 +42,10 @@ mod worker_entry {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
-    /// Renderer: cache enabled.
-    #[event(fetch, entrypoint = "Renderer")]
-    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+    /// Shared Renderer: cache enabled.
+    #[event(fetch, entrypoint = "SharedRenderer")]
+    async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// The scheduled entry point: the site's job (job::take_snapshot), then the purge queue.

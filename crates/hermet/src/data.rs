@@ -54,7 +54,7 @@ pub fn is_shared(name: &str, shared: &[&str]) -> bool {
 ///   it and the database, every code that is open could be worked out; a handler or a Server Island that cannot read
 ///   it cannot give it away
 ///
-/// A D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`) is not refused (2026-11-28): forms, APIs, Server
+/// A D1 or KV the Shared Renderer reads (`App::shared_d1`, `App::shared_kv`) is not refused (2026-11-28): forms, APIs, Server
 /// Islands, webhooks and middleware read and write it like any other. Until then it was, so that "code that carries user
 /// input cannot write data served to everyone"; that made every site keep two databases and publish through a scheduled
 /// job, to prevent what is the site's to decide. What keeps one visitor's data out of the shared HTML is that a page's
@@ -76,7 +76,7 @@ pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &
 }
 
 /// If the session KV is also declared as a shared-data KV (`App::shared_kv`), returns why that is refused (2026-11-27).
-/// `Shared` would then read session records from the Renderer (served to everyone, cached), and `CronDeps::shared_kv` could write
+/// `Shared` would then read session records from the Shared Renderer (served to everyone, cached), and `CronDeps::shared_kv` could write
 /// them (forged sessions). `App::sessions` and `App::shared_kv` both call this, so the declaration stops in either order.
 /// Another name for the same namespace ID is stopped by the build check `config.binding_same_target`.
 pub fn shared_kv_conflict(sessions_kv: Option<&str>, shared_kv: &[&str]) -> Option<String> {
@@ -91,7 +91,7 @@ mod tests {
     fn binding_refusals() {
         use super::binding_refusal as refuse;
         let secrets = ["STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET_OLD"];
-        // The databases and KVs the Renderer reads are the site's to use (2026-11-28: no longer refused)
+        // The databases and KVs the Shared Renderer reads are the site's to use (2026-11-28: no longer refused)
         assert_eq!(refuse("CATALOG", Some("SESSIONS"), &secrets, &[]), None);
         assert_eq!(refuse("NOTICES", Some("SESSIONS"), &secrets, &[]), None);
         assert!(refuse("SESSIONS", Some("SESSIONS"), &secrets, &[]).unwrap().contains("session store"));

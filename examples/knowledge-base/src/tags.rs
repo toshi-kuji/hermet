@@ -1,7 +1,7 @@
 //! The pages of one tag (`/tags/{tag}`), as plain Rust (tested natively): which tags exist as URLs, how the page's query
 //! (`?sort=…&page=…`) is read, and how the links between a tag's pages are built.
 //!
-//! The first page in the default order is the page itself, rendered by the Renderer and cached. Any other order or page
+//! The first page in the default order is the page itself, rendered by the Shared Renderer and cached. Any other order or page
 //! is rendered by the Server Island from the query, in the same response; the cached HTML does not change.
 
 use hermet::Url;
@@ -58,7 +58,7 @@ pub struct View {
 }
 
 impl View {
-    /// The page as the Renderer renders it: newest first, page 1
+    /// The page as the Shared Renderer renders it: newest first, page 1
     pub const DEFAULT: View = View { sort: Sort::Newest, page: 1 };
 
     /// From the query's values. A value that is missing or not understood is the default (never an error: the page opens).

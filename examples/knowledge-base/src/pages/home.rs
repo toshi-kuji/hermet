@@ -1,4 +1,4 @@
-//! The list of published articles, with the search. The same HTML for everyone (Renderer cache); the search runs in the
+//! The list of published articles, with the search. The same HTML for everyone (Shared Renderer cache); the search runs in the
 //! browser against the GET API, so nothing a visitor types reaches this page or its cache.
 use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
 

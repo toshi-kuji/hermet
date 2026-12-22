@@ -1,4 +1,4 @@
-//! The posting form: one template for the empty form (`/posts/new`, rendered by the Renderer: the same for every writer)
+//! The posting form: one template for the empty form (`/posts/new`, rendered by the Shared Renderer: the same for every writer)
 //! and for the form with an input that was not saved (rendered by the form's handler for its 422 answer,
 //! `src/api/posting.rs`).
 //!

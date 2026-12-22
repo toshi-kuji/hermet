@@ -1,4 +1,4 @@
-//! The Gate and the Renderer (plan chapters 5 and 8). Runs only on Workers.
+//! The Gate and the Shared Renderer (plan chapters 5 and 8). Runs only on Workers.
 
 use std::{future::Future, pin::Pin};
 
@@ -30,9 +30,9 @@ extern "C" {
 
 pub use worker::Result;
 
-/// A fictitious host used when calling the Renderer. The host name is not part of the cache key (plan 7.2).
-const RENDERER_ORIGIN: &str = "https://renderer.internal";
-/// The closing tags the Renderer does not stream and the Gate streams last (plan 8.1).
+/// A fictitious host used when calling the Shared Renderer. The host name is not part of the cache key (plan 7.2).
+const SHARED_RENDERER_ORIGIN: &str = "https://shared-renderer.internal";
+/// The closing tags the Shared Renderer does not stream and the Gate streams last (plan 8.1).
 use crate::prerender::TAIL;
 
 /// A read-only entry point for reading shared data (plan 5.5, chapter 13, D27). Received by Load.
@@ -173,7 +173,7 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
 /// Refused: the session KV (use `Deps::sessions`), Hermet session signing keys (`HERMET_SESSION_KEY_*`; Hermet owns
 /// session keys), webhook signing secrets (Hermet verifies the signature) and the secret of a login flow
 /// (`EmailLogin::secret`; Hermet reads it for the codes). Everything
-/// else is the site's, including a D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
+/// else is the site's, including a D1 or KV the Shared Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
 /// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
 #[derive(Clone)]
 pub struct Bindings {
@@ -192,7 +192,7 @@ pub struct Bindings {
 }
 
 impl Bindings {
-    /// The read-only entry point the Renderer's loads use, for the same declared D1s and KVs (the one place a `Shared` is made from them)
+    /// The read-only entry point the Shared Renderer's loads use, for the same declared D1s and KVs (the one place a `Shared` is made from them)
     fn shared(&self) -> Shared {
         Shared::of(&self.env, &self.shared)
     }
@@ -1375,7 +1375,7 @@ impl GetDeps {
 pub struct Deps {
     bindings: Bindings,
     cookie_header: Option<String>,
-    renderer: Fetcher,
+    shared_renderer: Fetcher,
     sessions: SessionCtl,
     /// The purge queue D1 (`App::purge_queue`)
     queue: Option<&'static str>,
@@ -1491,12 +1491,12 @@ impl Deps {
         self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
     }
 
-    /// Purges the Renderer cache (plan 7.4). Purge only affects the cache of the entrypoint that calls it, so
-    /// it asks the Renderer with `POST /__hermet/purge`.
+    /// Purges the Shared Renderer cache (plan 7.4). Purge only affects the cache of the entrypoint that calls it, so
+    /// it asks the Shared Renderer with `POST /__hermet/purge`.
     ///
     /// Purge is rate limited (5 per minute, with up to 25 that can accumulate). Being refused by the limit does not make the handler fail.
     /// If `App::purge_queue` is declared, whatever could not be purged is queued and `Queued` is returned (the scheduled job purges it later).
-    /// Things are queued when refused by the limit, when communication with the Renderer or Cloudflare fails, or on an unexpected response.
+    /// Things are queued when refused by the limit, when communication with the Shared Renderer or Cloudflare fails, or on an unexpected response.
     /// If the request is invalid (`Reject::BadRequest`), it would never succeed, so it is not queued and an error is returned.
     /// Without a queue, the limit returns `RateLimited` and failures are returned as errors.
     /// Local wrangler dev has no purge, so it returns `Skipped`.
@@ -1514,11 +1514,11 @@ impl Deps {
         // in each language and in one of them, or a URL written with and without its / at the end)
         let items = if items.contains(&Purge::Everything) { vec![Purge::Everything] } else { crate::cache::distinct_purges(items) };
         let items = &items[..];
-        // One request can carry up to 100 targets, and the body up to the Renderer's limit. Split by both
-        // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Renderer refused with 413. 2026-11-18)
+        // One request can carry up to 100 targets, and the body up to the Shared Renderer's limit. Split by both
+        // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Shared Renderer refused with 413. 2026-11-18)
         let mut outcome = PurgeOutcome::Done;
         for range in crate::purge_batches(items) {
-            let result = purge_via(&self.renderer, &items[range.clone()]).await;
+            let result = purge_via(&self.shared_renderer, &items[range.clone()]).await;
             let failed = match &result {
                 Ok(PurgeOutcome::Done) => false,
                 Ok(PurgeOutcome::Skipped) => {
@@ -1544,13 +1544,13 @@ impl Deps {
     }
 }
 
-/// Asks the Renderer to purge.
-async fn purge_via(renderer: &Fetcher, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+/// Asks the Shared Renderer to purge.
+async fn purge_via(shared_renderer: &Fetcher, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
     let body = purge_body(items).ok_or(Reject::BadRequest)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post).with_body(Some(body.into()));
-    let req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{PURGE_PATH}"), &init)?;
-    let mut res = renderer.fetch_request(req).await?;
+    let req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{PURGE_PATH}"), &init)?;
+    let mut res = shared_renderer.fetch_request(req).await?;
     let text = res.text().await?;
     let result: serde_json::Value = serde_json::from_str(&text).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
     if result.get("available") == Some(&serde_json::Value::Bool(false)) {
@@ -1607,7 +1607,7 @@ async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result::Result<()
 const QUEUE_CALLS_PER_RUN: usize = 4;
 /// Rows read per batch (one purge holds at most this many; it can be fewer depending on body size).
 const QUEUE_BATCH: usize = crate::PURGE_ITEMS_PER_CALL;
-/// When the queue grows beyond this, purge the whole Renderer cache instead of page by page.
+/// When the queue grows beyond this, purge the whole Shared Renderer cache instead of page by page.
 const QUEUE_EVERYTHING_OVER: u64 = 1000;
 
 #[derive(serde::Deserialize)]
@@ -1628,7 +1628,7 @@ struct QueueCount {
 
 /// Processes the queue. Records are deleted only after the purge is accepted. If it is refused, fails, or stops partway,
 /// the records remain and the next scheduled run retries (purge gives the same result however many times it runs, so purging twice is fine).
-async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> {
+async fn drain_queue(env: &Env, db: &str, shared_renderer: &Fetcher) -> Result<String> {
     let d1 = env.d1(db)?;
     let table = crate::PURGE_QUEUE_TABLE;
     let count: QueueCount = d1
@@ -1641,7 +1641,7 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
     }
     // If it has grown too long or there is a purge-everything row, purge everything
     if count.n > QUEUE_EVERYTHING_OVER || count.everything > 0 {
-        return purge_everything_and_clear(&d1, renderer, count.n).await;
+        return purge_everything_and_clear(&d1, shared_renderer, count.n).await;
     }
     let mut done = 0;
     for _ in 0..QUEUE_CALLS_PER_RUN {
@@ -1652,11 +1652,11 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         // A purge-everything row arrived after counting: switch to the purge-everything path instead of purging the remaining rows one by one
         if rows.iter().any(|r| r.kind == "everything") {
             let rest: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
-            let summary = purge_everything_and_clear(&d1, renderer, rest.n).await?;
+            let summary = purge_everything_and_clear(&d1, shared_renderer, rest.n).await?;
             return Ok(format!("queue: {done} done, then {summary}"));
         }
-        // From the front, take only what fits in one purge (up to 100, body up to the Renderer's limit). Mark only the rows taken as done.
-        // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Renderer's limit and it stopped at the same first row every time (2026-11-18)
+        // From the front, take only what fits in one purge (up to 100, body up to the Shared Renderer's limit). Mark only the rows taken as done.
+        // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Shared Renderer's limit and it stopped at the same first row every time (2026-11-18)
         // A row naming the same pages as a row before it (the same URL, or another spelling of it) is taken, and deleted with it
         let crate::cache::QueueTake { items, taken, unreadable } = crate::cache::take_from_queue(rows.iter().map(|r| Purge::from_row(&r.kind, &r.value)));
         let bad: Vec<i64> = unreadable.iter().map(|&i| rows[i].id).collect();
@@ -1664,7 +1664,7 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         if !bad.is_empty() {
             console_warn!("queue: discarding unreadable rows: {bad:?}");
         }
-        let outcome = if items.is_empty() { PurgeOutcome::Done } else { purge_via(renderer, &items).await.map_err(|e| Error::RustError(format!("{e:?}")))? };
+        let outcome = if items.is_empty() { PurgeOutcome::Done } else { purge_via(shared_renderer, &items).await.map_err(|e| Error::RustError(format!("{e:?}")))? };
         match outcome {
             // Records are deleted only when the purge is accepted (D38)
             PurgeOutcome::Done => {
@@ -1686,12 +1686,12 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
     Ok(format!("queue: {done} done"))
 }
 
-/// Purges the whole Renderer cache and, if accepted, marks rows up to the largest id seen before the purge as done (rows added after that remain).
+/// Purges the whole Shared Renderer cache and, if accepted, marks rows up to the largest id seen before the purge as done (rows added after that remain).
 /// If not accepted (limit, environment without purge, etc.), the rows remain.
-async fn purge_everything_and_clear(d1: &D1Database, renderer: &Fetcher, n: u64) -> Result<String> {
+async fn purge_everything_and_clear(d1: &D1Database, shared_renderer: &Fetcher, n: u64) -> Result<String> {
     let table = crate::PURGE_QUEUE_TABLE;
     let max: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
-    let outcome = purge_via(renderer, &[Purge::Everything]).await.map_err(|e| Error::RustError(format!("{e:?}")))?;
+    let outcome = purge_via(shared_renderer, &[Purge::Everything]).await.map_err(|e| Error::RustError(format!("{e:?}")))?;
     if outcome == PurgeOutcome::Done {
         d1.prepare(format!("DELETE FROM {table} WHERE id <= ?")).bind(&[(max.max_id.unwrap_or(0) as f64).into()])?.run().await?;
         return Ok(format!("queue: {n} items, purged everything"));
@@ -1724,7 +1724,7 @@ pub struct CronDeps {
 }
 
 impl CronDeps {
-    /// A D1 the Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)` gives
+    /// A D1 the Shared Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)` gives
     /// (since 2026-11-28); this one also checks the declaration.
     pub fn shared_d1(&self, name: impl crate::BindingName<crate::D1>) -> Result<D1Database> {
         let name = name.binding_name();
@@ -1734,7 +1734,7 @@ impl CronDeps {
         self.bindings.env.d1(name)
     }
 
-    /// A KV the Renderer reads (declared with `App::shared_kv`), readable and writable. The same store `bindings().kv(name)` gives.
+    /// A KV the Shared Renderer reads (declared with `App::shared_kv`), readable and writable. The same store `bindings().kv(name)` gives.
     /// In production a value written here may take a while to be read everywhere (KV is eventually consistent): see `Shared::kv_text`.
     pub fn shared_kv(&self, name: impl crate::BindingName<crate::Kv>) -> Result<worker::kv::KvStore> {
         let name = name.binding_name();
@@ -1800,8 +1800,8 @@ async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()
         let env = &env;
         let ctx = &ctx;
         move || async move {
-            let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-            drain_queue(env, db, &renderer).await
+            let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
+            drain_queue(env, db, &shared_renderer).await
         }
     });
     let report = run_scheduled_maintenance(
@@ -1877,7 +1877,7 @@ impl QueueDeps {
         self.inner.shared()
     }
 
-    /// Purges the Renderer cache (same as `Deps::purge`).
+    /// Purges the Shared Renderer cache (same as `Deps::purge`).
     pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
         self.inner.purge(items).await
     }
@@ -2009,14 +2009,14 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
         batch.retry_all();
         return Ok(());
     };
-    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
     let env = &env;
-    let renderer = &renderer;
+    let shared_renderer = &shared_renderer;
     let name = &name;
     let handle = &handle;
     dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
         let deps = QueueDeps {
-            inner: Deps { bindings: app.bindings(env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None },
+            inner: Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None },
         };
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
             Some(text) => handle(&text, deps).await,
@@ -2070,7 +2070,7 @@ pub enum Reject {
 ///
 /// A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such
 /// reason: it may show the page again, with what was typed and why it was refused. The Gate renders the page here, for this
-/// one response: it is not a page of the manifest, the Renderer and its cache are not involved, and the HTML holds what
+/// one response: it is not a page of the manifest, the Shared Renderer and its cache are not involved, and the HTML holds what
 /// this visitor sent. The view is an ordinary template, so the input is escaped as any other value.
 ///
 /// The form is in the HTML as rendered: it is there without JS. The Server Islands of the document (a header that shows who
@@ -3136,7 +3136,7 @@ impl Api {
 
     /// A read-only JSON API (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
     ///
-    /// - Runs only in the Gate. It does not go through the Renderer, so it never enters Workers Cache
+    /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache
     /// - Responses always have `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json`
     /// - Same origin only (`Sec-Fetch-Site`, or `Origin` if absent). Everything else gets 403. No CORS headers
     /// - Only fixed paths. Values come in the query (`Query`)
@@ -3261,10 +3261,10 @@ type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result
 /// [`load_in_language`], as a hook of a site with languages
 #[cfg(feature = "locales")]
 type LoadPage = fn(&App, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
-/// `None`: the Island leaves its placeholder as the Renderer rendered it (only an Island that takes the query can)
+/// `None`: the Island leaves its placeholder as the Shared Renderer rendered it (only an Island that takes the query can)
 type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query, crate::locale::IslandLang) -> Boxed<Result<Option<String>>>>;
 
-/// A Server Island. Runs in the Gate and streams after the Renderer. Wired by the template that has its placeholder
+/// A Server Island. Runs in the Gate and streams after the Shared Renderer. Wired by the template that has its placeholder
 /// (`hermet::template!(…, islands { … })`), when its page is put together (`.layout`, `.map`, `Page::at`).
 #[derive(Clone)]
 struct Island {
@@ -3291,7 +3291,7 @@ struct Island {
 /// is gone: 2026-11-26.)
 ///
 /// There are two type markers.
-/// - `K`: a Renderer that is the same for everyone (or everyone allowed in) (`Everyone`), or a Renderer per member type (`PerMember`)
+/// - `K`: a Shared Renderer that is the same for everyone (or everyone allowed in) (`Everyone`), or a Shared Renderer per member type (`PerMember`)
 /// - `D`: whether Load receives `Shared` (`Live`) or not (`Bundled`). Only `Bundled` can choose the until-deploy cache
 ///   (`.until_deploy()`) (plan chapter 6, D18)
 ///
@@ -3311,9 +3311,9 @@ pub struct PageBody<V = Closed, K = Everyone, D = Live> {
     _kind: std::marker::PhantomData<(K, D)>,
 }
 
-/// `PageBody` marker: a Renderer that is the same for everyone (or everyone allowed in).
+/// `PageBody` marker: a Shared Renderer that is the same for everyone (or everyone allowed in).
 pub struct Everyone;
-/// `PageBody` marker: a Renderer per member type. Cannot be passed to the manifest until `only_for` is written.
+/// `PageBody` marker: a Shared Renderer per member type. Cannot be passed to the manifest until `only_for` is written.
 pub struct PerMember;
 /// `PageBody` marker: Load receives `Shared` (shared data outside the deploy).
 pub struct Live;
@@ -3327,9 +3327,9 @@ pub struct Placed;
 /// A `PageBody` for a page whose Load does not receive `Shared`. `V` is its view: [`Closed`] once put in the site's layout
 /// (the default), or a view that is a whole document (`BundledPageBody<NoteView>`).
 pub type BundledPageBody<V = Closed> = PageBody<V, Everyone, Bundled>;
-/// A `PageBody` for a page with a Renderer per member type (`V` as for `BundledPageBody`).
+/// A `PageBody` for a page with a Shared Renderer per member type (`V` as for `BundledPageBody`).
 pub type MemberPageBody<V = Closed> = PageBody<V, PerMember, Live>;
-/// A `PageBody` for a page with a Renderer per member type whose Load does not receive `Shared` (`V` as for `BundledPageBody`).
+/// A `PageBody` for a page with a Shared Renderer per member type whose Load does not receive `Shared` (`V` as for `BundledPageBody`).
 pub type BundledMemberPageBody<V = Closed> = PageBody<V, PerMember, Bundled>;
 
 impl<V: 'static, K, D> PageBody<V, K, D> {
@@ -3457,7 +3457,7 @@ where
 #[diagnostic::on_unimplemented(
     message = "this is not the render function of a Server Island registered `with query(…)`",
     label = "an Island registered `with query(…)` takes `ctx: context::ServerIslandWithQuery` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`",
-    note = "`None` leaves the placeholder as the Renderer rendered it. An Island that does not read the query is registered without `with query(…)`"
+    note = "`None` leaves the placeholder as the Shared Renderer rendered it. An Island that does not read the query is registered without `with query(…)`"
 )]
 pub trait IslandRenderWithQuery<Form>: Sized + 'static {
     /// As [`IslandRender::View`].
@@ -3515,10 +3515,10 @@ impl<K: IslandWiring> IslandRegistry<K> {
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
     /// template's `islands { … }` (plan 7.2; 2026-11-28). `render` receives the [`Query`] holding only the declared names
     /// (read pair by pair: a broken or over-long value is simply not there, never a 400), and returns `Ok(None)` to leave
-    /// the placeholder as the Renderer rendered it: the page's default content stays cached and is there without JS, and
+    /// the placeholder as the Shared Renderer rendered it: the page's default content stays cached and is there without JS, and
     /// the Island replaces it only when the query asks for something else.
     ///
-    /// The Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
+    /// The Shared Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
     /// function returns depends on it.
     pub fn add_with_query<Form, F: IslandRenderWithQuery<Form>>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
     where
@@ -3572,7 +3572,7 @@ fn member_missing<V: 'static>() -> Boxed<Result<Option<V>>> {
 }
 
 impl<V: 'static> PageBody<V, Everyone, Live> {
-    /// A Renderer that is the same for everyone (for an `only_for` page, everyone allowed in). Load receives Shared and RouteParams. `Ok(None)` is a 404.
+    /// A Shared Renderer that is the same for everyone (for an `only_for` page, everyone allowed in). Load receives Shared and RouteParams. `Ok(None)` is a 404.
     pub fn new<F, Fut>(load: F) -> Self
     where
         F: Fn(Shared, RouteParams) -> Fut + 'static,
@@ -3583,7 +3583,7 @@ impl<V: 'static> PageBody<V, Everyone, Live> {
 }
 
 impl<V: 'static> PageBody<V, Everyone, Bundled> {
-    /// A Renderer that is the same for everyone, and Load does not receive `Shared`. `.until_deploy()` can be chosen in the manifest.
+    /// A Shared Renderer that is the same for everyone, and Load does not receive `Shared`. `.until_deploy()` can be chosen in the manifest.
     pub fn bundled<F, Fut>(load: F) -> Self
     where
         F: Fn(RouteParams) -> Fut + 'static,
@@ -3594,7 +3594,7 @@ impl<V: 'static> PageBody<V, Everyone, Bundled> {
 }
 
 impl<V: 'static> PageBody<V, PerMember, Live> {
-    /// A Renderer per member type (plan 7.3). Load also receives `Member`, and there is one cache entry per member type.
+    /// A Shared Renderer per member type (plan 7.3). Load also receives `Member`, and there is one cache entry per member type.
     /// `.cache()` is not available until `.only_for()` is written in the manifest. It does not receive User.
     pub fn per_member<F, Fut>(load: F) -> Self
     where
@@ -3612,7 +3612,7 @@ impl<V: 'static> PageBody<V, PerMember, Live> {
 }
 
 impl<V: 'static> PageBody<V, PerMember, Bundled> {
-    /// A Renderer per member type, and Load does not receive `Shared`.
+    /// A Shared Renderer per member type, and Load does not receive `Shared`.
     pub fn per_member_bundled<F, Fut>(load: F) -> Self
     where
         F: Fn(RouteParams, Member) -> Fut + 'static,
@@ -3748,7 +3748,7 @@ enum Prerender {
     EachDated(PrerenderDatedFn),
 }
 
-/// The `Page::redirect_with` function. Runs in the Gate before the Renderer is called (plan 5.7, D30).
+/// The `Page::redirect_with` function. Runs in the Gate before the Shared Renderer is called (plan 5.7, D30).
 pub type RedirectFn = fn(Option<&Session>, &RouteParams) -> Go;
 
 /// A page whose cache has not been chosen yet. `D` is whether Load receives `Shared` (`Live`) or not (`Bundled`).
@@ -3777,7 +3777,7 @@ pub trait PageContents: Sized {
     #[doc(hidden)]
     type Locale: SiteLocale;
 
-    /// The contents as the Renderer calls them.
+    /// The contents as the Shared Renderer calls them.
     #[doc(hidden)]
     fn into_body(self) -> PageBody<Closed, Placed, Placed>;
 
@@ -3936,7 +3936,7 @@ where
     const BUILD_TIME: bool = L::BUILD_TIME;
 }
 
-/// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has `.only_for()`,
+/// A page with a Shared Renderer per member type, at the stage where `only_for` has not been written. It has `.only_for()`,
 /// and `.layout(f)` when it was given as a `load` function. Calling `.cache()` is a compile error (plan 7.3).
 ///
 /// `L` is what the page is made of, as for [`PageAt`]: a `PageBody`, or a `load` function that is still the function
@@ -3948,7 +3948,7 @@ pub struct MemberPageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Place
 }
 
 impl<D, V, L> MemberPageAt<D, V, L> {
-    /// The member types allowed into this page. A Renderer per member type is cached once per member type.
+    /// The member types allowed into this page. A Shared Renderer per member type is cached once per member type.
     pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V, L> {
         PageAt { pattern: self.pattern, body: self.body, only_for: Some(members.into_iter().collect()), _data: std::marker::PhantomData }
     }
@@ -4118,7 +4118,7 @@ where
 }
 
 /// The language of the page whose `load` is being called, for its document `T` when `T` writes it
-/// (`{hermet:lang}`, `{hermet:dir}`). Taken when the `load` is called, before its future is awaited: the Renderer sets
+/// (`{hermet:lang}`, `{hermet:dir}`). Taken when the `load` is called, before its future is awaited: the Shared Renderer sets
 /// it around that call only. For a document that writes none, nothing is taken, and no code is left for it.
 #[cfg(feature = "locales")]
 #[inline(always)]
@@ -4183,7 +4183,7 @@ macro_rules! direct_load {
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
             fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
-                // Never called: the Gate answers 404 for such a page before the Renderer. An error, not a 404 of its
+                // Never called: the Gate answers 404 for such a page before the Shared Renderer. An error, not a 404 of its
                 // own, so that a later change that does call it is seen
                 let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
                     Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
@@ -4270,7 +4270,7 @@ direct_load!(per_member, Live, [], NoLocale, (Shared, Member), |load, shared, _p
 direct_load!(per_member, Live, [], NoLocale, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
 // One context value (#317): the same four kinds of page, each with what it may read. `Lc` is the site's language type,
 // or `NoLocale`; the context takes the page's language when the `load` is called (`SiteLocale::here`), which is when the
-// Renderer has set it (`crate::locale::with_page`)
+// Shared Renderer has set it (`crate::locale::with_page`)
 direct_load!(everyone, Bundled, [Lc: SiteLocale], Lc, (context::BundledPage<Lc>), |load, _shared, params| load(context::BundledPage { params, here: Lc::here() }));
 direct_load!(everyone, Live, [Lc: SiteLocale], Lc, (context::Page<Lc>), |load, shared, params| load(context::Page { params, shared, here: Lc::here() }));
 direct_load!(per_member, Bundled, [Lc: SiteLocale], Lc, (context::BundledMemberPage<Lc>), |load, _shared, params, member| load(context::BundledMemberPage { params, member, here: Lc::here() }));
@@ -4355,7 +4355,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// program only, with the templates only it uses ([`PageContents::into_unused_body`]).
     ///
     /// A page with Server Islands, `only_for`, or `redirect_with` stops at startup when passed to the manifest
-    /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached). So does
+    /// (in production neither the Gate nor the Shared Renderer runs, so nothing that runs per request can be attached). So does
     /// a page whose path has a `{param}`: it needs the list of `.prerender_each(paths)`.
     ///
     /// Until 0.8.0 this method took the list (`.prerender(paths)`); that is `.prerender_each(paths)` now.
@@ -4542,7 +4542,7 @@ impl<Lc> Page<Lc> {
         Page { langs: PageLangs::only(mask), ..self }.retyped()
     }
 
-    /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Renderer.
+    /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Shared Renderer.
     /// If not signed in, 302 to the login page (401 if there is no `App::guest_redirect`). If the member type is not allowed, 403.
     /// If omitted, the page is served to everyone.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
@@ -4561,7 +4561,7 @@ impl<Lc> Page<Lc> {
         self
     }
 
-    /// Redirects based on user settings, before the cache (plan 5.7, D30). The Gate calls `f` after the `only_for` check and before calling the Renderer.
+    /// Redirects based on user settings, before the cache (plan 5.7, D30). The Gate calls `f` after the `only_for` check and before calling the Shared Renderer.
     ///
     /// `f` receives only the session and the path values, not `Deps`. Keep settings in the session (D28).
     /// It can return only `Go::Stay` or `Go::to(path)` (a 302 to the same site). If the destination page also has `redirect_with`,
@@ -4631,7 +4631,7 @@ impl<Lc> Page<Lc> {
     }
 
     /// What this page is cached under when it is kept across deploys ([`crate::cache::kept_key`]); `None` for a page
-    /// whose cache ends at the deploy. The Gate and the Renderer both ask here, so they name the same entry.
+    /// whose cache ends at the deploy. The Gate and the Shared Renderer both ask here, so they name the same entry.
     ///
     /// On a site with languages, `html_key` holds what the declaration of the languages decides of a page's HTML and
     /// URL too (`AppCore::html_key`).
@@ -4639,7 +4639,7 @@ impl<Lc> Page<Lc> {
         match (self.kept, self.cache) {
             // Without the build's value there is nothing to tell two builds apart by: the page ends at the deploy
             (Some(version), CachePolicy::Chosen(Cache::Ttl(ttl))) if !html_key.is_empty() => {
-                // The Server Islands the page wires: the Renderer compares them with the HTML before it returns it
+                // The Server Islands the page wires: the Shared Renderer compares them with the HTML before it returns it
                 // (check_rendered_html), so they are the placeholders in what the cache holds
                 let placeholders: Vec<&str> = self.body.islands.iter().map(|island| island.name).collect();
                 Some(crate::cache::kept_key(html_key, version, ttl, self.not_found_ttl, &placeholders))
@@ -4666,10 +4666,10 @@ type TextFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<Text>>>>;
 
 /// Non-HTML text that is the same for everyone (`robots.txt`, `sitemap.xml`, RSS, public JSON; plan 12.1, stage 2 of D32).
 ///
-/// As with pages, the Gate calls the Renderer, and the Renderer's response is stored in Workers Cache. The handler receives only
+/// As with pages, the Gate calls the Shared Renderer, and the Shared Renderer's response is stored in Workers Cache. The handler receives only
 /// `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in.
 /// It can return only `Text` (types on the allow list only). Hermet adds the headers: `Content-Security-Policy: default-src 'none'; sandbox`,
-/// `X-Content-Type-Options: nosniff`. The browser gets `Cache-Control: no-cache` (caching happens on the Renderer side).
+/// `X-Content-Type-Options: nosniff`. The browser gets `Cache-Control: no-cache` (caching happens on the Shared Renderer side).
 pub struct Download {
     pattern: Pattern,
     load: TextFn,
@@ -4815,15 +4815,15 @@ type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>
 
 /// A file that is the same for everyone (`Download::public_file`; statute readings, etc. Continuation of plan 12.1, D32).
 ///
-/// - As with pages, the Gate calls the Renderer, and the Renderer's response (the whole file, 200) is stored in Workers Cache. The handler receives only
+/// - As with pages, the Gate calls the Shared Renderer, and the Shared Renderer's response (the whole file, 200) is stored in Workers Cache. The handler receives only
 ///   `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in
-/// - **The cache handles Range**: the Gate passes Range to the Renderer, and the cache returns 206 and `Content-Range` from the stored whole
+/// - **The cache handles Range**: the Gate passes Range to the Shared Renderer, and the cache returns 206 and `Content-Range` from the stored whole
 ///   (416 when out of range) (confirmed 2026-11-20 on Cloudflare). Multiple ranges and a Range with `If-Range`
 ///   are dropped by the Gate, which returns the whole file with 200. When the whole file arrives without going through the cache (local wrangler dev, etc.), the Gate slices it
 /// - Hermet adds the headers: the type from the `FileKind` allow list, `Content-Security-Policy: default-src 'none'; sandbox`,
-///   `nosniff`, `Accept-Ranges`. The browser gets `public, max-age=` (the shorter of the Renderer TTL and 1 hour)
+///   `nosniff`, `Accept-Ranges`. The browser gets `public, max-age=` (the shorter of the Shared Renderer TTL and 1 hour)
 /// - Choose `.cache(Cache::Ttl(…))`. The file lives outside the deploy (R2, etc.), so there is no `.until_deploy()`.
-///   Purge only affects the Renderer cache; what already reached the browser is used until it expires there
+///   Purge only affects the Shared Renderer cache; what already reached the browser is used until it expires there
 pub struct PublicFile {
     pattern: Pattern,
     load: PublicFileFn,
@@ -4972,7 +4972,7 @@ impl WebhookDeps {
         self.inner.shared()
     }
 
-    /// Purges the Renderer cache (same as `Deps::purge`).
+    /// Purges the Shared Renderer cache (same as `Deps::purge`).
     pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
         self.inner.purge(items).await
     }
@@ -5129,7 +5129,7 @@ pub(crate) struct AppCore {
     /// The path to look up for a request ([`lookup_path`])
     #[cfg(feature = "locales")]
     lookup: for<'a> fn(&App, &'a str) -> &'a str,
-    /// How the Renderer calls a page's `load` on a site with languages ([`load_in_language`]); `None` without
+    /// How the Shared Renderer calls a page's `load` on a site with languages ([`load_in_language`]); `None` without
     #[cfg(feature = "locales")]
     load_in: Option<LoadPage>,
 }
@@ -5724,7 +5724,7 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    /// Declares a D1 the Renderer may read (plan chapter 13, D27): a page's load reads only the D1s declared here, through
+    /// Declares a D1 the Shared Renderer may read (plan chapter 13, D27): a page's load reads only the D1s declared here, through
     /// `Shared`, and only with a single SELECT. Forms, APIs, Server Islands and the scheduled job use the same D1 through
     /// `bindings().d1(…)`, to read and to write (2026-11-28). A site's one database is usually declared here.
     /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A KV or R2 constant does not compile.
@@ -5750,7 +5750,7 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
-    /// The read-only entry point to shared data that the Renderer's loads receive: the same lists as `Bindings::shared`
+    /// The read-only entry point to shared data that the Shared Renderer's loads receive: the same lists as `Bindings::shared`
     fn shared(&self, env: &Env) -> Shared {
         Shared::of(env, &self.core.shared)
     }
@@ -5768,7 +5768,7 @@ impl<L: SiteLocale> App<L> {
     /// how many pages were written.
     ///
     /// For each URL (the page's path, or each one of `paths()`), the page's own `load` is called with the route values of that URL, exactly as the
-    /// Renderer would call it, and its result is written as the Renderer and the Gate would send it
+    /// Shared Renderer would call it, and its result is written as the Shared Renderer and the Gate would send it
     /// (`crate::prerender::write_html`: the same checks, closing tags and headers). Stops at the first problem:
     /// - a URL that does not match its page's path, or that the Gate would answer with another route (a page with a fixed
     ///   segment there, a public text, a file, a GET API): the generated file would be served in that route's place,
@@ -5898,7 +5898,7 @@ impl<L: SiteLocale> App<L> {
             let shared = Shared { env: None, names: self.core.shared.clone() };
             // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
             let render = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // On a site with languages, the page is written in the URL's language, as the Renderer would
+                // On a site with languages, the page is written in the URL's language, as the Shared Renderer would
                 // render it at that URL: its load reads the language and the URL, and its template writes them
                 #[cfg(feature = "locales")]
                 if let (Some(hooks), Some(language)) = (self.core.locales, language) {
@@ -6164,7 +6164,7 @@ impl<L: SiteLocale> App<L> {
 
     /// How long to wait for a Server Island (plan 8.1). Default 5 seconds. If the result does not come back within this time after the Gate
     /// starts processing that Island, the Island is cut off and the same "Could not load." as on failure is shown in its place (the log says it timed out).
-    /// Other Islands and the rest of the page arrive as usual. When the Renderer itself is slow, the failure text also arrives after the Renderer.
+    /// Other Islands and the rest of the page arrive as usual. When the Shared Renderer itself is slow, the failure text also arrives after the Shared Renderer.
     /// Even after the cut-off, calls and writes that Island already made may still complete (they cannot be cancelled).
     pub fn island_timeout(mut self, timeout: std::time::Duration) -> Self {
         assert!(!timeout.is_zero(), "island_timeout must not be 0 (every Island would time out)");
@@ -6542,7 +6542,7 @@ impl<L: SiteLocale> App<L> {
     }
 
     /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
-    /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Renderer both go through here.
+    /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Shared Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
         let pages = self.core.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
         let downloads = self.core.downloads.iter().map(|d| (&d.pattern, GetRoute::Download(d)));
@@ -6846,7 +6846,7 @@ impl Middleware {
         self
     }
 
-    /// Response side. It does not receive the response itself; it returns headers to add. Runs when the start of the Renderer arrives.
+    /// Response side. It does not receive the response itself; it returns headers to add. Runs when the start of the Shared Renderer arrives.
     pub fn after<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(Incoming) -> Fut + 'static,
@@ -6887,7 +6887,7 @@ thread_local! {
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` on every request.
 ///
-/// Keyed by `build` so that `gate`, `gate_with`, `renderer`, `scheduled`, and `queue` all calling
+/// Keyed by `build` so that `gate`, `gate_with`, `shared_renderer`, `scheduled`, and `queue` all calling
 /// `hermet::cached_app!(manifest::app)` (or `hermet::cached_app(manifest::app)`) share the same `Rc<App>`
 /// within a single isolate. Route validation panics in `build` run on the first cold-start call.
 ///
@@ -7001,7 +7001,7 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
 /// Requests to paths Hermet uses. `/assets/…` (Client Island JS) and `/static/…` (public files) are served by Static Assets
 /// before the Gate (Client Island JS too since 2026-11-21; plan 9.2). Anything reaching the Gate does not exist (or is not in the current version), so 404
 /// (`cache-control: no-store`; no 1-year cache). Anything other than GET and HEAD to `/assets/…` gets 405.
-/// `/__hermet/…` is not meant to be called from outside (the Renderer's purge entry is reachable only from the Gate), so 404.
+/// `/__hermet/…` is not meant to be called from outside (the Shared Renderer's purge entry is reachable only from the Gate), so 404.
 async fn reserved(req: &Request, path: &str) -> Result<Response> {
     if path.starts_with("/assets/") && !matches!(req.method(), Method::Get | Method::Head) {
         let res = plain(405, "Method Not Allowed")?;
@@ -7017,8 +7017,8 @@ async fn reserved(req: &Request, path: &str) -> Result<Response> {
 /// holds no ID (a Worker deployed with a configuration Hermet did not write).
 ///
 /// The Worker's cache is shared by its versions, so what keeps one deploy's pages from the next is this ID in the props
-/// of each Renderer call ([`crate::cache::renderer_props`]). Without it nothing is asked of the Renderer: the caller
-/// answers 500, and the Renderer returns nothing that could be cached.
+/// of each Shared Renderer call ([`crate::cache::shared_renderer_props`]). Without it nothing is asked of the Shared Renderer: the caller
+/// answers 500, and the Shared Renderer returns nothing that could be cached.
 fn worker_version(env: &Env) -> Option<String> {
     let binding = member(env, hermet_syntax::WORKER_VERSION_BINDING)?;
     if binding.is_undefined() || binding.is_null() {
@@ -7040,18 +7040,18 @@ fn version_missing(path: &str) -> Result<Response> {
     plain(500, "Internal Server Error")
 }
 
-/// The Renderer, called with the props a response is cached under ([`crate::cache::renderer_props`]). Every GET the
-/// Gate sends to the Renderer goes through here: a call without props would be shared by every version of the Worker.
-fn renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
-    Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", props)?))
+/// The Shared Renderer, called with the props a response is cached under ([`crate::cache::shared_renderer_props`]). Every GET the
+/// Gate sends to the Shared Renderer goes through here: a call without props would be shared by every version of the Worker.
+fn shared_renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
+    Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", props)?))
 }
 
 /// Whether and when a page request needs to load the visitor's session from KV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PageSessionNeed {
-    /// Session is needed before calling the Renderer (`only_for`, `redirect_with`, or `per_member`).
-    BeforeRenderer,
-    /// Public GET page with Server Islands: start the Renderer fetch and session lookup concurrently.
+    /// Session is needed before calling the Shared Renderer (`only_for`, `redirect_with`, or `per_member`).
+    BeforeSharedRenderer,
+    /// Public GET page with Server Islands: start the Shared Renderer fetch and session lookup concurrently.
     ForIslands,
     /// Public page without Server Islands, or a public HEAD request: skip session KV reads completely.
     None,
@@ -7059,7 +7059,7 @@ enum PageSessionNeed {
 
 fn page_session_need(page: &Page, is_head: bool) -> PageSessionNeed {
     if page.only_for.is_some() || page.redirect.is_some() || page.body.per_member {
-        PageSessionNeed::BeforeRenderer
+        PageSessionNeed::BeforeSharedRenderer
     } else if !is_head && !page.body.islands.is_empty() {
         PageSessionNeed::ForIslands
     } else {
@@ -7099,7 +7099,7 @@ fn spawn_islands(
             GetDeps { bindings: bindings.clone(), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             params.clone(),
-            // Only the names this Island declared, from the page's query (the Renderer gets none of it)
+            // Only the names this Island declared, from the page's query (the Shared Renderer gets none of it)
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { raw_query.unwrap_or("") }, island.query_keys)),
             lang,
         ));
@@ -7118,7 +7118,7 @@ fn spawn_islands(
                     None
                 }
             };
-            // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
+            // The Island keeps its placeholder as the Shared Renderer rendered it: nothing is sent for it (the empty result is
             // dropped below, before the body is put together: not a byte is added to the response)
             let Some(html) = island_outcome_html(outcome) else {
                 return Ok(Vec::new());
@@ -7165,23 +7165,23 @@ fn failed_island_patches(
 enum SessionTiming {
     /// Session lookup completed (or was skipped on a page that does not need one), duration in milliseconds.
     Measured(u64),
-    /// Session lookup is still in flight because the Renderer finished first and HTML headers are sent immediately.
+    /// Session lookup is still in flight because the Shared Renderer finished first and HTML headers are sent immediately.
     Pending,
 }
 
-fn format_server_timing(session: SessionTiming, renderer_dur: u64, renderer_cache: Option<&str>) -> String {
-    let cache = renderer_cache.unwrap_or("-");
+fn format_server_timing(session: SessionTiming, shared_renderer_dur: u64, shared_renderer_cache: Option<&str>) -> String {
+    let cache = shared_renderer_cache.unwrap_or("-");
     match session {
-        SessionTiming::Measured(dur) => format!("hermet-session;dur={dur}, hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
-        SessionTiming::Pending => format!("hermet-session;desc=\"pending\", hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
+        SessionTiming::Measured(dur) => format!("hermet-session;dur={dur}, hermet-shared-renderer;dur={shared_renderer_dur};desc=\"{cache}\""),
+        SessionTiming::Pending => format!("hermet-session;desc=\"pending\", hermet-shared-renderer;dur={shared_renderer_dur};desc=\"{cache}\""),
     }
 }
 
 type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
 
-/// Internal Renderer -> Gate header carrying the hex bitset of `page_styles` indices already present in the
-/// Renderer's `<head>` (never forwarded to browsers by [`page_response_headers`]).
-const RENDERER_STYLES_HEADER: &str = "x-hermet-styles";
+/// Internal Shared Renderer -> Gate header carrying the hex bitset of `page_styles` indices already present in the
+/// Shared Renderer's `<head>` (never forwarded to browsers by [`page_response_headers`]).
+const SHARED_RENDERER_STYLES_HEADER: &str = "x-hermet-styles";
 
 /// Wraps a stream of Server Island patches so any scoped stylesheet `<link>` already present in the page's `<head>`
 /// (from `seen`) or emitted by an earlier fragment is skipped, preserving the `<head>` stylesheet cascade order.
@@ -7304,17 +7304,17 @@ where
     }
 }
 
-/// Result of racing the Renderer fetch against an overlapped session lookup for a public GET page with Server Islands.
+/// Result of racing the Shared Renderer fetch against an overlapped session lookup for a public GET page with Server Islands.
 struct OverlappedPage<R> {
     session_timing: SessionTiming,
-    renderer_dur: u64,
-    renderer_res: R,
+    shared_renderer_dur: u64,
+    shared_renderer_res: R,
     patches: PatchStream,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn overlap_renderer_and_session<R, RFut, StatusFn, SpawnFn, FailFn, ClockFn>(
-    renderer_fut: RFut,
+async fn overlap_shared_renderer_and_session<R, RFut, StatusFn, SpawnFn, FailFn, ClockFn>(
+    shared_renderer_fut: RFut,
     session_fut: Boxed<Result<Option<Session>>>,
     status_of: StatusFn,
     spawn: SpawnFn,
@@ -7322,7 +7322,7 @@ async fn overlap_renderer_and_session<R, RFut, StatusFn, SpawnFn, FailFn, ClockF
     now: ClockFn,
     t0: u64,
     t_session_start: u64,
-    t_renderer_start: u64,
+    t_shared_renderer_start: u64,
 ) -> Result<OverlappedPage<R>>
 where
     RFut: Future<Output = Result<R>>,
@@ -7331,46 +7331,46 @@ where
     FailFn: FnOnce(Error, u64) -> Vec<Result<Vec<u8>>> + 'static,
     ClockFn: Fn() -> u64 + 'static,
 {
-    let renderer_fut = Box::pin(renderer_fut);
-    match futures_util::future::select(renderer_fut, session_fut).await {
-        futures_util::future::Either::Right((session_res, mut renderer_fut)) => {
+    let shared_renderer_fut = Box::pin(shared_renderer_fut);
+    match futures_util::future::select(shared_renderer_fut, session_fut).await {
+        futures_util::future::Either::Right((session_res, mut shared_renderer_fut)) => {
             let t_session = now();
             let session_timing = SessionTiming::Measured(t_session.saturating_sub(t_session_start));
             match session_res {
                 Ok(session) => {
                     let mut fragments = spawn(session);
                     let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
-                    let renderer_res = loop {
+                    let shared_renderer_res = loop {
                         if fragments.is_empty() {
-                            break renderer_fut.await?;
+                            break shared_renderer_fut.await?;
                         }
-                        match futures_util::future::select(renderer_fut, fragments.next()).await {
+                        match futures_util::future::select(shared_renderer_fut, fragments.next()).await {
                             futures_util::future::Either::Left((res, _)) => break res?,
                             futures_util::future::Either::Right((fragment, rest)) => {
                                 ready.extend(fragment.filter(sends_something));
-                                renderer_fut = rest;
+                                shared_renderer_fut = rest;
                             }
                         }
                     };
-                    let t_renderer = now();
-                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                    let t_shared_renderer = now();
+                    let patches: PatchStream = if status_of(&shared_renderer_res) == 200 {
                         Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))))
                     } else {
                         Box::pin(stream::empty())
                     };
                     Ok(OverlappedPage {
                         session_timing,
-                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
-                        renderer_res,
+                        shared_renderer_dur: t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                        shared_renderer_res,
                         patches,
                     })
                 }
                 Err(e) => {
-                    // Preserve the public page regardless of whether KV failed before or after the Renderer finished:
-                    // await the Renderer, keep its status, and emit ISLAND_FAILED patches before TAIL only for 200.
-                    let renderer_res = renderer_fut.await?;
-                    let t_renderer = now();
-                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                    // Preserve the public page regardless of whether KV failed before or after the Shared Renderer finished:
+                    // await the Shared Renderer, keep its status, and emit ISLAND_FAILED patches before TAIL only for 200.
+                    let shared_renderer_res = shared_renderer_fut.await?;
+                    let t_shared_renderer = now();
+                    let patches: PatchStream = if status_of(&shared_renderer_res) == 200 {
                         let failed = on_session_error(e, t_session.saturating_sub(t0));
                         Box::pin(stream::iter(failed))
                     } else {
@@ -7378,17 +7378,17 @@ where
                     };
                     Ok(OverlappedPage {
                         session_timing,
-                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
-                        renderer_res,
+                        shared_renderer_dur: t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                        shared_renderer_res,
                         patches,
                     })
                 }
             }
         }
-        futures_util::future::Either::Left((renderer_res, session_fut)) => {
-            let t_renderer = now();
-            let renderer_res = renderer_res?;
-            let patches: PatchStream = if status_of(&renderer_res) != 200 {
+        futures_util::future::Either::Left((shared_renderer_res, session_fut)) => {
+            let t_shared_renderer = now();
+            let shared_renderer_res = shared_renderer_res?;
+            let patches: PatchStream = if status_of(&shared_renderer_res) != 200 {
                 drop(session_fut);
                 Box::pin(stream::empty())
             } else {
@@ -7411,30 +7411,30 @@ where
             };
             Ok(OverlappedPage {
                 session_timing: SessionTiming::Pending,
-                renderer_dur: t_renderer.saturating_sub(t_renderer_start),
-                renderer_res,
+                shared_renderer_dur: t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                shared_renderer_res,
                 patches,
             })
         }
     }
 }
 
-fn page_response_headers(app: &App, renderer_res: &Response, session_timing: SessionTiming, renderer_dur: u64) -> Result<Headers> {
+fn page_response_headers(app: &App, shared_renderer_res: &Response, session_timing: SessionTiming, shared_renderer_dur: u64) -> Result<Headers> {
     let headers = Headers::new();
     headers.set("content-type", "text/html; charset=utf-8")?;
     headers.set("cache-control", "private, no-store")?;
     headers.set("content-security-policy", app.core.generated.csp)?;
     headers.set("x-content-type-options", "nosniff")?;
     headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
-    let renderer_cache = renderer_res.headers().get("cf-cache-status")?;
-    if let Some(cache) = &renderer_cache {
-        headers.set("x-hermet-renderer-cache", cache)?;
+    let shared_renderer_cache = shared_renderer_res.headers().get("cf-cache-status")?;
+    if let Some(cache) = &shared_renderer_cache {
+        headers.set("x-hermet-shared-renderer-cache", cache)?;
     }
-    // Time inside the Gate (milliseconds): reading the session, and the arrival of the Renderer response headers. Island times go on hermet-patch in the body
-    headers.set("server-timing", &format_server_timing(session_timing, renderer_dur, renderer_cache.as_deref()))?;
-    // For inspection: the Cache-Control the Renderer set for Workers Cache (the browser one is reset above)
-    if let Some(cc) = renderer_res.headers().get("cache-control")? {
-        headers.set("x-hermet-renderer-cache-control", &cc)?;
+    // Time inside the Gate (milliseconds): reading the session, and the arrival of the Shared Renderer response headers. Island times go on hermet-patch in the body
+    headers.set("server-timing", &format_server_timing(session_timing, shared_renderer_dur, shared_renderer_cache.as_deref()))?;
+    // For inspection: the Cache-Control the Shared Renderer set for Workers Cache (the browser one is reset above)
+    if let Some(cc) = shared_renderer_res.headers().get("cache-control")? {
+        headers.set("x-hermet-shared-renderer-cache-control", &cc)?;
     }
     Ok(headers)
 }
@@ -7449,13 +7449,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     let path = url.path().to_string();
 
     // Paths Hermet uses (/assets/…, /__hermet/…) end here. They go to neither page matching nor forms
-    // (fixed 2026-11-18 after a review comment. Before, a missing asset matched a page like /{section}/{slug} and ran all the way to the Renderer)
+    // (fixed 2026-11-18 after a review comment. Before, a missing asset matched a page like /{section}/{slug} and ran all the way to the Shared Renderer)
     if crate::reserved_path(&path) {
         return reserved(&req, &path).await;
     }
     if !matches!(req.method(), Method::Get | Method::Head) {
-        let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-        return write(app, req, env, renderer, &url, &path).await;
+        let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
+        return write(app, req, env, shared_renderer, &url, &path).await;
     }
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
     if let Some(hooks) = app.core.websocket_hooks {
@@ -7484,13 +7484,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     // On a site with languages (App::locales): the path without its language, to look up, or a 404, or the redirect of
     // a page's path without a language to one of its languages. A site without languages has no hooks, and the code
     // behind them is not in its Worker
-    // Chosen together across pages, public text, public files, and per-user files; the one whose fixed segment comes first wins. The Renderer chooses with the same function
+    // Chosen together across pages, public text, public files, and per-user files; the one whose fixed segment comes first wins. The Shared Renderer chooses with the same function
     let (page, params) = match app.find_get(lookup_path(app, &path)) {
         // Public text
         Some((GetRoute::Download(_), _)) => return download(&req, &env, &ctx, &path).await,
-        // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
+        // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
         Some((GetRoute::PublicFile(_), _)) => return public_file(&req, &env, &ctx, &path).await,
-        // Per-user files (returned by the Gate alone; the Renderer is not called)
+        // Per-user files (returned by the Gate alone; the Shared Renderer is not called)
         Some((GetRoute::File(file), params)) => return serve_file(app, &req, env, &url, &path, file, params).await,
         Some((GetRoute::Page(page), params)) => (page, params),
         None => {
@@ -7519,17 +7519,17 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     if page.prerender.is_some() {
         return plain(404, "Not Found");
     }
-    // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Renderer status checks still run the same as for GET
+    // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Shared Renderer status checks still run the same as for GET
     let is_head = req.method() == Method::Head;
     let session_need = page_session_need(page, is_head);
 
-    let (session_timing, renderer_dur, mut renderer_res, mut ready, mut fragments) = match session_need {
-        PageSessionNeed::BeforeRenderer => {
+    let (session_timing, shared_renderer_dur, mut shared_renderer_res, mut ready, mut fragments) = match session_need {
+        PageSessionNeed::BeforeSharedRenderer => {
             let cookie_header = req.headers().get("cookie")?;
             let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
             let t_session = now_ms();
 
-            // Whether to serve the page is decided before calling the Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
+            // Whether to serve the page is decided before calling the Shared Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
             // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
             let next = match url.query() {
                 Some(q) => format!("{path}?{q}"),
@@ -7587,21 +7587,21 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
             // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
             // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
-            // gets the login page, a member not allowed 403), and before the Renderer is called and any Island starts: only someone who
+            // gets the login page, a member not allowed 403), and before the Shared Renderer is called and any Island starts: only someone who
             // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
             // are served
             if let Some(twice) = registered_twice(&page.body.islands) {
                 console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
                 return plain(500, "Internal Server Error");
             }
-            // The Request passed to the Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
+            // The Request passed to the Shared Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
             // Site code cannot touch it (plan 5.2).
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
-            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-            // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::renderer_props):
+            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
+            // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::shared_renderer_props):
             // - the Worker's version, so that a deploy starts from an empty cache;
-            // - for a page with a Renderer per member type, the member type name too, so the cache splits per member type.
+            // - for a page with a Shared Renderer per member type, the member type name too, so the cache splits per member type.
             //   User is not passed (plan 7.3);
             // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
             let Some(version) = worker_version(&env) else {
@@ -7612,10 +7612,10 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 _ => None,
             };
             let kept = page.kept_key(html_key(app));
-            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
+            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, member_name, kept.as_deref()))?;
             // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
-            // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
-            // The order sent does not change (after the Renderer). If the Renderer is not 200, the results are discarded.
+            // Islands start at the same time the Shared Renderer is called (V12. Starting them after waiting for the Shared Renderer delayed everything by the Shared Renderer's time on a cache miss).
+            // The order sent does not change (after the Shared Renderer). If the Shared Renderer is not 200, the results are discarded.
             // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
             let mut fragments = if is_head {
                 FuturesUnordered::new()
@@ -7635,24 +7635,24 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                     t0,
                 )
             };
-            // Keep advancing Islands while waiting for the Renderer response. Fragments that finish first are buffered
+            // Keep advancing Islands while waiting for the Shared Renderer response. Fragments that finish first are buffered
             let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
-            let t_renderer_start = now_ms();
-            let mut renderer_fut = Box::pin(target.fetch_request(renderer_req));
-            let renderer_res = loop {
+            let t_shared_renderer_start = now_ms();
+            let mut shared_renderer_fut = Box::pin(target.fetch_request(shared_renderer_req));
+            let shared_renderer_res = loop {
                 if fragments.is_empty() {
-                    break renderer_fut.await?;
+                    break shared_renderer_fut.await?;
                 }
-                match futures_util::future::select(renderer_fut, fragments.next()).await {
+                match futures_util::future::select(shared_renderer_fut, fragments.next()).await {
                     futures_util::future::Either::Left((res, _)) => break res?,
                     futures_util::future::Either::Right((fragment, rest)) => {
                         ready.extend(fragment.filter(sends_something));
-                        renderer_fut = rest;
+                        shared_renderer_fut = rest;
                     }
                 }
             };
-            let t_renderer = now_ms();
-            (SessionTiming::Measured(t_session.saturating_sub(t0)), t_renderer.saturating_sub(t_renderer_start), renderer_res, ready, fragments)
+            let t_shared_renderer = now_ms();
+            (SessionTiming::Measured(t_session.saturating_sub(t0)), t_shared_renderer.saturating_sub(t_shared_renderer_start), shared_renderer_res, ready, fragments)
         }
         PageSessionNeed::None => {
             if let Some(twice) = registered_twice(&page.body.islands) {
@@ -7664,13 +7664,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             };
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
-            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
             let kept = page.kept_key(html_key(app));
-            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
-            let t_renderer_start = now_ms();
-            let renderer_res = target.fetch_request(renderer_req).await?;
-            let t_renderer = now_ms();
-            (SessionTiming::Measured(0), t_renderer.saturating_sub(t_renderer_start), renderer_res, Vec::new(), FuturesUnordered::new())
+            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, None, kept.as_deref()))?;
+            let t_shared_renderer_start = now_ms();
+            let shared_renderer_res = target.fetch_request(shared_renderer_req).await?;
+            let t_shared_renderer = now_ms();
+            (SessionTiming::Measured(0), t_shared_renderer.saturating_sub(t_shared_renderer_start), shared_renderer_res, Vec::new(), FuturesUnordered::new())
         }
         PageSessionNeed::ForIslands => {
             if let Some(twice) = registered_twice(&page.body.islands) {
@@ -7682,9 +7682,9 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             };
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
-            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
             let kept = page.kept_key(html_key(app));
-            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
+            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, None, kept.as_deref()))?;
 
             let cookie_header = req.headers().get("cookie")?;
             let query_str = url.query().map(str::to_string);
@@ -7710,9 +7710,9 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 Ok(session)
             });
 
-            let t_renderer_start = now_ms();
-            let overlapped = overlap_renderer_and_session(
-                target.fetch_request(renderer_req),
+            let t_shared_renderer_start = now_ms();
+            let overlapped = overlap_shared_renderer_and_session(
+                target.fetch_request(shared_renderer_req),
                 session_fut,
                 Response::status_code,
                 move |session| {
@@ -7738,33 +7738,33 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 now_ms,
                 t0,
                 t_session_start,
-                t_renderer_start,
+                t_shared_renderer_start,
             )
             .await?;
-            let mut renderer_res = overlapped.renderer_res;
-            let status = renderer_res.status_code();
-            let headers = page_response_headers(app, &renderer_res, overlapped.session_timing, overlapped.renderer_dur)?;
+            let mut shared_renderer_res = overlapped.shared_renderer_res;
+            let status = shared_renderer_res.status_code();
+            let headers = page_response_headers(app, &shared_renderer_res, overlapped.session_timing, overlapped.shared_renderer_dur)?;
             let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
             let seen = if page_styles.is_empty() {
                 Vec::new()
             } else {
-                let mask = renderer_res.headers().get(RENDERER_STYLES_HEADER)?.unwrap_or_default();
+                let mask = shared_renderer_res.headers().get(SHARED_RENDERER_STYLES_HEADER)?.unwrap_or_default();
                 hermet_syntax::decode_styles_mask(&mask, page_styles.len())
             };
             let patches = dedup_patch_styles(overlapped.patches, page_styles, seen);
-            let body = OverlapStream::new(renderer_res.stream()?, patches).chain(tail);
+            let body = OverlapStream::new(shared_renderer_res.stream()?, patches).chain(tail);
             return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
         }
     };
 
-    let status = renderer_res.status_code();
-    let headers = page_response_headers(app, &renderer_res, session_timing, renderer_dur)?;
+    let status = shared_renderer_res.status_code();
+    let headers = page_response_headers(app, &shared_renderer_res, session_timing, shared_renderer_dur)?;
     let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
     if status != 200 {
         ready.clear();
         fragments.clear();
     }
-    // HEAD sends no body, so the Renderer's body is not streamed either (headers and status are the same as GET)
+    // HEAD sends no body, so the Shared Renderer's body is not streamed either (headers and status are the same as GET)
     if is_head {
         return Ok(Response::empty()?.with_status(status).with_headers(headers));
     }
@@ -7772,21 +7772,21 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     let seen = if page_styles.is_empty() {
         Vec::new()
     } else {
-        let mask = renderer_res.headers().get(RENDERER_STYLES_HEADER)?.unwrap_or_default();
+        let mask = shared_renderer_res.headers().get(SHARED_RENDERER_STYLES_HEADER)?.unwrap_or_default();
         hermet_syntax::decode_styles_mask(&mask, page_styles.len())
     };
     let patches: PatchStream = Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))));
     let patches = dedup_patch_styles(patches, page_styles, seen);
-    let body = OverlapStream::new(renderer_res.stream()?, patches).chain(tail);
+    let body = OverlapStream::new(shared_renderer_res.stream()?, patches).chain(tail);
     Ok(Response::from_stream(body)?.with_status(status).with_headers(headers))
 }
 
 /// Forms and APIs (plan chapter 12). State-changing requests go only through here.
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
-async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &worker::Url, path: &str) -> Result<Response> {
+async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str) -> Result<Response> {
     // Webhooks are accepted under a different protection (signatures) from forms and APIs. They are not subject to the Origin check
     if let Some(hook) = app.core.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
-        return webhook(app, req, env, renderer, path, hook).await;
+        return webhook(app, req, env, shared_renderer, path, hook).await;
     }
     enum Kind<'a> {
         Form(&'a FormRoute),
@@ -7901,7 +7901,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body);
+    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body);
     // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
     // is known, from the call that makes it to its end (crate::locale::Watched)
     #[cfg(feature = "locales")]
@@ -7928,7 +7928,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
 /// The answer to a form whose input was not accepted (`Reject::Invalid`): the page the handler rendered, with status 422.
 /// Nothing was saved, so there is nothing a reload could send twice, and the response is `private, no-store`: it is this
-/// visitor's alone. The same checks as a page from the Renderer run on the HTML (placeholders against the wired Islands,
+/// visitor's alone. The same checks as a page from the Shared Renderer run on the HTML (placeholders against the wired Islands,
 /// the place of `{hermet:head}`); the document's Server Islands run and are sent after the page, as on a page.
 /// Everything is put together before the response starts: this is not a page to be fast on.
 ///
@@ -7966,7 +7966,7 @@ async fn invalid_response(
         app.core.generated.page_styles,
         None,
     ) {
-        // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
+        // As on a page from the Shared Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(out) => out,
         Err(problem) => {
             console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
@@ -8064,25 +8064,25 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
     }
 }
 
-/// Public text (plan 12.1, stage 2 of D32). As with pages, the Renderer is called with a GET that holds only the path (no query, cookies,
-/// or headers). Headers are reset here. If the Renderer's Content-Type is not identical to one on the allow list, it is not returned.
+/// Public text (plan 12.1, stage 2 of D32). As with pages, the Shared Renderer is called with a GET that holds only the path (no query, cookies,
+/// or headers). Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the allow list, it is not returned.
 async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let mut init = RequestInit::new();
     init.with_method(Method::Get);
-    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+    let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
     };
-    let renderer = renderer_with(ctx, &crate::cache::renderer_props(&version, None, None))?;
-    let mut renderer_res = renderer.fetch_request(renderer_req).await?;
-    let status = renderer_res.status_code();
-    let content_type = renderer_res.headers().get("content-type")?.unwrap_or_default();
+    let shared_renderer = shared_renderer_with(ctx, &crate::cache::shared_renderer_props(&version, None, None))?;
+    let mut shared_renderer_res = shared_renderer.fetch_request(shared_renderer_req).await?;
+    let status = shared_renderer_res.status_code();
+    let content_type = shared_renderer_res.headers().get("content-type")?.unwrap_or_default();
     let headers = Headers::new();
     match (status, TextKind::from_content_type(&content_type)) {
         (200, Some(kind)) => headers.set("content-type", kind.content_type())?,
         (200, None) => {
-            console_error!("{path}: the Renderer Content-Type is not on the public text allowlist ({content_type:?})");
+            console_error!("{path}: the Shared Renderer Content-Type is not on the public text allowlist ({content_type:?})");
             return plain(500, "Internal Server Error");
         }
         _ => headers.set("content-type", "text/plain; charset=utf-8")?,
@@ -8090,17 +8090,17 @@ async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result
     headers.set("cache-control", "no-cache")?;
     headers.set("content-security-policy", TEXT_CSP)?;
     headers.set("x-content-type-options", "nosniff")?;
-    if let Some(cache) = renderer_res.headers().get("cf-cache-status")? {
-        headers.set("x-hermet-renderer-cache", &cache)?;
+    if let Some(cache) = shared_renderer_res.headers().get("cf-cache-status")? {
+        headers.set("x-hermet-shared-renderer-cache", &cache)?;
     }
-    if let Some(cc) = renderer_res.headers().get("cache-control")? {
-        headers.set("x-hermet-renderer-cache-control", &cc)?;
+    if let Some(cc) = shared_renderer_res.headers().get("cache-control")? {
+        headers.set("x-hermet-shared-renderer-cache-control", &cc)?;
     }
     if req.method() == Method::Head {
         return Ok(Response::empty()?.with_status(status).with_headers(headers));
     }
     // The body is streamed through, as with pages (not buffered; even a large sitemap does not delay the first byte or use Gate memory)
-    Ok(Response::from_stream(renderer_res.stream()?)?.with_status(status).with_headers(headers))
+    Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_status(status).with_headers(headers))
 }
 
 /// Per-user files (plan 12.1, stage 3 of D32). On every Range request, checks same origin and the normal session
@@ -8278,7 +8278,7 @@ fn fixed_length(stream: impl futures_util::Stream<Item = Result<Vec<u8>>> + 'sta
 }
 
 /// Webhooks (plan 12.1, D33). Verifies the signature before calling the handler. The response is only a status code.
-async fn webhook(app: &App, mut req: Request, env: Env, renderer: Fetcher, path: &str, hook: &Webhook) -> Result<Response> {
+async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, path: &str, hook: &Webhook) -> Result<Response> {
     if req.method() != Method::Post {
         let res = plain(405, "Method Not Allowed")?;
         res.headers().set("allow", app.allow_for(path))?;
@@ -8319,18 +8319,18 @@ async fn webhook(app: &App, mut req: Request, env: Env, renderer: Fetcher, path:
         return plain(400, "Bad Request");
     }
     let sessions = app.session_ctl(&env, None, None);
-    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.core.purge_queue, ip: None } };
+    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None } };
     match (hook.handle)(deps, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),
     }
 }
 
-/// The time (milliseconds) the Renderer produced a file that is the same for everyone. Read only by the Gate, never passed to the browser.
-const RENDERER_MADE_AT: &str = "x-hermet-renderer-made-at";
+/// The time (milliseconds) the Shared Renderer produced a file that is the same for everyone. Read only by the Gate, never passed to the browser.
+const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
 
-/// A file that is the same for everyone (`Download::public_file`). Passes the Range (single, without If-Range) to the Renderer and lets the cache slice it.
-/// Headers are reset here. If the Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
+/// A file that is the same for everyone (`Download::public_file`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
+/// Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
 async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let headers = req.headers();
     let head = req.method() == Method::Head;
@@ -8338,30 +8338,30 @@ async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Res
     let range = crate::range_for_method(!head, crate::single_range(crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref())));
     let mut init = RequestInit::new();
     init.with_method(Method::Get);
-    let renderer_headers = Headers::new();
+    let shared_renderer_headers = Headers::new();
     if let Some(r) = &range {
-        renderer_headers.set("range", r)?;
+        shared_renderer_headers.set("range", r)?;
     }
-    init.with_headers(renderer_headers);
-    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+    init.with_headers(shared_renderer_headers);
+    let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
     };
-    let renderer = renderer_with(ctx, &crate::cache::renderer_props(&version, None, None))?;
-    let mut renderer_res = renderer.fetch_request(renderer_req).await?;
-    let status = renderer_res.status_code();
-    let sh = renderer_res.headers();
-    // Headers added to every response (protection, and the state of the Renderer cache)
+    let shared_renderer = shared_renderer_with(ctx, &crate::cache::shared_renderer_props(&version, None, None))?;
+    let mut shared_renderer_res = shared_renderer.fetch_request(shared_renderer_req).await?;
+    let status = shared_renderer_res.status_code();
+    let sh = shared_renderer_res.headers();
+    // Headers added to every response (protection, and the state of the Shared Renderer cache)
     let base = || -> Result<Headers> {
         let h = Headers::new();
         h.set("content-security-policy", TEXT_CSP)?;
         h.set("x-content-type-options", "nosniff")?;
         if let Some(cache) = sh.get("cf-cache-status")? {
-            h.set("x-hermet-renderer-cache", &cache)?;
+            h.set("x-hermet-shared-renderer-cache", &cache)?;
         }
         if let Some(cc) = sh.get("cache-control")? {
-            h.set("x-hermet-renderer-cache-control", &cc)?;
+            h.set("x-hermet-shared-renderer-cache-control", &cc)?;
         }
         Ok(h)
     };
@@ -8383,18 +8383,18 @@ async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Res
     if status != 200 && status != 206 {
         out.set("content-type", "text/plain; charset=utf-8")?;
         out.set("cache-control", "no-cache")?;
-        let body = if head { Vec::new() } else { renderer_res.bytes().await? };
+        let body = if head { Vec::new() } else { shared_renderer_res.bytes().await? };
         return Ok(Response::from_bytes(body)?.with_status(status).with_headers(out));
     }
     let content_type = sh.get("content-type")?.unwrap_or_default();
     let Some(kind) = FileKind::from_content_type(&content_type) else {
-        console_error!("{path}: the Renderer Content-Type is not on the file kind allowlist ({content_type:?})");
+        console_error!("{path}: the Shared Renderer Content-Type is not on the file kind allowlist ({content_type:?})");
         return plain(500, "Internal Server Error");
     };
     out.set("content-type", kind.content_type())?;
     out.set("accept-ranges", "bytes")?;
-    // The browser gets the shorter of the Renderer cache's remaining time and 1 hour (an old version never outlives the Renderer's expiry)
-    let age = crate::renderer_age_secs(sh.get("age")?.as_deref(), sh.get(RENDERER_MADE_AT)?.as_deref(), now_ms());
+    // The browser gets the shorter of the Shared Renderer cache's remaining time and 1 hour (an old version never outlives the Shared Renderer's expiry)
+    let age = crate::shared_renderer_age_secs(sh.get("age")?.as_deref(), sh.get(SHARED_RENDERER_MADE_AT)?.as_deref(), now_ms());
     out.set("cache-control", &crate::public_file_browser_cache(sh.get("cache-control")?.as_deref(), age))?;
     if let Some(cd) = sh.get("content-disposition")? {
         out.set("content-disposition", &cd)?;
@@ -8411,19 +8411,19 @@ async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Res
         if head {
             return Ok(Response::empty()?.with_status(206).with_headers(out));
         }
-        let stream = renderer_res.stream()?;
+        let stream = shared_renderer_res.stream()?;
         return match length {
             Some(n) => Ok(fixed_length(stream, n)?.with_status(206).with_headers(out)),
             None => Ok(Response::from_stream(stream)?.with_status(206).with_headers(out)),
         };
     }
     // The whole file (200) arrived. If a Range was requested but the cache did not slice it (local setups that bypass the cache, etc.), slice it here
-    // The size is unknown (the Renderer always sets Content-Length, so this normally does not happen). For HEAD, the body is not streamed
+    // The size is unknown (the Shared Renderer always sets Content-Length, so this normally does not happen). For HEAD, the body is not streamed
     let Some(size) = length else {
         if head {
             return Ok(Response::empty()?.with_headers(out));
         }
-        return Ok(Response::from_stream(renderer_res.stream()?)?.with_headers(out));
+        return Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_headers(out));
     };
     match range.as_deref().map(|r| crate::parse_range(Some(r), size)).unwrap_or(ByteRange::Full) {
         ByteRange::Unsatisfiable => not_satisfiable(Some(format!("bytes */{size}"))),
@@ -8433,7 +8433,7 @@ async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Res
             if head {
                 return Ok(Response::empty()?.with_status(206).with_headers(out));
             }
-            let source = renderer_res.stream()?;
+            let source = shared_renderer_res.stream()?;
             let sliced = futures_util::stream::unfold((source, 0u64, false), move |(mut s, mut pos, done)| async move {
                 if done {
                     return None;
@@ -8465,7 +8465,7 @@ async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Res
             if head {
                 return Ok(Response::empty()?.with_headers(out));
             }
-            Ok(fixed_length(renderer_res.stream()?, size)?.with_headers(out))
+            Ok(fixed_length(shared_renderer_res.stream()?, size)?.with_headers(out))
         }
     }
 }
@@ -8696,7 +8696,7 @@ fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>)
     }
 }
 
-/// GET APIs (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Renderer (never enters the cache).
+/// GET APIs (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Shared Renderer (never enters the cache).
 /// Same origin is always checked before the handler is called. Site code cannot turn this off.
 #[allow(clippy::too_many_arguments)]
 async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
@@ -8759,9 +8759,9 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
     }
 }
 
-/// Renderer: a named entrypoint. Goes through the cache. Reads only the path from the Request.
-pub async fn renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    renderer_inner(app.borrow(), req, env, ctx).await
+/// Shared Renderer: a named entrypoint. Goes through the cache. Reads only the path from the Request.
+pub async fn shared_renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    shared_renderer_inner(app.borrow(), req, env, ctx).await
 }
 
 /// A handler's work (a form, an API), made and run in its site: on a site with languages, with the site's default
@@ -8797,7 +8797,7 @@ pub(crate) fn gate_language<L: Locale>(app: &App, hooks: &crate::locale::LocaleH
 }
 
 #[cfg(feature = "locales")]
-/// The path the Gate and the Renderer look up for a request on a site with languages: without the language's prefix,
+/// The path the Gate and the Shared Renderer look up for a request on a site with languages: without the language's prefix,
 /// and `""`, which nothing answers, for a path the routing per language does not serve (the Gate answered it first).
 pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a str {
     let Some(hooks) = app.core.locales else { return path };
@@ -8954,23 +8954,23 @@ fn under(path: &str, at: &str) -> bool {
 }
 
 /// What tells `hermet build` that this Worker answers [`hermet_syntax::MANIFEST_CHECK_PATH`] (#398), read from the built
-/// Wasm before the Worker is started: one byte, the version of the check. Beside the Renderer, which every Worker has.
+/// Wasm before the Worker is started: one byte, the version of the check. Beside the Shared Renderer, which every Worker has.
 #[cfg(target_arch = "wasm32")]
 #[used]
 #[unsafe(link_section = "hermet_manifest_check")]
 static MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];
 
-async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
     let path = req.url()?.path().to_string();
     // A purge request from the Gate. POST does not go through the cache, so this always runs.
     // This path cannot be called from outside (a named entrypoint cannot be entered from outside. V3)
     if path == PURGE_PATH {
         if req.method() != Method::Post {
-            return renderer_response(405, "no-store", renderer_message("Method Not Allowed"), "");
+            return shared_renderer_response(405, "no-store", shared_renderer_message("Method Not Allowed"), "");
         }
         // An entry point only the Gate calls, but it is read the same way (413 beyond the limit)
         let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
-            return renderer_response(413, "no-store", renderer_message("Payload Too Large"), "");
+            return shared_renderer_response(413, "no-store", shared_renderer_message("Payload Too Large"), "");
         };
         return purge_own_cache(&body).await;
     }
@@ -8980,19 +8980,19 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
     // other path without a route is
     if path == hermet_syntax::MANIFEST_CHECK_PATH {
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
-            return renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "");
+            return shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "");
         }
     }
     // What this call was made with, and what the Gate makes for the response about to be returned
-    // (crate::cache::renderer_props): the two must be the same, or the response would be cached where no later request
+    // (crate::cache::shared_renderer_props): the two must be the same, or the response would be cached where no later request
     // looks for it, or where another deploy would find it. A programming error in Hermet, not something a site can
     // cause; it answers 500 without storing, so it shows at the first request
     let props = ctx.props::<serde_json::Value>().ok();
     let version = worker_version(&env);
-    let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::renderer_props_match(props.as_ref(), v, member, kept));
+    let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::shared_renderer_props_match(props.as_ref(), v, member, kept));
     let not_keyed = || {
-        console_error!("{path}: the Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
-        renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
+        console_error!("{path}: the Shared Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
+        shared_renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
     };
     // On a site with languages, the path is looked up without its language, as the Gate looked it up
     let (page, params) = match app.find_get(lookup_path(app, &path)) {
@@ -9003,20 +9003,20 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             }
             let tags = cache_tag_header(&path, &(file.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
-            let not_found = || renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
+            let not_found = || shared_renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
             let found = match (file.load)(app.shared(&env), params).await {
                 Ok(Some(found)) => found,
                 Ok(None) => return not_found(),
                 Err(e) => {
                     console_error!("public file {path}: {e}");
-                    return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                    return shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
                 }
             };
             let headers = Headers::new();
             headers.set("content-type", found.kind.content_type())?;
             headers.set("cache-control", &file.cache.cache_control())?;
             // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
-            headers.set(RENDERER_MADE_AT, &now_ms().to_string())?;
+            headers.set(SHARED_RENDERER_MADE_AT, &now_ms().to_string())?;
             headers.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
             if !tags.is_empty() {
                 headers.set("cache-tag", &tags)?;
@@ -9030,7 +9030,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                     // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
                     if !crate::shared_r2_allows(&app.core.shared_r2, &bucket, &key) {
                         console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
-                        return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                        return shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
                     }
                     let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else { return not_found() };
                     let size = object.size();
@@ -9048,28 +9048,28 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             let tags = cache_tag_header(&path, &(download.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
             return match (download.load)(app.shared(&env), params).await {
-                Ok(Some(text)) => renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
-                Ok(None) => renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
+                Ok(Some(text)) => shared_renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
+                Ok(None) => shared_renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
                 Err(e) => {
                     console_error!("download {path}: {e}");
-                    renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
+                    shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
                 }
             };
         }
         Some((GetRoute::Page(page), params)) => (page, params),
         // Per-user files are served by the Gate alone and never rendered here
         Some((GetRoute::File(_), _)) | None => {
-            return renderer_response(404, "no-store", renderer_message("Not found"), "");
+            return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
         }
     };
-    // Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
+    // Shared Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
     // If not found, do not render (the Gate has already checked, so only a programming error lands here)
     let member = if page.body.per_member {
         let name = props.as_ref().and_then(|p| p.get("member")?.as_str().map(str::to_string));
         let found = name.as_deref().and_then(|n| page.only_for.as_ref()?.iter().copied().find(|m| m.name() == n));
         let Some(found) = found else {
             console_error!("{path}: a per_member page did not receive an allowed member type ({name:?})");
-            return renderer_response(403, "no-store", renderer_message("Forbidden"), "");
+            return shared_renderer_response(403, "no-store", shared_renderer_message("Forbidden"), "");
         };
         Some(found)
     } else {
@@ -9098,7 +9098,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             #[cfg(feature = "locales")]
             if field_refused {
                 console_error!("{path}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
-                return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
+                return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
             }
             // Checks before returning (plan 8.1, 8.4). The closing tags are not returned (the Gate streams them after the Island fragments. D1), so the check runs on the cut HTML.
             // If placeholders (data-island) and registrations do not match, an Island stays stuck in its loading state. Unless {hermet:head} (hermet-patch, the site CSS,
@@ -9120,24 +9120,24 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                 Ok(out) => out,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
-                    return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
+                    return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
                 }
             };
-            let res = renderer_response(200, &page.cache.cache_control(), html, &tags)?;
+            let res = shared_renderer_response(200, &page.cache.cache_control(), html, &tags)?;
             if !styles_mask.is_empty() {
-                res.headers().set(RENDERER_STYLES_HEADER, &styles_mask)?;
+                res.headers().set(SHARED_RENDERER_STYLES_HEADER, &styles_mask)?;
             }
             Ok(res)
         }
-        Ok(None) => renderer_response(
+        Ok(None) => shared_renderer_response(
             404,
             &format!("public, max-age={}", page.not_found_ttl),
-            renderer_message("Not found"),
+            shared_renderer_message("Not found"),
             &tags,
         ),
         Err(e) => {
             console_error!("load {path}: {e}");
-            renderer_response(500, "no-store", renderer_message("Something went wrong"), "")
+            shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "")
         }
     }
 }
@@ -9174,16 +9174,16 @@ fn postprocess_owned_html(
     Ok((html, styles_mask))
 }
 
-fn renderer_message(message: &str) -> String {
+fn shared_renderer_message(message: &str) -> String {
     format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{message}</title></head><body><main><h1>{message}</h1></main>\n")
 }
 
-/// The Renderer response is built only here. Site code has no way to add headers (Set-Cookie, etc.) (plan 7.1).
-fn renderer_response(status: u16, cache_control: &str, html: String, cache_tag: &str) -> Result<Response> {
-    renderer_typed_response(status, cache_control, "text/html; charset=utf-8", html, cache_tag)
+/// The Shared Renderer response is built only here. Site code has no way to add headers (Set-Cookie, etc.) (plan 7.1).
+fn shared_renderer_response(status: u16, cache_control: &str, html: String, cache_tag: &str) -> Result<Response> {
+    shared_renderer_typed_response(status, cache_control, "text/html; charset=utf-8", html, cache_tag)
 }
 
-fn renderer_typed_response(status: u16, cache_control: &str, content_type: &str, body: String, cache_tag: &str) -> Result<Response> {
+fn shared_renderer_typed_response(status: u16, cache_control: &str, content_type: &str, body: String, cache_tag: &str) -> Result<Response> {
     let headers = Headers::new();
     headers.set("content-type", content_type)?;
     headers.set("cache-control", cache_control)?;
@@ -9193,7 +9193,7 @@ fn renderer_typed_response(status: u16, cache_control: &str, content_type: &str,
     Ok(Response::ok(body)?.with_status(status).with_headers(headers))
 }
 
-/// The Renderer clears its own cache with `cache.purge()`. The body is `{"tags":[…],"pathPrefixes":[…]}`.
+/// The Shared Renderer clears its own cache with `cache.purge()`. The body is `{"tags":[…],"pathPrefixes":[…]}`.
 async fn purge_own_cache(body: &str) -> Result<Response> {
     use worker::js_sys::{Function, Promise, Reflect, JSON};
     let json = |text: String| {
@@ -9220,14 +9220,14 @@ mod tests {
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
-    /// The Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
+    /// The Shared Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
     /// reads it by, with the version of the check; the check's path is one the Gate never serves (it starts with `/__hermet/`,
     /// which no route may)
     #[test]
     fn the_check_of_the_manifest_is_where_hermet_build_looks() {
         let source = include_str!("runtime.rs");
         assert!(source.contains(&format!("#[unsafe(link_section = \"{}\")]\nstatic MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];", hermet_syntax::MANIFEST_CHECK_SECTION)));
-        assert_eq!(hermet_syntax::MANIFEST_CHECK_VERSION, 1);
+        assert_eq!(hermet_syntax::MANIFEST_CHECK_VERSION, 2);
         assert!(hermet_syntax::MANIFEST_CHECK_PATH.starts_with("/__hermet/"));
     }
 
@@ -9525,7 +9525,7 @@ mod tests {
         assert_eq!(page().kept_key(KEY), None);
         // No value from the build (a check of the code alone): nothing to tell two builds apart by, so the same
         assert_eq!(page().keep_across_deploys(2).kept_key(""), None);
-        // The manifest takes it, with what runs in the Gate before the Renderer (redirect_with) and a canonical URL
+        // The manifest takes it, with what runs in the Gate before the Shared Renderer (redirect_with) and a canonical URL
         let app = App::new(&GENERATED).page(page().keep_across_deploys(1).redirect_with(|_, _| Go::Stay).canonical(|_| None).tags(|_| vec!["articles".into()]));
         assert_eq!(app.core.pages[0].kept, Some(1));
     }
@@ -9709,7 +9709,7 @@ mod tests {
                 .page(Page::at("/items/{id}", login_load).cache(Cache::Ttl(60)))
         }
 
-        // Simulate repeated gate, renderer, scheduled, and queue calls in the same isolate.
+        // Simulate repeated gate, shared_renderer, scheduled, and queue calls in the same isolate.
         let first = crate::cached_app!(build_manifest);
         assert_eq!(BUILD_COUNT.load(Ordering::SeqCst), 1);
 
@@ -9758,7 +9758,7 @@ mod tests {
 
     #[test]
     fn entrypoints_accept_owned_borrowed_and_rc_app_and_middleware() {
-        // Compile-time check that gate, gate_with, renderer, scheduled, and queue accept
+        // Compile-time check that gate, gate_with, shared_renderer, scheduled, and queue accept
         // owned, &T, and Rc<T> for App (and Middleware in gate_with).
         #[allow(dead_code, unused_variables, unreachable_code)]
         async fn check_signatures(
@@ -9799,15 +9799,15 @@ mod tests {
                 return;
             }
             if false {
-                let _ = renderer(app, req, env, ctx);
+                let _ = shared_renderer(app, req, env, ctx);
                 return;
             }
             if false {
-                let _ = renderer(app_ref, req, env, ctx);
+                let _ = shared_renderer(app_ref, req, env, ctx);
                 return;
             }
             if false {
-                let _ = renderer(app_rc, req, env, ctx);
+                let _ = shared_renderer(app_rc, req, env, ctx);
                 return;
             }
             if false {
@@ -9907,26 +9907,26 @@ mod tests {
         assert_eq!(page_session_need(&public_with_islands, false), PageSessionNeed::ForIslands);
         assert_eq!(page_session_need(&public_with_islands, true), PageSessionNeed::None);
 
-        // Protected page (only_for): always needs session before Renderer (GET and HEAD)
+        // Protected page (only_for): always needs session before Shared Renderer (GET and HEAD)
         let only_for_page = Page::at("/members", login_load).until_deploy().only_for([REGULAR]);
-        assert_eq!(page_session_need(&only_for_page, false), PageSessionNeed::BeforeRenderer);
-        assert_eq!(page_session_need(&only_for_page, true), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&only_for_page, false), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(page_session_need(&only_for_page, true), PageSessionNeed::BeforeSharedRenderer);
 
-        // Public page with redirect_with: always needs session before Renderer (GET and HEAD)
+        // Public page with redirect_with: always needs session before Shared Renderer (GET and HEAD)
         let redirect_page = Page::at("/products", login_load).until_deploy().redirect_with(prefer_other);
-        assert_eq!(page_session_need(&redirect_page, false), PageSessionNeed::BeforeRenderer);
-        assert_eq!(page_session_need(&redirect_page, true), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&redirect_page, false), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(page_session_need(&redirect_page, true), PageSessionNeed::BeforeSharedRenderer);
 
-        // per_member page: always needs session before Renderer (GET and HEAD)
+        // per_member page: always needs session before Shared Renderer (GET and HEAD)
         let per_member_page = Page::at("/offers", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
-        assert_eq!(page_session_need(&per_member_page, false), PageSessionNeed::BeforeRenderer);
-        assert_eq!(page_session_need(&per_member_page, true), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&per_member_page, false), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(page_session_need(&per_member_page, true), PageSessionNeed::BeforeSharedRenderer);
 
-        // Defensive check: per_member alone (even if only_for were None) still requires BeforeRenderer
+        // Defensive check: per_member alone (even if only_for were None) still requires BeforeSharedRenderer
         let mut per_member_only = Page::at("/offers-defensive", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
         per_member_only.only_for = None;
-        assert_eq!(page_session_need(&per_member_only, false), PageSessionNeed::BeforeRenderer);
-        assert_eq!(page_session_need(&per_member_only, true), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&per_member_only, false), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(page_session_need(&per_member_only, true), PageSessionNeed::BeforeSharedRenderer);
     }
 
     #[test]
@@ -9975,7 +9975,7 @@ mod tests {
         let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
         assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
 
-        // Renderer encodes which styles remained in <head> (card=0, hero=2).
+        // Shared Renderer encodes which styles remained in <head> (card=0, hero=2).
         let seen = hermet_syntax::decode_styles_mask(&mask, STYLES.len());
         assert_eq!(seen, vec![true, false, true]);
 
@@ -10056,24 +10056,24 @@ mod tests {
     fn format_server_timing_distinguishes_pending_from_skipped_and_measured() {
         assert_eq!(
             format_server_timing(SessionTiming::Measured(0), 12, Some("HIT")),
-            r#"hermet-session;dur=0, hermet-renderer;dur=12;desc="HIT""#
+            r#"hermet-session;dur=0, hermet-shared-renderer;dur=12;desc="HIT""#
         );
         assert_eq!(
             format_server_timing(SessionTiming::Measured(35), 12, Some("MISS")),
-            r#"hermet-session;dur=35, hermet-renderer;dur=12;desc="MISS""#
+            r#"hermet-session;dur=35, hermet-shared-renderer;dur=12;desc="MISS""#
         );
         assert_eq!(
             format_server_timing(SessionTiming::Pending, 4, Some("HIT")),
-            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="HIT""#
+            r#"hermet-session;desc="pending", hermet-shared-renderer;dur=4;desc="HIT""#
         );
         assert_eq!(
             format_server_timing(SessionTiming::Pending, 4, None),
-            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="-""#
+            r#"hermet-session;desc="pending", hermet-shared-renderer;dur=4;desc="-""#
         );
     }
 
     #[test]
-    fn overlap_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders() {
+    fn overlap_shared_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders() {
         use std::{
             cell::{Cell, RefCell},
             rc::Rc,
@@ -10141,7 +10141,7 @@ mod tests {
         registry.add("recent", handler);
         let islands = registry.islands;
 
-        let run_case = |renderer_pending: usize, session_pending: usize, response: FakeResponse| -> (u16, SessionTiming, String, Vec<String>) {
+        let run_case = |shared_renderer_pending: usize, session_pending: usize, response: FakeResponse| -> (u16, SessionTiming, String, Vec<String>) {
             let islands_for_err = islands.clone();
             let logged = Rc::new(RefCell::new(Vec::<String>::new()));
             let logged_for_err = logged.clone();
@@ -10153,8 +10153,8 @@ mod tests {
                 next
             };
 
-            let renderer_fut = YieldThen {
-                remaining_pending: renderer_pending,
+            let shared_renderer_fut = YieldThen {
+                remaining_pending: shared_renderer_pending,
                 value: Some(Ok(response)),
             };
             let session_fut: Boxed<Result<Option<Session>>> = Box::pin(YieldThen {
@@ -10162,8 +10162,8 @@ mod tests {
                 value: Some(Err(Error::RustError("kv read failed".into()))),
             });
 
-            let overlapped = drive(overlap_renderer_and_session(
-                renderer_fut,
+            let overlapped = drive(overlap_shared_renderer_and_session(
+                shared_renderer_fut,
                 session_fut,
                 |r: &FakeResponse| r.status,
                 |_session| panic!("spawn should not be called when session lookup fails"),
@@ -10178,9 +10178,9 @@ mod tests {
             ))
             .expect("KV failure on ForIslands page must not abort the public page");
 
-            let status = overlapped.renderer_res.status;
+            let status = overlapped.shared_renderer_res.status;
             let timing = overlapped.session_timing;
-            let mut body = overlapped.renderer_res.html.to_string();
+            let mut body = overlapped.shared_renderer_res.html.to_string();
             let chunks: Vec<Vec<u8>> = drive(async move {
                 let mut stream = overlapped.patches;
                 let mut out = Vec::new();
@@ -10217,7 +10217,7 @@ mod tests {
         let expected_recent_late = format!("<hermet-patch for=\"recent\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
         assert_eq!(late_body, format!("<!doctype html><html><body>public{expected_cart_late}{expected_recent_late}{TAIL}"));
 
-        // Non-200 response + KV error: both completion orders preserve the Renderer's status and emit no failure patches before TAIL.
+        // Non-200 response + KV error: both completion orders preserve the Shared Renderer's status and emit no failure patches before TAIL.
         let not_found = FakeResponse { status: 404, html: "<!doctype html><html><body>not found" };
         let (early_404_status, early_404_timing, early_404_body, early_404_errors) = run_case(1, 0, not_found.clone());
         let (late_404_status, late_404_timing, late_404_body, late_404_errors) = run_case(0, 1, not_found);
@@ -10540,7 +10540,7 @@ mod tests {
             panic!("test future did not complete within 32 polls");
         }
 
-        // 1. ForIslands path: Renderer wins the race (SessionTiming::Pending) and streams 3 slow HTML chunks
+        // 1. ForIslands path: Shared Renderer wins the race (SessionTiming::Pending) and streams 3 slow HTML chunks
         //    while deferred session lookup + multi-await island execute in overlapped.patches.
         let build_for_islands = || {
             let html_eof = Rc::new(Cell::new(false));
@@ -10556,7 +10556,7 @@ mod tests {
                 Ok(None)
             });
 
-            let overlapped = drive_future(overlap_renderer_and_session(
+            let overlapped = drive_future(overlap_shared_renderer_and_session(
                 async { Ok::<u16, Error>(200) },
                 session_fut,
                 |status: &u16| *status,
@@ -10618,8 +10618,8 @@ mod tests {
             "expected OverlapStream ({polls_ov} polls) to take fewer poll rounds than chain ({polls_ch} polls)"
         );
 
-        // 2. BeforeRenderer path: pre-header `ready` patches + multi-await FuturesUnordered with sends_something filter.
-        let build_before_renderer = || {
+        // 2. BeforeSharedRenderer path: pre-header `ready` patches + multi-await FuturesUnordered with sends_something filter.
+        let build_before_shared_renderer = || {
             let html_eof = Rc::new(Cell::new(false));
             let finished_before_eof = Rc::new(RefCell::new(Vec::<(&'static str, bool)>::new()));
             let ready: Vec<Result<Vec<u8>>> = vec![Ok(b"<hermet-patch for=\"pre\">0</hermet-patch>\n".to_vec())];
@@ -10657,10 +10657,10 @@ mod tests {
             (html, patches, tail, finished_before_eof)
         };
 
-        let (html_ov, patches_ov, tail_ov, ev_ov) = build_before_renderer();
+        let (html_ov, patches_ov, tail_ov, ev_ov) = build_before_shared_renderer();
         let (chunks_ov, polls_ov) = drive_stream(OverlapStream::new(html_ov, patches_ov).chain(tail_ov));
 
-        let (html_ch, patches_ch, tail_ch, _ev_ch) = build_before_renderer();
+        let (html_ch, patches_ch, tail_ch, _ev_ch) = build_before_shared_renderer();
         let (chunks_ch, polls_ch) = drive_stream(html_ch.chain(patches_ch).chain(tail_ch));
 
         let expected_before = vec![
@@ -10715,7 +10715,7 @@ mod tests {
         });
         let failing_first = stream::iter(vec![
             Ok::<Vec<u8>, Error>(b"<p>part1</p>".to_vec()),
-            Err(Error::RustError("renderer body failed".into())),
+            Err(Error::RustError("shared_renderer body failed".into())),
         ]);
         let mut overlapped = OverlapStream::new(failing_first, pending_second);
         let waker = noop_waker();
@@ -10726,7 +10726,7 @@ mod tests {
         assert!(!dropped.get());
 
         let err_item = Pin::new(&mut overlapped).poll_next(&mut cx);
-        assert!(matches!(err_item, Poll::Ready(Some(Err(ref e))) if e.to_string().contains("renderer body failed")));
+        assert!(matches!(err_item, Poll::Ready(Some(Err(ref e))) if e.to_string().contains("shared_renderer body failed")));
 
         drop(overlapped);
         assert!(dropped.get(), "dropping OverlapStream must drop in-flight second futures");
@@ -11154,9 +11154,9 @@ mod tests {
     }
 
     #[test]
-    fn renderer_message_emits_viewport_and_main_landmark_for_gate_streaming() {
+    fn shared_renderer_message_emits_viewport_and_main_landmark_for_gate_streaming() {
         for message in ["Forbidden", "Not found", "Method Not Allowed", "Payload Too Large", "Something went wrong"] {
-            let html = renderer_message(message);
+            let html = shared_renderer_message(message);
             assert_eq!(
                 html,
                 format!(
@@ -11369,12 +11369,12 @@ mod tests {
                 },
                 Some(move || async move {
                     SimIo { remaining_ticks: 1, pending_wakers: pw_purge }.await;
-                    Err::<String, &'static str>("renderer unavailable")
+                    Err::<String, &'static str>("shared_renderer unavailable")
                 }),
             )
         };
         let (result, err_ticks) = drive_ticks(fut, &pending_wakers);
-        assert_eq!(result, Err("renderer unavailable"));
+        assert_eq!(result, Err("shared_renderer unavailable"));
         assert_eq!(err_ticks, 4);
         assert_eq!(*completed_sweeps.borrow(), vec!["LOGIN_A", "LOGIN_B"]);
 
@@ -12278,7 +12278,7 @@ mod tests {
             let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
             let routed = |path| (app.core.locales.expect("a site with languages has its hooks").route)(&app, path, None);
             assert!(matches!(routed("/status"), Routed::Path("/status", Some(l)) if l.tag == "en"));
-            // At no language's path, the default language's included: only /status reaches the Renderer, so the page
+            // At no language's path, the default language's included: only /status reaches the Shared Renderer, so the page
             // has one cache entry
             for other in ["/en/status", "/ja/status"] {
                 assert_eq!(routed(other), Routed::NotFound, "{other}");

@@ -266,7 +266,7 @@ jobs:
           hermet build
           # hermet dev (workerd alone; 2026-11-29: it has a stand-in for the sample's R2 bucket). The statute's data goes in
           # with hermet dev d1 --file once it is up. The probe is /login, a page without the data: a page of the data asked
-          # for before the data is there would stay in the Renderer's cache stand-in
+          # for before the data is there would stay in the Shared Renderer's cache stand-in
           sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.cjs http://127.0.0.1:8789'
       # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
       # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.cjs starts and stops hermet dev
@@ -278,7 +278,7 @@ jobs:
         working-directory: examples/shared-kv-checks
         run: node tests/shared-kv.cjs
       # Pages kept across deploys (Page::keep_across_deploys; Issues #165 and #222), in the test site examples/keep-checks
-      # on hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Renderer
+      # on hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Shared Renderer
       # refuses a call under any other), the kept page with Server Islands is cached with its placeholders and the Gate
       # fills them, and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a deploy does to each
       # is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token)
@@ -405,7 +405,7 @@ jobs:
       # The knowledge base (examples/knowledge-base): the search words and the CSV as plain Rust, and the build. The checks
       # that write (posting, review and publishing) run here against hermet dev with local storage (tests/local.sh;
       # nothing reaches Cloudflare): workerd alone, no Node.js and no Wrangler, with local stand-ins for D1, KV and the
-      # Renderer's cache and purge, so the checks of a cached page and of the purge run here too. hermet dev downloads the
+      # Shared Renderer's cache and purge, so the checks of a cached page and of the purge run here too. hermet dev downloads the
       # pinned workerd once (SHA-256 checked). The checks that only read (tests/reading.py, tests/browser.cjs) run on the deployed demo
       - name: Knowledge base - tests, hermet build, and posting, review and publishing in a running Worker (hermet dev, local storage)
         working-directory: examples/knowledge-base
@@ -782,7 +782,7 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact check_full_lists_what_the_checks_and_the_compiler_find_in_one_run --nocapture
-      # hermet build starts the Worker it has made once in workerd and asks its Renderer whether it completed its manifest
+      # hermet build starts the Worker it has made once in workerd and asks its Shared Renderer whether it completed its manifest
       # (Issue #398): a route declared twice only in the Worker's code passes hermet check --full and stops hermet build,
       # with no build record; a middleware that stops when it is built does not stop the check. One test of
       # deploy_rust.rs, by name
@@ -791,7 +791,7 @@ jobs:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_build_runs_the_built_worker_once_to_check_its_manifest --nocapture
       # A site built with the feature locales that declares no languages, whose page's load renders a part with
-      # {hermet:lang-field} (Issue #302): on hermet dev, the page is a 500 that the Renderer does not let be stored, on
+      # {hermet:lang-field} (Issue #302): on hermet dev, the page is a 500 that the Shared Renderer does not let be stored, on
       # each request, and the other pages answer as before. One test of deploy_rust.rs, by name
       - name: A page with the language field on a site without languages is a 500 that is not cached (crates/hermet-cli/tests/deploy_rust.rs)
         env:

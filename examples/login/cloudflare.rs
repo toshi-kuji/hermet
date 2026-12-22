@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the binding that sends the codes, the database of
 // the members and the login requests, the session store, the brake at the forms' entrance, and the sender's address.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 /// Sends the codes (Cloudflare Email Service). It may send to any address, since a member can have any address, and

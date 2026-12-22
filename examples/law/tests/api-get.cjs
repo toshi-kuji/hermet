@@ -1,6 +1,6 @@
 // A read-only GET API (Api::get; plan 12.1, D32 stage 1). GET /api/favorites?slug=kenpo
 //  1. Guests get 401. A logged-in user gets the numbers of their favorite articles as JSON
-//  2. Response headers: Cache-Control: private, no-store, nosniff, application/json. No Set-Cookie and no Renderer cache marker
+//  2. Response headers: Cache-Control: private, no-store, nosniff, application/json. No Set-Cookie and no Shared Renderer cache marker
 //  3. Not cached: a read right after changing favorites shows the change at once
 //  4. Same origin only: 403 if Sec-Fetch-Site is same-site or cross-site, or if Origin is another site. Opening from the address bar (none) passes
 //  5. In a real browser, a page on another origin calling with cookies gets no content (403)
@@ -44,7 +44,7 @@ function curl(url, args = []) {
     r.headers.forEach((v, k) => { h[k] = v; });
     return { status: r.status, headers: h, body: await r.text() };
   }, url);
-  const headersOk = (h) => h["cache-control"] === "private, no-store" && h["x-content-type-options"] === "nosniff" && !h["set-cookie"] && !h["x-hermet-renderer-cache"];
+  const headersOk = (h) => h["cache-control"] === "private, no-store" && h["x-content-type-options"] === "nosniff" && !h["set-cookie"] && !h["x-hermet-shared-renderer-cache"];
 
   // 1: guest
   await page.goto(base + "/law/kenpo/7");
@@ -58,7 +58,7 @@ function curl(url, args = []) {
   await Promise.all([page.waitForURL((u) => u.pathname === "/law/kenpo/7"), page.click('form[action="/login"] button[type="submit"]')]);
   const before = await fetchIn(api);
   check("logged-in user: no favorites yet, so an empty list", before.status === 200 && JSON.stringify(JSON.parse(before.body)) === '{"slug":"kenpo","nums":[]}', { status: before.status, body: before.body });
-  check("response headers: private, no-store, nosniff, no Set-Cookie, no Renderer cache marker", headersOk(before.headers), before.headers);
+  check("response headers: private, no-store, nosniff, no Set-Cookie, no Shared Renderer cache marker", headersOk(before.headers), before.headers);
   check("Content-Type is application/json", before.headers["content-type"] === "application/json", { ct: before.headers["content-type"] });
   const toggle = page.locator('[data-island="favorite"] form');
   await toggle.waitFor({ timeout: 10000 });

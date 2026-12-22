@@ -605,6 +605,95 @@ fn hermet_new_takes_a_template_by_name() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `hermet update` and the entry point of the Shared Renderer, which was `Renderer` until 0.13.0 (Issue #318). A
+/// `src/lib.rs` as a released `hermet new` wrote it gets the new name; one with any other text keeps every byte, and the
+/// lines to change are named; one with the new name is not looked at again. `tests/fixtures/lib-rs` has the file of each
+/// release that wrote another one.
+#[test]
+fn update_gives_the_entry_point_its_new_name_where_the_file_is_as_hermet_new_wrote_it() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-entry-point", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lib-rs");
+    // What this hermet new writes, by template: the file a site of the same template has after the update
+    let mut now = std::collections::BTreeMap::new();
+    for (name, args) in [("site", &["new", "site"][..]), ("docs", &["new", "docs", "--template", "docs"]), ("i18n", &["new", "i18n", "--template", "i18n"])] {
+        let (code, _, err) = hermet(args, &dir);
+        assert_eq!(code, Some(0), "{err}");
+        now.insert(name, fs::read_to_string(dir.join(name).join("src/lib.rs")).unwrap());
+    }
+    let site = dir.join("site");
+    let (manifest, lib) = (site.join("Cargo.toml"), site.join("src/lib.rs"));
+    let current = fs::read_to_string(&manifest).unwrap();
+    let older = current.replace(&format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION")), "tag = \"v0.0.2\"");
+    assert_ne!(older, current);
+    let no_old_name = |text: &str| !text.replace("SharedRenderer", "").replace("Shared Renderer", "").replace("shared_renderer", "").to_lowercase().contains("renderer");
+
+    // 1. As hermet new wrote it: every release's file, also with the line endings Git gives it on Windows
+    for (fixture, same_as) in [("0.1.0", None), ("0.9.0", None), ("0.10.0", None), ("0.11.0", Some("site")), ("0.13.0-docs", Some("docs")), ("0.13.0-i18n", Some("i18n"))] {
+        let old = fs::read_to_string(fixtures.join(format!("{fixture}.rs"))).unwrap().replace("\r\n", "\n");
+        for old in [old.clone(), old.replace('\n', "\r\n")] {
+            fs::write(&manifest, &older).unwrap();
+            fs::write(&lib, &old).unwrap();
+            let line = format!("src/lib.rs:{}  the entry point of the Shared Renderer  Renderer -> SharedRenderer", old.lines().position(|l| l.contains("entrypoint =")).unwrap() + 1);
+            let (code, out, err) = hermet(&["update", "--plan"], &site);
+            assert!(code == Some(0) && out.contains(&line) && out.contains("Nothing was written"), "{fixture}: {out}{err}");
+            assert_eq!(fs::read_to_string(&lib).unwrap(), old);
+            let (code, out, err) = hermet(&["update"], &site);
+            assert!(code == Some(0) && out.contains(&line) && out.contains("Changed 3 lines in 1 file, and the entry point of the Shared Renderer in 1 file."), "{fixture}: {out}{err}");
+            let moved = fs::read_to_string(&lib).unwrap();
+            assert!(moved.contains("#[event(fetch, entrypoint = \"SharedRenderer\")]") && moved.contains("async fn shared_renderer(") && moved.contains("hermet::shared_renderer(") && no_old_name(&moved), "{fixture}: {moved}");
+            assert_eq!(moved.contains('\r'), old.contains('\r'));
+            if let Some(name) = same_as {
+                assert_eq!(moved.replace("\r\n", "\n"), now[name], "{fixture}: the file is what this hermet new writes");
+            }
+            // 3. With the new name: a second run changes nothing and says nothing of it
+            let (code, out, err) = hermet(&["update"], &site);
+            assert!(code == Some(0) && out.contains("Nothing to change.") && !out.contains("entry point"), "{fixture}: {out}{err}");
+            assert_eq!(fs::read_to_string(&lib).unwrap(), moved);
+        }
+    }
+
+    // 2. Edited: the dependencies move, the file keeps every byte, and each line to change is named. So it is on every run
+    // until the lines are changed
+    let edited = fs::read_to_string(fixtures.join("0.11.0.rs")).unwrap().replace("\r\n", "\n").replace("pub mod pages;\n", "pub mod pages;\npub mod prices;\n");
+    fs::write(&manifest, &older).unwrap();
+    fs::write(&lib, &edited).unwrap();
+    let number = |text: &str| edited.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let lines = [
+        format!("  src/lib.rs:{}  \"Renderer\" -> \"SharedRenderer\"", number("entrypoint =")),
+        format!("  src/lib.rs:{}  fn renderer -> fn shared_renderer", number("fn renderer(")),
+        format!("  src/lib.rs:{}  hermet::renderer -> hermet::shared_renderer", number("hermet::renderer(")),
+    ];
+    for args in [&["update", "--plan"][..], &["update"], &["update"]] {
+        let (code, out, err) = hermet(args, &site);
+        assert!(code == Some(0) && out.contains("it is not as hermet new wrote it") && !out.contains("Nothing to change"), "{out}{err}");
+        for line in &lines {
+            assert!(out.contains(line), "missing {line:?} in:\n{out}");
+        }
+        assert_eq!(fs::read_to_string(&lib).unwrap(), edited);
+    }
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), current, "the dependencies were moved");
+    // The edits it names are the whole move
+    let by_hand = edited.replace("\"Renderer\"", "\"SharedRenderer\"").replace("fn renderer(", "fn shared_renderer(").replace("hermet::renderer(", "hermet::shared_renderer(");
+    fs::write(&lib, &by_hand).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains("Nothing to change.") && !out.contains("entry point"), "{out}{err}");
+    assert_eq!(fs::read_to_string(&lib).unwrap(), by_hand);
+    // A dependency that stops the update leaves the file as it was too
+    fs::write(&manifest, older.replacen("tag = \"v0.0.2\"", "branch = \"main\"", 1)).unwrap();
+    let generated = fs::read(fixtures.join("0.11.0.rs")).unwrap();
+    fs::write(&lib, &generated).unwrap();
+    let (code, _, err) = hermet(&["update"], &site);
+    assert!(code == Some(1) && err.contains("nothing was changed"), "{err}");
+    assert_eq!(fs::read(&lib).unwrap(), generated);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `hermet update` on a site made from a template (Issue #415): what the owner changed stays. A site of the template
 /// `i18n` at an older tag, with a word changed in `src/lang.rs` and an article translated, is moved to this version:
 /// the lines of `Cargo.toml` change, with the features the template turned on kept, and every other file is as the

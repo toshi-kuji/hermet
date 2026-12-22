@@ -25,16 +25,16 @@ mod worker_entry {
 
     use crate::manifest;
 
-    /// Gate: cache disabled. Redirects a path without a language, and calls the Renderer for a page.
+    /// Gate: cache disabled. Redirects a path without a language, and calls the Shared Renderer for a page.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
-    /// Renderer: cache enabled. Returns only HTML that can be shared.
-    #[event(fetch, entrypoint = "Renderer")]
-    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+    /// Shared Renderer: cache enabled. Returns only HTML that can be shared.
+    #[event(fetch, entrypoint = "SharedRenderer")]
+    async fn shared_renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::shared_renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     // Hermet's Durable Object classes, for the WebSocket route of the build for checks

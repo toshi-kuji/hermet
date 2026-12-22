@@ -1,6 +1,6 @@
 //! One view of a tag's articles (an order and a page): the links to the other order, the articles, and the pager.
 //!
-//! It is rendered in two places from the same code. The Renderer puts the default view (newest first, page 1) inside the
+//! It is rendered in two places from the same code. The Shared Renderer puts the default view (newest first, page 1) inside the
 //! page's placeholder: cached, and there without JS. The Server Island below receives the page's `sort` and `page` (the
 //! names it declared with `with query(…)`): for the default view it returns `None` and the placeholder stays as it is; for
 //! any other view it returns that view, which replaces the placeholder's content.
@@ -76,7 +76,7 @@ pub async fn listing(shared: &Shared, tag: &str, view: View) -> Result<Option<Ta
 pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<TagListing>> {
     let view = View::from_query(ctx.query().get("sort"), ctx.query().get("page"));
     let tag = ctx.params().require("tag")?;
-    // The default view is already in the page (rendered by the Renderer, cached): leave it, and read nothing
+    // The default view is already in the page (rendered by the Shared Renderer, cached): leave it, and read nothing
     if view == View::DEFAULT || !valid_tag(tag) {
         return Ok(None);
     }

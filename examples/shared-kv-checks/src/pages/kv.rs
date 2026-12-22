@@ -1,4 +1,4 @@
-//! The check pages. Their loads run in the Renderer and get only `Shared` and the route parameters.
+//! The check pages. Their loads run in the Shared Renderer and get only `Shared` and the route parameters.
 
 use hermet::{Result, RouteParams, Shared, TrustedHtml};
 

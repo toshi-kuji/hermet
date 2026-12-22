@@ -1,4 +1,4 @@
-//! The product page. It runs in the Renderer, and Workers Cache shares the HTML.
+//! The product page. It runs in the Shared Renderer, and Workers Cache shares the HTML.
 //! The Load gets only Shared and RouteParams. It cannot reach the Request, cookies, or the user (plan 5.5).
 
 use hermet::{PageBody, Markup, Result, RouteParams, Shared, TrustedHtml};

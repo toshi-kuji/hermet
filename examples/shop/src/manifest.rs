@@ -27,10 +27,10 @@ pub fn app() -> App {
         .page(Page::at("/maintenance", pages::maintenance::page()).until_deploy())
         // Cart page: the frame is shared until the next deploy; a Server Island streams the per-user contents
         .page(Page::at("/cart", pages::cart::page()).until_deploy())
-        // Declares which member types may enter (plan 7.3). There is one Renderer, shared by everyone allowed in
+        // Declares which member types may enter (plan 7.3). There is one Shared Renderer, shared by everyone allowed in
         .page(Page::at("/members", pages::members::members_page()).cache(Cache::Ttl(600)).only_for([REGULAR, VIP]))
         .page(Page::at("/vip", pages::members::vip_page()).cache(Cache::Ttl(600)).only_for([VIP]))
-        // One Renderer per member type (the page is per_member). There is one cache entry per member type
+        // One Shared Renderer per member type (the page is per_member). There is one cache entry per member type
         .page(
             Page::at("/offers", pages::offers::page())
                 .only_for([REGULAR, VIP]) // a per_member page cannot call .cache() without only_for
@@ -43,7 +43,7 @@ pub fn app() -> App {
                 .cache(Cache::Ttl(300))
                 // The three lists (/products, /products/all, /products/in-stock) are cached separately, so they get a tag to purge them together
                 .tags(|_| vec!["catalog".to_string(), "product-list".to_string()])
-                // Redirect by user preference before the cache (plan 5.7, D30). The target is a public page; no personal data enters the Renderer
+                // Redirect by user preference before the cache (plan 5.7, D30). The target is a public page; no personal data enters the Shared Renderer
                 .redirect_with(pages::product_list::prefer_list),
         )
         .page(Page::at("/products/in-stock", pages::product_list::in_stock_page()).cache(Cache::Ttl(300)).tags(|_| vec!["catalog".to_string(), "product-list".to_string()]))
@@ -73,7 +73,7 @@ pub fn app() -> App {
         .form(Form::at("/login", api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         .form(Form::at("/settings/list", api::settings::list))
-        // Administrator only: purge the Renderer cache (plan 7.4)
+        // Administrator only: purge the Shared Renderer cache (plan 7.4)
         .form(Form::at("/admin/purge", api::admin::purge));
     local_checks(app)
 }

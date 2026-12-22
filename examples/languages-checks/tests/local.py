@@ -4,7 +4,7 @@
 #   hermet build && sh ../../scripts/with-hermet-dev.sh 8813 /checks/up default python3 tests/local.py 8813
 # HERMET names the hermet executable (default: hermet on PATH), for hermet dev queue.
 #
-# The Gate says what the Renderer's cache answered (hermet dev's stand-in for it here) in x-hermet-renderer-cache:
+# The Gate says what the Shared Renderer's cache answered (hermet dev's stand-in for it here) in x-hermet-shared-renderer-cache:
 # MISS or HIT. A page shows the note's text it was rendered with, so a cached copy is seen to keep an old text.
 #  1. A note is cached in each language, one entry each, with one policy for all
 #  2. A 404 cached in a language with no text yet is gone after a translation is added and every language is purged
@@ -43,13 +43,13 @@ B = f"http://127.0.0.1:{ws.PORT}"
 SITE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 def cached(path):
-    """The status, what the Renderer's cache answered, and the note's text of a GET."""
+    """The status, what the Shared Renderer's cache answered, and the note's text of a GET."""
     out = curl("-D", "-", "-w", "__S__%{http_code}", B + path)
     text, status = out.rsplit("__S__", 1)
     head, _, body = text.partition("\r\n\r\n")
     headers = {k.lower(): v.strip() for k, v in re.findall(r"(?m)^([A-Za-z-]+): (.*?)\r?$", head)}
     note = re.search(r'<p class="note">([^<]*)</p>', body)
-    return int(status), headers.get("x-hermet-renderer-cache", ""), note.group(1) if note else None
+    return int(status), headers.get("x-hermet-shared-renderer-cache", ""), note.group(1) if note else None
 
 def write(id, lang, text, purge):
     """The form: writes a note's text and purges its pages in that language (one), in every language, or none."""

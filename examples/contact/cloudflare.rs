@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the binding that sends email, the database that
 // holds the count of emails, the brake at the form's entrance, and the two addresses.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 /// Sends the notification (Cloudflare Email Service). Restricted to the owner's address in every mode: whatever the

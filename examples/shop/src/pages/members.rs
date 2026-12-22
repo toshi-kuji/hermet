@@ -1,4 +1,4 @@
-//! Members-only pages. The Gate decides whether to show them (only_for). There is one Renderer, shared by everyone allowed in.
+//! Members-only pages. The Gate decides whether to show them (only_for). There is one Shared Renderer, shared by everyone allowed in.
 //! The Load does not know (is not given) who is viewing.
 
 use hermet::{PageBody, Result, RouteParams, Shared};
@@ -18,7 +18,7 @@ impl PageView for MembersView {
     }
 }
 
-/// Member news (REGULAR and VIP). The same Renderer for everyone allowed in.
+/// Member news (REGULAR and VIP). The same Shared Renderer for everyone allowed in.
 pub fn members_page() -> PageBody {
     framed(PageBody::new(members))
 }

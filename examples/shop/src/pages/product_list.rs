@@ -3,7 +3,7 @@
 //! `/products` (the main entry point), `/products/all` (everything), `/products/in-stock` (in-stock only). All are public pages anyone may view.
 //! `/products` and `/products/all` have the same content; only the main entry point `/products` has `redirect_with` (plan 5.7, D30).
 //! If a signed-in user chose "Show only in-stock products by default", then when they open `/products`,
-//! the Gate redirects them to `/products/in-stock` before calling the Renderer (`prefer_list`; plan 5.7, D30).
+//! the Gate redirects them to `/products/in-stock` before calling the Shared Renderer (`prefer_list`; plan 5.7, D30).
 
 use hermet::{Go, Markup, PageBody, Result, RouteParams, Session, Shared, Url};
 
@@ -47,7 +47,7 @@ pub fn in_stock_page() -> PageBody {
     framed(PageBody::new(load_in_stock))
 }
 
-/// The `redirect_with` of `/products`. Runs in the Gate before the Renderer is called. It reads only the session setting (not the database).
+/// The `redirect_with` of `/products`. Runs in the Gate before the Shared Renderer is called. It reads only the session setting (not the database).
 pub fn prefer_list(session: Option<&Session>, _params: &RouteParams) -> Go {
     match session.and_then(|s| s.value(LIST_SETTING)) {
         Some("in-stock") => Go::to("/products/in-stock"),

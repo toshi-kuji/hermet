@@ -38,7 +38,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
   const t0 = Date.now();
   await page.goto(base + "/products/1?utm_source=test", { waitUntil: "commit" });
   await page.waitForSelector("h1");
-  const tRenderer = Date.now() - t0;
+  const tSharedRenderer = Date.now() - t0;
   await page.waitForSelector('[data-island="cart"][data-filled]');
   const tIsland = Date.now() - t0;
   await page.waitForLoadState("load");
@@ -80,7 +80,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
   const badges = await listPage.evaluate(() => [...document.querySelectorAll(".badge")].map((b) => [b.dataset.kind, getComputedStyle(b).backgroundColor]));
   await listPage.close();
 
-  // Open as another person: the Renderer is the same; only the Islands change
+  // Open as another person: the Shared Renderer is the same; only the Islands change
   const other = await browser.newContext(proxy ? { ignoreHTTPSErrors: true } : {});
   if (process.env.ENCODING) await other.setExtraHTTPHeaders({ "accept-encoding": process.env.ENCODING });
   const anon = await other.newPage();
@@ -103,13 +103,13 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
   await browser.close();
 
   const checks = [
-    ["The page (Renderer) is shown", r.h1 === "Roasted coffee beans 200g"],
-    ["Before the Island arrives, the placeholder written in the Renderer is shown", r.placeholder.includes("Checking your cart")],
+    ["The page (Shared Renderer) is shown", r.h1 === "Roasted coffee beans 200g"],
+    ["Before the Island arrives, the placeholder written in the Shared Renderer is shown", r.placeholder.includes("Checking your cart")],
     ["The Server Island is inserted with the signed-in user's content", r.cart.includes(`${user}'s cart`) && r.count === "0"],
     ["Different content is inserted for a user who is not signed in", anonCart.includes("Guest cart")],
-    // The Island streams after waiting 400ms. Islands start at the same time as the Renderer call, so when the Renderer misses the cache,
-    // the gap shrinks by the Renderer's render time (about 100ms). If the Island is inserted 200ms or more after the first byte, nothing was buffered
-    ["The Renderer arrives first, and the Island is inserted later", r.filledAt - r.responseStart >= 200],
+    // The Island streams after waiting 400ms. Islands start at the same time as the Shared Renderer call, so when the Shared Renderer misses the cache,
+    // the gap shrinks by the Shared Renderer's render time (about 100ms). If the Island is inserted 200ms or more after the first byte, nothing was buffered
+    ["The Shared Renderer arrives first, and the Island is inserted later", r.filledAt - r.responseStart >= 200],
     ["The Client Island works (1 → +1 +1 −1 → 2)", before === "1" && r.counterValue === "2"],
     ["The site CSS is one <style> in <head>; no component <style> or <link> remains (D39)", r.styleTags === 1 && r.headStyles === 1 && r.stylesheetLinks === 0 && r.sheets.length === 1 && r.sheets[0] === null],
     ["The site CSS applies to the Light DOM Client Island (the CSP style-src is that CSS's hash)", r.counterStyled === "inline-flex"],
@@ -125,7 +125,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
     ["No CSP violations and no console errors", r.violations.length === 0 && errors.length === 0],
   ];
   console.log(`url: ${base}  accept-encoding: ${process.env.ENCODING || "(browser default)"}`);
-  console.log(`Times (test side): Renderer visible ${tRenderer}ms / Island inserted ${tIsland}ms`);
+  console.log(`Times (test side): Shared Renderer visible ${tSharedRenderer}ms / Island inserted ${tIsland}ms`);
   console.log(`Times (in the page): first byte ${r.responseStart}ms / Island inserted ${r.filledAt}ms`);
   console.log(JSON.stringify({ ...r, anonCart, tt, errors }));
   let ok = true;

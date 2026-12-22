@@ -1,4 +1,4 @@
-//! The cart page. The contents differ per user, so the Renderer is only the frame; a Server Island (cart-detail) streams the contents.
+//! The cart page. The contents differ per user, so the Shared Renderer is only the frame; a Server Island (cart-detail) streams the contents.
 //! This is a "page where the personal part is the main content" in plan 3.2.
 
 use hermet::{BundledPageBody, PageBody, Result, RouteParams};

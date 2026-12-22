@@ -40,9 +40,9 @@ pub use locale::{Dir, Locale, NoLocale, PagePath, PagePathRefused, Prefix};
 pub use locale::{OnlyIn, Unlocalized};
 pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
 pub use access::{decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member, Session, User};
-pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, RENDERER_TAG, UNTIL_DEPLOY_TTL};
+pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, SHARED_RENDERER_TAG, UNTIL_DEPLOY_TTL};
 pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};
-pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
+pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, shared_renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
 pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
 pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
 pub use session::{set_target, SetRefused, ended_key, ended_ref_key, marker_ttl_secs, unseen_end_until_ms, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_mac, session_cookie_value, SessionCookie, session_expired, session_id_from, session_key, session_ref, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
@@ -92,7 +92,7 @@ pub struct Generated {
     /// generation passes the origin to the render program (`HERMET_PUBLIC_ORIGIN`)
     pub public_origin: Option<&'static str>,
     /// The Client Island JS that is loaded only on the pages that have its element (`<script for="x-chart">`): the
-    /// Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
+    /// Shared Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
     /// that has the element. Empty for a site that declares none: its pages are sent as they were rendered
     pub page_scripts: &'static [ElementScript<'static>],
     /// The files the render program writes with its pages, as (URL, body): the Client Island JS, the modules and the
@@ -112,7 +112,7 @@ pub struct Generated {
     /// that code
     pub websocket_classes: Option<&'static WebSocketClasses>,
     /// Per-template scoped stylesheets loaded only on pages containing one of their renamed local classes: the
-    /// Renderer (or static generation after `assemble`) drops the others from a page's `<head>`, and the Gate
+    /// Shared Renderer (or static generation after `assemble`) drops the others from a page's `<head>`, and the Gate
     /// prepends any needed by a streamed Server Island fragment. The shared base stylesheet is not listed here.
     pub page_styles: &'static [PageStyle<'static>],
 }
@@ -175,7 +175,7 @@ macro_rules! generated {
 }
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` across `gate`, `gate_with`,
-/// `renderer`, `scheduled`, and `queue`.
+/// `shared_renderer`, `scheduled`, and `queue`.
 #[macro_export]
 macro_rules! cached_app {
     ($build:expr) => {{

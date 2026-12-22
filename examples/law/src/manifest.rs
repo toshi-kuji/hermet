@@ -4,7 +4,7 @@ use hermet::{Api, App, Cache, Download, Form, Page, Sessions, Verify, Webhook};
 
 use crate::{api, feeds, laws, members::READER, pages, session};
 
-/// How long statute pages stay in the Renderer cache (seconds). After loading an amendment, purge by the per-statute tag.
+/// How long statute pages stay in the Shared Renderer cache (seconds). After loading an amendment, purge by the per-statute tag.
 const LAW_TTL: u32 = 3600;
 
 fn law_tags(p: &hermet::RouteParams) -> Vec<String> {
@@ -25,7 +25,7 @@ pub fn app() -> App {
         .page(Page::at("/law/{slug}", pages::law_index::page()).cache(Cache::Ttl(LAW_TTL)).tags(law_tags).not_found_ttl(60))
         .page(Page::at("/law/{slug}/{num}", pages::article::page()).cache(Cache::Ttl(LAW_TTL)).tags(law_tags).not_found_ttl(60))
         .page(Page::at("/login", pages::login::page()).until_deploy())
-        // Public text (plan 12.1, D32 stage 2). Cached by the Renderer like pages; Hermet adds the CSP sandbox
+        // Public text (plan 12.1, D32 stage 2). Cached by the Shared Renderer like pages; Hermet adds the CSP sandbox
         .download(Download::bundled("/robots.txt", feeds::robots).until_deploy())
         .download(Download::public("/sitemap.xml", feeds::sitemap).cache(Cache::Ttl(LAW_TTL)).tags(|_| vec!["laws".to_string()]))
         // Routes for checks (tests/text.cjs). Even when the {name} public text is registered before the fixed paths at the same depth,
@@ -53,9 +53,9 @@ pub fn app() -> App {
         .api(Api::get("/api/plan", api::billing::plan))
         // For checks: the webhook signing secret cannot be read from the site's code (Bindings)
         .api(Api::get("/checks/webhook-secret", api::billing::webhook_secret_check))
-        // The same file for everyone: article read-aloud (the public audio; cached by the Renderer, which also handles Range; continues D32)
+        // The same file for everyone: article read-aloud (the public audio; cached by the Shared Renderer, which also handles Range; continues D32)
         .download(Download::public_file("/audio-shared/{slug}/{num}", api::audio::shared).cache(Cache::Ttl(86400)).tags(law_tags).not_found_ttl(60))
-        // For checks: the same audio with a Renderer TTL of 120 seconds. Shows the browser max-age shrinking to match the time left in the Renderer cache (tests/audio-shared.cjs)
+        // For checks: the same audio with a Shared Renderer TTL of 120 seconds. Shows the browser max-age shrinking to match the time left in the Shared Renderer cache (tests/audio-shared.cjs)
         .download(Download::public_file("/checks/audio-ttl/{slug}/{num}", api::audio::shared).cache(Cache::Ttl(120)))
         // For checks: a public entry point that returns a key outside the declared location (shared/). Shows Hermet returning 500 without reading it (tests/audio-shared.cjs)
         .download(Download::public_file("/checks/audio-outside", api::audio::outside).cache(Cache::Ttl(60)))

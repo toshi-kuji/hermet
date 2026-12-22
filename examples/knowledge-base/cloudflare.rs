@@ -1,5 +1,5 @@
 // Cloudflare configuration of the knowledge base: the Worker, its D1 database and the session KV.
-// The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
+// The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
 // Binding names

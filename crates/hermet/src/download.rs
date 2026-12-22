@@ -30,7 +30,7 @@ impl TextKind {
         }
     }
 
-    /// Whether the Content-Type set by the Renderer is exactly one on the allow list. The Gate does not return it otherwise.
+    /// Whether the Content-Type set by the Shared Renderer is exactly one on the allow list. The Gate does not return it otherwise.
     pub fn from_content_type(content_type: &str) -> Option<TextKind> {
         KINDS.into_iter().find(|k| k.content_type() == content_type)
     }
@@ -101,26 +101,26 @@ const FILE_KINDS: [FileKind; 13] = [
     FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::Xlsx, FileKind::Docx, FileKind::OctetStream,
 ];
 
-/// How long the browser may keep a file that is the same for everyone (`Download::public_file`) (seconds). The shorter of the Renderer cache TTL and 1 hour.
-/// When the file at a URL is replaced, purge only affects the Renderer cache; what already reached the browser is used for up to this long.
+/// How long the browser may keep a file that is the same for everyone (`Download::public_file`) (seconds). The shorter of the Shared Renderer cache TTL and 1 hour.
+/// When the file at a URL is replaced, purge only affects the Shared Renderer cache; what already reached the browser is used for up to this long.
 pub const PUBLIC_FILE_BROWSER_MAX_AGE: u64 = 3600;
 
-/// Derives the browser Cache-Control from the Renderer's Cache-Control (`public, max-age=N`). `no-cache` if N cannot be read.
+/// Derives the browser Cache-Control from the Shared Renderer's Cache-Control (`public, max-age=N`). `no-cache` if N cannot be read.
 ///
-/// `age_secs` is the number of seconds since the Renderer produced the response (time it sat in the cache). The browser gets the shorter of
-/// the **remaining time** of the Renderer cache and 1 hour, so the browser never keeps an old version past the Renderer's expiry
+/// `age_secs` is the number of seconds since the Shared Renderer produced the response (time it sat in the cache). The browser gets the shorter of
+/// the **remaining time** of the Shared Renderer cache and 1 hour, so the browser never keeps an old version past the Shared Renderer's expiry
 /// (fixed 2026-11-20 after a review comment. Before, the original TTL was passed as is, so a version received just before expiry stayed for another full TTL).
-pub fn public_file_browser_cache(renderer_cache_control: Option<&str>, age_secs: u64) -> String {
-    let n = renderer_cache_control.and_then(|cc| cc.split(',').map(str::trim).find_map(|d| d.strip_prefix("max-age=")?.parse::<u64>().ok()));
+pub fn public_file_browser_cache(shared_renderer_cache_control: Option<&str>, age_secs: u64) -> String {
+    let n = shared_renderer_cache_control.and_then(|cc| cc.split(',').map(str::trim).find_map(|d| d.strip_prefix("max-age=")?.parse::<u64>().ok()));
     match n.map(|n| n.saturating_sub(age_secs)) {
         Some(left) if left > 0 => format!("public, max-age={}", left.min(PUBLIC_FILE_BROWSER_MAX_AGE)),
         _ => "no-cache".to_string(),
     }
 }
 
-/// Seconds since the Renderer produced the response. The larger of the cache `Age` and the creation time the Renderer set (milliseconds) (never underestimated).
-/// 0 if neither is present (the Renderer just produced it).
-pub fn renderer_age_secs(age_header: Option<&str>, made_at_ms: Option<&str>, now_ms: u64) -> u64 {
+/// Seconds since the Shared Renderer produced the response. The larger of the cache `Age` and the creation time the Shared Renderer set (milliseconds) (never underestimated).
+/// 0 if neither is present (the Shared Renderer just produced it).
+pub fn shared_renderer_age_secs(age_header: Option<&str>, made_at_ms: Option<&str>, now_ms: u64) -> u64 {
     let age = age_header.and_then(|a| a.trim().parse::<u64>().ok()).unwrap_or(0);
     let since = made_at_ms.and_then(|t| t.trim().parse::<u64>().ok()).map_or(0, |t| now_ms.saturating_sub(t) / 1000);
     age.max(since)
@@ -132,13 +132,13 @@ pub fn range_for_method(is_get: bool, range: Option<String>) -> Option<String> {
     range.filter(|_| is_get)
 }
 
-/// Whether the Range may be passed to the Renderer (a single `bytes=…` range). Multiple ranges are not passed, because the cache would answer with `multipart/byteranges`.
+/// Whether the Range may be passed to the Shared Renderer (a single `bytes=…` range). Multiple ranges are not passed, because the cache would answer with `multipart/byteranges`.
 pub fn single_range(range: Option<String>) -> Option<String> {
     range.filter(|r| r.trim().starts_with("bytes=") && !r.contains(','))
 }
 
 impl FileKind {
-    /// Whether the Content-Type set by the Renderer is exactly one on the allow list.
+    /// Whether the Content-Type set by the Shared Renderer is exactly one on the allow list.
     pub fn from_content_type(content_type: &str) -> Option<FileKind> {
         FILE_KINDS.into_iter().find(|k| k.content_type() == content_type)
     }
@@ -349,18 +349,18 @@ mod tests {
         assert_eq!(public_file_browser_cache(Some("no-cache"), 0), "no-cache");
         assert_eq!(public_file_browser_cache(None, 0), "no-cache");
         assert_eq!(public_file_browser_cache(Some("public, max-age=0"), 0), "no-cache");
-        // Up to the remaining time of the Renderer cache
+        // Up to the remaining time of the Shared Renderer cache
         assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 299), "public, max-age=1");
         assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 300), "no-cache");
         assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 9999), "no-cache");
         assert_eq!(public_file_browser_cache(Some("public, max-age=86400"), 84000), "public, max-age=2400");
         assert_eq!(public_file_browser_cache(Some("public, max-age=86400"), 1000), "public, max-age=3600");
-        assert_eq!(renderer_age_secs(None, None, 1_000_000), 0);
-        assert_eq!(renderer_age_secs(Some("42"), None, 1_000_000), 42);
-        assert_eq!(renderer_age_secs(None, Some("990000"), 1_000_000), 10);
-        assert_eq!(renderer_age_secs(Some("5"), Some("990000"), 1_000_000), 10);
-        assert_eq!(renderer_age_secs(Some("30"), Some("990000"), 1_000_000), 30);
-        assert_eq!(renderer_age_secs(Some("x"), Some("2000000"), 1_000_000), 0);
+        assert_eq!(shared_renderer_age_secs(None, None, 1_000_000), 0);
+        assert_eq!(shared_renderer_age_secs(Some("42"), None, 1_000_000), 42);
+        assert_eq!(shared_renderer_age_secs(None, Some("990000"), 1_000_000), 10);
+        assert_eq!(shared_renderer_age_secs(Some("5"), Some("990000"), 1_000_000), 10);
+        assert_eq!(shared_renderer_age_secs(Some("30"), Some("990000"), 1_000_000), 30);
+        assert_eq!(shared_renderer_age_secs(Some("x"), Some("2000000"), 1_000_000), 0);
         assert_eq!(range_for_method(true, Some("bytes=0-9".into())), Some("bytes=0-9".into()));
         assert_eq!(range_for_method(false, Some("bytes=0-9".into())), None);
         assert_eq!(single_range(Some("bytes=0-99".into())), Some("bytes=0-99".into()));

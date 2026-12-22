@@ -11,7 +11,7 @@ Nothing a visitor types is stored or shown: the form has one button.
 | `cloudflare.rs` | The binding the handlers call the class through (`COUNTER`, a `DurableObject`), and the class with where its objects keep their data (`exports::durable_object("Counter").storage("sqlite")`). One mode; nothing is read from the environment |
 | `src/counter.rs` | The class (`#[durable_object] pub struct Counter`, written with workers-rs), and the two functions that call it: `add` for the form, `read` for the page |
 | `src/manifest.rs` | The page `/` and `Form::at("/", counter::add)` |
-| `src/lib.rs` | The entries of the Worker (the Gate and the Renderer). The class needs no entry of its own: `#[durable_object]` has the Worker export it |
+| `src/lib.rs` | The entries of the Worker (the Gate and the Shared Renderer). The class needs no entry of its own: `#[durable_object]` has the Worker export it |
 | `src/pages/` | The page. Its HTML is shared and cached; the number is a Server Island, which asks the object on each request |
 | `tests/local.py` | The flow on `hermet dev`, with 20 forms sent at once |
 | `tests/kept.py` | The number across two runs of `hermet dev`, and `--fresh` |

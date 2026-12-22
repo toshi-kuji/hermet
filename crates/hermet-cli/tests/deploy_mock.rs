@@ -1323,7 +1323,7 @@ fn durable_objects_against_a_mock_api() {
     }
     // The mock reads the classes from the metadata as Hermet writes it
     assert_eq!(
-        declared_classes(r#"{"main_module":"index.js","exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"Room":{"storage":"sqlite","type":"durable-object"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}},"bindings":[]}"#),
+        declared_classes(r#"{"main_module":"index.js","exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"Room":{"storage":"sqlite","type":"durable-object"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}},"bindings":[]}"#),
         [("Counter".to_string(), Declared::RenamedTo("Room".to_string())), ("Room".to_string(), Declared::Live), ("Unused".to_string(), Declared::Deleted)]
     );
     let site = site("counter", "counter", "");
@@ -1354,7 +1354,7 @@ fn durable_objects_against_a_mock_api() {
     assert!(!ok, "{out}");
     let sent = metadata(&uploads(&mock)[1]);
     assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{sent}");
-    assert!(sent.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{sent}");
+    assert!(sent.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{sent}");
     assert!(!sent.contains("migrations"), "{sent}");
     assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n"), "{out}");
     assert!(
@@ -1433,7 +1433,7 @@ fn websocket_classes_against_a_mock_api() {
         let put = format!("PUT /workers/scripts/{name}");
         mock.find(&put).into_iter().filter(|r| r.route() == put).collect::<Vec<_>>()
     };
-    const CLASSES: &str = r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"Renderer":"#;
+    const CLASSES: &str = r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":"#;
     const BINDINGS: &str = r#"{"name":"HERMET_WEBSOCKET_ROOM","type":"durable_object_namespace","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#;
     const UPLOADED: &str = "Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):\n";
 
@@ -1495,7 +1495,7 @@ fn websocket_classes_against_a_mock_api() {
     let (ok, out) = deploy_in(&site, Some("deleted"), &[], NO_ROUTES, &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-deleted")[0]);
-    assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"Renderer":"#), "{sent}");
+    assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"SharedRenderer":"#), "{sent}");
     assert!(!sent.contains("durable_object_namespace"), "{sent}");
     let said = format!("{UPLOADED}  Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom\n");
     assert!(out.contains(&said) && out.find(&said) < out.find("Deployed: hermet-websocket-checks-deleted\n") && !out.contains("can be taken out"), "{out}");
@@ -1511,7 +1511,7 @@ fn websocket_classes_against_a_mock_api() {
     let (ok, out) = deploy_in(&site, Some("record"), &[], NO_ROUTES, &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-record")[0]);
-    assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"Renderer":"#), "{sent}");
+    assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"SharedRenderer":"#), "{sent}");
     assert!(sent.contains(r#"{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#) && !sent.contains("HermetWebSocketRoom") && !sent.contains("HERMET_WEBSOCKET_ROOM"), "{sent}");
     assert!(out.contains(&format!("{UPLOADED}  Durable Object classes created: HermetWebSocketRegistry\n")), "{out}");
 
@@ -1524,7 +1524,7 @@ fn websocket_classes_against_a_mock_api() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
     for class in ["HermetWebSocketRegistry", "HermetWebSocketRoom"] {
-        let line = format!("error [build.durable_object_export] cloudflare.rs: the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {class}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer\n");
+        let line = format!("error [build.durable_object_export] cloudflare.rs: the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {class}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer\n");
         assert!(out.contains(&line), "{out}");
     }
     assert!(out.contains("Failed: the Durable Object classes of mode default and the built Worker do not agree (2 problems). Nothing was written to Cloudflare"), "{out}");

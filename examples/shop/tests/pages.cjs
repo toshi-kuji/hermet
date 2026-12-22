@@ -1,5 +1,5 @@
 // Checks that every page renders, and the path safeguards (plan 7.2, 7.4, 8.4).
-//  1. Every manifest page renders with 200 (the Renderer returns 500 for a page whose Server Island placeholders and registrations do not match)
+//  1. Every manifest page renders with 200 (the Shared Renderer returns 500 for a page whose Server Island placeholders and registrations do not match)
 //  2. A path with differently written %xx gets a 308 to the normalized form (so the same page is not cached twice)
 //  3. Production only: a page whose path contains , can be purged with Purge::Page (previously the path tag was dropped and it could not be purged)
 //
@@ -30,7 +30,7 @@ function get(path, user, method = "GET", body) {
   const out = execFileSync("curl", args, { encoding: "utf8" }).replace(/^HTTP\/[\d.]+ 200 Connection established\r\n(?:.*\r\n)*?\r\n/i, "");
   const head = out.slice(0, out.indexOf("\r\n\r\n"));
   const header = (name) => (head.match(new RegExp(`^${name}: (.*)$`, "im")) || [])[1]?.trim();
-  return { status: Number(head.split(" ")[1]), location: header("location"), cache: header("x-hermet-renderer-cache"), colo: (header("cf-ray") || "").split("-").pop() };
+  return { status: Number(head.split(" ")[1]), location: header("location"), cache: header("x-hermet-shared-renderer-cache"), colo: (header("cf-ray") || "").split("-").pop() };
 }
 
 const checks = [];

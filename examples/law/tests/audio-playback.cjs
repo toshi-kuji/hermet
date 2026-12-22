@@ -1,6 +1,6 @@
 // Checks audio playback through real HTTPS and Cloudflare (D32 stage 3, "before general release"; ToDo d32-https-preview)
 // Compares, with the same steps, the members-only /audio/kenpo/1 (Download::private; the session is checked on every Range request)
-// and the same-for-everyone /audio-shared/kenpo/1 (Download::public_file; the Renderer cache slices the Range).
+// and the same-for-everyone /audio-shared/kenpo/1 (Download::public_file; the Shared Renderer cache slices the Range).
 //  1. It plays
 //  2. Pause, wait PAUSE_SEC seconds (default 60), resume: playback advances (even if the connection dropped, the rest can be fetched again)
 //  3. Seeks to parts not fetched yet (300 s, 560 s) and a backward seek to a fetched part (5 s) complete. Measures the time until seeked
@@ -59,7 +59,7 @@ const median = (a) => { if (!a.length) return NaN; const s = [...a].sort((x, y) 
       const r = { status: res.status(), range: rq.headers()["range"] || "-", ttfb: Math.round(t.responseStart - t.requestStart), sent: sentAt.get(rq) ?? Date.now(), cache: "-" };
       byReq.set(rq, r);
       reqs.push(r);
-      res.allHeaders().then((h) => { r.cache = h["x-hermet-renderer-cache"] || "-"; }).catch(() => {});
+      res.allHeaders().then((h) => { r.cache = h["x-hermet-shared-renderer-cache"] || "-"; }).catch(() => {});
     });
     page.on("requestfailed", (rq) => {
       if (new URL(rq.url()).pathname !== src) return;

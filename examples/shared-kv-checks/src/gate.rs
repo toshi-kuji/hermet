@@ -1,4 +1,4 @@
-//! What runs outside the Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
+//! What runs outside the Shared Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
 
 use hermet::{ApiBody, Bindings, CronDeps, Deps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
 use serde::Serialize;
@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::bindings::{NOTICES, OTHER};
 
 /// What code in the Gate gets from the shared-data KV: `direct` through `Bindings::kv` (allowed since 2026-11-28: a KV the
-/// Renderer reads is the site's to use; before, it was refused), `shared` through `Shared::kv_text` (must be the value of
+/// Shared Renderer reads is the site's to use; before, it was refused), `shared` through `Shared::kv_text` (must be the value of
 /// the key `text`).
 #[derive(Serialize)]
 pub struct Probe {

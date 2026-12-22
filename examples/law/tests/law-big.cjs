@@ -4,7 +4,7 @@
 //  2. Forms not in the constitution: branch numbers (3_2 → article 3-2), deleted ranges (38:84), columns (Column, article 252), subitems (i and ro of article 465_6),
 //     ruby (in the caption of article 30; base text only). Previous and next articles link across branch numbers and deleted ranges
 //  3. 404 for an article that does not exist. The sitemap contains every article (Constitution 103, Civil Code 1,173)
-//  4. Size and time: size of the contents and the sitemap, Renderer render time (hermet-renderer in Server-Timing), the second request from the Renderer cache
+//  4. Size and time: size of the contents and the sitemap, Shared Renderer render time (hermet-shared-renderer in Server-Timing), the second request from the Shared Renderer cache
 //  5. No CSP violations and no console errors
 //
 // Usage: node tests/law-big.cjs [http://127.0.0.1:8789]
@@ -19,8 +19,8 @@ function head(path) {
   const h = out.split(/\r?\n\r?\n/).filter((b) => /^HTTP\/\S+ \d/.test(b) && !/Connection established/i.test(b)).pop() || "";
   const get = (n) => (h.match(new RegExp(`^${n}:\\s*(.*)$`, "mi")) || [])[1]?.trim();
   const m = /##size=(\d+) time=([\d.]+)/.exec(out);
-  const renderer = /hermet-renderer;dur=(\d+)/.exec(get("server-timing") || "");
-  return { status: Number((h.match(/^HTTP\/\S+ (\d+)/) || [])[1]), size: Number(m[1]), ms: Math.round(Number(m[2]) * 1000), rendererMs: renderer ? Number(renderer[1]) : null, cache: get("x-hermet-renderer-cache") || "-" };
+  const sharedRenderer = /hermet-shared-renderer;dur=(\d+)/.exec(get("server-timing") || "");
+  return { status: Number((h.match(/^HTTP\/\S+ (\d+)/) || [])[1]), size: Number(m[1]), ms: Math.round(Number(m[2]) * 1000), sharedRendererMs: sharedRenderer ? Number(sharedRenderer[1]) : null, cache: get("x-hermet-shared-renderer-cache") || "-" };
 }
 
 (async () => {
@@ -76,8 +76,8 @@ function head(path) {
   // 4 (measurement only; not part of pass/fail)
   const sizes = {};
   for (const p of ["/law/minpo", "/law/kenpo", "/law/minpo/465_6", "/sitemap.xml"]) { const a = head(p), b = head(p); sizes[p] = { first: a, second: b }; }
-  console.log("Size and time (bytes, milliseconds; rendererMs is the Renderer render, cache is the Renderer cache)");
-  for (const [p, v] of Object.entries(sizes)) console.log(`  ${p.padEnd(18)} ${String(v.first.size).padStart(7)}B  1st ${v.first.ms} ms (Renderer ${v.first.rendererMs ?? "-"} ms, ${v.first.cache})  2nd ${v.second.ms} ms (Renderer ${v.second.rendererMs ?? "-"} ms, ${v.second.cache})`);
+  console.log("Size and time (bytes, milliseconds; sharedRendererMs is the Shared Renderer render, cache is the Shared Renderer cache)");
+  for (const [p, v] of Object.entries(sizes)) console.log(`  ${p.padEnd(18)} ${String(v.first.size).padStart(7)}B  1st ${v.first.ms} ms (Shared Renderer ${v.first.sharedRendererMs ?? "-"} ms, ${v.first.cache})  2nd ${v.second.ms} ms (Shared Renderer ${v.second.sharedRendererMs ?? "-"} ms, ${v.second.cache})`);
 
   // 5
   const violations = await page.evaluate(() => window.__violations);

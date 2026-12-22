@@ -6,7 +6,7 @@
 //     results, only the full list; an empty search brings the full list back
 //  2. Signed in as alice: "My posts (CSV)" in the header downloads my-posts.csv with her rows only
 //  2b. A tag's page: with ?sort=oldest the Island replaces the listing, Next keeps the order, and without a query the
-//      Renderer's listing stays
+//      Shared Renderer's listing stays
 //  3. No JS errors (the CSP and Trusted Types allow the Islands); with JS off, no search form on screen and the full list
 const { chromium } = require("playwright");
 const fs = require("fs");
@@ -98,7 +98,7 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-"));
   await page.goto(B + "/tags/cache");
   await page.waitForSelector('[data-island="header"][data-filled]');
   const kept = await page.evaluate(() => !document.querySelector('[data-island="articles"]').hasAttribute("data-filled"));
-  check("/tags/cache without a query: the listing is the Renderer's, not replaced", kept && JSON.stringify(await first()) === JSON.stringify(["Purging cached pages by tag", "Caching until the next deploy"]), JSON.stringify(await first()));
+  check("/tags/cache without a query: the listing is the Shared Renderer's, not replaced", kept && JSON.stringify(await first()) === JSON.stringify(["Purging cached pages by tag", "Caching until the next deploy"]), JSON.stringify(await first()));
   // After everything done in this context (the search, the login, the article and the tag pages)
   check("no JS errors (CSP, Trusted Types)", errors.length === 0, errors.join(" / "));
   // JS off: the search form is not on screen, the full list is

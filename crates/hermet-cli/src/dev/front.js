@@ -13,7 +13,7 @@
 //
 // Nothing is answered until the hermet CLI says the site is ready (POST /__hermet_dev/ready with the run's token, sent
 // through the admin door once the migration files are applied): a request that arrived while the tables were being
-// made would get a page of a half-made database, and the Renderer's cache stand-in would keep that page.
+// made would get a page of a half-made database, and the Shared Renderer's cache stand-in would keep that page.
 let ready = false;
 
 // Only requests for this machine's own names are answered (HOSTS adds the names given with --allow-host). hermet dev

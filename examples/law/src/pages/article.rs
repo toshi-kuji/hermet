@@ -1,4 +1,4 @@
-//! The article page. The same HTML for everyone (Renderer cache). The text is rendered from the paragraph/item structure by templates (no trusted HTML).
+//! The article page. The same HTML for everyone (Shared Renderer cache). The text is rendered from the paragraph/item structure by templates (no trusted HTML).
 //! The favorite button is per user, so it is layered on with a Server Island.
 use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
 

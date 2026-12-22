@@ -1,13 +1,13 @@
 // hermet dev: the main module of the site's Worker on a local workerd (written by the hermet CLI; not part of a deploy).
 //
-// In production the Renderer entrypoint has Cloudflare's cache in front of it. A local workerd has none, so this module
-// stands in for it: it wraps the Worker the build made and hands the Gate a ctx whose exports.Renderer goes through a
+// In production the Shared Renderer entrypoint has Cloudflare's cache in front of it. A local workerd has none, so this module
+// stands in for it: it wraps the Worker the build made and hands the Gate a ctx whose exports.SharedRenderer goes through a
 // cache kept in this isolate's memory. The site's code and Hermet's runtime are the built ones, unchanged.
 //
 // What the stand-in follows (the same rules Hermet relies on in production):
-// - Only GET without a Range header is stored, and only when the Renderer's Cache-Control is public with a max-age
+// - Only GET without a Range header is stored, and only when the Shared Renderer's Cache-Control is public with a max-age
 //   (s-maxage first) above 0, with no private, no-store or no-cache, no Set-Cookie, and a status below 500 other than 206.
-// - One entry per Renderer props (ctx.exports.Renderer({ props })) and URL (path and query).
+// - One entry per Shared Renderer props (ctx.exports.SharedRenderer({ props })) and URL (path and query).
 // - POST /__hermet/purge (the body of cache.purge()) removes entries by Cache-Tag (tags), by path prefix (pathPrefixes),
 //   or all of them (purgeEverything), and answers what cache.purge() answers on success.
 // What it does not have: Cloudflare's purge rate limit, the delay until a purge reaches every data center, and eviction.
@@ -36,9 +36,9 @@ function purge(options) {
 
 const propsKey = (props) => JSON.stringify(props, (_, v) => (v instanceof Map ? Object.fromEntries(v) : v)) ?? "null";
 
-// A stand-in for ctx.exports.Renderer: callable with { props } like the real one, and fetch() goes through the cache.
-function renderer(real, props) {
-  const stub = (options) => renderer(real(options), propsKey(options?.props));
+// A stand-in for ctx.exports.SharedRenderer: callable with { props } like the real one, and fetch() goes through the cache.
+function sharedRenderer(real, props) {
+  const stub = (options) => sharedRenderer(real(options), propsKey(options?.props));
   stub.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -74,7 +74,7 @@ function renderer(real, props) {
   return stub;
 }
 
-// The ctx the Gate gets: the real one, with exports.Renderer replaced.
+// The ctx the Gate gets: the real one, with exports.SharedRenderer replaced.
 function local(ctx) {
   return {
     waitUntil: (promise) => ctx.waitUntil(promise),
@@ -82,7 +82,7 @@ function local(ctx) {
     get props() {
       return ctx.props;
     },
-    exports: new Proxy(ctx.exports, { get: (target, name) => (name === "Renderer" ? renderer(target.Renderer, "null") : target[name]) }),
+    exports: new Proxy(ctx.exports, { get: (target, name) => (name === "SharedRenderer" ? sharedRenderer(target.SharedRenderer, "null") : target[name]) }),
   };
 }
 

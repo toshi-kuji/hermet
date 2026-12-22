@@ -1,6 +1,6 @@
 // The read and write boundary of a shared-data KV (App::shared_kv; plan 5.5, chapter 13, D27; 2026-11-27), in a running
 // Worker (hermet dev: workerd alone, local KV only; nothing reaches Cloudflare). This folder is a test site, not a sample.
-//   1. The Renderer's loads read the KV declared with App::shared_kv: kv_text, kv_json, kv_bytes, kv_html
+//   1. The Shared Renderer's loads read the KV declared with App::shared_kv: kv_text, kv_json, kv_bytes, kv_html
 //   2. A key that is not there is Ok(None): the page shows NONE (kv_html: the site's own 404), not an error
 //   3. A KV that was not declared, broken JSON and HTML that fails the check are Err: a 500 each time, with the reason in the
 //      Worker's log, and nothing of the value in the response
@@ -9,7 +9,7 @@
 //      stops (it starts the built Worker once)
 //      (.shared_kv(SESSIONS).sessions(…) and .sessions(…).shared_kv(SESSIONS))
 //   6. The scheduled job (run by hand with hermet dev cron) writes with CronDeps::shared_kv. The page was cached with the
-//      old value (hermet dev has a stand-in for the Renderer's cache); after a purge it shows the new one. (The stand-in's
+//      old value (hermet dev has a stand-in for the Shared Renderer's cache); after a purge it shows the new one. (The stand-in's
 //      KV is immediate. In production KV is eventually consistent: a render right after the purge may still read the old
 //      value and cache it again, which this test cannot show)
 //

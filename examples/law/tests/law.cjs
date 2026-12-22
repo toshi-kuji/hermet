@@ -3,7 +3,7 @@
 //  2. On an article page, a guest sees "Log in" in the favorite placeholder, and the link carries the current article in next
 //  3. Logging in from there returns to the article page, and the header shows the name
 //  4. Add to favorites → it appears under "Your favorites" on the contents page → removing it makes it disappear
-//  5. The shared HTML (Renderer) does not contain the logged-in user's name
+//  5. The shared HTML (Shared Renderer) does not contain the logged-in user's name
 //  6. No CSP violations and no console errors
 //
 // Usage: node tests/law.cjs [http://127.0.0.1:8789]
@@ -72,12 +72,12 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
   check("after removing, it disappears from the contents page", (await island("my-favorites").textContent()).includes("No favorites in this statute yet"));
 
   // 5
-  const rendererHtml = await page.evaluate(async (url) => {
+  const sharedRendererHtml = await page.evaluate(async (url) => {
     const res = await fetch(url, { headers: { "accept-encoding": "identity" } });
     const text = await res.text();
     return text.slice(0, text.indexOf("<hermet-patch"));
   }, base + "/law/kenpo/7");
-  check("the shared HTML (the Renderer part) does not contain the logged-in user's name", rendererHtml.length > 0 && !rendererHtml.includes(user));
+  check("the shared HTML (the Shared Renderer part) does not contain the logged-in user's name", sharedRendererHtml.length > 0 && !sharedRendererHtml.includes(user));
 
   // 6
   const violations = await page.evaluate(() => window.__violations);

@@ -12,7 +12,7 @@
 <td data-label="Meaning">The Worker's public entry point. It receives the requests that reach the Worker, checks login and so on, and then passes them on to the code for pages, forms and so on.</td>
 </tr>
 <tr>
-<td data-label="Term">Renderer</td>
+<td data-label="Term">Shared Renderer</td>
 <td data-label="Meaning">A part of the Worker that only the Gate calls. It renders the shared HTML. When the response cannot come from the cache, the page's code runs here. No outside URL can call it directly.</td>
 </tr>
 <tr>
@@ -81,7 +81,7 @@
 </tr>
 <tr>
 <td data-label="Term">Worker</td>
-<td data-label="Meaning">A program that runs on Cloudflare Workers. In a Hermet site, one Worker defines both the Gate and the Renderer.</td>
+<td data-label="Meaning">A program that runs on Cloudflare Workers. In a Hermet site, one Worker defines both the Gate and the Shared Renderer.</td>
 </tr>
 <tr>
 <td data-label="Term">workers.dev</td>

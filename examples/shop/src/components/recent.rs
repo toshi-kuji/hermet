@@ -25,7 +25,7 @@ pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams
     let current = params.require("id")?.to_string();
     let db = deps.bindings().d1(crate::api::cart::DB)?;
     let user = JsValue::from(s.user.id.as_str());
-    // Islands start at the same time as the Renderer, so this runs even when the page is a 404 (Hermet discards the result).
+    // Islands start at the same time as the Shared Renderer, so this runs even when the page is a 404 (Hermet discards the result).
     // To avoid recording products that do not exist, check that the product exists in parallel with reading the history
     let shared = deps.shared();
     let history = async {

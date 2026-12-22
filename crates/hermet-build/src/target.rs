@@ -624,7 +624,7 @@ impl Resolved {
 
     /// The Durable Object classes in the Worker's exports, in name order: the entries of `exports` whose type is
     /// `durable-object`. The site's own (`Worker::exports`) and Hermet's two for WebSocket routes (`Worker::websockets`),
-    /// when the mode says a state for them. The Gate and the Renderer are not among them.
+    /// when the mode says a state for them. The Gate and the Shared Renderer are not among them.
     pub fn durable_object_classes(&self) -> Vec<ObjectClass> {
         let Some(exports) = self.table.get("exports").and_then(|v| v.as_table()) else { return Vec::new() };
         let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
@@ -659,7 +659,7 @@ impl Resolved {
     }
 
     /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.172.1
-    /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is (the Gate, the Renderer and
+    /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is (the Gate, the Shared Renderer and
     /// the Durable Object classes, which Cloudflare creates, renames and deletes from it; checked on Cloudflare 2026-12-11),
     /// `keep_bindings` = keep Secrets. `main_module` is the name of the entry point among the modules sent.
     pub fn upload_metadata(&self, main_module: &str, assets: Option<&AssetsUpload>) -> String {
@@ -829,10 +829,10 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
             let by_record = *name == WEBSOCKET_OBJECTS[1].1 && me.revocation_record().is_some();
             match (&class.state, exported.contains(name)) {
                 (ObjectClassState::Live { .. }, false) if !by_record => problems.push(format!(
-                    "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer"
+                    "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer"
                 )),
                 (ObjectClassState::Live { .. }, false) => problems.push(format!(
-                    "the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"
+                    "the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"
                 )),
                 (ObjectClassState::Deleted, true) if !by_record => problems.push(format!(
                     "the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class {name}. The site's code has a type of this name, which is Hermet's: take it out"
@@ -884,7 +884,7 @@ pub fn websocket_routes_in_wasm(wasm: &[u8]) -> Result<Vec<String>, String> {
 }
 
 /// The version of the check of the manifest that the built Worker answers ([`hermet_syntax::MANIFEST_CHECK_SECTION`],
-/// which the runtime writes beside the Renderer), read from its Wasm without running it. `None` for a Worker built with a
+/// which the runtime writes beside the Shared Renderer), read from its Wasm without running it. `None` for a Worker built with a
 /// Hermet older than the check. `Err` for a file that is not Wasm, or a section that is not one byte.
 pub fn manifest_check_in_wasm(wasm: &[u8]) -> Result<Option<u8>, String> {
     let sections = custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read")?;
@@ -1039,9 +1039,9 @@ cross_version_cache = true
 type = "worker"
 [exports.default.cache]
 enabled = false
-[exports.Renderer]
+[exports.SharedRenderer]
 type = "worker"
-[exports.Renderer.cache]
+[exports.SharedRenderer.cache]
 enabled = true
 [version_metadata]
 binding = "HERMET_WORKER_VERSION"
@@ -1183,7 +1183,7 @@ id = "kv-alice"
     }
 
     /// A Durable Object binding goes into the upload as `type: "durable_object_namespace"`, and the classes go in
-    /// `exports` beside the Gate and the Renderer, as the configuration wrote them
+    /// `exports` beside the Gate and the Shared Renderer, as the configuration wrote them
     #[test]
     fn durable_objects_in_the_upload() {
         let w = with(concat!(
@@ -1199,8 +1199,8 @@ id = "kv-alice"
         assert!(
             meta.contains(concat!(
                 r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"#,
-                r#""Renderer":{"cache":{"enabled":true},"type":"worker"},"#,
                 r#""Room":{"storage":"sqlite","type":"durable-object"},"#,
+                r#""SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"#,
                 r#""Unused":{"state":"deleted","type":"durable-object"},"#,
                 r#""default":{"cache":{"enabled":false},"type":"worker"}}"#
             )),
@@ -1237,10 +1237,10 @@ id = "kv-alice"
             "export const ContainerStartupOptions = new Proxy(exports.ContainerStartupOptions, classProxyHooks);\n",
             "export const Counter = new Proxy(exports.Counter, classProxyHooks);\n",
             "export const R2Range = new Proxy(exports.R2Range, classProxyHooks);\n",
-            "export { __worker_entrypoint_0 as Renderer };\n",
+            "export { __worker_entrypoint_0 as SharedRenderer };\n",
             "export class Plain {}\nexport async function run() {}\nexport { a, b as Other };\n",
         );
-        assert_eq!(exported_names(built).into_iter().collect::<Vec<_>>(), ["ContainerStartupOptions", "Counter", "Other", "Plain", "R2Range", "Renderer", "a", "run"]);
+        assert_eq!(exported_names(built).into_iter().collect::<Vec<_>>(), ["ContainerStartupOptions", "Counter", "Other", "Plain", "R2Range", "SharedRenderer", "a", "run"]);
         let mode = |exports: &str| resolved(&with(exports));
         let live = |name: &str| format!("[exports.{name}]\ntype = \"durable-object\"\nstorage = \"sqlite\"\n");
         assert_eq!(durable_object_export_problems(&mode(&live("Counter")), built), [] as [String; 0]);
@@ -1261,8 +1261,8 @@ id = "kv-alice"
         assert_eq!(
             problems,
             [
-                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer",
-                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRoom. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer",
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer",
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRoom. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer",
             ]
         );
         let with_classes = format!("{built}export const HermetWebSocketRegistry = new Proxy(exports.HermetWebSocketRegistry, classProxyHooks);\nexport const HermetWebSocketRoom = new Proxy(exports.HermetWebSocketRoom, classProxyHooks);\n");
@@ -1272,7 +1272,7 @@ id = "kv-alice"
         let record = |state: &str| format!("[exports.HermetWebSocketRegistry]\ntype = \"durable-object\"\n{state}\n");
         assert_eq!(
             durable_object_export_problems(&mode(&record("storage = \"sqlite\"")), built),
-            ["the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"]
+            ["the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Shared Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"]
         );
         assert_eq!(durable_object_export_problems(&mode(&record("storage = \"sqlite\"")), &with_classes), [] as [String; 0]);
         assert_eq!(
@@ -1423,7 +1423,7 @@ id = "kv-alice"
             concat!(
                 r#"{"main_module":"index.js","compatibility_date":"2026-11-13","#,
                 r#""cache_options":{"cross_version_cache":true,"enabled":true},"#,
-                r#""exports":{"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}},"#,
+                r#""exports":{"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}},"#,
                 r#""bindings":[{"name":"GREETING","type":"plain_text","text":"héllo"},{"name":"LIMITS","type":"json","json":{"max":3}},"#,
                 r#"{"name":"SESSIONS","type":"kv_namespace","namespace_id":"kv-alice"},{"name":"CATALOG","type":"d1","id":"bbbb"},"#,
                 r#"{"name":"AUDIO","type":"r2_bucket","bucket_name":"audio-alice","jurisdiction":"eu"},{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}],"#,

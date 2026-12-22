@@ -13,7 +13,7 @@ One site that mixes where HTML is rendered:
 | `/help/reading/`, `/help/updates/` | at build time, served from Static Assets | `Page::prerender_each(pages::help::paths)` |
 | `/` | on request, the same until the next deploy | `.until_deploy()` |
 | `/status` | on request, cached for a day or until the job purges the tag `status` | `.cache(Cache::Ttl(86_400)).tags(…)` |
-| `/status/live` | on request, checked with the Renderer before every use | `.cache(Cache::None)` |
+| `/status/live` | on request, checked with the Shared Renderer before every use | `.cache(Cache::None)` |
 
 And where shared data lives (both declared in the manifest and only read by pages, through `Shared`):
 
@@ -42,7 +42,7 @@ run in between could pair one snapshot's time with the states of the run that re
 
 ### What production adds, and what to expect
 
-- The purge clears the Renderer's cached `/status`, so the next view renders the new snapshot from D1 at once.
+- The purge clears the Shared Renderer's cached `/status`, so the next view renders the new snapshot from D1 at once.
 - KV is eventually consistent: that render may still read last week's incident texts from KV and cache them with the
   page (for up to a day, or until the next purge). That is why the states are in D1 and only the texts in KV.
 

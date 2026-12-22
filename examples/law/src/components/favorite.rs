@@ -1,4 +1,4 @@
-//! Server Island "article favorite": whether the current user has this article in their favorites. Per user, so it is not in the Renderer HTML.
+//! Server Island "article favorite": whether the current user has this article in their favorites. Per user, so it is not in the Shared Renderer HTML.
 //! The button is a form (PRG). It works without JS.
 use hermet::{GetDeps, Markup, Result, RouteParams, Session, Url};
 

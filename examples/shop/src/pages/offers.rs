@@ -1,4 +1,4 @@
-//! Member offers: one Renderer per member type (plan 7.3, P6 in 5.7).
+//! Member offers: one Shared Renderer per member type (plan 7.3, P6 in 5.7).
 //! The Load takes a Member and renders different HTML per type. There is one cache entry per member type.
 //! It does not take the User (who it is). Everyone of the same type gets the same HTML.
 

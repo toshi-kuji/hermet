@@ -1,6 +1,6 @@
 //! The site's components: everything that is not a page (the folder gives the role; plan chapter 15, D11).
 //!
-//! - Renderer components (the first half of this file): the common frame (Layout), badges, and the product link that two
+//! - Shared Renderer components (the first half of this file): the common frame (Layout), badges, and the product link that two
 //!   Islands list. No per-user data of their own; they go into whatever renders them. The frame is a site component, not a Hermet mechanism (plan chapter 5, 9.1, D23).
 //! - Server Islands (the modules in the second half: cart, header, ...): they render per-user data in the Gate. What makes
 //!   a component a Server Island is not its file name but being wired in a template's `islands { … }` (the page's or
@@ -89,7 +89,7 @@ hermet::template!(Toc, "components/toc.html");
 pub mod recommend;
 pub mod recent;
 
-/// Client Island: "Add to cart". Placed on the product page (Renderer) when the product is in stock.
+/// Client Island: "Add to cart". Placed on the product page (Shared Renderer) when the product is in stock.
 /// With JS, it sends through the JSON API without reloading the page (plan 9.1). The HTML and JS are in buy.html.
 pub struct BuyForm {
     pub id: String,

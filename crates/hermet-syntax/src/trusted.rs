@@ -1,6 +1,6 @@
 //! Check for trusted HTML (plan 10.3, D29). An allowlist: only what is listed gets through.
 //!
-//! The check for inserting already-converted HTML stored in a database (the body of an article or a statute) directly into the Renderer.
+//! The check for inserting already-converted HTML stored in a database (the body of an article or a statute) directly into the Shared Renderer.
 //! It does not try to interpret and sanitize. It only accepts a narrow syntax that Hermet and browsers read the same way.
 //!
 //! - Tags: only those used in body text (the list below). Attributes: only those allowed for each tag

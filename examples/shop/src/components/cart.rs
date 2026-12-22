@@ -1,4 +1,4 @@
-//! Server Island "cart". Runs in the Gate and streams after the Renderer in the same response (plan chapter 8).
+//! Server Island "cart". Runs in the Gate and streams after the Shared Renderer in the same response (plan chapter 8).
 //! Only this part holds personal information. It is never cached.
 
 use std::time::Duration;

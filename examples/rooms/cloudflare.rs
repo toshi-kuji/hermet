@@ -1,6 +1,6 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the WebSocket routes are on.
 // The two Durable Object classes the routes run on are Hermet's: this line declares them and their bindings, and
-// `hermet::websocket_classes!(…)` in src/lib.rs writes them. The Gate and Renderer cache settings, `main` and the
+// `hermet::websocket_classes!(…)` in src/lib.rs writes them. The Gate and Shared Renderer cache settings, `main` and the
 // public directory are not written here either: Hermet adds them.
 use hermet_config::*;
 

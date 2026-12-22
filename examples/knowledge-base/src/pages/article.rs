@@ -1,4 +1,4 @@
-//! One published article. The same HTML for everyone (Renderer cache, tagged per article). An unknown slug is a 404.
+//! One published article. The same HTML for everyone (Shared Renderer cache, tagged per article). An unknown slug is a 404.
 use hermet::{Markup, PageBody, Result, RouteParams, Shared};
 
 use crate::{
