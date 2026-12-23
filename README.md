@@ -2854,7 +2854,7 @@ pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddRe
 - A Client Island that submits without reloading can fall back to submitting the form when the API rejects it (guests then go to the login page), which gives the same flow as without JS (see `buy.html` in `examples/shop`).
 - As with forms, the Gate checks Origin and more first (see above). This entry point may change state.
 
-**Read-only GET API (`Api::get`)**
+**GET API (`Api::get`), for reading**
 
 ```rust
 // Manifest
@@ -2869,6 +2869,7 @@ pub async fn list(ctx: context::ApiGet) -> Result<Favorites, Reject> {
 ```
 
 - `ctx: context::ApiGet` (`use hermet::context;`) has `session()` (`None` for a guest), `query()`, `bindings()`, `shared()` and `cookie(name)`.
+- **What the type rules out**: starting or ending a session, purging the cache, and sending an email or a message to a queue. **What it does not rule out**: writing to the site's data through `bindings()` (D1, KV and the rest). A GET API is meant for reading, and keeping it so is up to the site (see the note on GET below).
 
 - The returned value is serialized to JSON. The response always carries `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json` (rejections are also `private, no-store`).
 - It runs only in the Gate and never goes through the Shared Renderer entrypoint, so it is not cached. A read right after a change returns the new value.
@@ -3932,7 +3933,7 @@ In the handler, with `use hermet::context;`:
 - `session` is `ctx.session()`, an `Option<&Session>`: `ctx.session().ok_or(Reject::Login)?` for a user who must be signed in.
 - `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was.
 - A function of your own that takes `&Deps` accepts `&ctx` in an `Api::post`. One that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
-- A closure given to `Api::get` or `Api::post` still needs no types: `|ctx| async move { … }`.
+- A closure still needs no types. For `Api::get` it takes the context, `|ctx| async move { … }`, and for `Api::post` the context and the body, `|ctx, body| async move { … }`.
 
 **Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
 

@@ -3100,7 +3100,7 @@ enum ApiHandle {
 
 /// A JSON API endpoint. Callable only from the same site.
 /// - `Api::post`: POST, body is application/json. May change state
-/// - `Api::get`: GET, values come in the query. Read-only (plan 12.1, stage 1 of D32)
+/// - `Api::get`: GET, values come in the query. Meant for reading (plan 12.1, stage 1 of D32)
 pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
@@ -3139,14 +3139,15 @@ impl Api {
         Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None, limits: Vec::new() }
     }
 
-    /// A read-only JSON API (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
+    /// A JSON API for reading (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
     ///
     /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache
     /// - Responses always have `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json`
     /// - Same origin only (`Sec-Fetch-Site`, or `Origin` if absent). Everything else gets 403. No CORS headers
     /// - Only fixed paths. Values come in the query (`ctx.query()`)
     /// - GETs also arrive from links, prefetching, and browser retries. **Recording views can go in a GET. Operations that need the user's intent,
-    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `context::ApiGet` (no `sessions()` or `purge()`).
+    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `context::ApiGet` (no `sessions()` or `purge()`; it can write
+    ///   through `bindings()`, which the type does not stop).
     ///   The handler returns only a value, so it cannot set cookies
     /// - HEAD gets the same checks and the same headers (without a body)
     pub fn get<F, Fut, T>(pattern: &str, handle: F) -> Self
