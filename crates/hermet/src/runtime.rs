@@ -6257,8 +6257,9 @@ impl<L: SiteLocale> App<L> {
     /// ```
     ///
     /// On a site with languages, take it after [`App::locales`], written with the type (`.locales::<Lang>()`): `ctx` then
-    /// has `locale()` and `url()`, and no page names the type. A site that declares its languages later changes that line
-    /// and none of its pages.
+    /// has `locale()` and `url()`, and no page names the type. With `routes()`, adding languages requires no changes to
+    /// closure parameter types. Pages are available in every declared language by default: `.only_in(…)` and
+    /// `.unlocalized()`, after the cache, control language availability per route.
     ///
     /// On a site without languages it is the same as [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`].
     pub fn routes(&self) -> Routes<L> {

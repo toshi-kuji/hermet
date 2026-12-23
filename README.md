@@ -931,7 +931,7 @@ pub async fn load() -> Result<HomeView> {
 
   What a page may read and which caches it can choose are the same as for a function with that context, and so is what does not compile. `per_member(…)` says that the HTML is rendered once per member type; who may open the page is `.only_for(…)`, as for every page. A named function goes with the path alone, `Page::at("/products/{id}", product::load)`, since its argument says the kind. So do a `load()` without arguments, `hermet::html!(…)` and a `PageBody`, whose closures need no type either (`PageBody::new(|ctx| async move { … })`). If the compiler says `type annotations needed` at `|ctx|`, the kind is missing on the path.
 
-  `site.routes()` gives the same four with the site's language type, so a page reads `ctx.locale()` with no type written. It works on a site in one language too, and a site that adds languages later changes the first line and none of its pages:
+  `site.routes()` gives the same four with the site's language type, so a page reads `ctx.locale()` with no type written. It works on a site in one language too. With `site.routes()`, adding languages requires no changes to closure parameter types. Pages are available in every declared language by default. Use `.only_in(…)` or `.unlocalized()` to control language availability per route ([Languages of a site](#languages-of-a-site)):
 
   ```rust
   let site = App::new(hermet::generated!());                          // with languages: .locales::<Lang>()
@@ -4410,6 +4410,8 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
 
 The only external dependencies that Hermet brings into a site's Wasm are workers-rs and the crates workers-rs already uses (serde, wasm-bindgen, url, and so on); what a site adds in its own `Cargo.toml` is the site's to choose. `hermet-build`, which runs only at build time, uses `toml` and `url` (plus `oxc` only when the experimental JS bundling feature is enabled). `hermet-cli`, which runs on your machine, uses `reqwest`, `blake3` and `getrandom` (the random bytes of a new session key). All of them are managed by the allowlist in `scripts/check-deps.cjs`, which this repository's CI runs.
+
+Design handler APIs so that Rust can infer closure parameter types wherever possible. Preserve compile-time restrictions on what each handler can access. Test both inference and rejected operations: `crates/hermet/tests/context_types.rs` has the handlers and closures as a site writes them, and `scripts/check-get-deps.cjs` and the `compile_fail` examples of `crates/hermet/src/context.rs` have what must not compile.
 
 ## License
 
