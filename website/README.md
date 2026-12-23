@@ -7,7 +7,7 @@ them by path), so the site always uses the Hermet it describes.
 |---|---|
 | `/` | The landing page |
 | `/guide` | Getting started: what the guide is, and its contents |
-| `/guide/{chapter}` | One chapter of the guide per page (21 chapters) |
+| `/guide/{chapter}` | One chapter of the guide per page (22 chapters) |
 | `/faq` | Questions and answers: one heading per question, and a list of links to them at the top |
 | `/book/`, `/ja/book/` | The Beginner’s Book in English and Japanese, with the contents on each cover |
 

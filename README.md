@@ -11,6 +11,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 ## Contents
 
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
+- [Design philosophy](#design-philosophy): the eight principles behind Hermet
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
 - [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
@@ -88,6 +89,19 @@ What is still the browser's:
 - **A page shown again from the browser's history is a snapshot, not a new response.** With the back-forward cache, Back can show the page as it was left, Server Island HTML included (Chromium did so for min-form's `/`, served with `Cache-Control: private, no-store`). A statically generated page can come back this way in Chrome, Firefox and Safari. A Client Island whose state must not come back as it was (min-form's "sending") resets it on `pageshow` when `event.persisted` is true. That event does not say whether a submission succeeded; only the server knows.
 - **State kept across pages in the browser brings syncing back.** A "sent" flag in `sessionStorage`, for example, has to be kept in line with what the server actually did, by the site. Consider a session (read by the Gate) or a hidden form field first.
 - **Some screens do need client-side state**: offline use, real-time co-editing, a large editor that works with a lot of data without page loads. Hermet has no store for them; that state lives inside the Client Island.
+
+## Design philosophy
+
+Eight principles guide what Hermet does and what it leaves out. The first three say what comes first when goals compete, and the other five show what follows from them. They are what Hermet aims for, not a list of guarantees. The guide has an example of each one and says where it stops: [Design philosophy](https://hermet.build/guide/philosophy).
+
+1. **Readability over brevity.** Code should say what it does, even if that takes a few more words.
+2. **Built for people and AI agents, with people in control.** Hermet checks what it can, so that people can spend more time on ideas, design and decisions that require human judgment. What an agent wrote should be easy for a person to understand, verify and change.
+3. **Security comes first.** When security and convenience conflict, Hermet chooses security.
+4. **Separate shared and personal content.** Each part of a page should receive only the data it needs.
+5. **Catch errors as early as possible.** Hermet aims to catch mistakes at the earliest stage where they can be detected.
+6. **Keep authoritative state on the server.** The browser should hold only what the site can afford to lose.
+7. **Use what the web already has.** Links, forms, HTML and CSS come first. JavaScript is added where it makes the page clearly better.
+8. **Optional features stay optional.** Features should impose as little cost as possible on sites that do not use them.
 
 ## Getting started
 
