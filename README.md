@@ -25,7 +25,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 Browser
   │
   ▼
-Gate (the Worker's default entrypoint; runs on every request, in front of the cache)
+Gate (the Worker's default entrypoint; runs on every request handled by the Worker, in front of the cache)
   ├─ Authentication, members-only checks, forms and APIs
   ├─ Requests the page from the Shared Renderer entrypoint, path only ──▶ Workers Cache ──▶ Shared Renderer (does not run on a HIT)
   │                                                                                         └─ Renders the page's HTML, the same for everyone (SSR)
@@ -36,7 +36,7 @@ Gate (the Worker's default entrypoint; runs on every request, in front of the ca
 
 | Role | What it does | Where it runs | In code |
 |---|---|---|---|
-| **Gate** | Authenticate and authorize requests. It also handles forms, APIs and webhooks | The Worker's default entrypoint, on every request, in front of the cache | `hermet::gate()` |
+| **Gate** | Authenticate and authorize requests. It also handles forms, APIs and webhooks | The Worker's default entrypoint, on every request handled by the Worker, in front of the cache | `hermet::gate()` |
 | **Shared Renderer** | Render shared HTML and cache it at the edge. The HTML is the same for everyone (or for everyone allowed in), layout and body together. It never receives the Request, cookies, or the user | The Worker's entrypoint named `SharedRenderer`, behind Workers Cache; it does not run on a cache hit | `hermet::shared_renderer()`. A page's Load reads the data of shared HTML: `context::Page`, `Shared` |
 | **Server Islands** | Render and stream personalized content (cart contents, login state, and so on), as a continuation of the same response | The Gate, on each request | `context::ServerIsland` |
 | **Client Islands** | Add JavaScript with custom elements (Declarative Shadow DOM or light DOM) | The browser | Custom elements, `data-*` |
@@ -553,7 +553,7 @@ npx wrangler@4.172.1 dev --config .hermet/wrangler/default.json    # run in the 
 | Role | Where and when it runs | What it does |
 |---|---|---|
 | **Builder** (`hermet build`) | At build time, locally or in CI | Checks the HTML, CSS, JS and configuration; collects the CSS; extracts Client Island JS; computes the CSP hashes; static generation |
-| **Gate** (`exports.default`) | In the Worker, on every request (cache off) | Authentication, members-only checks (`only_for`) and redirects; forms, APIs and webhooks; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
+| **Gate** (`exports.default`) | In the Worker, on every request handled by the Worker (cache off) | Authentication, members-only checks (`only_for`) and redirects; forms, APIs and webhooks; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
 | **Shared Renderer** (`exports.SharedRenderer`) | In the Worker, behind Workers Cache (cache on; does not run on a HIT) | Renders the shared HTML (SSR) and checks its `data-island` placeholders and `{hermet:head}` (a mismatch returns 500 and is not stored); serves shared public files and public text; purges the cache when the Gate asks (`POST /__hermet/purge`) |
 | **Patcher** (`hermet-patch`) | In the visitor's browser | Moves each `<hermet-patch>` that arrives later in the stream into its `data-island` element |
 
