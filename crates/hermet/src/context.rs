@@ -20,7 +20,7 @@
 //! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `revoke_user(…)` |
 //! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
 //! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `room(…)` |
-//! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `name()`, `send_to_room(…)`, `storage()` |
+//! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room_name()`, `send_to_room(…)`, `storage()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
@@ -298,7 +298,7 @@
 //! ```
 //!
 //! ```compile_fail,E0599
-//! // `ctx.room(route, name)` is a room a handler sends to. In a room's callback, the room's own name is `ctx.name()`
+//! // `ctx.room(route, name)` is a room a handler sends to. In a room's callback, the room's own name is `ctx.room_name()`
 //! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.room(); }
 //! ```
 //!
@@ -392,7 +392,7 @@
 //!     let _ = (ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"), ctx.purge_later(&[]).await);
 //! }
 //! async fn room(ctx: context::Room<String>) {
-//!     let _: (&str, &str) = (ctx.route_id(), ctx.name());
+//!     let _: (&str, &str) = (ctx.route_id(), ctx.room_name());
 //!     let _ = (ctx.storage(), ctx.send_to_room(&"hello".to_string()).await);
 //! }
 //!
@@ -1116,7 +1116,7 @@ impl<S: serde::Serialize> Room<S> {
     }
 
     /// The room's name, as the route's function gave it.
-    pub fn name(&self) -> &str {
+    pub fn room_name(&self) -> &str {
         &self.inner.name
     }
 
