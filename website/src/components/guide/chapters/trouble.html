@@ -32,6 +32,10 @@
 <td data-label="What to check and how to fix it">The built Worker stopped while it built its manifest, as it would at its first request. The message after it is the manifest's own: fix the line it names in <code>src/manifest.rs</code> (see <a href="#mistakes-that-stop-the-worker-when-it-starts">Mistakes that stop the Worker when it starts</a> below). <code>hermet check --full</code> does not run the code, so it does not find these.</td>
 </tr>
 <tr>
+<td data-label="Symptom"><code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code> stops with <code>error [build.public_file]</code></td>
+<td data-label="What to check and how to fix it">The built Worker names a JavaScript or CSS file that is not in <code>.hermet/public/</code>: a file was removed, or another build wrote the folder at the same time. Run the command again, and the build writes the public files again. With <code>--no-build</code>, build again, and hand over <code>build/</code>, <code>.hermet/public/</code> and the build record together.</td>
+</tr>
+<tr>
 <td data-label="Symptom"><code>hermet build</code> says the built Worker cannot be asked whether it completes its manifest</td>
 <td data-label="What to check and how to fix it">The site builds with a version of the <code>hermet</code> crate older than the command. Build it with the command's version: run <code>hermet update</code> when <code>Cargo.toml</code> names a tag; change a path, a branch or a commit in <code>Cargo.toml</code> by hand. Then run <code>hermet check --full</code> and <code>hermet build</code> again.</td>
 </tr>

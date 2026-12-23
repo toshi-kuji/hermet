@@ -903,6 +903,19 @@ pub fn manifest_check_in_wasm(wasm: &[u8]) -> Result<Option<u8>, String> {
     Ok(found)
 }
 
+/// The URLs of the JS and CSS files that the build of this Worker wrote to the public directory, read from its Wasm
+/// ([`hermet_syntax::PUBLIC_FILES_SECTION`]). Empty for a Worker without any, and for one built with a Hermet that does
+/// not write the section (0.13.0 and earlier).
+pub fn public_files_in_wasm(wasm: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
+    let sections = custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read for its public files")?;
+    let mut files = std::collections::BTreeSet::new();
+    for (_, content) in sections.into_iter().filter(|(name, _)| *name == hermet_syntax::PUBLIC_FILES_SECTION.as_bytes()) {
+        let text = std::str::from_utf8(content).map_err(|_| format!("the built Worker's section {} is not one this version of Hermet reads", hermet_syntax::PUBLIC_FILES_SECTION))?;
+        files.extend(text.lines().map(String::from));
+    }
+    Ok(files)
+}
+
 /// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
 fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     // An unsigned LEB128 number of at most 32 bits, and what follows it
@@ -1337,6 +1350,19 @@ id = "kv-alice"
         let cut = wasm_with(&[("hermet_websocket_routes", b"\x05rooms")]);
         assert!(ids(&cut[..cut.len() - 1]).is_err());
         assert_eq!(hermet_syntax::WEBSOCKET_ROUTES_SECTION, "hermet_websocket_routes");
+    }
+
+    #[test]
+    fn public_files_of_a_built_worker() {
+        let files = |wasm: &[u8]| public_files_in_wasm(wasm).map(|files| files.into_iter().collect::<Vec<_>>());
+        // A Worker with no JS and no CSS file, and one built with a Hermet that writes no section
+        assert_eq!(files(&wasm_with(&[(hermet_syntax::PUBLIC_FILES_SECTION, b"")])), Ok(vec![]));
+        assert_eq!(files(&wasm_with(&[("producers", b"/assets/a.js\n")])), Ok(vec![]));
+        // In two parts, with a file named in both (`generated!()` written at two places)
+        let two = wasm_with(&[("hermet_public_files", b"/assets/b.js\n/assets/a.js\n"), ("hermet_public_files", b"/assets/b.js\n")]);
+        assert_eq!(files(&two), Ok(vec!["/assets/a.js".to_string(), "/assets/b.js".to_string()]));
+        assert!(files(&wasm_with(&[("hermet_public_files", b"\xff\n")])).unwrap_err().contains("not one this version of Hermet reads"));
+        assert!(files(b"export default {}").unwrap_err().contains("cannot be read"));
     }
 
     #[test]

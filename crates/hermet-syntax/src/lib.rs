@@ -2887,6 +2887,11 @@ pub const MANIFEST_CHECK_BINDING: &str = "HERMET_MANIFEST_CHECK";
 /// `workerd`, so that a Worker built with a Hermet older than the check is told apart from one whose check failed.
 pub const MANIFEST_CHECK_SECTION: &str = "hermet_manifest_check";
 
+/// The custom section of a built Worker's Wasm that names the JavaScript and CSS files its build wrote to the public
+/// directory: one URL per line (`/assets/cart.60db8f7648e9d30d.js`). `hermet::generated!()` writes it, and the commands that
+/// build or send the Worker compare it with the public directory (Issue #495).
+pub const PUBLIC_FILES_SECTION: &str = "hermet_public_files";
+
 /// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for. Version 1 was asked of
 /// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.
 pub const MANIFEST_CHECK_VERSION: u8 = 2;

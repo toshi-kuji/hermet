@@ -135,7 +135,7 @@ fn tools() -> PathBuf {
 /// anything else is "the build", which records the mode it was started with, writes the Worker's main file and its Wasm
 /// file and copies `static/` to the public directory (as the site's build script does in a real build); it fails if
 /// `fail-build` exists. The Wasm file says it answers the check of the manifest, unless `old-hermet` exists (a Worker
-/// built with a Hermet older than the check).
+/// built with a Hermet older than the check). It names the public files that `names-public-files` holds, if that exists.
 fn path_with_worker_build() -> std::ffi::OsString {
     write_tools();
     let mut paths = vec![tools()];
@@ -160,6 +160,10 @@ if [ -e fail-build ]; then exit 3; fi
 mkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {}; // %s\\n' \"$HERMET_MODE\" > build/index.js
 if [ -e old-hermet ]; then printf '\\000asm\\001\\000\\000\\000' > build/index_bg.wasm
 else printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' > build/index_bg.wasm; fi
+if [ -e names-public-files ]; then
+  length=$(printf '%03o' $((20 + $(wc -c < names-public-files))))
+  { printf \"\\\\000\\\\$length\\\\023hermet_public_files\"; cat names-public-files; } >> build/index_bg.wasm
+fi
 if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
 ";
 
@@ -590,6 +594,54 @@ fn a_build_is_recorded_only_when_its_worker_completes_its_manifest() {
     let mock = Mock::start();
     let (code, out) = site.hermet(&dev, &mock, "");
     assert_eq!(code, Some(0), "{out}");
+}
+
+/// The Worker names a JS file that is not in the public directory (Issue #495: the folder holds the files of a build of
+/// another kind). `build`, `deploy` and `dev` stop after their build, name the file, write no build record and upload
+/// nothing; the next build is told to write the public files again. `--no-build` stops too, and writes nothing.
+#[test]
+fn a_worker_whose_public_files_are_not_there_is_not_recorded_or_sent() {
+    let site = Site::new("public-files", "");
+    let (record, stamp) = (site.0.join(".hermet/build-record.json"), site.0.join(".hermet/rebuild-stamp"));
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/logo.png"), "logo").unwrap();
+    let names = |files: &str| fs::write(site.0.join("names-public-files"), files).unwrap();
+    let stops = |args: &[&str], token: bool, missing: &[&str]| {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert_eq!(code, Some(1), "{args:?}: {out}");
+        for url in missing {
+            assert!(out.contains(&format!("error [build.public_file] the built Worker names {url}, and the file is not in .hermet/public")), "{args:?}: {out}");
+        }
+        assert!(out.contains(&format!("({} missing)", missing.len())) && !out.contains("names /logo.png"), "{args:?}: {out}");
+        assert!(mock.writes().is_empty(), "{args:?}: {out}");
+        out
+    };
+
+    // Every file the Worker names is there: it is recorded, and nothing asks for the files again
+    names("/logo.png\n");
+    site.build("dev");
+    assert!(record.exists() && !stamp.exists());
+
+    // Two are not
+    names("/assets/cart.0123456789abcdef.js\n/logo.png\n/static/fonts.0123456789abcdef.css\n");
+    for (args, token) in [(&["build", "--mode", "dev"][..], false), (&["deploy", "--mode", "dev"][..], true), (&["dev", "--mode", "dev", "--no-watch"][..], false)] {
+        let out = stops(args, token, &["/assets/cart.0123456789abcdef.js", "/static/fonts.0123456789abcdef.css"]);
+        assert!(!record.exists() && out.contains("run the command again"), "{args:?}: {out}");
+        assert!(stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap() < std::time::Duration::from_secs(60), "{args:?}");
+        fs::remove_file(&stamp).unwrap();
+    }
+
+    // Without a build: the same check, before the record is looked at and before any request
+    names("/logo.png\n");
+    site.build("dev");
+    fs::remove_file(site.0.join(".hermet/public/logo.png")).unwrap();
+    for (args, token) in [(&["deploy", "--no-build", "--mode", "dev"][..], true), (&["dev", "--no-build", "--mode", "dev"][..], false)] {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert!(code == Some(1) && out.contains("names /logo.png, and the file is not in .hermet/public") && out.contains("build again with hermet build"), "{args:?}: {out}");
+        assert!(mock.requests().is_empty() && record.exists() && !stamp.exists(), "{args:?}: {out}");
+    }
 }
 
 /// The site is configured in cloudflare.rs and only there. With a Wrangler configuration file next to it, or without

@@ -169,6 +169,14 @@ pub fn set_head(head: &'static str) {
 #[macro_export]
 macro_rules! generated {
     () => {{
+        // The JS and CSS files the build wrote to the public directory, in a section of the Wasm of its own (not in the
+        // Worker's memory): `hermet build`, `hermet dev` and `hermet deploy` look for each of them there
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            #[used]
+            #[unsafe(link_section = "hermet_public_files")]
+            static FILES: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files"));
+        };
         static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
         &GENERATED
     }};
