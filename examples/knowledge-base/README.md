@@ -7,7 +7,7 @@ A knowledge base. One site that uses different Hermet entry points for different
 | Published articles | Everyone | Pages: the list `/` and each article `/articles/{slug}`, rendered by the Shared Renderer from the `articles` table | Yes (an hour, or until purged by the `articles` tag) |
 | A tag's articles in another order or on another page | Everyone | A Server Island of `/tags/{tag}` registered `with query("sort", "page")`. The page itself (newest first, page 1) is rendered by the Shared Renderer and cached | The page: yes. The Island's view: never |
 | What a visitor searches for | That visitor | `Api::get("/api/search")`: a Client Island sends `?q=…`; the API reads the same shared data | Never |
-| A user's own posts | That user | `Api::get(signed_in("/my/posts.csv"), …)`: needs a session; reads only that user's rows in the `posts` table | Never |
+| A user's own posts | That user | `Api::get(logged_in("/my/posts.csv"), …)`: needs a session; reads only that user's rows in the `posts` table | Never |
 
 Pages do not receive the query string (their HTML is shared, so it cannot depend on what one visitor typed). That is why
 the search is an API called from the browser, and why the list stays the same cached page whatever is searched.
@@ -52,7 +52,7 @@ back; a guest and a writer) were byte for byte the same before and after, apart 
   rows are chosen by the session's user only. RFC 4180 (CRLF, quotes where needed), UTF-8 without a BOM; a field that a
   spreadsheet would read as a formula (`=`, `+`, `-`, `@`, a tab or a carriage return first) gets a leading `'`. Saved as
   `my-posts.csv`.
-- `src/components/header.rs`: the header (a Server Island in the layout): signed in, the name (the editor is shown as `(editor)`), "My posts (CSV)" and
+- `src/components/header.rs`: the header (a Server Island in the layout): logged in, the name (the editor is shown as `(editor)`), "My posts (CSV)" and
   "Log out"; a guest, "Log in".
 - `src/api/auth.rs`, `src/session.rs`: the demo login (a name, no password). The sample posts belong to `alice`, `bob` and
   `carol`; any other name has no posts, and its CSV has only the header line.
@@ -64,7 +64,7 @@ posts; a post stays `submitted`, on no public page, until the editor approves it
 only for a second Worker, `hermet-knowledge-base-dev`, with its own database: it was there to try posting without
 touching the demo, and is gone.)
 
-What it does: a signed-in writer sends a post for review, and an input that fails the checks comes back with the
+What it does: a logged-in writer sends a post for review, and an input that fails the checks comes back with the
 author's text and the reasons; the editor approves a post, and it is an article at once.
 
 - **Review and publishing** (`src/api/review.rs`, `src/pages/review.rs`, `src/components/review.rs`). A sent post is
@@ -77,7 +77,7 @@ author's text and the reasons; the editor approves a post, and it is an article 
 - **Who may do what** (`src/manifest.rs`, `src/members.rs`). Writers get the posting pages and form, the editor the
   review page and the approval form: both the pages and the forms are `only_for([…])`. A guest is sent to log in by
   both; another member type gets 403 from both, and the handler is not called. The editor is
-  whoever signs in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
+  whoever logs in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
   the name is not in the repository). `EDITOR_NAME` is not stored in the session or shown in the header: the editor is
   shown as `(editor)`, a label `valid_name` does not accept for writers. The login takes only a name, so whoever knows it is the editor: enough for a
   demo, not for a real site. An editor is not a writer.
@@ -164,8 +164,8 @@ sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/pos
 ```
 
 The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone, a POST API for
-any signed-in user and a count of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at
-`signed_in(…)` and `only_for(…)`;
+any logged-in user and a count of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at
+`logged_in(…)` and `only_for(…)`;
 `tests/only-for.py` checks who may call an API with them:
 
 ```sh

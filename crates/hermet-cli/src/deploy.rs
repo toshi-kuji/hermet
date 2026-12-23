@@ -1584,7 +1584,7 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     println!("Removed the session key {number} from {name} ({})", words.target);
-    println!("  the sessions signed with it are no longer accepted: those visitors sign in again. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
+    println!("  the sessions signed with it are no longer accepted: those visitors log in again. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
     Ok(ExitCode::SUCCESS)
 }
 

@@ -41,7 +41,7 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-posting
     check(`${label}: the form has the whole body and the title as sent, and the reason is tied to the title`,
       s.body.trim() === body.trim() && s.title === "   " && s.invalid === "true" && s.described.includes("spaces alone") && s.notice.includes("Not saved yet"), JSON.stringify({ chars: s.body.length, described: s.described }));
     if (js) {
-      // The layout's Server Island runs on this page too: the header shows who is signed in
+      // The layout's Server Island runs on this page too: the header shows who is logged in
       await page.waitForSelector('[data-island="header"][data-filled]');
       check("JS on: the header Island of the 422 page shows the name", (await page.textContent('[data-island="header"]')).includes("mika"));
     }

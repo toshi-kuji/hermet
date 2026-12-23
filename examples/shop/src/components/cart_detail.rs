@@ -29,7 +29,7 @@ struct Row {
 hermet::template!(Row, "components/cart_detail/row.html");
 
 pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
-    // The cart belongs to the signed-in user (the table cart_items)
+    // The cart belongs to the logged-in user (the table cart_items)
     if ctx.session().is_none() {
         return Ok(Markup::of(&Guest));
     }

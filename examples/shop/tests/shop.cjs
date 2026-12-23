@@ -43,7 +43,7 @@ const local = base.startsWith("http://127.0.0.1");
     await page.waitForFunction((n) => Number(document.querySelector("[data-header-count]").dataset.headerCount) > n, before, { timeout: 10000 });
   };
 
-  // The cart belongs to the signed-in user. A guest who clicks "Add to cart" is sent to the login page
+  // The cart belongs to the logged-in user. A guest who clicks "Add to cart" is sent to the login page
   await page.goto(base + "/products/1");
   await Promise.all([page.waitForURL((u) => u.pathname === "/login"), page.click('form[action="/cart/add"] button[type=submit]')]);
   const guestLanded = new URL(page.url()).pathname + new URL(page.url()).search;

@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{bundled, context, only_for, per_member, per_member_bundled, shared, signed_in, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template, Limit, Text};
+use hermet::{bundled, context, only_for, per_member, per_member_bundled, shared, logged_in, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template, Limit, Text};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -144,14 +144,14 @@ async fn form(ctx: context::Form, form: FormData) -> std::result::Result<Redirec
     Ok(Redirect::to(LocalUrl::new("/thanks").expect("a path")))
 }
 
-async fn my_api_post(ctx: context::SignedInApiPost, body: ApiBody) -> std::result::Result<Json<u32>, Reject> {
+async fn my_api_post(ctx: context::LoggedInApiPost, body: ApiBody) -> std::result::Result<Json<u32>, Reject> {
     let _: &Deps = &ctx;
     let _: &Session = ctx.session();
     let _: &Shared = ctx.shared();
     Ok(Json::new(body.json::<u32>()?))
 }
 
-async fn my_file(ctx: context::SignedInApiGet) -> std::result::Result<Option<File>, Reject> {
+async fn my_file(ctx: context::LoggedInApiGet) -> std::result::Result<Option<File>, Reject> {
     let _: (&Shared, &RouteParams, Option<&str>) = (ctx.shared(), ctx.params(), ctx.query().get("month"));
     let _ = (ctx.bindings(), ctx.cookie("cart"));
     // Not an `Option`: a guest is answered before the handler
@@ -182,7 +182,7 @@ async fn room(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
     Ok(Room::named(ctx.params().require("room")?))
 }
 
-// What nobody is signed in for: a webhook, a queue's consumer, the scheduled job and the callbacks of a room
+// What nobody is logged in for: a webhook, a queue's consumer, the scheduled job and the callbacks of a room
 
 async fn webhook(ctx: context::Webhook, body: WebhookBody) -> std::result::Result<(), Reject> {
     let _: &Shared = ctx.shared();
@@ -273,7 +273,7 @@ fn manifest() -> App {
         // On a site without languages, a closure's arguments need no types; one that names its context's type stays
         .form(Form::at("/form-closure", |ctx, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
         .form(Form::at("/form-closure/typed", |ctx: context::Form, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
-        .api(Api::get(signed_in("/files/{name}"), my_file))
+        .api(Api::get(logged_in("/files/{name}"), my_file))
         .api(Api::get(only_for([REGULAR], "/files-closure"), |ctx| async move { Ok(Some(File::bytes(FileKind::Csv, ctx.session().user.id.clone().into_bytes()))) }).limit(Limit::brake("BRAKE").per_client()))
         .api(Api::get(shared("/feed.xml"), feed).cache(Cache::Ttl(60)).tags(|_| vec!["feed".to_string()]))
         .api(Api::get(shared("/shared-files/{name}"), public_file).cache(Cache::Ttl(60)).not_found_ttl(5))
@@ -289,12 +289,12 @@ fn manifest() -> App {
         }).cache(Cache::Ttl(60)))
         .api(Api::get(shared("/closure/file.csv"), |ctx| async move { let _ = ctx.params(); Ok(File::bytes(FileKind::Csv, Vec::new())) }).cache(Cache::None))
         .api(Api::get(bundled("/closure/bundled-text/{topic}"), |ctx| async move { Ok(ctx.params().get("topic").map(Text::plain)) }).until_deploy())
-        .api(Api::get(signed_in("/closure/me.json"), |ctx| async move { Ok(Text::json(&(&ctx.session().user.id, ctx.query().get("q")))?) }))
-        .api(Api::get(signed_in("/closure/me/{name}"), |ctx| async move { if ctx.params().get("name").is_none() { return Ok(None); } Ok(Some(File::bytes(FileKind::Csv, Vec::new()))) }))
+        .api(Api::get(logged_in("/closure/me.json"), |ctx| async move { Ok(Text::json(&(&ctx.session().user.id, ctx.query().get("q")))?) }))
+        .api(Api::get(logged_in("/closure/me/{name}"), |ctx| async move { if ctx.params().get("name").is_none() { return Ok(None); } Ok(Some(File::bytes(FileKind::Csv, Vec::new()))) }))
         .api(Api::get(only_for([REGULAR], "/closure/report.json"), |ctx| async move { Ok(Some(Text::json(&ctx.session().member.name())?)) }))
         // A handler that returns nothing but `None` says which it would have been. At `bundled(…)` there is only `Text`
         .api(Api::get(shared("/closure/none"), |_ctx| async { Ok(None::<Text>) }).cache(Cache::None))
-        .api(Api::get(signed_in("/closure/none-private"), |_ctx| async { Ok(None::<File>) }))
+        .api(Api::get(logged_in("/closure/none-private"), |_ctx| async { Ok(None::<File>) }))
         .api(Api::get(bundled("/closure/none-bundled"), |_ctx| async { Ok(None) }).until_deploy())
         .websocket(hermet::websocket_route!(CHAT, "/rooms/{room}/ws", room).opened(opened).message(message).closed(closed).from_handler(from_handler))
         // The callbacks of a room have one form each, so a closure's arguments need no types
@@ -312,9 +312,9 @@ fn manifest() -> App {
         // The type of the message is the site's: a closure names it
         .consumer(SHORT, |ctx, job: u32| async move { let _ = (ctx.bindings(), job); Ok(()) })
         .cron(cron)
-        .api(Api::post(signed_in("/api/mine"), my_api_post))
+        .api(Api::post(logged_in("/api/mine"), my_api_post))
         .api(Api::post(only_for([REGULAR], "/api/regular"), my_api_post).limit(Limit::brake("BRAKE").per_client()))
-        .api(Api::post(signed_in("/api/closure/mine"), |ctx, body| async move { Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
+        .api(Api::post(logged_in("/api/closure/mine"), |ctx, body| async move { Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
         .api(Api::post("/api/closure", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
 }
 

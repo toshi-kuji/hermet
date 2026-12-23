@@ -55,7 +55,7 @@ def post(path, body, cookie=None):
         return head.split("\r\n")[0] + " " + text, None
 
 def login(user, cookie=None, **more):
-    """Signs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
+    """Logs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
     return post("/login", {"user": user, **more}, cookie)[1]
 def login_with(user, cookie=None, **more):
     """A login with a session's cookie (`with`: the call that answers the state of the closing; `value_key`: the key
@@ -337,7 +337,7 @@ with Dev("default") as dev:
     g, hello = enter("a")
     check("a guest on a route for everyone has no user", g.status == 101 and hello.get("user") is None and hello.get("member") is None, hello)
     p, hello = member("a", u1, route="rooms")
-    check("a visitor who is signed in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
+    check("a visitor who is logged in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
     # A room still running the query-only protocol refuses the new upgrade during rollout.
     rollout = login("rollout")
     fault("rollout", "query-only-room")
@@ -522,7 +522,7 @@ with Dev("default") as dev:
     status, out, cookie = login_with("f1", f1, **{"with": True, "value_key": "a b"})
     check("... the same with the call that answers the state of the closing", status == 400 and cookie is None and whoami(f1) == '"f1 (paid)"', (status, out, cookie))
     # The new session cannot be stored. It is written before the earlier session is ended, so nothing has changed:
-    # with the earlier session ended first, this login would leave the visitor signed out
+    # with the earlier session ended first, this login would leave the visitor logged out
     for how, more in (("start", {}), ("start_with_disconnect", {"with": True})):
         status, out, cookie = login_with("f1", f1, marker_fault="save", **more)
         ok, got = hears(cf, "fail", f"after a login whose session could not be stored ({how})")

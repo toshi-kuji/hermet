@@ -1022,7 +1022,7 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// so a site that changes a user's member type calls `revoke_user`, as for pages.
     ///
     /// Without it, the function is called for everyone, guests included, and decides itself. A visitor who is
-    /// signed in is still connected as that user ([`Connection::user`]), and the end of the session closes the
+    /// logged in is still connected as that user ([`Connection::user`]), and the end of the session closes the
     /// connection in the same way.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());

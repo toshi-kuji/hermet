@@ -9,7 +9,7 @@
 //     sends the logout again: the browser is on the top page, the cookie is gone, and the session is not accepted
 //  2. A logout with an ID the session KV does not show, at a record that keeps no more such ends (429 inside): the
 //     same page. Here the session is not accepted at this moment, although the logout failed and the cookie is kept
-//     (the page does not say "you are still signed in"). Sent again at once it fails again, on the same page; sent
+//     (the page does not say "you are still logged in"). Sent again at once it fails again, on the same page; sent
 //     again once the session KV shows the session, it ends the session
 const { chromium } = require("playwright");
 
@@ -53,7 +53,7 @@ function check(name, ok, extra) {
   const one = `b1-${run}`;
   await page.goto(base + "/");
   await api("POST", "/login", { user: one });
-  check("signed in from the top page", (await whoami()) === `"${one} (paid)"` && !!(await sessionCookie()), await whoami());
+  check("logged in from the top page", (await whoami()) === `"${one} (paid)"` && !!(await sessionCookie()), await whoami());
   // The fault is a field of this test alone: the page's form has none
   await page.evaluate(() => {
     const field = document.createElement("input");
@@ -93,7 +93,7 @@ function check(name, ok, extra) {
   await press("Log out", "/logout-failed");
   check("a logout the record cannot keep: the browser is on the same page", (await heading()) === "Logging out could not be confirmed", await heading());
   check(
-    "... the cookie is kept, and the session is not accepted here at this moment (the session KV does not show it): the logout failed, and the visitor is not signed in as far as a page can tell",
+    "... the cookie is kept, and the session is not accepted here at this moment (the session KV does not show it): the logout failed, and the visitor is not logged in as far as a page can tell",
     !!(await sessionCookie()) && (await whoami()) === '"guest"',
     await whoami(),
   );

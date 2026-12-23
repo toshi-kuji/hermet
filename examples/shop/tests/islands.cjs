@@ -1,5 +1,5 @@
 // Server Islands wired in a template (hermet::template!(…, islands { … }); 2026-11-26), in a running Worker,
-// for a signed-in member. For each page it counts each Island's fragment in the response, and the rows the recent Island
+// for a logged-in member. For each page it counts each Island's fragment in the response, and the rows the recent Island
 // writes (the table recent_views, read with hermet dev d1) before and after the request:
 //  1. The product page (public and members-only routes) runs header (the layout's), cart, recommend and recent (the
 //     page's) once each, and recent writes one row per view

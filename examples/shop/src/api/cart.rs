@@ -2,7 +2,7 @@
 //! Both run in the Gate and are called only after Hermet has checked the Origin.
 //!
 //! The cart is user data, a table of the shop's one database, read and written through `Deps` (plan chapter 13, D27).
-//! The signed-in user determines whose cart it is, so only signed-in users can use the cart.
+//! The logged-in user determines whose cart it is, so only logged-in users can use the cart.
 
 use hermet::{context, login_location, ApiBody, Bindings, Deps, FormData, Json, LocalUrl, Redirect, Reject, Session, Url};
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ fn to_login(next: &str) -> Result<Redirect, Reject> {
 ///
 /// Nothing is purged here. Purging is for whoever changes the stock: the administrator's purge (`/admin/purge`), or the
 /// tool that updates the products, which writes what to purge into `hermet_purge_queue` in the same transaction
-/// (db/migrations/DB/0001_products.sql). This form can be sent by anyone signed in; a purge from it would let a
+/// (db/migrations/DB/0001_products.sql). This form can be sent by anyone logged in; a purge from it would let a
 /// visitor use up the site's purge limit (a few a minute) and empty the cached lists at will. For two days it did
 /// purge (2026-11-28, then at most once a minute per product; the production data has 17 sold-out products, so that
 /// did not keep the limit either).
@@ -133,7 +133,7 @@ pub struct AddResponse {
 }
 
 /// JSON API: `POST /api/cart` (`{"product_id":"1","qty":2}`; qty is optional) → `{"count":n}`. 401 for guests, 400 for a product that is sold out.
-pub async fn add_json(ctx: context::SignedInApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
+pub async fn add_json(ctx: context::LoggedInApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
     let s = ctx.session();
     let req: AddRequest = body.json()?;
     let qty = quantity(req.qty.map(|n| n.to_string()).as_deref())?;

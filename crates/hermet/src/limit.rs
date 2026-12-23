@@ -16,7 +16,7 @@ use crate::{RateLimit, D1};
 /// What a declared limit is counted for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitFor {
-    /// One count per client: the signed-in user, or the connecting IP of a guest
+    /// One count per client: the logged-in user, or the connecting IP of a guest
     Client,
     /// One count for the route, whoever sends
     Route,
@@ -148,7 +148,7 @@ impl Exact {
         self.per
     }
 
-    /// One count per client: the user's ID when signed in, otherwise the connecting IP (`cf-connecting-ip`). Many
+    /// One count per client: the user's ID when logged in, otherwise the connecting IP (`cf-connecting-ip`). Many
     /// people can share one IP, and a sender can change it: a number that must hold whatever the sender does is
     /// counted per route.
     pub fn per_client(self) -> Limit {
@@ -207,7 +207,7 @@ impl Limit {
 }
 
 impl Brake {
-    /// One count per client: the user's ID when signed in, otherwise the connecting IP (`cf-connecting-ip`, which
+    /// One count per client: the user's ID when logged in, otherwise the connecting IP (`cf-connecting-ip`, which
     /// Cloudflare sets; no other header is read). Many people can share one IP, so this suits a loose brake and not a
     /// small number. Requests that carry no IP (`hermet dev`) share one count.
     pub fn per_client(self) -> Limit {
@@ -243,7 +243,7 @@ pub fn combined_limits(limits: &[Limit]) -> Vec<Limit> {
 }
 
 /// The key a declared limit counts under: the method and the route first, so that two routes that use one binding do not
-/// share a count, then what the count is kept for. `user` is the signed-in user's ID and `ip` the
+/// share a count, then what the count is kept for. `user` is the logged-in user's ID and `ip` the
 /// connecting IP; a client with neither is counted under one key.
 pub fn limit_key(method: &str, route: &str, kept_for: LimitFor, user: Option<&str>, ip: Option<&str>) -> String {
     match (kept_for, user, ip) {
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!((route.counted(), route.kept_for()), (Counted::Brake(RateLimit::binding("OTHER")), LimitFor::Route));
 
         assert_eq!(limit_key("POST", "/contact", LimitFor::Route, Some("u1"), Some("203.0.113.7")), "POST /contact route");
-        // A signed-in user is counted as the user, whatever the IP
+        // A logged-in user is counted as the user, whatever the IP
         assert_eq!(limit_key("POST", "/contact", LimitFor::Client, Some("u1"), Some("203.0.113.7")), "POST /contact user:u1");
         assert_eq!(limit_key("POST", "/contact", LimitFor::Client, None, Some("203.0.113.7")), "POST /contact ip:203.0.113.7");
         assert_eq!(limit_key("POST", "/contact", LimitFor::Client, None, None), "POST /contact client:unknown");

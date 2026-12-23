@@ -574,7 +574,7 @@ impl SessionCtl {
     ///
     /// **A login that fails leaves the visitor as they were.** The steps are in this order (2026-12-13; before, the
     /// earlier session was ended first, and a login refused for its values, or one whose write failed, left the
-    /// visitor signed out):
+    /// visitor logged out):
     ///
     /// 1. The values are checked. Values that are refused (a key with a character outside the allowed ones, or more
     ///    than 2 KB in total: `Reject::BadRequest`) end here: nothing was written, and the earlier session stands.
@@ -894,7 +894,7 @@ impl SessionCtl {
     ///   the right form with an ID of their own (the Origin check passes a request with neither `Origin` nor
     ///   `Sec-Fetch-Site`, as from curl), and a marker for each would be a KV key kept 400 days at no cost to the sender.
     ///   A deletion leaves nothing. It does cost one KV delete each time, from the delete allowance (not the write
-    ///   allowance a login uses), and a logout needs no sign-in: where a site's login asks for a password, this is the
+    ///   allowance a login uses), and a logout needs no login: where a site's login asks for a password, this is the
     ///   KV operation anyone can cause. Such requests can use the allowance up. A deletion that fails fails the logout
     ///   (2026-12-12; from 2026-11-29 it was logged and the logout succeeded, with the cookie deleted for a session
     ///   that, if there was one, was not ended): the deletion is the one thing that ends such a session, and `Ok`
@@ -1051,7 +1051,7 @@ impl SessionCtl {
         (hooks.session_retry)(&self.env, value.as_str()).await.ok_or(Reject::BadRequest)
     }
 
-    /// Changes a setting of the current session (D28). `Reject::Login` if not signed in.
+    /// Changes a setting of the current session (D28). `Reject::Login` if not logged in.
     /// The expiry is not extended (it stays as at login, aligned with the cookie Max-Age).
     ///
     /// Adds just this key to the settings re-read from KV and writes them back. KV has no conditional writes, so
@@ -1063,7 +1063,7 @@ impl SessionCtl {
     /// session already stored; the local KV of `hermet dev` has no such limit and would let it pass. So this is refused
     /// everywhere, as a 500 whose log line says what to write: `start(user, member, &[(key, value)])` stores the values
     /// in its one write. (Until 2026-11-30 it answered 401 to a guest and wrote to the retired session for someone
-    /// signed in.) After `end`, or a `start` that failed, there is no session: `Reject::Login`.
+    /// logged in.) After `end`, or a `start` that failed, there is no session: `Reject::Login`.
     pub async fn set(&self, key: &str, value: &str) -> std::result::Result<(), Reject> {
         let id = match crate::set_target(self.started.borrow().is_some(), self.cookie_retired.get(), self.cookie.as_deref().map(|cookie| cookie.id.as_str()), self.current.is_some()) {
             Ok(id) => id,
@@ -1072,7 +1072,7 @@ impl SessionCtl {
                     "sessions().set({key:?}, …) was called after sessions().start(…) in the same request. Give the session its first values in start: start(user, member, &[({key:?}, value)]). (KV takes one write a second to a key; start has just made it)"
                 ))))
             }
-            Err(crate::SetRefused::NotSignedIn) => return Err(Reject::Login),
+            Err(crate::SetRefused::NotLoggedIn) => return Err(Reject::Login),
         };
         let text = self.kv()?.get(&crate::session_key(id)).text().await.map_err(kv_err)?;
         let mut stored = text.and_then(|t| serde_json::from_str::<StoredSession>(&t).ok()).ok_or(Reject::Login)?;
@@ -1094,7 +1094,7 @@ impl SessionCtl {
     /// Until the KV write reaches everywhere, other data centers may still let it through.
     ///
     /// Sessions created in the same millisecond are revoked too (`created <= marker`). Only a session `start`ed afterwards within this request
-    /// is created with a time after the marker, so it is not revoked (for signing back in after changing a password or plan).
+    /// is created with a time after the marker, so it is not revoked (for logging back in after changing a password or plan).
     /// Clocks at other locations can differ by a few milliseconds, so a session created elsewhere at almost the same time can go either way.
     ///
     /// **Where the Worker has the record** (a mode with `Worker::websockets`, or with `Worker::revocation_record`),
@@ -1324,17 +1324,17 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 }
 
 
-/// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::SignedInApiGet`] and
+/// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::LoggedInApiGet`] and
 /// [`context::WebSocket`] (split out of `Deps` 2026-11-21 after review; Hermet's own since #317: a site has the contexts).
 ///
 /// It has `bindings()`, `shared()`, `cookie()`, and `login_url()`, and no way to `Deps`.
-/// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a signed-in user just follows
+/// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a logged-in user just follows
 /// a link on another site (the session cookie is `SameSite=Lax`, so it is sent on top-level navigation).
 /// They cannot be called, by type, so that merely opening a link cannot log out, revoke, or purge (which is rate limited).
 ///
 /// Writes to D1 and KV are not blocked by type. Recording the fact that a page was opened (browsing history etc.) can go in a GET.
 /// Operations that need the user's intent, such as purchases, contract changes, or granting permissions, go in a form or `Api::post`.
-/// The signed-in user is read from the context's `session()`.
+/// The logged-in user is read from the context's `session()`.
 #[derive(Clone)]
 pub(crate) struct GetDeps {
     bindings: Bindings,
@@ -1365,7 +1365,7 @@ impl GetDeps {
         self.bindings.shared()
     }
 
-    /// A request cookie value (a cart, etc.). Sign-in state is decided from the session.
+    /// A request cookie value (a cart, etc.). Login state is decided from the session.
     pub(crate) fn cookie(&self, name: &str) -> Option<String> {
         self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
     }
@@ -1927,7 +1927,7 @@ pub enum Reject {
     BadRequest,
     /// 401: login required
     Login,
-    /// 403: signed in, but this member type may not do it. For a handler that decides this itself. (`.only_for(…)` on a
+    /// 403: logged in, but this member type may not do it. For a handler that decides this itself. (`.only_for(…)` on a
     /// form or an API answers the same status from the Gate, without calling the handler.)
     Forbidden,
     /// 404: no such entry point (refuses an entry point that cannot be used for lack of configuration, without revealing it exists)
@@ -1956,7 +1956,7 @@ pub enum Reject {
 /// this visitor sent. The view is an ordinary template, so the input is escaped as any other value.
 ///
 /// The form is in the HTML as rendered: it is there without JS. The Server Islands of the document (a header that shows who
-/// is signed in) run as on a page and arrive as on a page.
+/// is logged in) run as on a page and arrive as on a page.
 ///
 /// The Islands get no path values (`RouteParams` is empty): a form's path has none. Show the form's own page, or one
 /// whose Islands do not read a `{param}`. A page of another path whose Islands read its values (a product page, from a
@@ -2074,7 +2074,7 @@ impl From<Error> for Reject {
 }
 
 // `params.require("name")?` in a `load` or a Server Island (hermet::Result) and in a handler that returns Reject
-// (at `signed_in(…)`): the same error, handled the way each of them handles any other
+// (at `logged_in(…)`): the same error, handled the way each of them handles any other
 impl From<crate::MissingRouteParam> for Error {
     fn from(e: crate::MissingRouteParam) -> Self {
         Error::RustError(e.to_string())
@@ -3046,12 +3046,12 @@ enum ApiHandle {
 enum Caller {
     /// Whoever asks (a path alone)
     Anyone,
-    /// A signed-in user, and with a list one of these member types ([`signed_in`], [`only_for`])
-    SignedIn(Option<Vec<Member>>),
+    /// A logged-in user, and with a list one of these member types ([`logged_in`], [`only_for`])
+    LoggedIn(Option<Vec<Member>>),
 }
 
 /// An API endpoint: [`Api::post`] (POST, JSON in and out) or [`Api::get`] at a path alone (GET, JSON). Callable only from
-/// the same site, and never cached. [`Api::get`] at a path with who gets the answer is a [`CachedApi`] or a [`SignedInApi`].
+/// the same site, and never cached. [`Api::get`] at a path with who gets the answer is a [`CachedApi`] or a [`LoggedInApi`].
 pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
@@ -3069,14 +3069,14 @@ impl Query {
     }
 }
 
-/// What [`Api::post`] takes first: the path alone (whoever asks), or the path with who may call it: [`signed_in`] and
+/// What [`Api::post`] takes first: the path alone (whoever asks), or the path with who may call it: [`logged_in`] and
 /// [`only_for`].
 ///
 /// `M` is inferred.
 #[diagnostic::on_unimplemented(
     message = "`Api::post` cannot take this route with this handler",
     label = "not a route `Api::post` takes",
-    note = "write the path (`\"/api/cart\"`: whoever asks, a guest too), `signed_in(\"/api/cart\")` or `only_for([EDITOR], \"/api/approve\")`",
+    note = "write the path (`\"/api/cart\"`: whoever asks, a guest too), `logged_in(\"/api/cart\")` or `only_for([EDITOR], \"/api/approve\")`",
     note = "`shared(…)` and `bundled(…)` are for an answer that is cached, and a POST is never cached"
 )]
 pub trait PostRoute<F, M = ()> {
@@ -3096,19 +3096,19 @@ where
     }
 }
 
-impl<F, Fut, V> PostRoute<F, (Fut, V)> for SignedInRoute<'_>
+impl<F, Fut, V> PostRoute<F, (Fut, V)> for LoggedInRoute<'_>
 where
-    F: Fn(context::SignedInApiPost, ApiBody) -> Fut + 'static,
+    F: Fn(context::LoggedInApiPost, ApiBody) -> Fut + 'static,
     Fut: Future<Output = std::result::Result<Json<V>, Reject>> + 'static,
     V: serde::Serialize + 'static,
 {
     fn post_at(self, handle: F) -> Api {
         let handle: WriteFn = Box::new(move |deps, session, body| match session {
-            Some(session) => json_answer(handle(context::SignedInApiPost::new(deps, session), ApiBody(body))),
+            Some(session) => json_answer(handle(context::LoggedInApiPost::new(deps, session), ApiBody(body))),
             // The Gate has answered a guest before the body was read (`write`): this is not reached
             None => Box::pin(async { Err(Reject::Login) }),
         });
-        Api { pattern: fixed_write_path(self.path), handle: ApiHandle::Post(handle, Caller::SignedIn(self.only_for)), limits: Vec::new() }
+        Api { pattern: fixed_write_path(self.path), handle: ApiHandle::Post(handle, Caller::LoggedIn(self.only_for)), limits: Vec::new() }
     }
 }
 
@@ -3127,7 +3127,7 @@ fn json_answer<V: serde::Serialize + 'static>(answer: impl Future<Output = std::
     label = "the member types are written with the path",
     note = "before: `Api::get(\"/x\", handler).only_for([EDITOR])`",
     note = "after:  `Api::get(only_for([EDITOR], \"/x\"), handler)`, with `use hermet::only_for;` (`Api::post` in the same way)",
-    note = "the handler takes `context::SignedInApiGet` or `context::SignedInApiPost`, whose `session()` is a `&Session`. A GET returns `Text::json(&value)?` for JSON"
+    note = "the handler takes `context::LoggedInApiGet` or `context::LoggedInApiPost`, whose `session()` is a `&Session`. A GET returns `Text::json(&value)?` for JSON"
 )]
 pub trait OnlyForIsOnTheRoute {}
 
@@ -3138,24 +3138,24 @@ impl Api {
     /// | Written | Who | `ctx` |
     /// |---|---|---|
     /// | `"/api/vote"` | who asks, a guest too | [`context::ApiPost`]: the session is an `Option<&Session>` |
-    /// | [`signed_in`]`("/api/cart")` | a signed-in user; a guest gets 401 | [`context::SignedInApiPost`]: the session is a `&Session` |
+    /// | [`logged_in`]`("/api/cart")` | a logged-in user; a guest gets 401 | [`context::LoggedInApiPost`]: the session is a `&Session` |
     /// | [`only_for`]`([EDITOR], "/api/approve")` | these member types; a guest gets 401, another member type 403 | the same |
     ///
     /// The handler receives what it may do and, apart from it, what was sent ([`ApiBody`]):
-    /// `async fn add(ctx: context::SignedInApiPost, body: ApiBody) -> Result<Json<T>, Reject>`.
+    /// `async fn add(ctx: context::LoggedInApiPost, body: ApiBody) -> Result<Json<T>, Reject>`.
     ///
     /// ```
-    /// use hermet::{only_for, signed_in, Api, Json, Member};
+    /// use hermet::{only_for, logged_in, Api, Json, Member};
     /// const EDITOR: Member = Member::new("editor");
     /// # fn app(app: hermet::App) -> hermet::App {
     /// app.api(Api::post("/api/vote", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
-    ///     .api(Api::post(signed_in("/api/cart"), |ctx, body| async move { Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
+    ///     .api(Api::post(logged_in("/api/cart"), |ctx, body| async move { Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
     ///     .api(Api::post(only_for([EDITOR], "/api/approve"), |ctx, _body| async move { Ok(Json::new(ctx.session().member.name())) }))
     /// # }
     /// ```
     ///
     /// Who may call it is decided right after the Origin check, before anything about the body is looked at, and the
-    /// handler is not called for anyone else. The path is fixed, at `signed_in(…)` and `only_for(…)` too: what the call is
+    /// handler is not called for anyone else. The path is fixed, at `logged_in(…)` and `only_for(…)` too: what the call is
     /// about goes in the body.
     pub fn post<M, F, R: PostRoute<F, M>>(route: R, handle: F) -> Api {
         route.post_at(handle)
@@ -3178,17 +3178,17 @@ impl Api {
     /// | Written | Who | `ctx` | The handler returns |
     /// |---|---|---|---|
     /// | `"/api/favorites"` | who asks, a guest too | [`context::ApiGet`]: the session is an `Option<&Session>` | a value, sent as JSON |
-    /// | [`signed_in`]`("/receipt.pdf")` | a signed-in user | [`context::SignedInApiGet`]: the session is a `&Session` | [`Text`] or [`File`] |
+    /// | [`logged_in`]`("/receipt.pdf")` | a logged-in user | [`context::LoggedInApiGet`]: the session is a `&Session` | [`Text`] or [`File`] |
     /// | [`only_for`]`([EDITOR], "/report.csv")` | these member types | the same | the same |
     /// | [`shared`]`("/feed.xml")` | everyone, the same answer | [`context::SharedApiGet`]: no session, cookie or query | [`Text`] or [`File`] |
     /// | [`bundled`]`("/robots.txt")` | everyone, from what is in the Worker alone | [`context::BundledApiGet`] | [`Text`] |
     ///
     /// ```
-    /// use hermet::{bundled, only_for, shared, signed_in, Api, Cache, File, FileKind, Member, Text};
+    /// use hermet::{bundled, only_for, shared, logged_in, Api, Cache, File, FileKind, Member, Text};
     /// const EDITOR: Member = Member::new("editor");
     /// # fn app(app: hermet::App) -> hermet::App {
     /// app.api(Api::get("/api/hello", |ctx| async move { Ok(ctx.query().get("name").map(str::to_string)) }))
-    ///     .api(Api::get(signed_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }))
+    ///     .api(Api::get(logged_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }))
     ///     .api(Api::get(only_for([EDITOR], "/report.csv"), |_ctx| async { Ok(File::bytes(FileKind::Csv, b"id\n".to_vec())) }))
     ///     .api(Api::get(shared("/audio/{name}"), |ctx| async move {
     ///         Ok(File::r2(FileKind::Mpeg, "AUDIO", &format!("shared/{}.mp3", ctx.params().require("name")?)))
@@ -3201,7 +3201,7 @@ impl Api {
     /// `Option` that is `None` is the JSON value `null`, with 200. A handler that returns nothing but `Ok(None)` says which
     /// it would have returned, `Ok(None::<Text>)`.
     ///
-    /// At a path alone, and at `signed_in(…)` and `only_for(…)`:
+    /// At a path alone, and at `logged_in(…)` and `only_for(…)`:
     ///
     /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache. Responses,
     ///   refusals included, are `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`
@@ -4708,7 +4708,7 @@ impl<Lc> Page<Lc> {
     }
 
     /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Shared Renderer.
-    /// If not signed in, 302 to the login page (401 if there is no `App::guest_redirect`). If the member type is not allowed, 403.
+    /// If not logged in, 302 to the login page (401 if there is no `App::guest_redirect`). If the member type is not allowed, 403.
     /// If omitted, the page is served to everyone.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());
@@ -4831,13 +4831,13 @@ type TextFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<Text>>>>;
 type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>>>>;
 
 /// What [`Api::get`] takes first: the path alone (JSON, never cached), or the path with who gets the answer:
-/// [`shared`] and [`bundled`] (everyone, cached), [`signed_in`] and [`only_for`] (per user, never cached).
+/// [`shared`] and [`bundled`] (everyone, cached), [`logged_in`] and [`only_for`] (per user, never cached).
 ///
 /// `M` is inferred.
 #[diagnostic::on_unimplemented(
     message = "`Api::get` cannot take this route with this handler",
     label = "not a route `Api::get` takes",
-    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `signed_in(\"/receipt.pdf\")` or `only_for([EDITOR], \"/report.csv\")` (per user, never cached)",
+    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `logged_in(\"/receipt.pdf\")` or `only_for([EDITOR], \"/report.csv\")` (per user, never cached)",
     note = "`per_member(…)` and `per_member_bundled(…)` are for pages, and so are the kinds of `App::routes()`: a feed or a file has no language"
 )]
 pub trait ApiRoute<F, M = ()> {
@@ -5008,55 +5008,55 @@ impl CachedApiAt<Bundled> {
     }
 }
 
-/// The path of an API that answers only a signed-in user ([`signed_in`], [`only_for`]).
+/// The path of an API that answers only a logged-in user ([`logged_in`], [`only_for`]).
 #[must_use]
-pub struct SignedInRoute<'a> {
+pub struct LoggedInRoute<'a> {
     path: &'a str,
     only_for: Option<Vec<Member>>,
 }
 
-/// The path of an API for a signed-in user, for [`Api::get`] and [`Api::post`]: a guest gets 401, and the handler receives
-/// [`context::SignedInApiGet`] or [`context::SignedInApiPost`], whose session is a `&Session`. Never cached. See
-/// [`SignedInApi`] for a GET.
+/// The path of an API for a logged-in user, for [`Api::get`] and [`Api::post`]: a guest gets 401, and the handler receives
+/// [`context::LoggedInApiGet`] or [`context::LoggedInApiPost`], whose session is a `&Session`. Never cached. See
+/// [`LoggedInApi`] for a GET.
 ///
 /// Such an answer has no cache to choose:
 ///
 /// ```compile_fail,E0599
-/// use hermet::{signed_in, Api, Cache, Text};
-/// let _ = Api::get(signed_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }).cache(Cache::Ttl(60));
+/// use hermet::{logged_in, Api, Cache, Text};
+/// let _ = Api::get(logged_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }).cache(Cache::Ttl(60));
 /// ```
-pub fn signed_in(path: &str) -> SignedInRoute<'_> {
-    SignedInRoute { path, only_for: None }
+pub fn logged_in(path: &str) -> LoggedInRoute<'_> {
+    LoggedInRoute { path, only_for: None }
 }
 
-/// As [`signed_in`], for these member types only: a guest gets 401 and another member type 403, without the handler.
+/// As [`logged_in`], for these member types only: a guest gets 401 and another member type 403, without the handler.
 ///
 /// `Api::get(only_for([EDITOR], "/report"), report)`, `Api::post(only_for([EDITOR], "/approve"), approve)`. This is the one
 /// place an API says its member types; a page and a form say them with `.only_for(…)`. Written after the API, the member
 /// types come too late to give its handler a `&Session`, so that does not compile:
 ///
 /// ```compile_fail,E0277
-/// use hermet::{signed_in, Api, Member, Text};
+/// use hermet::{logged_in, Api, Member, Text};
 /// const EDITOR: Member = Member::new("editor");
-/// let _ = Api::get(signed_in("/report"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+/// let _ = Api::get(logged_in("/report"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
 /// ```
-pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> SignedInRoute<'_> {
-    SignedInRoute { path, only_for: Some(members.into_iter().collect()) }
+pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> LoggedInRoute<'_> {
+    LoggedInRoute { path, only_for: Some(members.into_iter().collect()) }
 }
 
-impl<F, Fut, R> ApiRoute<F, (Fut, R)> for SignedInRoute<'_>
+impl<F, Fut, R> ApiRoute<F, (Fut, R)> for LoggedInRoute<'_>
 where
-    F: Fn(context::SignedInApiGet) -> Fut + 'static,
+    F: Fn(context::LoggedInApiGet) -> Fut + 'static,
     Fut: Future<Output = std::result::Result<R, Reject>> + 'static,
     R: PrivateReply,
 {
-    type At = SignedInApi;
-    fn get_at(self, handle: F) -> SignedInApi {
-        SignedInApi { pattern: Pattern::parse(self.path), load: R::load(handle), only_for: self.only_for, limits: Vec::new() }
+    type At = LoggedInApi;
+    fn get_at(self, handle: F) -> LoggedInApi {
+        LoggedInApi { pattern: Pattern::parse(self.path), load: R::load(handle), only_for: self.only_for, limits: Vec::new() }
     }
 }
 
-type PrivateFn<T> = Box<dyn Fn(context::SignedInApiGet) -> Boxed<std::result::Result<Option<T>, Reject>>>;
+type PrivateFn<T> = Box<dyn Fn(context::LoggedInApiGet) -> Boxed<std::result::Result<Option<T>, Reject>>>;
 
 #[doc(hidden)]
 pub enum PrivateLoad {
@@ -5064,7 +5064,7 @@ pub enum PrivateLoad {
     File(PrivateFn<File>),
 }
 
-/// What the handler of a GET API at [`signed_in`] or [`only_for`] returns: [`Text`] or [`File`], or `Option` of it (`None`
+/// What the handler of a GET API at [`logged_in`] or [`only_for`] returns: [`Text`] or [`File`], or `Option` of it (`None`
 /// is a 404). JSON is `Text::json(&value)?`.
 #[diagnostic::on_unimplemented(
     message = "a handler at this route cannot return `{Self}`",
@@ -5073,25 +5073,25 @@ pub enum PrivateLoad {
 )]
 pub trait PrivateReply: Sized {
     #[doc(hidden)]
-    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad;
+    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad;
 }
 impl PrivateReply for Option<Text> {
-    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
         PrivateLoad::Text(Box::new(move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for Text {
-    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
         PrivateLoad::Text(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
     }
 }
 impl PrivateReply for Option<File> {
-    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
         PrivateLoad::File(Box::new(move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for File {
-    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
         PrivateLoad::File(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
     }
 }
@@ -5100,7 +5100,7 @@ impl PrivateReply for File {
 #[diagnostic::on_unimplemented(
     message = "a handler at a path alone returns a value to send as JSON, and `{Self}` is not one",
     label = "a path alone answers JSON",
-    note = "`Text` and `File` go with who gets them: `shared(…)` or `bundled(…)` (the same for everyone, cached), `signed_in(…)` or `only_for(…)` (per user, never cached)",
+    note = "`Text` and `File` go with who gets them: `shared(…)` or `bundled(…)` (the same for everyone, cached), `logged_in(…)` or `only_for(…)` (per user, never cached)",
     note = "for a value of your own, add `#[derive(serde::Serialize)]` to its type"
 )]
 pub trait JsonValue: serde::Serialize {}
@@ -5143,7 +5143,7 @@ impl File {
     }
 }
 
-/// An answer per user: what [`Api::get`] makes at [`signed_in`] or [`only_for`].
+/// An answer per user: what [`Api::get`] makes at [`logged_in`] or [`only_for`].
 ///
 /// - Runs only in the Gate. Never enters the cache; responses always have `Cache-Control: private, no-store`
 /// - **Every request is checked against the session, each Range request included** (and `only_for(…)`). The URL does not
@@ -5156,14 +5156,14 @@ impl File {
 ///   previous version). A [`Text`] is returned whole
 /// - Adds `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`
 /// - Without a session the handler is not called, so a handler for one user's data cannot be reached by a guest by mistake
-pub struct SignedInApi {
+pub struct LoggedInApi {
     pattern: Pattern,
     load: PrivateLoad,
     only_for: Option<Vec<Member>>,
     limits: Vec<crate::Limit>,
 }
 
-impl SignedInApi {
+impl LoggedInApi {
     /// As [`Api::only_for`]: says where the member types go.
     #[doc(hidden)]
     pub fn only_for<M: OnlyForIsOnTheRoute>(self, _members: M) -> Self {
@@ -5184,7 +5184,7 @@ impl SignedInApi {
 #[diagnostic::on_unimplemented(
     message = "`Download` is now part of `Api::get`, with who gets the answer on the path",
     label = "written as `.api(Api::get(…))`",
-    note = "`.download(Download::private(\"/x\", handler))` is `.api(Api::get(signed_in(\"/x\"), handler))`, and with `.only_for([EDITOR])` it is `.api(Api::get(only_for([EDITOR], \"/x\"), handler))`",
+    note = "`.download(Download::private(\"/x\", handler))` is `.api(Api::get(logged_in(\"/x\"), handler))`, and with `.only_for([EDITOR])` it is `.api(Api::get(only_for([EDITOR], \"/x\"), handler))`",
     note = "`Download::public` and `Download::public_file` are `Api::get(shared(\"/x\"), handler)`, and `Download::bundled` is `Api::get(bundled(\"/x\"), handler)`"
 )]
 pub trait DownloadIsApiGet {}
@@ -5199,7 +5199,7 @@ pub trait DownloadIsApiGet {}
 #[doc(hidden)]
 pub struct Download;
 impl Download {
-    pub fn private<F: DownloadIsApiGet>(_path: &str, _handle: F) -> SignedInApi {
+    pub fn private<F: DownloadIsApiGet>(_path: &str, _handle: F) -> LoggedInApi {
         unreachable!("no type is DownloadIsApiGet")
     }
     pub fn public<F: DownloadIsApiGet>(_path: &str, _load: F) -> CachedApiAt<Live> {
@@ -5232,9 +5232,9 @@ impl IntoApi for CachedApi {
         app.add_cached_api(self)
     }
 }
-impl IntoApi for SignedInApi {
+impl IntoApi for LoggedInApi {
     fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
-        app.add_signed_in_api(self)
+        app.add_logged_in_api(self)
     }
 }
 
@@ -5324,7 +5324,7 @@ impl Webhook {
 enum GetRoute<'a> {
     Page(&'a Page),
     Cached(&'a CachedApi),
-    SignedIn(&'a SignedInApi),
+    LoggedIn(&'a LoggedInApi),
 }
 
 /// The site's manifest (plan 5.4).
@@ -5357,7 +5357,7 @@ pub(crate) struct AppCore {
     forms: Vec<FormRoute>,
     apis: Vec<Api>,
     cached: Vec<CachedApi>,
-    signed_in: Vec<SignedInApi>,
+    logged_in: Vec<LoggedInApi>,
     webhooks: Vec<Webhook>,
     pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
@@ -5427,7 +5427,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), signed_in: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -6466,7 +6466,7 @@ impl<L: SiteLocale> App<L> {
             Some((GetRoute::Page(chosen), _)) if own.is_some_and(|own| std::ptr::eq(chosen, own)) => None,
             Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
             Some((GetRoute::Cached(a), _)) => Some(("the GET API", a.pattern.source())),
-            Some((GetRoute::SignedIn(a), _)) => Some(("the GET API", a.pattern.source())),
+            Some((GetRoute::LoggedIn(a), _)) => Some(("the GET API", a.pattern.source())),
             None => None,
         }
         .or_else(|| self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
@@ -6477,9 +6477,9 @@ impl<L: SiteLocale> App<L> {
     fn get_route_at(&self, path: &str) -> Option<(&'static str, String)> {
         let pages = self.core.pages.iter().map(|p| ("the page", &p.pattern));
         let cached = self.core.cached.iter().map(|a| ("the GET API", &a.pattern));
-        let signed_in = self.core.signed_in.iter().map(|a| ("the GET API", &a.pattern));
+        let logged_in = self.core.logged_in.iter().map(|a| ("the GET API", &a.pattern));
         let apis = self.core.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
-        pages.chain(cached).chain(signed_in).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
+        pages.chain(cached).chain(logged_in).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
     }
 
     /// Declares the R2 location that files the same for everyone (a `File` at `shared(…)`) may read: a bucket (binding name) and a key prefix.
@@ -6738,7 +6738,7 @@ impl<L: SiteLocale> App<L> {
         Some(match self.find_get(path)?.0 {
             GetRoute::Page(p) => &p.pattern,
             GetRoute::Cached(a) => &a.pattern,
-            GetRoute::SignedIn(a) => &a.pattern,
+            GetRoute::LoggedIn(a) => &a.pattern,
         })
     }
 
@@ -6921,13 +6921,13 @@ impl<L: SiteLocale> App<L> {
         self.page(ask_page).add_form(ask).page(code_page).add_form(check)
     }
 
-    /// Picks the one page or GET API with a kind on its path (`shared(…)`, `signed_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
+    /// Picks the one page or GET API with a kind on its path (`shared(…)`, `logged_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
     /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Shared Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
         let pages = self.core.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
         let cached = self.core.cached.iter().map(|a| (&a.pattern, GetRoute::Cached(a)));
-        let signed_in = self.core.signed_in.iter().map(|a| (&a.pattern, GetRoute::SignedIn(a)));
-        crate::best_match(pages.chain(cached).chain(signed_in), path)
+        let logged_in = self.core.logged_in.iter().map(|a| (&a.pattern, GetRoute::LoggedIn(a)));
+        crate::best_match(pages.chain(cached).chain(logged_in), path)
     }
 
     fn find(&self, path: &str) -> Option<(&Page, RouteParams)> {
@@ -6943,9 +6943,9 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    fn add_signed_in_api(mut self, api: SignedInApi) -> Self {
+    fn add_logged_in_api(mut self, api: LoggedInApi) -> Self {
         self.check_get("GET API", &api.pattern);
-        self.core.signed_in.push(api);
+        self.core.logged_in.push(api);
         self
     }
 
@@ -6986,7 +6986,7 @@ impl<L: SiteLocale> App<L> {
             .map(|p| &p.pattern)
             .chain(self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
             .chain(self.core.cached.iter().map(|a| &a.pattern))
-            .chain(self.core.signed_in.iter().map(|a| &a.pattern))
+            .chain(self.core.logged_in.iter().map(|a| &a.pattern))
     }
 
     /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
@@ -7856,7 +7856,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
         Some((GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _)) => return public_file(&req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
-        Some((GetRoute::SignedIn(api), params)) => return signed_in_api(app, &req, env, &url, &path, api, params).await,
+        Some((GetRoute::LoggedIn(api), params)) => return logged_in_api(app, &req, env, &url, &path, api, params).await,
         Some((GetRoute::Page(page), params)) => (page, params),
         None => {
             // On a site with languages, a path that is no page in its language comes here (`lookup_path` gives the
@@ -8196,10 +8196,10 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // input that is not accepted. Read here, before the body is (the headers borrow the request)
     let referer = headers.get("referer")?;
     // Who may send it: what is declared on the form, and what the path of the API says
-    let (signed_in, only_for) = match &route {
+    let (logged_in, only_for) = match &route {
         Kind::Form(f) => (false, f.only_for.as_deref()),
         Kind::Api(_, Caller::Anyone, _) => (false, None),
-        Kind::Api(_, Caller::SignedIn(only_for), _) => (true, only_for.as_deref()),
+        Kind::Api(_, Caller::LoggedIn(only_for), _) => (true, only_for.as_deref()),
     };
     let limits: &[crate::Limit] = match &route {
         Kind::Form(f) => &f.limits,
@@ -8208,7 +8208,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
     let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
     let mut loaded = None;
-    if signed_in || only_for.is_some() {
+    if logged_in || only_for.is_some() {
         let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
         let guest_to = match &route {
@@ -8225,7 +8225,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), guest_to)? {
             return Ok(refused);
         }
-        if signed_in && session.is_none() {
+        if logged_in && session.is_none() {
             return plain(401, "Unauthorized");
         }
         loaded = Some((id, session));
@@ -8473,11 +8473,11 @@ async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result
     Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_status(status).with_headers(headers))
 }
 
-/// A GET API per user (`Api::get(signed_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
+/// A GET API per user (`Api::get(logged_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
 /// of [`admit_get`] come before the handler. Responses, refusals included, are `private, no-store`.
-async fn signed_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &SignedInApi, params: RouteParams) -> Result<Response> {
+async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams) -> Result<Response> {
     let head = req.method() == Method::Head;
-    let mut res = signed_in_api_inner(app, req, env, url, path, api, params, head).await?;
+    let mut res = logged_in_api_inner(app, req, env, url, path, api, params, head).await?;
     let h = res.headers_mut();
     h.set("cache-control", "private, no-store")?;
     h.set("x-content-type-options", "nosniff")?;
@@ -8486,7 +8486,7 @@ async fn signed_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, pa
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn signed_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &SignedInApi, params: RouteParams, head: bool) -> Result<Response> {
+async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, head: bool) -> Result<Response> {
     let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), true, api.only_for.as_deref(), &api.limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
@@ -8494,7 +8494,7 @@ async fn signed_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
     // admit_get has answered a guest already
     let Some(session) = session else { return plain(401, "Unauthorized") };
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    let ctx = context::SignedInApiGet::new(deps, session, params, query);
+    let ctx = context::LoggedInApiGet::new(deps, session, params, query);
     let load = match &api.load {
         PrivateLoad::File(load) => load,
         PrivateLoad::Text(load) => {
@@ -9027,7 +9027,7 @@ pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
 }
 
 /// `only_for` on a form or an API: a guest gets 401 and a member type not in the list 403, status codes only (as
-/// at `signed_in(…)`). `None` when the request may go on to the handler.
+/// at `logged_in(…)`). `None` when the request may go on to the handler.
 ///
 /// A manifest that can never let anyone in is a mistake in the site, not a refusal: `only_for` without `App::sessions`
 /// (every request would be a guest) or with an empty list answers 500, with the reason in the log.
@@ -9076,13 +9076,13 @@ struct Admitted {
 }
 
 /// The checks before the handler of every GET API of the Gate, in this order: the same origin (403), who may call it (401,
-/// 403), the query (400), the declared limits (429). `signed_in`: without a session, 401 (`signed_in(…)`, `only_for(…)`).
+/// 403), the query (400), the declared limits (429). `logged_in`: without a session, 401 (`logged_in(…)`, `only_for(…)`).
 /// The same function for each kind of route, so that the order is the same. `Err` is the refusal.
 ///
 /// `path` is the request's and `route` the one in the manifest (`/audio/{id}`): a limit counts for the route, whatever the
 /// values in the path are.
 #[allow(clippy::too_many_arguments)]
-async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, signed_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
+async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, logged_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
     let headers = req.headers();
     let site = headers.get("sec-fetch-site")?;
     let origin = headers.get("origin")?;
@@ -9094,12 +9094,12 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     // after the query, so a broken query costs no KV reads, as before
     let cookie_header = headers.get("cookie")?;
     let mut loaded = None;
-    if signed_in || only_for.is_some() {
+    if logged_in || only_for.is_some() {
         let (_, session) = load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
             return Ok(Err(refused));
         }
-        if signed_in && session.is_none() {
+        if logged_in && session.is_none() {
             return plain(401, "Unauthorized").map(Err);
         }
         loaded = Some(session);
@@ -9456,7 +9456,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
         }
         Some((GetRoute::Page(page), params)) => (page, params),
         // Per-user files are served by the Gate alone and never rendered here
-        Some((GetRoute::SignedIn(_), _)) | None => {
+        Some((GetRoute::LoggedIn(_), _)) | None => {
             return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
         }
     };

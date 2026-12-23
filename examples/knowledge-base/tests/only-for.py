@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Who may call an API, in a running Worker: the path of a POST API and of a GET API says it (`signed_in(…)`, `only_for(…)`).
+# Who may call an API, in a running Worker: the path of a POST API and of a GET API says it (`logged_in(…)`, `only_for(…)`).
 # The checks build served by hermet dev with local storage.
 #   hermet build --mode local-checks && KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py
 # The build has two APIs for the editor alone and one that counts how often their handlers ran
@@ -7,7 +7,7 @@
 # refused request leaves the count as it was (the Gate answered; the handler was not called); a guest whose request is
 # also malformed (wrong content type, a body over the limit, an undecodable query) still gets 401, so who may call is
 # decided before the body and the query are looked at; HEAD on the GET API follows GET; another site gets 403 first.
-# The POST API at signed_in(…) lets in any signed-in user, in the same order of checks.
+# The POST API at logged_in(…) lets in any logged-in user, in the same order of checks.
 # The GET APIs that answer a text and a file: the same statuses in the same order, for a part of the file
 # (Range) and for HEAD too, and never cached. (Their limit is in examples/websocket-checks/tests/members.py.) A handler that
 # returns None: null with 200 for JSON, 404 for a text and a file.
@@ -48,7 +48,7 @@ def calls():
     c = json.loads(b)
     return c["post"], c["get"]
 def ran():
-    return json.loads(req("/checks/only-for/calls", headers=SAME)[2])["signed_in"]
+    return json.loads(req("/checks/only-for/calls", headers=SAME)[2])["logged_in"]
 POST, GET = "/checks/only-for/post", "/checks/only-for/get"
 writer, alice, editor = login("only-for-writer"), login("alice"), login(EDITOR)
 start = calls()
@@ -72,18 +72,18 @@ check("POST API, the editor: 200, and the handler ran once", s == 200 and calls(
 s, h, b = req(POST, "POST", ORIGIN + ["content-type: text/plain"], "x", editor)
 check("POST API, the editor with the wrong content type: 415 (the body's checks come after who may call)", s == 415 and calls() == (start[0] + 1, start[1]), f"{s}")
 
-# The POST API for any signed-in user (signed_in(…))
-MINE = "/checks/signed-in/post"; before = ran()
-check("POST signed_in, guest: 401", req(MINE, "POST", JSON, "{}")[0] == 401)
-check("POST signed_in, guest with the wrong content type: 401 (not 415)", req(MINE, "POST", ORIGIN + ["content-type: text/plain"], "x")[0] == 401)
-check("POST signed_in, guest with a 2 MB body: 401 (not 413)", req(MINE, "POST", JSON, "x" * 2_000_000)[0] == 401)
-check("POST signed_in, a writer's cookie from another site: 403", req(MINE, "POST", ["origin: https://example.com", "content-type: application/json"], "{}", writer)[0] == 403)
-check("POST signed_in: none of the refused requests called the handler", ran() == before)
+# The POST API for any logged-in user (logged_in(…))
+MINE = "/checks/logged-in/post"; before = ran()
+check("POST logged_in, guest: 401", req(MINE, "POST", JSON, "{}")[0] == 401)
+check("POST logged_in, guest with the wrong content type: 401 (not 415)", req(MINE, "POST", ORIGIN + ["content-type: text/plain"], "x")[0] == 401)
+check("POST logged_in, guest with a 2 MB body: 401 (not 413)", req(MINE, "POST", JSON, "x" * 2_000_000)[0] == 401)
+check("POST logged_in, a writer's cookie from another site: 403", req(MINE, "POST", ["origin: https://example.com", "content-type: application/json"], "{}", writer)[0] == 403)
+check("POST logged_in: none of the refused requests called the handler", ran() == before)
 # The editor's ID is fixed; a writer's is made at login (src/api/auth.rs), and its form is never the editor's
 for who, jar, own in (("a writer", writer, "w-[0-9a-f]{32}"), ("the editor", editor, "editor")):
     s, h, b = req(MINE, "POST", JSON, "{}", jar)
-    check(f"POST signed_in, {who}: 200 with their own ID", s == 200 and re.fullmatch(own, json.loads(b)) is not None, f"{s} {b[:60]}")
-check("POST signed_in: the handler ran twice", ran() == before + 2)
+    check(f"POST logged_in, {who}: 200 with their own ID", s == 200 and re.fullmatch(own, json.loads(b)) is not None, f"{s} {b[:60]}")
+check("POST logged_in: the handler ran twice", ran() == before + 2)
 
 # The GET API
 mid = calls()
@@ -110,7 +110,7 @@ CSP = "default-src 'none'; sandbox"
 def private(h): return h.get("cache-control") == PRIVATE and h.get("x-content-type-options") == "nosniff" and h.get("content-security-policy") == CSP
 PART = SAME + ["range: bytes=2-4"]
 for kind in ("text", "file"):
-    mine, theirs = f"/checks/signed-in/a/{kind}", f"/checks/editor/a/{kind}"
+    mine, theirs = f"/checks/logged-in/a/{kind}", f"/checks/editor/a/{kind}"
     before = ran()
     for method in ("GET", "HEAD"):
         for headers, asked in ((SAME, ""), (PART, " with a Range")):

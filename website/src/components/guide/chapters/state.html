@@ -15,7 +15,7 @@
 <td data-label="How the browser gets it">The Shared Renderer renders it into shared HTML, and Workers Cache shares it</td>
 </tr>
 <tr>
-<td data-label="What">Content per user (cart, favorites, the signed-in name)</td>
+<td data-label="What">Content per user (cart, favorites, the logged-in name)</td>
 <td data-label="Where it lives">Sessions and user data (in the shop sample, the cart is a separate table in the same D1 as the products)</td>
 <td data-label="How the browser gets it">The Gate reads the session, and a Server Island renders the HTML and sends it later in the same response. The browser receives HTML fragments to insert into the page</td>
 </tr>

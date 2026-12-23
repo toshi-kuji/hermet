@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(verdict(&Read::Absent, &Read::Absent, 1_000), Valid);
         // The session's own marker
         assert_eq!(verdict(&present("1"), &Read::Absent, 1_000), Ended);
-        // A revocation at or after the session was created ends it; one before does not (the user signed in again)
+        // A revocation at or after the session was created ends it; one before does not (the user logged in again)
         assert_eq!(verdict(&Read::Absent, &present("1000"), 1_000), Ended);
         assert_eq!(verdict(&Read::Absent, &present("2000"), 1_000), Ended);
         assert_eq!(verdict(&Read::Absent, &present("999"), 1_000), Valid);

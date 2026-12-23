@@ -58,7 +58,7 @@ Neither Node.js nor Wrangler is needed to run it (the tests are Node.js scripts)
 Open `http://127.0.0.1:8789/laws`. Tests (require Playwright):
 
 ```sh
-node tests/law.cjs                 # list → table of contents → article, sign in and return, favorites, no user name in the shared HTML, CSP
+node tests/law.cjs                 # list → table of contents → article, log in and return, favorites, no user name in the shared HTML, CSP
 node tests/islands.cjs             # each page's Server Islands once (an article: header and favorite; the contents: header and my-favorites)
 node tests/law-big.cjs             # with the Civil Code loaded: five-level table of contents, branch numbers, deleted ranges, columns, sub-items, ruby, sitemap, size and timing
 node tests/fonts.cjs               # opens pages with no browser cache and measures the number of fonts fetched, transfer size, and HTML size

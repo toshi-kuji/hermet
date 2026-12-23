@@ -1,6 +1,6 @@
-//! The App manifest (plan 5.4): the pages, the forms, the search API and the signed-in user's posts as CSV.
+//! The App manifest (plan 5.4): the pages, the forms, the search API and the logged-in user's posts as CSV.
 
-use hermet::{signed_in, Api, App, Cache, Form, Page, Sessions};
+use hermet::{logged_in, Api, App, Cache, Form, Page, Sessions};
 
 use crate::{api, articles, members::WRITER, pages, session};
 
@@ -32,8 +32,8 @@ pub fn app() -> App {
         .form(Form::at("/logout", api::auth::logout))
         // The keyword search: it receives the query (?q=), so it is an API, not a page. Never cached
         .api(Api::get("/api/search", api::search::search))
-        // The signed-in user's posts as a CSV file. Without a session: 401, and the handler is not called
-        .api(Api::get(signed_in("/my/posts.csv"), api::posts::csv));
+        // The logged-in user's posts as a CSV file. Without a session: 401, and the handler is not called
+        .api(Api::get(logged_in("/my/posts.csv"), api::posts::csv));
     local_checks(posting(app))
 }
 
@@ -58,9 +58,9 @@ fn posting(app: App) -> App {
 /// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.
 /// - A page whose load requires a name its route does not have, so it always answers 500 (`RouteParams::require`;
 ///   tests/reading.py with KB_CHECKS=1)
-/// - A POST API and a GET API for the editor alone (`only_for(…)`), a POST API for any signed-in user (`signed_in(…)`), and
+/// - A POST API and a GET API for the editor alone (`only_for(…)`), a POST API for any logged-in user (`logged_in(…)`), and
 ///   the count of their handlers' calls (tests/only-for.py)
-/// - GET APIs whose path says who gets the answer (`signed_in(…)`, `only_for(…)`), with a text and a file; and
+/// - GET APIs whose path says who gets the answer (`logged_in(…)`, `only_for(…)`), with a text and a file; and
 ///   what a handler that returns `None` answers, for JSON, a text and a file (tests/only-for.py)
 /// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page
 #[cfg(feature = "local-checks")]
@@ -70,10 +70,10 @@ fn local_checks(app: App) -> App {
     app.page(Page::at("/checks/route-param/{id}", pages::route_check::page()).until_deploy())
         .api(Api::post(only_for([EDITOR], "/checks/only-for/post"), only_for_check::post))
         .api(Api::get(only_for([EDITOR], "/checks/only-for/get"), only_for_check::get))
-        .api(Api::post(signed_in("/checks/signed-in/post"), only_for_check::mine))
+        .api(Api::post(logged_in("/checks/logged-in/post"), only_for_check::mine))
         .api(Api::get("/checks/only-for/calls", only_for_check::count))
-        .api(Api::get(signed_in("/checks/signed-in/{name}/text"), only_for_check::text))
-        .api(Api::get(signed_in("/checks/signed-in/{name}/file"), only_for_check::file))
+        .api(Api::get(logged_in("/checks/logged-in/{name}/text"), only_for_check::text))
+        .api(Api::get(logged_in("/checks/logged-in/{name}/file"), only_for_check::file))
         .api(Api::get(only_for([EDITOR], "/checks/editor/{name}/text"), only_for_check::text))
         .api(Api::get(only_for([EDITOR], "/checks/editor/{name}/file"), only_for_check::file))
         .api(Api::get("/checks/none/json", |_ctx| async { Ok(None::<u32>) }))

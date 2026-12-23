@@ -4,7 +4,7 @@ use hermet::Member;
 /// A writer who has logged in. A browser with its own author ID, the only kind that can post
 pub const WRITER: Member = Member::new("writer");
 
-/// The sample authors alice, bob and carol. Anyone can sign in under those names, so they are read-only:
+/// The sample authors alice, bob and carol. Anyone can log in under those names, so they are read-only:
 /// they can download the sample posts as CSV, and cannot open the posting pages or send the form
 pub const DEMO: Member = Member::new("demo");
 

@@ -422,7 +422,7 @@ jobs:
           hermet build
           hermet-check-public
           sh tests/local.sh sh -c 'python3 tests/posting.py "$KB_BASE" && python3 tests/publishing.py "$KB_BASE"'
-          # Who may call an API (tests/only-for.py): signed_in(…) and only_for(…) on the path of a POST API and of a GET API,
+          # Who may call an API (tests/only-for.py): logged_in(…) and only_for(…) on the path of a POST API and of a GET API,
           # on the checks build, which has those APIs
           hermet build --mode local-checks
           KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py

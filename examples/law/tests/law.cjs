@@ -53,7 +53,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
   await page.fill('input[name="name"]', user);
   await Promise.all([page.waitForURL((u) => u.pathname === "/law/kenpo/7"), page.click('form[action="/login"] button[type="submit"]')]);
   await island("header").locator("span").waitFor({ timeout: 10000 });
-  check("after login: back on the article page, and the header shows the name", (await island("header").textContent()).includes(`Signed in as ${user}`));
+  check("after login: back on the article page, and the header shows the name", (await island("header").textContent()).includes(`Logged in as ${user}`));
 
   // 4
   const toggle = island("favorite").locator("form");

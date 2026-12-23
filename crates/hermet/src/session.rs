@@ -10,7 +10,7 @@
 //! issue reaches neither the session store nor the record of a user's WebSocket connections. The expiry is the
 //! session's own (Unix seconds, as at login; a session is not extended), so a cookie whose session has expired is
 //! refused there too, before anything is read (Issue #322). The form of before, without the expiry
-//! ("user tag.session ID.key number.MAC", from 2026-12-13), is still read, so that nobody signs in again: the Gate
+//! ("user tag.session ID.key number.MAC", from 2026-12-13), is still read, so that nobody logs in again: the Gate
 //! reads the session store for it as before.
 
 /// The session cookie name. With `__Host-`, the browser accepts it only with Secure, Path=/, and no Domain
@@ -49,7 +49,7 @@ pub fn valid_session_id(id: &str) -> bool {
 ///
 /// Raise it when the way sessions or markers are protected changes (for example, how long markers are kept, how expiry is decided, how cookies map to KV).
 /// Sessions and markers of a previous version left in KV do not get the new protection, so raising the version makes all previous-version sessions fail
-/// (users sign in once more after the version is raised).
+/// (users log in once more after the version is raised).
 /// - 1: the form without a version (until 2026-11-18). Revocation and logout markers expired with the TTL in effect at the time
 /// - 2: markers are kept for the TTL limit (400 days) (2026-11-18)
 /// - 3: the cookie carries a MAC, and the Gate reads nothing for a cookie without one of the site's (2026-12-13). A
@@ -220,7 +220,7 @@ pub fn session_key(id: &str) -> String {
     format!("session:{id}")
 }
 
-/// The KV key of the marker for an ID that was logged out (or discarded on signing in again) (plan 7.3).
+/// The KV key of the marker for an ID that was logged out (or discarded on logging in again) (plan 7.3).
 ///
 /// Kept under a key separate from the stored session (`session:<ID>`). KV has no conditional writes, so
 /// if saving settings (read, then write back) overlaps with a logout, the deleted session can be written back.
@@ -251,7 +251,7 @@ pub enum SetRefused {
     /// `start` ran earlier in this request: the values belong in `start`, which makes the session's one write
     AfterStart,
     /// No session to change: a guest, or the cookie's session was ended in this request
-    NotSignedIn,
+    NotLoggedIn,
 }
 
 /// Which session `SessionCtl::set` changes: the one of the request's cookie, when it is still the visitor's.
@@ -259,14 +259,14 @@ pub enum SetRefused {
 /// - `started`: `start` made a session in this request. Refused whoever the visitor was: that session was written a
 ///   moment ago, and its values go in `start`.
 /// - `cookie_retired`: `end` (or a `start` whose new session was ended again) retired the cookie's ID in this request.
-/// - `id`, `signed_in`: the cookie's ID, and whether it was accepted as a session.
-pub fn set_target(started: bool, cookie_retired: bool, id: Option<&str>, signed_in: bool) -> Result<&str, SetRefused> {
+/// - `id`, `logged_in`: the cookie's ID, and whether it was accepted as a session.
+pub fn set_target(started: bool, cookie_retired: bool, id: Option<&str>, logged_in: bool) -> Result<&str, SetRefused> {
     if started {
         return Err(SetRefused::AfterStart);
     }
-    match (id, signed_in && !cookie_retired) {
+    match (id, logged_in && !cookie_retired) {
         (Some(id), true) => Ok(id),
-        _ => Err(SetRefused::NotSignedIn),
+        _ => Err(SetRefused::NotLoggedIn),
     }
 }
 
@@ -274,15 +274,15 @@ pub fn set_target(started: bool, cookie_retired: bool, id: Option<&str>, signed_
 mod tests {
     #[test]
     fn set_changes_the_cookies_session_and_no_other() {
-        // Signed in, nothing else happened: the cookie's session
+        // Logged in, nothing else happened: the cookie's session
         assert_eq!(set_target(false, false, Some("id1"), true), Ok("id1"));
-        // After start, for a guest and for someone signed in alike: the values belong in start
+        // After start, for a guest and for someone logged in alike: the values belong in start
         assert_eq!(set_target(true, false, None, false), Err(SetRefused::AfterStart));
         assert_eq!(set_target(true, true, Some("id1"), true), Err(SetRefused::AfterStart));
         // A guest; a cookie that was not accepted; a session ended in this request
-        assert_eq!(set_target(false, false, None, false), Err(SetRefused::NotSignedIn));
-        assert_eq!(set_target(false, false, Some("id1"), false), Err(SetRefused::NotSignedIn));
-        assert_eq!(set_target(false, true, Some("id1"), true), Err(SetRefused::NotSignedIn));
+        assert_eq!(set_target(false, false, None, false), Err(SetRefused::NotLoggedIn));
+        assert_eq!(set_target(false, false, Some("id1"), false), Err(SetRefused::NotLoggedIn));
+        assert_eq!(set_target(false, true, Some("id1"), true), Err(SetRefused::NotLoggedIn));
     }
 
     use super::*;

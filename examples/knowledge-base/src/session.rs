@@ -11,10 +11,10 @@ pub const SAMPLE_AUTHORS: [&str; 3] = ["alice", "bob", "carol"];
 pub const NAME: &str = "name";
 
 /// Fixed display label for the editor session (the `EDITOR_NAME` secret is never stored or rendered).
-/// Parentheses are not accepted by [`valid_name`], so no writer can sign in under this label.
+/// Parentheses are not accepted by [`valid_name`], so no writer can log in under this label.
 pub const EDITOR_LABEL: &str = "(editor)";
 
-/// Session values written when the editor signs in.
+/// Session values written when the editor logs in.
 pub const EDITOR_SESSION_VALUES: &[(&str, &str)] = &[(NAME, EDITOR_LABEL)];
 
 /// Accepted form of a demo user name (letters, digits, - and _, up to 32 characters).
@@ -34,7 +34,7 @@ pub fn matches_editor(configured: &str, input: &str) -> bool {
     hermet::constant_time_eq(&want, &got)
 }
 
-/// The name shown in the header for a signed-in session.
+/// The name shown in the header for a logged-in session.
 ///
 /// The editor always gets [`EDITOR_LABEL`], ignoring any `NAME` value left in a session created before this fix.
 pub fn display_name(session: &hermet::Session) -> &str {

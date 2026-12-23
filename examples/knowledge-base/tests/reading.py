@@ -134,6 +134,6 @@ for name, lines in expect.items():
         s, h, b = req("/my/posts.csv", headers=["sec-fetch-site: cross-site"], jar=jar)
         check("CSV from another site, with alice's cookie: 403", s == 403, f"{s}")
         s, h, b = req("/", jar=jar)
-        check("header island for alice: name and CSV link", 'Signed in as <strong>alice</strong>' in b and 'href="/my/posts.csv"' in b, "")
+        check("header island for alice: name and CSV link", 'Logged in as <strong>alice</strong>' in b and 'href="/my/posts.csv"' in b, "")
     os.remove(jar)
 sys.exit(1 if ng else 0)

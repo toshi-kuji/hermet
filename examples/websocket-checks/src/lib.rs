@@ -6,7 +6,7 @@
 //! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.py` builds each and looks at
 //! what the build says and what the Worker exports; `tests/record.py` revokes users where the Worker has the record
 //! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.py` connects to the rooms of the first two routes below, on
-//! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
+//! `hermet dev`; `tests/members.py` logs in and connects to the route for members, and ends the session, revokes the
 //! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
 //! browser.
 //!
@@ -197,7 +197,7 @@ mod gate {
     static WHOEVER: AtomicU32 = AtomicU32::new(0);
 
     /// `GET /limited/on-the-path` (`only_for([PAID], path)`, with a limit) → how many times this handler has run
-    pub async fn limited_on_the_path(_ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+    pub async fn limited_on_the_path(_ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
         Ok(Text::json(&(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1))?)
     }
 
@@ -207,7 +207,7 @@ mod gate {
     }
 
     /// `GET /limited/per-client/{id}` and `GET /limited/per-route/{id}` (`only_for([PAID], path)`, with a limit) → the `{id}`
-    pub async fn limited_with_a_value(ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+    pub async fn limited_with_a_value(ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
         Ok(Text::plain(ctx.params().require("id")?))
     }
 

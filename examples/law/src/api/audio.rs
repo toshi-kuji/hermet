@@ -3,9 +3,9 @@
 //! On every Range request, Hermet checks the normal session and only_for before calling this.
 use hermet::{context, File, FileKind, Reject, Result};
 
-/// Entry point for checks (tests/audio.cjs): `/checks/private-default`. A `signed_in(…)` route, for any member type.
+/// Entry point for checks (tests/audio.cjs): `/checks/private-default`. A `logged_in(…)` route, for any member type.
 /// Returns a small CSV to logged-in users. For guests, Hermet returns 401 without calling this (login is required by default).
-pub async fn private_default(ctx: context::SignedInApiGet) -> std::result::Result<Option<File>, Reject> {
+pub async fn private_default(ctx: context::LoggedInApiGet) -> std::result::Result<Option<File>, Reject> {
     Ok(Some(File::bytes(FileKind::Csv, format!("user\n{}\n", ctx.session().user.id).into_bytes()).download_as("me.csv")))
 }
 
@@ -34,7 +34,7 @@ pub async fn outside(_ctx: context::SharedApiGet) -> Result<Option<File>> {
 }
 
 /// `GET /audio/{slug}/{num}`: the read-aloud for the article. 404 for articles that do not exist (checked against the shared data). If there is no audio yet, Hermet returns 404.
-pub async fn article(ctx: context::SignedInApiGet) -> std::result::Result<Option<File>, Reject> {
+pub async fn article(ctx: context::LoggedInApiGet) -> std::result::Result<Option<File>, Reject> {
     let slug = ctx.params().require("slug")?;
     let num = ctx.params().require("num")?;
     if !crate::laws::exists(ctx.shared(), slug, num).await? {
