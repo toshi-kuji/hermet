@@ -4130,7 +4130,7 @@ What changes in the handler and in its answer:
   | `Ok(Text::json(&report)?)`, as in 0.13.0 | 200, `null` |
   | `Ok(match report { Some(report) => Some(Text::json(&report)?), None => None })` | 404 |
 
-- The body, the statuses and `Content-Type: application/json` of such a JSON answer stay as they were. It also carries `Content-Security-Policy: default-src 'none'; sandbox` now, as every answer at `signed_in(…)` and `only_for(…)` does.
+- The body, the statuses and `Content-Type: application/json` of such a JSON answer stay as they were. It also carries `Content-Security-Policy: default-src 'none'; sandbox` now, as every GET response at `signed_in(…)` and `only_for(…)` does.
 - An `Api::post` returns `Json<T>` as before. One whose handler begins by refusing a guest can go to `signed_in("/x")` and take `context::SignedInApiPost`: a guest is then answered 401 before the body is looked at.
 - What was a `Download` returns what it returned (`Option<Text>`, `Option<File>`), and may now also return a `Text` or a `File` without the `Option`. Its URL, headers and cache do not change, and neither do its statuses, with one exception: a query that cannot be decoded (`?q=%zz`), ignored before, is a 400 at `signed_in(…)` and `only_for(…)`, after the 401 and the 403. A handler there also has `ctx.query()`.
 

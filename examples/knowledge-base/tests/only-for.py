@@ -79,9 +79,10 @@ check("POST signed_in, guest with the wrong content type: 401 (not 415)", req(MI
 check("POST signed_in, guest with a 2 MB body: 401 (not 413)", req(MINE, "POST", JSON, "x" * 2_000_000)[0] == 401)
 check("POST signed_in, a writer's cookie from another site: 403", req(MINE, "POST", ["origin: https://example.com", "content-type: application/json"], "{}", writer)[0] == 403)
 check("POST signed_in: none of the refused requests called the handler", ran() == before)
-for who, jar in (("a writer", writer), ("the editor", editor)):
+# The editor's ID is fixed; a writer's is made at login (src/api/auth.rs), and its form is never the editor's
+for who, jar, own in (("a writer", writer, "w-[0-9a-f]{32}"), ("the editor", editor, "editor")):
     s, h, b = req(MINE, "POST", JSON, "{}", jar)
-    check(f"POST signed_in, {who}: 200 with their own ID", s == 200 and len(json.loads(b)) > 0, f"{s} {b[:60]}")
+    check(f"POST signed_in, {who}: 200 with their own ID", s == 200 and re.fullmatch(own, json.loads(b)) is not None, f"{s} {b[:60]}")
 check("POST signed_in: the handler ran twice", ran() == before + 2)
 
 # The GET API
