@@ -130,6 +130,47 @@
     </div>
   </section>
 
+  <section class="band alt" id="data">
+    <div class="wrap band-inner">
+      <div class="part">
+        <h2>Four roles.</h2>
+        <ul class="cols cols-4">
+          <li class="col"><h3 class="col-title">Gate</h3><p class="muted">Authenticate and authorize requests.</p></li>
+          <li class="col"><h3 class="col-title">Shared Renderer</h3><p class="muted">Render shared HTML and cache it at the edge.</p></li>
+          <li class="col"><h3 class="col-title">Server Islands</h3><p class="muted">Render and stream personalized content.</p></li>
+          <li class="col"><h3 class="col-title">Client Islands</h3><p class="muted">Add JavaScript with custom elements.</p></li>
+        </ul>
+      </div>
+      <div class="part">
+        <h2>Where does your data belong?</h2>
+        <ul class="cols cols-3">
+          <li class="col">
+            <h3 class="col-title">Shared HTML</h3>
+            <p><strong>Data everyone can share.</strong></p>
+            <p class="muted">Render public content once and share it across requests.</p>
+            <p class="muted">Product descriptions, blog posts, navigation, public information.</p>
+          </li>
+          <li class="col">
+            <h3 class="col-title">Server Islands</h3>
+            <p><strong>Personal data and authoritative state.</strong></p>
+            <p class="muted">Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML.</p>
+            <p class="muted">Signed-in user information, shopping cart contents, account balances, order status.</p>
+          </li>
+          <li class="col">
+            <h3 class="col-title">Client Islands</h3>
+            <p><strong>Local and ephemeral UI state.</strong></p>
+            <p class="muted">Keep temporary UI state in <code>data-*</code> attributes on custom elements. Add JavaScript only where interaction requires it.</p>
+            <p class="muted">Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.</p>
+          </li>
+        </ul>
+      </div>
+      <div class="part">
+        <p class="nolist"><span>Share public content.</span><span>Stream personalized content.</span><span>Keep ephemeral state in the DOM.</span></p>
+        <p class="rule">Keep authoritative data on the server. Use custom elements and <code>data-*</code> attributes for local UI state. <a class="hm-link" href="/guide/what">Read more in the guide</a>.</p>
+      </div>
+    </div>
+  </section>
+
   <section class="shut hm-on-accent" id="start">
     <div class="wrap shut-inner">
       <h2 class="shut-title">Less to manage.<br>More to build.</h2>
@@ -181,6 +222,16 @@
 .nolist { display: grid; font: var(--text-statement); font-size: var(--fluid-statement); letter-spacing: -0.035em; }
 .quiet { color: var(--muted); }
 
+/* The four roles, and where data belongs */
+.part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-32); }
+.cols { display: grid; gap: var(--space-32) var(--space-24); padding: 0; list-style: none; }
+.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.col { display: grid; gap: var(--space-8); align-content: start; min-width: 0; padding-top: var(--space-16); border-top: 1px solid var(--divider); }
+.col-title { font: var(--text-subhead); }
+.rule { max-width: 40em; color: var(--muted); font: var(--text-lede); }
+.rule code { font-size: .9em; }
+
 /* The closing band */
 .shut { scroll-margin-top: env(safe-area-inset-top, 0px); }
 .shut-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); justify-items: start; padding-block: var(--space-160); }
@@ -196,6 +247,8 @@
   .hero-row { grid-template-columns: minmax(0, 1fr); }
   .split { grid-template-columns: minmax(0, 1fr); }
   .art { max-width: 440px; margin-top: 0; }
+  .cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cols-3 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .hero-grid { gap: var(--space-32); padding-block: var(--space-48) calc(var(--space-64) + var(--space-16)); }
