@@ -2522,6 +2522,7 @@ pub fn app() -> App<Lang> {
 
 - The type is written in `.locales::<Lang>()` here, because the compiler reads the closures before the return type of the function. In a function that takes the site, `fn blog(site: App<Lang>) -> App<Lang>`, `site.routes()` knows it.
 - A closure that reads no language goes there too. A named `load` that takes `context::Page<Lang>` can; one that takes `context::Page` goes with the path alone, as above.
+- A form given as a closure takes the language type from `routes.form(…)` ([below](#languages-of-a-site), "Forms in the language of their page").
 
 What each page does in the languages:
 
@@ -2676,6 +2677,18 @@ What each page does in the languages:
   }
   ```
 
+  - **A handler written as a closure** says on the path that it reads the language, with `routes.form(…)`, and names no type:
+
+    ```rust
+    let site = App::new(hermet::generated!()).locales::<Lang>();
+    let routes = site.routes();
+    site.form(Form::at(routes.form("/contact"), |ctx, form| async move { /* ctx.locale() is a Lang */ }))
+        .form(Form::at("/newsletter", |ctx: context::Form, form| async move { /* reads no language */ }))
+    ```
+
+    The path alone with no type (`Form::at("/contact", |ctx, form| …)`) is for a site without languages. After `.locales::<Lang>()` it does not compile (`type annotations needed`), so when a site gets languages, each closure registered after that line becomes one of the two above. A form registered before `.locales::<Lang>()` is one that reads no language, and still compiles.
+
+    `routes.form(…)` does not compile on a site without languages, whose templates cannot write `{hermet:lang-field}`. If it did, the same line would go on compiling after `.locales::<Lang>()` was written above it, and the form would answer 400 to everyone.
   - `{hermet:lang-field}` writes `<input type="hidden" name="hermet-lang" value="ja">`, with the language of the page being written. It is written once, as the content of a `<form method="post">` of the same file: outside a form, twice in one form, or in a form that does not send POST, the template does not compile. It has the page's language in the page's template, in a part its `load` renders itself (`Markup::of`), in a Server Island's view, and in the page a form shows again from `ctx.invalid_page`.
   - **Where no page's language is known** (a view rendered by a form's handler that takes `context::Form` without a language, by an API, or by a queue's consumer), the field does not write the default language: it writes nothing, and the reason goes to the log. Each request's work keeps its own record of it, across its awaits, so another request's answer is not changed. What the record changes:
     - The page a form shows again with the field: 500, and the reason in the log. A page whose form is refused is not shown.
@@ -2759,6 +2772,7 @@ pub async fn add(ctx: context::Form, form: FormData) -> Result<Redirect, Reject>
 }
 ```
 
+- The handler can be a closure, which needs no types: `Form::at("/cart/add", |ctx, form| async move { … })`. On a site with languages it says whether it reads the language ([Languages of a site](#languages-of-a-site)).
 - A form that changed something returns a `Redirect` (303). For an input it did not accept, it may return the page instead (`Reject::Invalid`, 422, below); it has no other way to return HTML.
 - **The destination is normally a same-site path.** `Redirect::to` accepts only a `LocalUrl` (`LocalUrl::new("/products/1")`: starts with `/`, contains no `//host` or `\`, printable ASCII only; pass non-ASCII paths percent-encoded). For a user-supplied return destination such as the login `next`, use `form.get("next").and_then(LocalUrl::new)`. An external URL does not fit the type, so passing another site as the return destination is caught at compile time.
 - **To redirect to another site, use the differently named entry point**: `Redirect::external(ExternalUrl::https("https://pay.example/…")?)` (a checkout URL returned by a payment service, an identity provider configured by the site, and so on). `ExternalUrl` checks only that the URL is https. Whether the destination can be trusted is your decision. Never pass a user-supplied value straight through (that is an open redirect).
@@ -4076,7 +4090,7 @@ In the function, with `use hermet::context;`:
 - `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was, and `ctx.shared().clone()` where the code needs a `Shared` of its own.
 - A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. `GetDeps` is no longer part of the public API: a function of your own that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
 - `WebhookDeps`, `QueueDeps`, `CronDeps` and `RoomDeps` are gone, and `context::Webhook`, `context::Queue`, `context::Cron` and `context::Room` have the same methods, with one renamed: `room.room()`, the room's name, is `ctx.room_name()`. A webhook and a consumer purge with `ctx.purge`, and the scheduled job with `ctx.purge_later`, as before. In a room's callback, `room.` is `ctx.`. A function of your own that takes one of the old types takes the new one, or the part it uses.
-- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. For a page, write its kind on the path: `Page::at("/products", |shared: Shared| …)` is `Page::at(shared("/products"), |ctx| …)`, and in the same way `bundled(…)`, `per_member(…)` or `per_member_bundled(…)`, with `use hermet::shared;`. A page that reads the site's language takes them from `site.routes()`. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
+- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. For a page, write its kind on the path: `Page::at("/products", |shared: Shared| …)` is `Page::at(shared("/products"), |ctx| …)`, and in the same way `bundled(…)`, `per_member(…)` or `per_member_bundled(…)`, with `use hermet::shared;`. A page that reads the site's language takes them from `site.routes()`. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` needs no types on a site without languages, `|ctx, form| async move { … }`. On a site with languages it says whether it reads the language ([Languages of a site](#languages-of-a-site)): `Form::at(routes.form("/contact"), |ctx, form| …)` reads it, and `Form::at("/newsletter", |ctx: context::Form, form| …)` does not.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
 `App::download` and `Download` are gone: a text or a file is a GET API whose path says who gets the answer ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). In the manifest:

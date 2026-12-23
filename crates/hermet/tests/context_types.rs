@@ -263,7 +263,9 @@ fn manifest() -> App {
         // An API has one form of handler, so a closure's arguments need no types
         .api(Api::get("/api/closure", |ctx| async move { Ok(ctx.query().get("q").map(str::to_string)) }))
         .form(Form::at("/form", form))
-        .form(Form::at("/form-closure", |ctx: context::Form, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
+        // On a site without languages, a closure's arguments need no types; one that names its context's type stays
+        .form(Form::at("/form-closure", |ctx, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
+        .form(Form::at("/form-closure/typed", |ctx: context::Form, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
         .api(Api::get(signed_in("/files/{name}"), my_file))
         .api(Api::get(only_for("/files-closure", [REGULAR]), |ctx| async move { Ok(Some(File::bytes(FileKind::Csv, ctx.session().user.id.clone().into_bytes()))) }).limit(Limit::brake("BRAKE").per_client()))
         .api(Api::get(shared("/feed.xml"), feed).cache(Cache::Ttl(60)).tags(|_| vec!["feed".to_string()]))

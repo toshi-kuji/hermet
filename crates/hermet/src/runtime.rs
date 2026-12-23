@@ -2187,18 +2187,66 @@ struct FormRoute {
     limits: Vec<crate::Limit>,
 }
 
-/// The language types of forms a site with the language type `Site` takes (`App::form`): a form whose handler reads no
-/// language ([`NoLocale`]), and, on a site with languages, one whose handler takes `context::Form<Site>`.
+/// The language types of the forms a site takes (`App::form`): a form whose handler reads no language ([`NoLocale`]),
+/// and, on a site with languages, one whose handler takes `context::Form<Site>`.
+///
+/// The site is `Self`, and not the form: the compiler knows the site's type, and so finds the one language type a form of
+/// a site without languages can have. A closure then names no type.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "a form of language type `{Self}` cannot be added to an `App<{Site}>`",
+    message = "a form of language type `{Lc}` cannot be added to an `App<{Self}>`",
     label = "the form's language type is not the site's",
     note = "a form whose handler takes `context::Form<Lang>` is added to the `App<Lang>` that `.locales()` made, with the same `Lang`"
 )]
-pub trait FormOf<Site> {}
-impl<S: SiteLocale> FormOf<S> for NoLocale {}
+pub trait TakesForm<Lc> {}
+impl TakesForm<NoLocale> for NoLocale {}
 #[cfg(feature = "locales")]
-impl<L: Locale> FormOf<L> for L {}
+impl<L: Locale> TakesForm<L> for L {}
+#[cfg(feature = "locales")]
+impl<L: Locale> TakesForm<NoLocale> for L {}
+
+/// A site with languages, for [`Routes::form`]: a form sent without `{hermet:lang-field}` is a 400 there, and a site
+/// without languages cannot write the field. Such a site writes the path alone; registered after `.locales::<Lang>()`, a
+/// closure at a path alone does not compile until it says whether it reads the language.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`routes.form(…)` is for a site with languages",
+    label = "the site these routes are from has no languages",
+    note = "on a site without languages, write the path alone: `Form::at(\"/contact\", |ctx, form| async move {{ … }})`",
+    note = "on a site with languages, take `routes` from the site after `.locales::<Lang>()`"
+)]
+pub trait WithLanguages {}
+#[cfg(feature = "locales")]
+impl<L: Locale> WithLanguages for L {}
+
+/// What `Form::at` takes first: the path (`"/contact"`), or, on a site with languages, the path from [`Routes::form`],
+/// whose handler reads the language. `Lc` is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a path `Form::at` takes",
+    label = "not a path",
+    note = "write the path (`\"/contact\"`, or `&path` for a `String`); on a site with languages, `routes.form(\"/contact\")` with `let routes = site.routes();` for a closure that reads the language"
+)]
+pub trait FormRoutePath<Lc> {
+    #[doc(hidden)]
+    fn form_path(&self) -> &str;
+}
+impl<Lc, T: AsRef<str> + ?Sized> FormRoutePath<Lc> for &T {
+    fn form_path(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+/// The path of a form whose handler reads the language, with the site's language type ([`Routes::form`]).
+#[must_use]
+pub struct FormPath<'a, L> {
+    path: &'a str,
+    _locale: std::marker::PhantomData<fn() -> L>,
+}
+impl<L> FormRoutePath<L> for FormPath<'_, L> {
+    fn form_path(&self) -> &str {
+        self.path
+    }
+}
 
 impl<Lc: FormLocale> Form<Lc> {
     /// A form: `Form::at("/contact", contact::receive)`, with
@@ -2215,14 +2263,45 @@ impl<Lc: FormLocale> Form<Lc> {
     /// The language is for what the answer shows. A visitor can send any language of the site, whatever page they were
     /// on: it does not decide who may do what (sessions and `only_for` do), nor a price or another decision of the site.
     ///
-    /// A closure names the type of its context, which says whether it reads the language. The rest needs no types:
+    /// A closure on a site without languages needs no types:
     ///
     /// ```
-    /// use hermet::{context, Form, LocalUrl, Redirect};
-    /// let _form = Form::at("/contact", |_ctx: context::Form, _form| async { Ok(Redirect::to(LocalUrl::new("/thanks").unwrap())) });
+    /// use hermet::{App, Form, LocalUrl, Redirect, Reject};
+    /// fn add(app: App) -> App {
+    ///     app.form(Form::at("/contact", |ctx, form| async move {
+    ///         let _name = form.get("name").ok_or(Reject::BadRequest)?;
+    ///         let _guest = ctx.session().is_none();
+    ///         Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+    ///     }))
+    /// }
     /// ```
-    pub fn at<F, Fut>(pattern: &str, handle: F) -> Self
+    ///
+    /// On a site with languages it says whether it reads the language: with the path from [`Routes::form`] it does, and
+    /// `ctx` has `locale()`. One that reads none names its context, `|ctx: context::Form, form|`. A form registered before
+    /// `.locales::<Lang>()` reads none either, and needs no type. After it, the path alone and no type does not compile:
+    #[cfg_attr(feature = "locales", doc = r#"
+```
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+use hermet::{context, App, Form, Reject};
+fn add(site: App<Lang>) -> App<Lang> {
+    let routes = site.routes();
+    site.form(Form::at(routes.form("/contact"), |ctx, _form| async move { let _: Lang = ctx.locale(); Err(Reject::BadRequest) }))
+        .form(Form::at("/newsletter", |ctx: context::Form, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) }))
+}
+fn add_before(site: App) -> App<Lang> {
+    site.form(Form::at("/newsletter", |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) })).locales::<Lang>()
+}
+```
+
+```compile_fail,E0283
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+use hermet::{App, Form, Reject};
+fn add(site: App<Lang>) -> App<Lang> { site.form(Form::at("/contact", |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) })) }
+```
+"#)]
+    pub fn at<R, F, Fut>(route: R, handle: F) -> Self
     where
+        R: FormRoutePath<Lc>,
         F: Fn(context::Form<Lc>, FormData) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
     {
@@ -2231,7 +2310,7 @@ impl<Lc: FormLocale> Form<Lc> {
         let handle: WriteFn = Box::new(move |deps, session, body| {
             form_response(Lc::read_form(&body, |locale, form| Box::pin(handle(context::Form::new(deps, session, locale), form))))
         });
-        Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+        Form { route: FormRoute { pattern: fixed_write_path(route.form_path()), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
     }
 }
 
@@ -2741,7 +2820,7 @@ impl<L: SiteLocale> LoginFlow<L> {
     label = "the login flow's language type is not the site's",
     note = "a flow declared `.with_locale::<Lang>()` is added to the `App<Lang>` that `.locales()` made, with the same `Lang`; a site without languages declares no `with_locale`"
 )]
-pub trait LoginOf<Site>: LoginLocale + FormOf<Site> {}
+pub trait LoginOf<Site>: LoginLocale {}
 impl<S: SiteLocale> LoginOf<S> for NoLocale {}
 #[cfg(feature = "locales")]
 impl<L: Locale> LoginOf<L> for L {}
@@ -3930,8 +4009,8 @@ pub fn per_member_bundled(path: &str) -> Route<'_, PerMember, Bundled> {
     Route::new(path)
 }
 
-/// [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`] with the site's language type, from
-/// [`App::routes`].
+/// [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`] with the site's language type, and the path of a form
+/// that reads the language ([`Routes::form`]), from [`App::routes`].
 #[derive(Debug, Clone, Copy)]
 pub struct Routes<L = NoLocale> {
     _locale: std::marker::PhantomData<L>,
@@ -3956,6 +4035,28 @@ impl<L: SiteLocale> Routes<L> {
     /// As [`per_member_bundled`]: `ctx` is [`context::BundledMemberPage<L>`](context::BundledMemberPage).
     pub fn per_member_bundled<'a>(&self, path: &'a str) -> Route<'a, PerMember, Bundled, L> {
         Route::new(path)
+    }
+
+    /// The path of a form whose handler reads the language, on a site with languages: `ctx` is
+    /// [`context::Form<L>`](context::Form) (see [`Form::at`]). The template writes `{hermet:lang-field}` in the form; a
+    /// form sent without it is a 400.
+    ///
+    /// A site without languages has no such path, and writes the path alone. Its templates cannot write the field: if this
+    /// compiled there, the same line would go on compiling after `.locales::<Lang>()` was written above it, and the form
+    /// would answer 400 to everyone.
+    ///
+    /// ```compile_fail,E0277
+    /// use hermet::{App, Form, Reject};
+    /// fn add(site: App) -> App {
+    ///     let routes = site.routes();
+    ///     site.form(Form::at(routes.form("/contact"), |_ctx, _form| async { Err(Reject::BadRequest) }))
+    /// }
+    /// ```
+    pub fn form<'a>(&self, path: &'a str) -> FormPath<'a, L>
+    where
+        L: WithLanguages,
+    {
+        FormPath { path, _locale: std::marker::PhantomData }
     }
 }
 
@@ -6422,6 +6523,9 @@ impl<L: SiteLocale> App<L> {
     /// `.unlocalized()`, after the cache, control language availability per route.
     ///
     /// On a site without languages it is the same as [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`].
+    ///
+    /// On a site with languages, `routes.form("/contact")` is the path of a form given as a closure that reads the language
+    /// ([`Routes::form`]).
     pub fn routes(&self) -> Routes<L> {
         Routes { _locale: std::marker::PhantomData }
     }
@@ -6520,7 +6624,15 @@ impl<L: SiteLocale> App<L> {
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
     ///
     /// A form whose handler takes `context::Form<Lang>` ([`Form::at`]) is added to the site of that `Lang`.
-    pub fn form<Lc: FormOf<L>>(mut self, form: Form<Lc>) -> Self {
+    pub fn form<Lc>(self, form: Form<Lc>) -> Self
+    where
+        L: TakesForm<Lc>,
+    {
+        self.add_form(form)
+    }
+
+    /// [`App::form`] for a form Hermet made, whose language type its own bound has checked (`App::email_login`).
+    fn add_form<Lc>(mut self, form: Form<Lc>) -> Self {
         check_route("form", &form.route.pattern, self.post_routes(), self.core.generated.fixed_files);
         #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
@@ -6679,7 +6791,7 @@ impl<L: SiteLocale> App<L> {
             ask = ask.limit(limit);
             check = check.limit(limit);
         }
-        self.page(ask_page).form(ask).page(code_page).form(check)
+        self.page(ask_page).add_form(ask).page(code_page).add_form(check)
     }
 
     /// Picks the one page or GET API with a kind on its path (`shared(…)`, `signed_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
