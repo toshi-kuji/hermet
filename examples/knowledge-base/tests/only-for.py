@@ -8,10 +8,10 @@
 # also malformed (wrong content type, a body over the limit, an undecodable query) still gets 401, so who may call is
 # decided before the body and the query are looked at; HEAD on the GET API follows GET; another site gets 403 first.
 # The GET APIs with it on the path answer a text and a file: the same statuses in the same order, for a part of the file
-# (Range) and for HEAD too, and never cached. `.limit` is applied after who may call and after the query, before the handler,
-# in both ways to write it. A handler that returns None: null with 200 for JSON, 404 for a text and a file.
+# (Range) and for HEAD too, and never cached. (Their limit is in examples/websocket-checks/tests/members.py.) A handler that
+# returns None: null with 200 for JSON, 404 for a text and a file.
 # Also in this build: an API whose handler returns Reject::Invalid (a form's answer, with a page) answers a bare 422.
-import json, os, re, subprocess, sys, tempfile, time
+import json, os, re, subprocess, sys, tempfile
 from urllib.parse import urlencode
 B = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("KB_BASE", "http://127.0.0.1:8790")).rstrip("/")
 EDITOR = os.environ.get("KB_EDITOR", "local-editor")
@@ -130,18 +130,6 @@ for kind in ("text", "file"):
             check(f"{path}, {who}, a Range with If-Range: 200 with the whole file", s == 200 and b == "0123456789", f"{s} {b!r}")
         else:
             check(f"{path}, {who}, a Range: 200, a text is sent whole", s == 200 and "content-range" not in h, f"{s}")
-
-# The limit (3 a minute for one client), written with the member types on the path and with .only_for: the same order
-for path, count in (("/checks/limited/route", ran), ("/checks/limited/method", lambda: calls()[1])):
-    # The count starts again with each minute of the clock: do not start near the end of one
-    if time.time() % 60 > 45: time.sleep(61 - time.time() % 60)
-    before = count()
-    refused = [req(path, headers=SAME)[0] for _ in range(4)] + [req(path, headers=SAME, jar=writer)[0] for _ in range(4)] + [req(path + "?q=%zz", headers=SAME, jar=editor)[0] for _ in range(4)]
-    check(f"{path}: 401, 403 and 400 come before the limit", refused == [401] * 4 + [403] * 4 + [400] * 4 and count() == before, f"{refused}")
-    got = [req(path, "GET", SAME, jar=editor), req(path, "HEAD", SAME, jar=editor), req(path, "GET", PART, jar=editor), req(path, "GET", SAME, jar=editor), req(path, "HEAD", SAME, jar=editor)]
-    check(f"{path}, the editor: the refused requests were not counted, HEAD and Range were, and the fourth is a 429", [g[0] for g in got] == [200, 200, 200, 429, 429] and count() == before + 3, f"{[g[0] for g in got]} {count() - before}")
-    check(f"{path}: the 429 is not cached", got[3][1].get("cache-control") == PRIVATE, f"{got[3][1]}")
-    check(f"{path}, at the limit: a guest still gets 401 and a writer 403", (req(path, headers=SAME)[0], req(path, headers=SAME, jar=writer)[0]) == (401, 403))
 
 # None: a value of JSON at a path alone, no such text or file at a path with who gets it
 s, h, b = req("/checks/none/json", headers=SAME)

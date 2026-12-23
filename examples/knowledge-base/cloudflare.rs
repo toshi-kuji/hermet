@@ -7,8 +7,6 @@ use hermet_config::*;
 /// forms, the API and the download read and write it
 pub const DB: D1 = D1::binding("DB");
 pub const SESSIONS: Kv = Kv::binding("SESSIONS");
-/// For checks only (mode local-checks): the count behind `.limit(…)` on the GET APIs of `src/api/only_for_check.rs`
-pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 
 pub fn site() -> Site {
     Site::new(default).mode("local-checks", local_checks)
@@ -36,7 +34,6 @@ fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().build(Build::worker_build().release().features(["local-checks"])).worker(
         worker("hermet-knowledge-base-local-checks")
             .env(DB, bindings::d1().id("local-checks-db").name("hermet-kb"))
-            .env(SESSIONS, bindings::kv().id("local-checks-sessions"))
-            .env(BRAKE, bindings::rate_limit().namespace("1001").simple(3, 60)),
+            .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
     ))
 }

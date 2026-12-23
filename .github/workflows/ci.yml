@@ -367,7 +367,7 @@ jobs:
         working-directory: examples/websocket-checks
         run: python3 tests/rooms.py
       # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
-      # the same client. Who a route with only_for lets in, and a limit on handshakes; what a callback reads of the
+      # the same client. Who a route with only_for lets in, and a limit on handshakes and on a GET API; what a callback reads of the
       # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
       # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
       # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
@@ -422,7 +422,8 @@ jobs:
           hermet build
           hermet-check-public
           sh tests/local.sh sh -c 'python3 tests/posting.py "$KB_BASE" && python3 tests/publishing.py "$KB_BASE"'
-          # .only_for on a POST API and a GET API (tests/only-for.py), on the checks build, which has those two APIs
+          # Who may call an API (tests/only-for.py): .only_for, and signed_in(…) and only_for(…) on the path of a GET API, on
+          # the checks build, which has those APIs
           hermet build --mode local-checks
           KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py
       # Languages (examples/languages; every language has a prefix): the pages of lists generated in each language they

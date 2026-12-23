@@ -164,11 +164,12 @@ sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/pos
 ```
 
 The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone and a count
-of their handlers' calls (`src/api/only_for_check.rs`); `tests/only-for.py` checks `.only_for` on APIs with them:
+of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at `signed_in(…)` and `only_for(…)`;
+`tests/only-for.py` checks who may call an API with them:
 
 ```sh
 hermet build --mode local-checks
-KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py   # 21 checks
+KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py   # 105 checks
 hermet build                                                       # back to the default build
 ```
 
@@ -178,7 +179,10 @@ hermet build                                                       # back to the
   body or an undecodable query still gets 401, a writer with the wrong content type 403; the editor with the wrong
   content type gets 415. The Origin check comes before all of it: the editor's cookie from another site is 403.
 - An API whose handler returns `Reject::Invalid` (a form's answer, with a page) answers a bare 422: none of the page.
-- Checked locally 2026-11-28 (21 checks passed).
+- The text and the file whose path says who gets them answer the same statuses, for a Range request and for HEAD too,
+  and are never cached.
+- A handler that returns `None` answers 200 with `null` for JSON, and 404 for a text and a file.
+- Checked locally 2026-12-23 (105 checks passed).
 
 CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 

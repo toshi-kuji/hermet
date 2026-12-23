@@ -172,7 +172,9 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{context, ApiBody, Closing, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, SessionDisconnect, User, WebSocketSendError};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use hermet::{context, ApiBody, Closing, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, SessionDisconnect, Text, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -183,6 +185,19 @@ mod gate {
     /// `GET /whoami` → the user of the request's session, or "guest".
     pub async fn whoami(ctx: context::ApiGet) -> Result<String, Reject> {
         Ok(ctx.session().map_or("guest".to_string(), |session| format!("{} ({})", session.user.id, session.member.name())))
+    }
+
+    static ON_THE_PATH: AtomicU32 = AtomicU32::new(0);
+    static AFTER_IT: AtomicU32 = AtomicU32::new(0);
+
+    /// `GET /limited/on-the-path` (`only_for(path, [PAID])`, with a limit) → how many times this handler has run
+    pub async fn limited_on_the_path(_ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+        Ok(Text::json(&(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1))?)
+    }
+
+    /// `GET /limited/after-it` (`.only_for([PAID])`, with the same limit) → the same
+    pub async fn limited_after_it(_ctx: context::ApiGet) -> Result<u32, Reject> {
+        Ok(AFTER_IT.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     #[derive(Deserialize)]
@@ -506,7 +521,7 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Form, Limit, Page, Room, Sessions};
+    use hermet::{only_for, Api, App, Form, Limit, Page, Room, Sessions};
 
     use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
 
@@ -514,6 +529,9 @@ mod manifest {
         let app = App::new(hermet::generated!())
             .sessions(Sessions::kv(SESSIONS).ttl_days(1).members([gate::PAID, gate::FREE]))
             .api(Api::get("/whoami", gate::whoami))
+            // The same member types and the same limit, written in the two ways of a GET API
+            .api(Api::get(only_for("/limited/on-the-path", [gate::PAID]), gate::limited_on_the_path).limit(Limit::brake(BRAKE).per_client()))
+            .api(Api::get("/limited/after-it", gate::limited_after_it).only_for([gate::PAID]).limit(Limit::brake(BRAKE).per_client()))
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))

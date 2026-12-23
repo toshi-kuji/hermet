@@ -37,8 +37,7 @@ pub async fn get(_ctx: context::ApiGet) -> Result<Calls, Reject> {
     Ok(calls())
 }
 
-/// `GET /checks/signed-in/{name}/text` (any signed-in user), `GET /checks/editor/{name}/text` and `GET
-/// /checks/limited/route` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.
+/// `GET /checks/signed-in/{name}/text` (any signed-in user), `GET /checks/editor/{name}/text` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.
 /// `?none=1`: `None`, a 404
 pub async fn text(ctx: context::SignedInApiGet) -> Result<Option<Text>, Reject> {
     SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);

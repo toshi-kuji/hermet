@@ -60,14 +60,13 @@ fn posting(app: App) -> App {
 ///   tests/reading.py with KB_CHECKS=1)
 /// - A POST API and a GET API for the editor alone, and the count of their handlers' calls (`.only_for` on APIs;
 ///   tests/only-for.py)
-/// - GET APIs whose path says who gets the answer (`signed_in(…)`, `only_for(…)`), with a text and a file, and a limit; and
+/// - GET APIs whose path says who gets the answer (`signed_in(…)`, `only_for(…)`), with a text and a file; and
 ///   what a handler that returns `None` answers, for JSON, a text and a file (tests/only-for.py)
 /// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page
 #[cfg(feature = "local-checks")]
 fn local_checks(app: App) -> App {
     use crate::{api::only_for_check, members::EDITOR};
-    use hermet::{only_for, shared, Limit};
-    let brake = || Limit::brake(crate::bindings::BRAKE).per_client();
+    use hermet::{only_for, shared};
     app.page(Page::at("/checks/route-param/{id}", pages::route_check::page()).until_deploy())
         .api(Api::post("/checks/only-for/post", only_for_check::post).only_for([EDITOR]))
         .api(Api::get("/checks/only-for/get", only_for_check::get).only_for([EDITOR]))
@@ -76,9 +75,6 @@ fn local_checks(app: App) -> App {
         .api(Api::get(signed_in("/checks/signed-in/{name}/file"), only_for_check::file))
         .api(Api::get(only_for("/checks/editor/{name}/text", [EDITOR]), only_for_check::text))
         .api(Api::get(only_for("/checks/editor/{name}/file", [EDITOR]), only_for_check::file))
-        // The same limit on both ways to write who may call it
-        .api(Api::get(only_for("/checks/limited/route", [EDITOR]), only_for_check::text).limit(brake()))
-        .api(Api::get("/checks/limited/method", only_for_check::get).only_for([EDITOR]).limit(brake()))
         .api(Api::get("/checks/none/json", |_ctx| async { Ok(None::<u32>) }))
         .api(Api::get(shared("/checks/none/text"), |_ctx| async { Ok(None::<hermet::Text>) }).cache(Cache::None))
         .api(Api::get(shared("/checks/none/file"), |_ctx| async { Ok(None::<hermet::File>) }).cache(Cache::None))

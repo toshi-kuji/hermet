@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td data-label="Route">Text or files for some member types</td>
-<td data-label="manifest"><code>.api(Api::get(only_for("/audio/{id}", [READER]), audio::article))</code></td>
+<td data-label="manifest"><code>.api(Api::get(only_for("/audio/&#123;id}", [READER]), audio::article))</code></td>
 <td data-label="What it can return">The same. Another member type gets 403</td>
 <td data-label="Cached">No</td>
 </tr>
@@ -214,7 +214,7 @@
 <td data-label="What ctx has"><code>session()</code> (always there), <code>params()</code>, <code>query()</code>, <code>bindings()</code>, <code>shared()</code></td>
 </tr>
 <tr>
-<td data-label="Path"><code>only_for("/audio/{id}", [READER])</code></td>
+<td data-label="Path"><code>only_for("/audio/&#123;id}", [READER])</code></td>
 <td data-label="Who gets it">These member types. A guest gets 401 and another member type 403. Never cached</td>
 <td data-label="What ctx has">The same</td>
 </tr>
