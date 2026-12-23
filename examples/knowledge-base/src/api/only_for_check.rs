@@ -1,25 +1,28 @@
 //! For checks, only in the build of mode local-checks (not in production): a POST API and a GET API that only the editor
-//! may call (`.only_for([EDITOR])`), and a GET API anyone may call that says how many times the two handlers ran.
+//! may call (`.only_for([EDITOR])`), a text and a file at a path that says who gets them (`signed_in(…)`,
+//! `only_for(…, [EDITOR])`), and a GET API anyone may call that says how many times the handlers ran.
 //! `tests/only-for.py` sends requests as a guest, a writer and the editor and reads the counts: a refused request must
 //! leave them as they were, which shows the Gate answered without calling the handler.
 //!
 //! The counts are in the Worker's memory: enough for a check against one local Worker, and nothing a site should do.
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use hermet::{context, ApiBody, InvalidPage, Json, Reject};
+use hermet::{context, ApiBody, File, FileKind, InvalidPage, Json, Reject, Text};
 use serde::Serialize;
 
 static POST_CALLS: AtomicU32 = AtomicU32::new(0);
 static GET_CALLS: AtomicU32 = AtomicU32::new(0);
+static SIGNED_IN_CALLS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Serialize)]
 pub struct Calls {
     post: u32,
     get: u32,
+    signed_in: u32,
 }
 
 fn calls() -> Calls {
-    Calls { post: POST_CALLS.load(Ordering::Relaxed), get: GET_CALLS.load(Ordering::Relaxed) }
+    Calls { post: POST_CALLS.load(Ordering::Relaxed), get: GET_CALLS.load(Ordering::Relaxed), signed_in: SIGNED_IN_CALLS.load(Ordering::Relaxed) }
 }
 
 /// `POST /checks/only-for/post` (editor only)
@@ -32,6 +35,24 @@ pub async fn post(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>,
 pub async fn get(_ctx: context::ApiGet) -> Result<Calls, Reject> {
     GET_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(calls())
+}
+
+/// `GET /checks/signed-in/{name}/text` (any signed-in user), `GET /checks/editor/{name}/text` and `GET
+/// /checks/limited/route` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.
+/// `?none=1`: `None`, a 404
+pub async fn text(ctx: context::SignedInApiGet) -> Result<Option<Text>, Reject> {
+    SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+    if ctx.query().get("none").is_some() {
+        return Ok(None);
+    }
+    Ok(Some(Text::json(&(&ctx.session().user.id, ctx.params().get("name"), ctx.query().get("q")))?))
+}
+
+/// `GET /checks/signed-in/{name}/file` (any signed-in user), `GET /checks/editor/{name}/file` (editor only): ten bytes, so
+/// that a part of them can be asked for (Range). `?none=1`: `None`, a 404
+pub async fn file(ctx: context::SignedInApiGet) -> Result<Option<File>, Reject> {
+    SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+    Ok(ctx.query().get("none").is_none().then(|| File::bytes(FileKind::Csv, b"0123456789".to_vec())))
 }
 
 /// `GET /checks/only-for/calls` (anyone, same origin): the counts, without changing them

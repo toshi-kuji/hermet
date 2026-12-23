@@ -1,4 +1,4 @@
-// Per-user files (Download::private; plan 12.1, D32 stage 3): article read-aloud /audio/{slug}/{num} (members only)
+// Per-user files (Api::get(only_for(…), …); plan 12.1, D32 stage 3): article read-aloud /audio/{slug}/{num} (members only)
 //  1. Guests get 401 (status code only). The response is private, no-store, CSP sandbox, nosniff
 //  2. Logged-in user: without Range, 200 (audio/mpeg, Accept-Ranges, inline, Content-Length)
 //  3. Range: bytes=0-99 is 206 with Content-Range, bytes=-100 is the tail, outside the file is 416 (bytes */size).
@@ -79,11 +79,11 @@ function curl(url, args = []) {
   // A Range with If-Range is not used; the whole file is returned with 200 (no ETag is sent yet, so there is nothing to compare)
   const ir = curl(base + AUDIO, [...auth, "-H", "range: bytes=0-99", "-H", 'if-range: "old-version"']);
   check("a Range with If-Range gets 200 and the whole file (no Content-Range)", ir.status === 200 && !ir.headers["content-range"] && ir.body.length === size, { status: ir.status, got: ir.body.length });
-  // Even a Download::private without only_for gives guests 401 (the handler is not called). Logged-in users can get it
+  // signed_in(…), without member types, gives guests 401 too (the handler is not called). Logged-in users can get it
   const dGuest = curl(base + "/checks/private-default", so);
-  check("Download::private without only_for: guests get 401", dGuest.status === 401 && guardOk(dGuest.headers), { status: dGuest.status });
+  check("signed_in(…): guests get 401", dGuest.status === 401 && guardOk(dGuest.headers), { status: dGuest.status });
   const dUser = curl(base + "/checks/private-default", auth);
-  check("Download::private without only_for: logged-in users get 200, attachment, their own ID", dUser.status === 200 && dUser.headers["content-disposition"].startsWith('attachment; filename="me.csv"') && dUser.body.toString() === `user\n${user}\n`, { status: dUser.status, cd: dUser.headers["content-disposition"] });
+  check("signed_in(…): logged-in users get 200, attachment, their own ID", dUser.status === 200 && dUser.headers["content-disposition"].startsWith('attachment; filename="me.csv"') && dUser.body.toString() === `user\n${user}\n`, { status: dUser.status, cd: dUser.headers["content-disposition"] });
 
   // 4
   const cross = curl(base + AUDIO, ["-H", "sec-fetch-site: cross-site", "-H", `cookie: ${cookie}`]);

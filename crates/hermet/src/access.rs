@@ -99,7 +99,7 @@ pub fn login_location(login: &Url, next: &str) -> String {
 }
 
 /// Why an `only_for` can let no one in, if it cannot: a mistake in the manifest, not a refusal of this visitor. Pages,
-/// forms, APIs and private downloads all answer 500 with this in the log (2026-11-28).
+/// forms and APIs all answer 500 with this in the log (2026-11-28).
 /// - an empty list: no member type is allowed
 /// - no `App::sessions`: every request is a guest
 /// - none of the listed member types is in `Sessions::members`: no session can have one of them

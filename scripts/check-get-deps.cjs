@@ -4,12 +4,14 @@
 //  - Compiles: what every GET context has (bindings(), shared(), cookie(), session()), and login_url() on a Server Island.
 //    Deps's sessions() and purge(), and those of context::ApiPost and context::Form (controls: they do exist)
 //  - Fails: sessions(), purge() and queue() on context::ServerIsland, context::ServerIslandWithQuery, context::ApiGet,
-//    context::Download and context::WebSocket (each separately), and passing one of them where `&Deps` is asked for
+//    context::SignedInApiGet and context::WebSocket (each separately), and passing one of them where `&Deps` is asked for
 //  - The contexts of a page have no bindings(), session(), cookie(), purge() or queue(), and shared() is on the two that
 //    read the shared data only
 //  - The same for a page given as a closure, whose context comes from the kind of page on its path (shared("/x"), bundled(…),
 //    per_member(…), per_member_bundled(…), and App::routes): what the context has compiles with no type written, and what it
 //    has not fails for that method, not for a type the compiler could not infer
+//  - The same for a GET API whose path says who gets the answer (shared(…), bundled(…), signed_in(…), only_for(…)): what is
+//    cached for everyone reaches no session, cookie, query or bindings, and what is per user has no cache to choose
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
 //    fails for the method it is about, and not because the type is private
 //  - What nobody is signed in for: context::Webhook and context::Queue purge now (purge()), context::Cron records what to purge
@@ -57,6 +59,13 @@ fn view() -> View { View { text: String::new() } }
 async fn other(_ctx: hermet::context::BundledPage) -> hermet::Result<View> { Ok(view()) }
 pub fn app(generated: &'static hermet::Generated) -> hermet::App {${body}
 }`;
+// A site's crate for the cases of a GET API. `body` adds to the App
+const getApi = (body) => `
+#![allow(unused_imports)]
+use hermet::{bundled, only_for, shared, signed_in, Api, App, Cache, File, FileKind, Limit, Member, Text};
+const EDITOR: Member = Member::new("editor");
+pub fn add(app: App) -> App {${body}
+}`;
 fs.writeFileSync(path.join(dir, "src/view.html"), `<!doctype html>
 <html lang="en">
 <head>
@@ -70,7 +79,7 @@ fs.writeFileSync(path.join(dir, "src/view.html"), `<!doctype html>
 `);
 
 const cases = [
-  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].map((type) => ({ name: `control: what a GET reads can be called on context::${type}`, ok: true, code: `
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "SignedInApiGet", "WebSocket"].map((type) => ({ name: `control: what a GET reads can be called on context::${type}`, ok: true, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.session());${type.startsWith("ServerIsland") ? "\n    let _ = ctx.login_url();" : ""}
 }` })),
@@ -86,7 +95,7 @@ pub async fn f(ctx: hermet::context::${type}) {
     let _ = ctx.purge(&[]).await;
     let _ = ctx.queue(JOBS);
 }` })),
-  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "SignedInApiGet", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` }))),
@@ -150,6 +159,35 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
     let _ = Page::at(per_member("/x"), |ctx| async move { let _ = ctx.member(); Ok(view()) }).cache(Cache::None);
     let _ = Page::at(per_member_bundled("/x"), |ctx| async move { let _ = ctx.member(); Ok(view()) }).until_deploy();
     hermet::App::new(generated)`) },
+  // The same for a GET API: who gets the answer is on the path
+  { name: "control: closures of the GET APIs call what their context has, with no type written", ok: true, code: getApi(`
+    app.api(Api::get("/a", |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c")); Ok((ctx.session().is_some(), ctx.query().get("q").map(str::to_string))) }).only_for([EDITOR]))
+        .api(Api::get(shared("/b/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Text::plain(ctx.params().require("id")?)) }).cache(Cache::Ttl(60)))
+        .api(Api::get(shared("/c"), |ctx| async move { let _ = ctx.shared(); Ok(Some(File::r2(FileKind::Mpeg, "AUDIO", "c.mp3"))) }).cache(Cache::None))
+        .api(Api::get(bundled("/d"), |ctx| async move { let _ = ctx.params(); Ok(Text::plain("d")) }).until_deploy())
+        .api(Api::get(signed_in("/e"), |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c"), ctx.params()); Ok(Text::json(&(&ctx.session().user.id, ctx.query().get("q")))?) }))
+        .api(Api::get(only_for("/f", [EDITOR]), |ctx| async move { let _ = ctx.session().member; Ok(None::<File>) }).limit(Limit::brake("BRAKE").per_client()))`) },
+  ...[["shared", "SharedApiGet", ["bindings()", "session()", 'cookie("cart")', "query()"]], ["bundled", "BundledApiGet", ["shared()", "bindings()", "session()", 'cookie("cart")', "query()"]], ["signed_in", "SignedInApiGet", []]].map(([kind, type, more]) => {
+    const calls = ["sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    return { name: `${calls.join(", ")} cannot be called in a closure at Api::get(${kind}(…), …)`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct \`${type}\``), code: getApi(`
+    let _ = Api::get(${kind}("/x"), |ctx| async move {
+${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
+        Ok(Text::plain(""))
+    });
+    app`) };
+  }),
+  { name: "a GET API per user has no cache, one for everyone no member types, and a file is not until_deploy()", ok: false, want: [
+    ...["cache", "until_deploy", "only_for"].map((method) => `no method named \`${method}\` found for struct \`SignedInApi\``),
+    "no method named `only_for` found for struct `CachedApiAt", "no method named `until_deploy` found for struct `CachedApiAt",
+  ], code: getApi(`
+    let _ = Api::get(signed_in("/x"), |_ctx| async { Ok(Text::plain("")) }).cache(Cache::None);
+    let _ = Api::get(signed_in("/x"), |_ctx| async { Ok(Text::plain("")) }).until_deploy();
+    let _ = Api::get(only_for("/x", [EDITOR]), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+    let _ = Api::get(shared("/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+    let _ = Api::get(shared("/x"), |_ctx| async { Ok(File::r2(FileKind::Mpeg, "AUDIO", "x")) }).until_deploy();
+    app`) },
+  { name: "a GET API for everyone does not go in the App before its cache is chosen", ok: false, want: "`App::api` cannot take `CachedApiAt`", code: getApi(`
+    app.api(Api::get(shared("/x"), |_ctx| async { Ok(Text::plain("")) }))`) },
   { name: "a named load of another kind does not go at shared(…)", ok: false, want: ["expected function signature `fn(hermet::context::Page) -> _`", "found function signature `fn(BundledPage) -> _`"], code: closurePage(`
     let _ = Page::at(shared("/x"), other);
     hermet::App::new(generated)`) },
@@ -201,7 +239,7 @@ pub fn f(d: hermet::Deps) {
 pub fn f<'a>(post: &'a hermet::context::ApiPost, form: &'a hermet::context::Form) -> [&'a hermet::Deps; 2] {
     [post, form]
 }` },
-  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].map((type) => ({ name: `context::${type} does not go where \`&Deps\` is asked for`, ok: false, want: "expected `&Deps`, found `&", code: `
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "SignedInApiGet", "WebSocket"].map((type) => ({ name: `context::${type} does not go where \`&Deps\` is asked for`, ok: false, want: "expected `&Deps`, found `&", code: `
 pub fn f(ctx: &hermet::context::${type}) -> &hermet::Deps {
     ctx
 }` })),

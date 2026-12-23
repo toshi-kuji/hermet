@@ -7,7 +7,7 @@ A knowledge base. One site that uses different Hermet entry points for different
 | Published articles | Everyone | Pages: the list `/` and each article `/articles/{slug}`, rendered by the Shared Renderer from the `articles` table | Yes (an hour, or until purged by the `articles` tag) |
 | A tag's articles in another order or on another page | Everyone | A Server Island of `/tags/{tag}` registered `with query("sort", "page")`. The page itself (newest first, page 1) is rendered by the Shared Renderer and cached | The page: yes. The Island's view: never |
 | What a visitor searches for | That visitor | `Api::get("/api/search")`: a Client Island sends `?q=…`; the API reads the same shared data | Never |
-| A user's own posts | That user | `Download::private("/my/posts.csv")`: needs a session; reads only that user's rows in the `posts` table | Never |
+| A user's own posts | That user | `Api::get(signed_in("/my/posts.csv"), …)`: needs a session; reads only that user's rows in the `posts` table | Never |
 
 Pages do not receive the query string (their HTML is shared, so it cannot depend on what one visitor typed). That is why
 the search is an API called from the browser, and why the list stays the same cached page whatever is searched.

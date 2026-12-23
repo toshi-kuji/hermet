@@ -29,7 +29,7 @@ fn skip_leading_comments(sql: &str) -> Option<&str> {
     }
 }
 
-/// Whether a file that is the same for everyone (`Download::public_file`) may be read from R2: only from a bucket declared with
+/// Whether a file that is the same for everyone (a `File` of `Api::get(shared(…), …)`) may be read from R2: only from a bucket declared with
 /// `App::shared_r2(binding, prefix)`, and only when the key starts with that prefix (added 2026-11-20 after review. Before, any key in any bucket
 /// could be read, so if a handler wrote a members-only key, it ended up in the public cache). An R2 key is just a string, and `..` and the like
 /// mean nothing, so only the prefix match is checked. An empty prefix means the whole bucket.

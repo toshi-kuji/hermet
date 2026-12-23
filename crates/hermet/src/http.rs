@@ -186,7 +186,7 @@ pub fn island_query(raw: &str, declared: &[&str]) -> FormData {
     FormData(pairs)
 }
 
-/// `Allow` for a 405. `GET, HEAD` if a route answers GET at that path (a page, public text or file, a GET API),
+/// `Allow` for a 405. `GET, HEAD` if a route answers GET at that path (a page, a GET API),
 /// `POST` if a route accepts POST there (a form, a POST API, a webhook). Both if the same path has a page and a form (`/login` etc.)
 /// (fixed 2026-11-20 after review. Before, a PUT and the like to a form or a POST API got no `Allow`).
 pub fn allow_header(get: bool, post: bool) -> &'static str {

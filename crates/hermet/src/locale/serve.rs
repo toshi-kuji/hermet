@@ -377,7 +377,7 @@ pub fn __page_dir() -> &'static str {
 }
 
 /// What the Gate and the Shared Renderer find at a path without its language: a page and its languages, something that is not
-/// a page (a file, public text), or nothing.
+/// a page (a text or a file of `Api::get`), or nothing.
 pub(crate) enum Found {
     Page(PageLangs),
     /// A page generated from a list, on a site with a prefix on every language: its path without a language is
@@ -745,7 +745,7 @@ mod tests {
     }
 
     /// A site's paths: `/about` in every language, `/campaign` in Japanese only, `/status` unlocalized, `/feed.xml`
-    /// public text
+    /// a GET API's text
     fn site(path: &str) -> Found {
         match path {
             "/" | "/about" => Found::Page(PageLangs::EVERY),

@@ -1,4 +1,4 @@
-// The same file for everyone (Download::public_file; plan 12.1, continuing D32): the public read-aloud /audio-shared/{slug}/{num}
+// The same file for everyone (a File of Api::get(shared(…), …); plan 12.1, continuing D32): the public read-aloud /audio-shared/{slug}/{num}
 //  1. 200 for a guest, the whole file (audio/mpeg, Accept-Ranges, inline, Content-Length). CSP sandbox, nosniff, no Set-Cookie.
 //     The browser gets public, max-age=3600 (the shorter of the time left in the Shared Renderer cache and one hour). The Shared Renderer's creation time is not exposed
 //  2. Range: bytes=0-99 is 206 with Content-Range, bytes=-100 is the tail, bytes=1000- goes to the end, outside the file is 416.
