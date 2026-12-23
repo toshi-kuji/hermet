@@ -88,8 +88,8 @@ pub async fn add(ctx: hermet::context::Form, _form: hermet::FormData) -> Result<
 }
 
 /// The number now, for the page's Server Island. A GET only reads.
-pub async fn read(deps: &hermet::GetDeps) -> hermet::Result<u32> {
-    call(deps.bindings(), READ).await
+pub async fn read(ctx: &hermet::context::ServerIsland) -> hermet::Result<u32> {
+    call(ctx.bindings(), READ).await
 }
 
 #[cfg(test)]

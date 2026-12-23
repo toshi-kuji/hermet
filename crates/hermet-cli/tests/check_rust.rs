@@ -708,7 +708,7 @@ fn a_load_function_is_a_page_and_its_misuse_stops_at_compile_time() {
     fs::write(dir.join("src/pages/mod.rs"), "pub mod home;\npub mod shapes;\n").unwrap();
     fs::write(
         dir.join("src/pages/shapes.rs"),
-        r#"use hermet::{Member, Result, RouteParams, Shared};
+        r#"use hermet::{context, Result};
 
 pub struct Doc { pub text: String }
 hermet::template!(Doc, "pages/doc.html");
@@ -719,29 +719,35 @@ hermet::template!(Commented, "pages/commented.html");
 
 fn doc(text: &str) -> Doc { Doc { text: text.to_string() } }
 
-// The eight shapes of the arguments (Shared, RouteParams, Member: each optional, in this order), with both return shapes
-pub async fn a0() -> Result<Doc> { Ok(doc("a0")) }
-pub async fn a1(params: RouteParams) -> Result<Option<Doc>> { Ok(params.get("id").map(|id| doc(&id))) }
-pub async fn a2(_shared: Shared) -> Result<Doc> { Ok(doc("a2")) }
-pub async fn a3(_shared: Shared, _params: RouteParams) -> Result<Option<Doc>> { Ok(Some(doc("a3"))) }
-pub async fn m0(member: Member) -> Result<Doc> { Ok(doc(member.name())) }
-pub async fn m1(_params: RouteParams, member: Member) -> Result<Option<Doc>> { Ok(Some(doc(member.name()))) }
-pub async fn m2(_shared: Shared, member: Member) -> Result<Doc> { Ok(doc(member.name())) }
-pub async fn m3(_shared: Shared, _params: RouteParams, member: Member) -> Result<Option<Doc>> { Ok(Some(doc(member.name()))) }
+// The four contexts of a page and a load without arguments, with both return shapes
+pub async fn nothing() -> Result<Doc> { Ok(doc("nothing")) }
+pub async fn nothing_or_404() -> Result<Option<Doc>> { Ok(None) }
+pub async fn shared(ctx: context::Page) -> Result<Doc> { let _ = ctx.shared(); Ok(doc("shared")) }
+pub async fn shared_or_404(ctx: context::Page) -> Result<Option<Doc>> { Ok(ctx.params().get("id").map(doc)) }
+pub async fn bundled(ctx: context::BundledPage) -> Result<Option<Doc>> { Ok(ctx.params().get("id").map(doc)) }
+pub async fn member(ctx: context::MemberPage) -> Result<Doc> { let _ = ctx.shared(); Ok(doc(ctx.member().name())) }
+pub async fn bundled_member(ctx: context::BundledMemberPage) -> Result<Option<Doc>> { Ok(Some(doc(ctx.member().name()))) }
+
+// The arguments of before 0.14: each stops
+pub async fn old_shared(_shared: hermet::Shared) -> Result<Doc> { Ok(doc("o")) }
+pub async fn old_params(_params: hermet::RouteParams) -> Result<Option<Doc>> { Ok(None) }
+pub async fn old_both(_shared: hermet::Shared, _params: hermet::RouteParams) -> Result<Option<Doc>> { Ok(None) }
+pub async fn old_member(_member: hermet::Member) -> Result<Doc> { Ok(doc("o")) }
+pub async fn old_all(_shared: hermet::Shared, _params: hermet::RouteParams, _member: hermet::Member) -> Result<Option<Doc>> { Ok(None) }
 
 // What must not be registered
 pub async fn fragment() -> Result<Fragment> { Ok(Fragment { text: "f".into() }) }
 pub async fn commented() -> Result<Commented> { Ok(Commented { text: "c".into() }) }
 pub async fn markup() -> Result<hermet::Markup> { Ok(hermet::Markup::of(&Fragment { text: "f".into() })) }
 pub async fn with_request(_req: worker::Request) -> Result<Doc> { Ok(doc("r")) }
-pub async fn with_deps(_deps: hermet::GetDeps) -> Result<Doc> { Ok(doc("d")) }
+pub async fn with_deps(_deps: hermet::Deps) -> Result<Doc> { Ok(doc("d")) }
 
 // A PageBody passed to Page::at as it is when its view is a whole document (2026-11-26: no .plain()). A fragment goes
 // through the site's layout (.map) first
-pub async fn doc_body(_params: RouteParams) -> Result<Option<Doc>> { Ok(Some(doc("p"))) }
-pub async fn member_body(_params: RouteParams, member: Member) -> Result<Option<Doc>> { Ok(Some(doc(member.name()))) }
-pub async fn fragment_body(_params: RouteParams) -> Result<Option<Fragment>> { Ok(Some(Fragment { text: "f".into() })) }
-pub async fn markup_body(_params: RouteParams) -> Result<Option<hermet::Markup>> { Ok(Some(hermet::Markup::of(&Fragment { text: "f".into() }))) }
+pub async fn doc_body(_ctx: context::BundledPage) -> Result<Option<Doc>> { Ok(Some(doc("p"))) }
+pub async fn member_body(ctx: context::BundledMemberPage) -> Result<Option<Doc>> { Ok(Some(doc(ctx.member().name()))) }
+pub async fn fragment_body(_ctx: context::BundledPage) -> Result<Option<Fragment>> { Ok(Some(Fragment { text: "f".into() })) }
+pub async fn markup_body(_ctx: context::BundledPage) -> Result<Option<hermet::Markup>> { Ok(Some(hermet::Markup::of(&Fragment { text: "f".into() }))) }
 pub fn doc_page() -> hermet::BundledPageBody<Doc> { hermet::PageBody::bundled(doc_body) }
 pub fn member_page() -> hermet::BundledMemberPageBody<Doc> { hermet::PageBody::per_member_bundled(member_body) }
 pub fn fragment_page() -> hermet::BundledPageBody<Fragment> { hermet::PageBody::bundled(fragment_body) }
@@ -777,16 +783,17 @@ pub async fn api_get(_ctx: hermet::context::ApiGet) -> std::result::Result<u8, h
     };
     let started = std::time::Instant::now();
 
-    // Every shape, with the cache each may choose: no Shared may be until_deploy, and a Member needs only_for first
+    // Every shape, with the cache each may choose: a page that can read Shared has no until_deploy, and one per member type
+    // needs only_for first
     with(
-        r#"        .page(Page::at("/a0", shapes::a0).until_deploy())
-        .page(Page::at("/a1/{id}", shapes::a1).cache(Cache::Ttl(60)))
-        .page(Page::at("/a2", shapes::a2).cache(Cache::Ttl(60)))
-        .page(Page::at("/a3/{id}", shapes::a3).cache(Cache::None))
-        .page(Page::at("/m0", shapes::m0).only_for([REGULAR]).until_deploy())
-        .page(Page::at("/m1/{id}", shapes::m1).only_for([REGULAR]).cache(Cache::Ttl(60)))
-        .page(Page::at("/m2", shapes::m2).only_for([REGULAR]).cache(Cache::Ttl(60)))
-        .page(Page::at("/m3/{id}", shapes::m3).only_for([REGULAR]).cache(Cache::Ttl(60)))
+        r#"        .page(Page::at("/nothing", shapes::nothing).until_deploy())
+        .page(Page::at("/nothing-or-404", shapes::nothing_or_404).cache(Cache::Ttl(60)))
+        .page(Page::at("/shared", shapes::shared).cache(Cache::Ttl(60)))
+        .page(Page::at("/shared/{id}", shapes::shared_or_404).cache(Cache::None))
+        .page(Page::at("/bundled/{id}", shapes::bundled).until_deploy())
+        .page(Page::at("/bundled-ttl/{id}", shapes::bundled).cache(Cache::Ttl(60)))
+        .page(Page::at("/member", shapes::member).only_for([REGULAR]).cache(Cache::Ttl(60)))
+        .page(Page::at("/bundled-member", shapes::bundled_member).only_for([REGULAR]).until_deploy())
         .page(Page::at("/body", shapes::doc_page()).until_deploy())
         .page(Page::at("/member-body", shapes::member_page()).only_for([REGULAR]).cache(Cache::Ttl(60)))
         .page(Page::at("/framed", shapes::framed_page()).until_deploy())
@@ -801,21 +808,28 @@ pub async fn api_get(_ctx: hermet::context::ApiGet) -> std::result::Result<u8, h
     // [what is wrong, the line, what the compiler must say]
     let document = "is not a whole HTML document, so a page cannot return it as it is";
     let not_a_load = "cannot be registered as a page with `Page::at`";
+    let takes_a_context = "a `load` that took `Shared`, `RouteParams` or `Member` takes the context that has them";
     let map_closes = "`PageBody::map(f)` closes the page, so `f` returns a whole document";
     // The first case matches the type up to `Doc`: what follows is the load function's own type, which rustc shortens
     // by the width of the output and by its version. `Live` is what tells why
-    let cases: [(&str, &str, &[&str]); 13] = [
-        ("until_deploy on a load that takes Shared", r#".page(Page::at("/x", shapes::a2).until_deploy())"#, &["no method named `until_deploy` found for struct `PageAt<Live, Doc"]),
-        ("the cache chosen before only_for on a load that takes Member", r#".page(Page::at("/x", shapes::m0).cache(Cache::None))"#, &["no method named `cache` found for struct `MemberPageAt<"]),
+    let cases: [(&str, &str, &[&str]); 19] = [
+        ("until_deploy on a load that can read Shared", r#".page(Page::at("/x", shapes::shared).until_deploy())"#, &["no method named `until_deploy` found for struct `PageAt<Live, Doc"]),
+        ("the cache chosen before only_for on a load per member type", r#".page(Page::at("/x", shapes::member).cache(Cache::None))"#, &["no method named `cache` found for struct `MemberPageAt<"]),
         ("a load that takes the request", r#".page(Page::at("/x", shapes::with_request).cache(Cache::None))"#, &[not_a_load, "cannot take the request, the session or `Deps`"]),
-        ("a load that takes GetDeps", r#".page(Page::at("/x", shapes::with_deps).cache(Cache::None))"#, &[not_a_load, "cannot take the request, the session or `Deps`"]),
+        ("a load that takes Deps", r#".page(Page::at("/x", shapes::with_deps).cache(Cache::None))"#, &[not_a_load, "cannot take the request, the session or `Deps`"]),
+        ("the old arguments: Shared", r#".page(Page::at("/x", shapes::old_shared).cache(Cache::None))"#, &[not_a_load, takes_a_context]),
+        ("the old arguments: RouteParams", r#".page(Page::at("/x", shapes::old_params).cache(Cache::None))"#, &[not_a_load, takes_a_context]),
+        ("the old arguments: Shared, RouteParams", r#".page(Page::at("/x", shapes::old_both).cache(Cache::None))"#, &[not_a_load, takes_a_context]),
+        ("the old arguments: Member", r#".page(Page::at("/x", shapes::old_member).only_for([REGULAR]).cache(Cache::None))"#, &[not_a_load, takes_a_context]),
+        ("the old arguments: Shared, RouteParams, Member", r#".page(Page::at("/x", shapes::old_all).only_for([REGULAR]).cache(Cache::None))"#, &[not_a_load, takes_a_context]),
+        ("the old arguments in a PageBody", r#".page(Page::at("/x", hermet::PageBody::new(shapes::old_both)).cache(Cache::None))"#, &["E0593", "function is expected to take 1 argument, but it takes 2 arguments"]),
         ("a fragment registered without a layout", r#".page(Page::at("/x", shapes::fragment).cache(Cache::None))"#, &["`Fragment` is not a whole HTML document", document, "put the page in the site's layout"]),
         ("<head> and <body> only in a comment and in <template>", r#".page(Page::at("/x", shapes::commented).until_deploy())"#, &["`Commented` is not a whole HTML document", document]),
         ("a load that returns Markup", r#".page(Page::at("/x", shapes::markup).until_deploy())"#, &["`Markup` is not a whole HTML document", "a `load` cannot return `Markup`"]),
         // A PageBody whose view is a fragment: not without the layout
         ("a PageBody of a fragment registered without the layout", r#".page(Page::at("/x", shapes::fragment_page()).until_deploy())"#, &["`PageBody<Fragment, Everyone, Bundled>` cannot be registered as a page with `Page::at`", "a fragment is put in the site's layout first, on the page side"]),
         // A PageBody per member type: the cache still waits for only_for
-        ("a PageBody that takes Member: the cache chosen before only_for", r#".page(Page::at("/x", shapes::member_page()).cache(Cache::None))"#, &["no method named `cache` found for struct `MemberPageAt<"]),
+        ("a PageBody per member type: the cache chosen before only_for", r#".page(Page::at("/x", shapes::member_page()).cache(Cache::None))"#, &["no method named `cache` found for struct `MemberPageAt<"]),
         // .plain() is gone (2026-11-26): a whole document goes to Page::at as it is
         ("PageBody::plain()", r#".page(Page::at("/x", hermet::PageBody::bundled(shapes::doc_body).plain()).until_deploy())"#, &["no method named `plain` found"]),
         // Rendered Markup is not a closed page (2026-11-26): a load cannot return it in place of its view, in a PageBody too
@@ -1073,11 +1087,11 @@ fn islands_wired_in_a_template_are_checked_before_the_first_request() {
     const LAYOUT: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<template>{label}</template>\n<header data-island=\"header\"></header>\n{main}\n</body>\n</html>\n";
     let page_rs = |block: &str, extra: &str| {
         format!(
-            r#"use hermet::{{GetDeps, Markup, PageBody, Result, RouteParams, Session}};
+            r#"use hermet::{{context, Markup, PageBody, Result}};
 
 pub struct Part;
 hermet::template!(Part, "components/part.html");
-pub async fn part(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Part> {{ Ok(Part) }}
+pub async fn part(_ctx: context::ServerIsland) -> Result<Part> {{ Ok(Part) }}
 
 pub struct Layout {{ main: hermet::PageMarkup, label: String }}
 hermet::template!(Layout, "components/layout.html", islands {{ "header": part }});
@@ -1086,7 +1100,7 @@ impl Layout {{ pub fn of(main: impl Into<hermet::PageMarkup>) -> Self {{ Layout 
 pub struct WiredView {{ text: String }}
 hermet::template!(WiredView, "pages/wired.html"{block});
 
-pub async fn load(_params: RouteParams) -> Result<Option<WiredView>> {{ Ok(Some(WiredView {{ text: "w".into() }})) }}
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<WiredView>> {{ Ok(Some(WiredView {{ text: "w".into() }})) }}
 pub fn page() -> hermet::BundledPageBody {{ PageBody::bundled(load).layout(|m: hermet::PageMain<WiredView>| Layout::of(m.into_markup())){extra} }}
 
 // A field named like a stand-in the macro once used for render functions: the generated code must leave it alone
@@ -1096,11 +1110,11 @@ pub fn named() -> Named {{ Named {{ __hermet_island_render_0: "n".into() }} }}
 
 // A Load returning plain data (not a template), turned into a whole document with .map: no new bound on the data
 pub struct Data {{ pub count: u32 }}
-pub async fn load_data(_params: RouteParams) -> Result<Option<Data>> {{ Ok(Some(Data {{ count: 1 }})) }}
+pub async fn load_data(_ctx: context::BundledPage) -> Result<Option<Data>> {{ Ok(Some(Data {{ count: 1 }})) }}
 pub fn data_page() -> hermet::BundledPageBody {{ PageBody::bundled(load_data).map(|d: Data| {{ let _ = d.count; Layout::of(Markup::of(&Part)) }}) }}
 
-// An Island that takes part of the page's query (with query(…)): a fourth argument, and None keeps the placeholder
-pub async fn with_q(_deps: GetDeps, _session: Option<Session>, _params: RouteParams, query: hermet::Query) -> Result<Option<Part>> {{ Ok(query.get("sort").map(|_| Part)) }}
+// An Island that takes part of the page's query (with query(…)): its context has query(), and None keeps the placeholder
+pub async fn with_q(ctx: context::ServerIslandWithQuery) -> Result<Option<Part>> {{ Ok(ctx.query().get("sort").map(|_| Part)) }}
 "#
         )
     };
@@ -1137,28 +1151,22 @@ pub async fn with_q(_deps: GetDeps, _session: Option<Session>, _params: RoutePar
     let (json, stderr) = check();
     assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true"), "{json}\n{stderr}");
 
-    // An Island that receives the declared names of the page's query (2026-11-28): four arguments, registered with them
+    // An Island that receives the declared names of the page's query (2026-11-28), registered with them
     let with_query = |entry: &str| wired.replace("\"recent\": part", &format!("\"recent\": {entry}"));
     write(PAGE, &page_rs(&with_query("with_q with query(\"sort\", \"page\")"), ""));
     let (json, stderr) = check();
     assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true") && json.contains("\"warnings\":0"), "an Island with query(…): {json}\n{stderr}");
 
-    // The same two Islands written with the context (hermet::context, #316), beside the functions of before
-    let contexts = "pub async fn ctx_q(ctx: hermet::context::ServerIslandWithQuery) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\npub async fn ctx_plain(ctx: hermet::context::ServerIsland) -> Result<Part> { let _ = ctx.session(); Ok(Part) }\n";
-    write(PAGE, &format!("{}{contexts}", page_rs(&wired.replace("\"cart\": part", "\"cart\": ctx_plain").replace("\"recent\": part", "\"recent\": ctx_q with query(\"sort\")"), "")));
-    let (json, stderr) = check();
-    assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true") && json.contains("\"warnings\":0"), "Islands with the context: {json}\n{stderr}");
-
     // Another page wires "cart" in its own template: a different page, so nothing to report
     fs::write(dir.join("src/pages/other.html"), "<p>other</p>\n<div data-island=\"cart\"></div>\n").unwrap();
     fs::write(
         dir.join("src/pages/other.rs"),
-        r#"use hermet::{PageBody, Result, RouteParams};
+        r#"use hermet::{context, PageBody, Result};
 use crate::pages::wired::{part, Layout};
 
 pub struct OtherView;
 hermet::template!(OtherView, "pages/other.html", islands { "cart": part });
-pub async fn load(_params: RouteParams) -> Result<Option<OtherView>> { Ok(Some(OtherView)) }
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<OtherView>> { Ok(Some(OtherView)) }
 pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: hermet::PageMain<OtherView>| Layout::of(m.into_markup())) }
 "#,
     )
@@ -1171,19 +1179,18 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
 
     // [what is wrong, the template, the page's Rust, what must be said, where]
     let path_only = "an Island's render function is written as its path";
-    // A render function that takes the context (hermet::context): its type says which entry it is for
-    let ctx_q = "pub async fn ctx_q(ctx: hermet::context::ServerIslandWithQuery) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\n";
-    let ctx_plain = "pub async fn ctx_plain(ctx: hermet::context::ServerIsland) -> Result<Part> { let _ = ctx.session(); Ok(Part) }\n";
+    // The functions of before 0.14, and what the compiler says of a function of another type: what it expects at the entry
+    let old = "pub async fn old(_d: hermet::Deps, _s: Option<hermet::Session>, _p: hermet::RouteParams) -> Result<Part> { Ok(Part) }\npub async fn old_q(_d: hermet::Deps, _s: Option<hermet::Session>, _p: hermet::RouteParams, _q: hermet::Query) -> Result<Option<Part>> { Ok(None) }\n";
     let cases: [(&str, String, String, &[&str], &str); 20] = [
         // The render function is a path: an expression is stopped at its entry, and the site's tokens keep their place
         ("a half-written path", PAGE.into(), page_rs(&wired.replace("\"recent\": part", "\"recent\": crate::pages::"), ""), &[path_only], "src/pages/wired.rs:14:"),
-        ("a closure", PAGE.into(), page_rs(&wired.replace("\"recent\": part", "\"recent\": |d, s, p| part(d, s, p)"), ""), &[path_only], "src/pages/wired.rs:14:15"),
-        ("a function of the wrong type", PAGE.into(), page_rs(&wired.replace("\"recent\": part", "\"recent\": load"), ""), &["this is not a Server Island's render function"], "src/pages/wired.rs:14:15"),
+        ("a closure", PAGE.into(), page_rs(&wired.replace("\"recent\": part", "\"recent\": |ctx| part(ctx)"), ""), &[path_only], "src/pages/wired.rs:14:15"),
+        ("a function of the wrong type", PAGE.into(), page_rs(&wired.replace("\"recent\": part", "\"recent\": load"), ""), &["E0631", "expected function signature `fn(ServerIsland<_>)", "found function signature `fn(BundledPage)"], "src/pages/wired.rs:14:15"),
         ("a misspelled name in the block", PAGE.into(), page_rs(&wired.replace("\"recent\"", "\"recnt\""), ""), &["pages/wired.html has no data-island=\"recnt\" outside <template>", "its placeholders: cart, recent"], "src/pages/wired.rs:14:5"),
         // A placeholder inside another (2026-11-27): the outer one's content is replaced when its Island arrives
         ("a placeholder inside another", PAGE.replace("<div data-island=\"cart\"></div>", "<div data-island=\"cart\">\n<span data-island=\"recent\"></span></div>").replace("\n<div data-island=\"recent\"></div>", ""), page_rs(wired, ""), &["pages/wired.html:3: data-island=\"recent\" is inside data-island=\"cart\": a placeholder's content is replaced when its Island arrives"], "src/pages/wired.rs:12"),
         // An Island that returns a template with placeholders (2026-11-27): nothing would wire them
-        ("an Island returning a template with placeholders", PAGE.into(), format!("{}pub async fn wired_island(_d: GetDeps, _s: Option<Session>, _p: RouteParams) -> Result<WiredView> {{ Ok(WiredView {{ text: String::new() }}) }}\n", page_rs(&wired.replace("\"cart\": part", "\"cart\": wired_island"), "")), &["`WiredView` has Server Island placeholders (data-island), or is a whole document"], "src/pages/wired.rs:13:"),
+        ("an Island returning a template with placeholders", PAGE.into(), format!("{}pub async fn wired_island(_ctx: context::ServerIsland) -> Result<WiredView> {{ Ok(WiredView {{ text: String::new() }}) }}\n", page_rs(&wired.replace("\"cart\": part", "\"cart\": wired_island"), "")), &["`WiredView` has Server Island placeholders (data-island), or is a whole document"], "src/pages/wired.rs:13:"),
         // The block removed: the placeholders are left without an Island (2026-11-27: before .island was removed, a warning)
         ("the block removed", PAGE.into(), page_rs("", ""), &["pages/wired.html:2: data-island=\"cart\" has no Island: a template with Server Island placeholders wires them in its declaration, islands { \"cart\": path::to::render, \"recent\": path::to::render }"], "src/pages/wired.rs:12"),
         ("a placeholder left out of the block", PAGE.into(), page_rs(&wired.replace("    \"recent\": part,\n", ""), ""), &["pages/wired.html:4: data-island=\"recent\" has no Island"], "src/pages/wired.rs:12"),
@@ -1195,10 +1202,10 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
         ("a query name twice", PAGE.into(), page_rs(&with_query("with_q with query(\"sort\", \"sort\")"), ""), &["the query name \"sort\" is written twice"], "src/pages/wired.rs:14:"),
         ("an empty query name", PAGE.into(), page_rs(&with_query("with_q with query(\"\")"), ""), &["a query name cannot be empty"], "src/pages/wired.rs:14:"),
         ("with something other than query", PAGE.into(), page_rs(&with_query("with_q with cookies(\"a\")"), ""), &["after the render function, write with query("], "src/pages/wired.rs:14:"),
-        ("with query(…) on a function of three arguments", PAGE.into(), page_rs(&with_query("part with query(\"sort\")"), ""), &["this is not the render function of a Server Island registered `with query(…)`"], "src/pages/wired.rs:14:"),
-        ("a function of four arguments without with query(…)", PAGE.into(), page_rs(&with_query("with_q"), ""), &["this is not a Server Island's render function"], "src/pages/wired.rs:14:15"),
-        ("a context with the query, registered without with query(…)", PAGE.into(), format!("{}{ctx_q}", page_rs(&with_query("ctx_q"), "")), &["this is not a Server Island's render function", "takes `context::ServerIslandWithQuery`"], "src/pages/wired.rs:14:15"),
-        ("a context without the query, registered with query(…)", PAGE.into(), format!("{}{ctx_plain}", page_rs(&with_query("ctx_plain with query(\"sort\")"), "")), &["this is not the render function of a Server Island registered `with query(…)`", "An Island that does not read the query is registered without `with query(…)`"], "src/pages/wired.rs:14:"),
+        ("a function without the query, registered with query(…)", PAGE.into(), page_rs(&with_query("part with query(\"sort\")"), ""), &["E0631", "expected function signature `fn(ServerIslandWithQuery<_>)", "found function signature `fn(ServerIsland)"], "src/pages/wired.rs:14:15"),
+        ("a function with the query, registered without with query(…)", PAGE.into(), page_rs(&with_query("with_q"), ""), &["E0631", "expected function signature `fn(ServerIsland<_>)", "found function signature `fn(ServerIslandWithQuery)"], "src/pages/wired.rs:14:15"),
+        ("the three arguments of before", PAGE.into(), format!("{}{old}", page_rs(&with_query("old"), "")), &["E0593", "function is expected to take 1 argument, but it takes 3 arguments"], "src/pages/wired.rs:14:15"),
+        ("the four arguments of before, with query(…)", PAGE.into(), format!("{}{old}", page_rs(&with_query("old_q with query(\"sort\")"), "")), &["E0593", "function is expected to take 1 argument, but it takes 4 arguments"], "src/pages/wired.rs:14:15"),
         ("a placeholder only inside <template>, in the block", PAGE.into(), page_rs(&wired.replace("    \"recent\"", "    \"preview\": part,\n    \"recent\""), ""), &["pages/wired.html has no data-island=\"preview\" outside <template>"], "src/pages/wired.rs:14:5"),
     ];
     for (what, html, rs, expected, at) in cases {

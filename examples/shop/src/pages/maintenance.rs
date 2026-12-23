@@ -1,6 +1,6 @@
 //! The maintenance notice. Middleware cannot render pages, so this is an ordinary page that the middleware redirects to (plan 5.6).
 
-use hermet::{BundledPageBody, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -17,6 +17,6 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<MaintenanceView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<MaintenanceView>> {
     Ok(Some(MaintenanceView))
 }

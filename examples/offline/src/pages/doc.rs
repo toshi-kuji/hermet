@@ -1,7 +1,7 @@
 //! Two pages generated at build time (`Page::prerender_each`): `/docs/a/` and `/docs/b/`. Each has a text in the site's font,
 //! an image of `static/`, an image of `public/` (another one in its `srcset`), and a Client Island whose JS is loaded later.
 
-use hermet::{Markup, Result, RouteParams, Url};
+use hermet::{context, Markup, Result, Url};
 
 use crate::components::NoteView;
 
@@ -19,8 +19,8 @@ pub fn paths() -> Vec<String> {
     vec!["/docs/a/".to_string(), "/docs/b/".to_string()]
 }
 
-pub async fn load(params: RouteParams) -> Result<Option<Doc>> {
-    let title = match params.require("name")? {
+pub async fn load(ctx: context::BundledPage) -> Result<Option<Doc>> {
+    let title = match ctx.params().require("name")? {
         "a" => "Document A",
         "b" => "Document B",
         _ => return Ok(None),

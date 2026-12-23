@@ -5,7 +5,7 @@
 //! before the Shared Renderer and any Island: a guest still gets the login page, a member not allowed 403, and an allowed member
 //! 500 with nothing written. Other pages are served. tests/islands.cjs checks it in a running Worker.
 
-use hermet::{BundledPageBody, Closed, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, Closed, PageBody, Result};
 
 use crate::components::recent;
 
@@ -37,6 +37,6 @@ pub fn page() -> BundledPageBody {
     PageBody::bundled(load).map(first).map(second)
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<Twice>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<Twice>> {
     Ok(Some(Twice { title: "Island registered twice" }))
 }

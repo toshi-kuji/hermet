@@ -1,7 +1,7 @@
 //! Members-only pages. The Gate decides whether to show them (only_for). There is one Shared Renderer, shared by everyone allowed in.
 //! The Load does not know (is not given) who is viewing.
 
-use hermet::{PageBody, Result, RouteParams, Shared};
+use hermet::{context, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -28,7 +28,7 @@ pub fn vip_page() -> PageBody {
     framed(PageBody::new(vip))
 }
 
-pub async fn members(_shared: Shared, _params: RouteParams) -> Result<Option<MembersView>> {
+pub async fn members(_ctx: context::Page) -> Result<Option<MembersView>> {
     Ok(Some(MembersView {
         title: "Member news",
         body: "This month's roast is a light roast from Ethiopia. Any member can read this.",
@@ -36,7 +36,7 @@ pub async fn members(_shared: Shared, _params: RouteParams) -> Result<Option<Mem
     }))
 }
 
-pub async fn vip(_shared: Shared, _params: RouteParams) -> Result<Option<MembersView>> {
+pub async fn vip(_ctx: context::Page) -> Result<Option<MembersView>> {
     Ok(Some(MembersView {
         title: "VIP news",
         body: "An early look at next month's limited lot. Only VIP members can read this.",

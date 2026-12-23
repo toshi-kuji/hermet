@@ -1,6 +1,6 @@
 //! Server Island "cart contents": quantity and subtotal per product, the total, and buttons to remove one or empty the cart.
 
-use hermet::{GetDeps, Markup, Result, RouteParams, Session, Url};
+use hermet::{context, Markup, Result, Url};
 
 use crate::catalog;
 
@@ -28,16 +28,16 @@ struct Row {
 }
 hermet::template!(Row, "components/cart_detail/row.html");
 
-pub async fn render(deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Markup> {
+pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
     // The cart belongs to the signed-in user (the table cart_items)
-    if session.is_none() {
+    if ctx.session().is_none() {
         return Ok(Markup::of(&Guest));
     }
     // Count per product, keeping the order in which items were added
     // Products are read through Shared (read-only), from the same database
-    let shared = deps.shared();
+    let shared = ctx.shared();
     let mut lines: Vec<(catalog::Product, usize)> = Vec::new();
-    for id in crate::api::cart::items(deps.bindings(), session.as_ref()).await? {
+    for id in crate::api::cart::items(ctx.bindings(), ctx.session()).await? {
         if let Some((_, n)) = lines.iter_mut().find(|(q, _)| q.id == id) {
             *n += 1;
             continue;

@@ -39,8 +39,8 @@ pub fn locale(input: TokenStream) -> TokenStream {
 ///
 /// ```ignore
 /// #[hermet::build_time]
-/// pub async fn load(params: RouteParams) -> Result<Option<Note>> {
-///     let body = hermet::built_html(convert(params.require("slug")?)).map_err(worker::Error::RustError)?;
+/// pub async fn load(ctx: context::BundledPage) -> Result<Option<Note>> {
+///     let body = hermet::built_html(convert(ctx.params().require("slug")?)).map_err(worker::Error::RustError)?;
 ///     Ok(Some(Note { body }))
 /// }
 /// ```
@@ -52,7 +52,7 @@ pub fn locale(input: TokenStream) -> TokenStream {
 ///
 /// The page is still declared as generated in the manifest (`.prerender()`, `.prerender_each(paths)`). `Page::at`
 /// sees the mark: a page rendered on request with such a `load` stops the manifest at startup, also through
-/// `.layout(f)`. In a test, `load(params).await` works as before.
+/// `.layout(f)`.
 ///
 /// For an `async fn` without type parameters that says what it returns.
 #[proc_macro_attribute]
@@ -266,7 +266,7 @@ fn with_query(with: &TokenTree, tokens: &mut std::iter::Peekable<proc_macro::tok
         }
     }
     if names.is_empty() {
-        return Err(Problem { msg: "with query() names no query: an Island that takes none is written without it (\"cart\": cart::render), with three arguments".into(), at: Some(group.span()) });
+        return Err(Problem { msg: "with query() names no query: an Island that takes none is written without it (\"cart\": cart::render), taking context::ServerIsland".into(), at: Some(group.span()) });
     }
     // The entry ends here: a comma or the end of the block
     match tokens.next() {
@@ -584,8 +584,8 @@ fn islands_impl(ty: &str, found: &[&str], fragment: bool, language: u8, wired: O
                 TokenTree::Ident(Ident::new("islands", Span::call_site())),
                 TokenTree::Punct(Punct::new('.', Spacing::Alone)),
                 // At the entry: an error about what the render function returns (EmbeddableTemplate) points there
-                // (a render function with the wrong number of arguments for its entry is reported there too: three without
-                // `with query(…)`, four with it)
+                // (a render function that takes another type than its entry's is reported there too: `context::ServerIsland`
+                // without `with query(…)`, `context::ServerIslandWithQuery` with it)
                 TokenTree::Ident(Ident::new(if w.query.is_some() { "add_with_query" } else { "add" }, w.at)),
                 TokenTree::Group(Group::new(Delimiter::Parenthesis, args.into_iter().collect())),
                 TokenTree::Punct(Punct::new(';', Spacing::Alone)),

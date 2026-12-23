@@ -1,10 +1,10 @@
-//! The context types (`hermet::context`) as a site writes them, beside the functions of before. This file is a
+//! The context types (`hermet::context`) as a site writes them. This file is a
 //! promise to the sites that write them: a later change to Hermet (the languages of a site among them) keeps it
 //! compiling as it is. A change that needs to edit this file changes what sites have written.
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, Download, File, FileKind, Form, FormData, GetDeps, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
+use hermet::{context, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, Download, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -14,9 +14,7 @@ pub struct PageView {
     text: String,
 }
 hermet::template!(PageView, "testdata/context/Page.html", islands {
-    "arguments": island_with_arguments,
     "context": island_with_context,
-    "arguments-query": island_with_arguments_and_query with query("sort"),
     "context-query": island_with_context_and_query with query("sort", "page"),
 });
 
@@ -76,22 +74,28 @@ async fn bundled_member_in_layout(ctx: context::BundledMemberPage) -> Result<Opt
     Ok(Some(Fragment { text: format!("bundled member {}", ctx.member().name()) }))
 }
 
-// The loads of before, in the same manifest
+// A page that needs nothing of what a context has: a `load` without arguments
 
-async fn before(shared: Shared, params: RouteParams) -> Result<Option<PageView>> {
-    let _ = shared;
-    Ok(Some(PageView { text: format!("before {}", params.require("id")?) }))
+async fn without_arguments() -> Result<PageView> {
+    Ok(PageView { text: "nothing".to_string() })
 }
 
-async fn before_member(member: Member) -> Result<PageView> {
-    Ok(PageView { text: format!("before member {}", member.name()) })
+async fn without_arguments_or_404() -> Result<Option<Fragment>> {
+    Ok(None)
 }
 
-// Server Islands of both forms, in one template
+// The four contexts in a `PageBody`: its `load` returns an `Option`
 
-async fn island_with_arguments(_deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Fragment> {
-    Ok(Fragment { text: format!("{}", session.is_some()) })
+async fn bundled_body(ctx: context::BundledPage) -> Result<Option<Fragment>> {
+    Ok(ctx.params().get("slug").map(|slug| Fragment { text: slug.to_string() }))
 }
+
+async fn member_body(ctx: context::MemberPage) -> Result<Option<Fragment>> {
+    let _: (&Shared, &RouteParams) = (ctx.shared(), ctx.params());
+    Ok(Some(Fragment { text: ctx.member().name().to_string() }))
+}
+
+// Server Islands, in one template
 
 async fn island_with_context(ctx: context::ServerIsland) -> Result<Fragment> {
     let _: &Shared = ctx.shared();
@@ -101,10 +105,6 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<Fragment> {
         None => "guest".to_string(),
     };
     Ok(Fragment { text: who })
-}
-
-async fn island_with_arguments_and_query(_deps: GetDeps, _session: Option<Session>, _params: RouteParams, query: Query) -> Result<Option<Fragment>> {
-    Ok(query.get("sort").map(|sort| Fragment { text: sort.to_string() }))
 }
 
 async fn island_with_context_and_query(ctx: context::ServerIslandWithQuery) -> Result<Option<Fragment>> {
@@ -210,8 +210,14 @@ fn manifest() -> App {
         .page(Page::at("/bundled/{slug}", bundled).until_deploy())
         .page(Page::at("/members", member_page).only_for([REGULAR]).cache(Cache::Ttl(60)))
         .page(Page::at("/bundled-members", bundled_member).only_for([REGULAR]).until_deploy())
-        .page(Page::at("/before/{id}", before).cache(Cache::Ttl(60)))
-        .page(Page::at("/before-members", before_member).only_for([REGULAR]).cache(Cache::None))
+        .page(Page::at("/nothing", without_arguments).until_deploy())
+        .page(Page::at("/laid-out/nothing", without_arguments_or_404).layout(frame).cache(Cache::Ttl(60)))
+        .page(Page::at("/body/pages/{id}", PageBody::new(page_in_layout).layout(frame)).cache(Cache::Ttl(60)))
+        .page(Page::at("/body/bundled/{slug}", PageBody::bundled(bundled_body).layout(frame)).until_deploy())
+        .page(Page::at("/body/members", PageBody::per_member(member_body).layout(frame)).only_for([REGULAR]).cache(Cache::None))
+        .page(Page::at("/body/bundled-members", PageBody::per_member_bundled(bundled_member_in_layout).layout(frame)).only_for([REGULAR]).until_deploy())
+        // The load of a `PageBody` has one form for each constructor, so a closure's argument needs no type
+        .page(Page::at("/body/closure/{slug}", PageBody::bundled(|ctx| async move { Ok(ctx.params().get("slug").map(|slug| Fragment { text: slug.to_string() })) }).layout(frame)).until_deploy())
         // In the site's layout: `.layout(f)` before the cache, and for a page per member type before or after `.only_for(…)`
         .page(Page::at("/laid-out/pages/{id}", page_in_layout).layout(frame).cache(Cache::Ttl(60)))
         .page(Page::at("/laid-out/bundled/{slug}", bundled_in_layout).layout(frame).until_deploy())

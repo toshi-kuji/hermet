@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use hermet::{BundledPageBody, GetDeps, PageBody, Result, RouteParams, Session};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -33,15 +33,15 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<IslandTimeoutView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<IslandTimeoutView>> {
     Ok(Some(IslandTimeoutView))
 }
 
-async fn fast(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<CheckFast> {
+async fn fast(_ctx: context::ServerIsland) -> Result<CheckFast> {
     Ok(CheckFast)
 }
 
-async fn slow(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<CheckSlow> {
+async fn slow(_ctx: context::ServerIsland) -> Result<CheckSlow> {
     worker::Delay::from(SLOW).await;
     Ok(CheckSlow)
 }

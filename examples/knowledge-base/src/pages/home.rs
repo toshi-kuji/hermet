@@ -1,6 +1,6 @@
 //! The list of published articles, with the search. The same HTML for everyone (Shared Renderer cache); the search runs in the
 //! browser against the GET API, so nothing a visitor types reaches this page or its cache.
-use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
+use hermet::{context, Markup, PageBody, Result, Url};
 
 use crate::{
     articles,
@@ -24,8 +24,8 @@ pub fn page() -> PageBody {
     framed(PageBody::new(load))
 }
 
-pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<HomeView>> {
-    let all = articles::all(&shared).await?;
+pub async fn load(ctx: context::Page) -> Result<Option<HomeView>> {
+    let all = articles::all(ctx.shared()).await?;
     let count = all.len();
     let rows = all.into_iter().map(|a| ArticleRow {
         url: Url::local(&format!("/articles/{}", a.slug)).expect("a same-site path"),

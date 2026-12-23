@@ -3,6 +3,6 @@
 pub struct Home;
 hermet::template!(Home, "pages/home.html");
 
-pub async fn load(_params: hermet::RouteParams) -> hermet::Result<Option<Home>> {
+pub async fn load() -> hermet::Result<Option<Home>> {
     Ok(Some(Home))
 }

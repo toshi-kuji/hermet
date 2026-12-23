@@ -4,7 +4,7 @@
 pub struct Hello;
 hermet::template!(Hello, "components/hello.html");
 
-pub async fn hello(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<Hello> {
+pub async fn hello(_ctx: hermet::context::ServerIsland) -> hermet::Result<Hello> {
     Ok(Hello)
 }
 

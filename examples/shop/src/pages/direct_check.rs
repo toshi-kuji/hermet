@@ -1,13 +1,13 @@
 //! Check pages: a page's `load` function passed to `Page::at` as it is, with no `PageBody` (2026-11-25).
 //! Their view is a whole document of its own (not the shop's layout), which is what a directly registered `load` must
-//! return. tests/direct.cjs checks them in a running Worker: a `None` is a 404, and a `load` that takes `Member` is
-//! rendered once per member type behind `only_for`.
+//! return. tests/direct.cjs checks them in a running Worker: a `None` is a 404, and a `load` that takes a context with
+//! `member()` is rendered once per member type behind `only_for`.
 //! `with_island` has a Server Island wired in its template (`islands { … }`; prototype, 2026-11-26): the manifest still
 //! gets only the `load`, and the Island comes with the view.
-//! The `context_*` functions take one context value (`hermet::context`, #316 and #317) in place of the arguments, beside
-//! the functions above: the two forms in one manifest, and in one template's `islands { … }`.
+//! The `context_*` functions are the four contexts of a page (`hermet::context`), and the two of a Server Island in one
+//! template's `islands { … }`.
 
-use hermet::{context, BundledPageBody, GetDeps, Member, PageBody, Result, RouteParams, Session, Shared};
+use hermet::{context, BundledPageBody, PageBody, Result, Shared};
 
 pub struct DirectView {
     check: &'static str,
@@ -15,17 +15,17 @@ pub struct DirectView {
 }
 hermet::template!(DirectView, "pages/direct_check.html");
 
-/// `load(RouteParams) -> Result<Option<View>>`: only id 1 exists; anything else is `None`, a 404.
-pub async fn by_id(params: RouteParams) -> Result<Option<DirectView>> {
-    Ok(match params.require("id")? {
+/// `load(context::BundledPage) -> Result<Option<View>>`, cached for a time: only id 1 exists; anything else is `None`, a 404.
+pub async fn by_id(ctx: context::BundledPage) -> Result<Option<DirectView>> {
+    Ok(match ctx.params().require("id")? {
         "1" => Some(DirectView { check: "by-id", text: "direct page 1".to_string() }),
         _ => None,
     })
 }
 
-/// `load(Member) -> Result<View>`: one Shared Renderer per member type.
-pub async fn for_member(member: Member) -> Result<DirectView> {
-    Ok(DirectView { check: "member", text: format!("member type: {}", member.name()) })
+/// `load(context::BundledMemberPage) -> Result<View>`, cached for a time: one Shared Renderer per member type.
+pub async fn for_member(ctx: context::BundledMemberPage) -> Result<DirectView> {
+    Ok(DirectView { check: "member", text: format!("member type: {}", ctx.member().name()) })
 }
 
 /// A whole document with a Server Island: the page owns it in its template's `islands { … }`.
@@ -39,7 +39,7 @@ pub struct PlainData {
     text: &'static str,
 }
 
-pub async fn plain_data(_params: RouteParams) -> Result<Option<PlainData>> {
+pub async fn plain_data(_ctx: context::BundledPage) -> Result<Option<PlainData>> {
     Ok(Some(PlainData { text: "plain data mapped to a document" }))
 }
 
@@ -56,13 +56,8 @@ pub async fn with_island() -> Result<DirectIslandView> {
 pub struct DirectIsland;
 hermet::template!(DirectIsland, "components/direct_island.html");
 
-async fn island(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<DirectIsland> {
+async fn island(_ctx: context::ServerIsland) -> Result<DirectIsland> {
     Ok(DirectIsland)
-}
-
-/// `load(Shared, Member) -> Result<View>`: the same, for a load that also takes the shared data.
-pub async fn for_member_with_shared(_shared: Shared, member: Member) -> Result<DirectView> {
-    Ok(DirectView { check: "member-shared", text: format!("member type: {}", member.name()) })
 }
 
 /// `load(context::Page)`: the route's values from `ctx.params()`, and `ctx.shared()` is there.
@@ -90,13 +85,11 @@ pub async fn context_bundled_member(ctx: context::BundledMemberPage) -> Result<D
     Ok(DirectView { check: "context-bundled-member", text: format!("member type: {}", ctx.member().name()) })
 }
 
-/// Three Islands in one template: one written with the arguments, one with `context::ServerIsland`, and one with
-/// `context::ServerIslandWithQuery`.
+/// Two Islands in one template: one with `context::ServerIsland`, and one with `context::ServerIslandWithQuery`.
 pub struct ContextIslandView {
     text: String,
 }
 hermet::template!(ContextIslandView, "pages/context_island.html", islands {
-    "arguments": island_with_arguments,
     "context": island_with_context,
     "context-query": island_with_query with query("sort"),
 });
@@ -108,19 +101,14 @@ pub struct ContextCheck {
 }
 hermet::template!(ContextCheck, "components/context_check.html");
 
-/// `load(context::BundledPage)` with the three Islands.
+/// `load(context::BundledPage)` with the two Islands.
 pub async fn context_islands(ctx: context::BundledPage) -> Result<ContextIslandView> {
     Ok(ContextIslandView { text: format!("context islands {}", ctx.params().require("id")?) })
 }
 
-async fn island_with_arguments(_deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<ContextCheck> {
-    let who = session.map_or("guest".to_string(), |s| s.member.name().to_string());
-    Ok(ContextCheck { check: "arguments", text: format!("{who} on {}", params.require("id")?) })
-}
-
 async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck> {
     let who = ctx.session().map_or("guest".to_string(), |s| s.member.name().to_string());
-    // A cookie of the request, read through the context as through GetDeps (tests/direct.cjs sends `check=on`)
+    // A cookie of the request, read through the context (tests/direct.cjs sends `check=on`)
     let cookie = ctx.cookie("check").unwrap_or_else(|| "none".to_string());
     // `ctx.shared()` is made once, on the first call, and every later call in this Island gives the same value
     let shared = if std::ptr::eq(ctx.shared(), ctx.shared()) { "one" } else { "two" };

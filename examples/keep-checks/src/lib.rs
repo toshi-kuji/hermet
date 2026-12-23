@@ -26,7 +26,7 @@
 
 /// The two layouts of `/framed` and the Server Islands. Each layout has an Island of its own name.
 pub mod components {
-    use hermet::{GetDeps, PageMain, PageMarkup, Result, RouteParams, Session};
+    use hermet::{context, PageMain, PageMarkup, Result};
 
     pub struct LayoutA {
         main: PageMarkup,
@@ -51,11 +51,11 @@ pub mod components {
     }
     hermet::template!(Note, "components/note.html");
 
-    async fn note_a(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Note> {
+    async fn note_a(_ctx: context::ServerIsland) -> Result<Note> {
         Ok(Note { layout: "a" })
     }
 
-    async fn note_b(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Note> {
+    async fn note_b(_ctx: context::ServerIsland) -> Result<Note> {
         Ok(Note { layout: "b" })
     }
 
@@ -66,7 +66,7 @@ pub mod components {
 
     /// The Island in the page: which build runs it (KEEP_CHECK_BUILD). It is Rust, so a deploy that changes it leaves
     /// the page's shared HTML in the cache.
-    pub async fn who(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Who> {
+    pub async fn who(_ctx: context::ServerIsland) -> Result<Who> {
         Ok(Who { build: option_env!("KEEP_CHECK_BUILD").unwrap_or("") })
     }
 }

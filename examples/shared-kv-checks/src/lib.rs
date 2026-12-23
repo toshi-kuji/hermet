@@ -9,7 +9,7 @@
 //!
 //! It also holds one check that is not about the KV, because it needs a running Gate, a form and a Server Island, which
 //! are here (2026-12-01): the login page whatever way `App::guest_redirect` writes its path. The manifest says `/login/`; the
-//! page and its form are at `/login`. A Server Island shows the login link it is given (`GetDeps::login_url`): none on
+//! page and its form are at `/login`. A Server Island shows the login link it is given (`ctx.login_url()`): none on
 //! the login page, from the page and from the page its form shows again (422).
 
 pub mod components;

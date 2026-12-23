@@ -1,5 +1,5 @@
 //! The login page. The same HTML for everyone (cached until the next deploy). The Client Island reads the original page (?next=) from location.search.
-use hermet::{BundledPageBody, Markup, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, Markup, PageBody, Result};
 
 use crate::components::{framed, NextField, PageView};
 
@@ -18,6 +18,6 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<LoginView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<LoginView>> {
     Ok(Some(LoginView { next_field: Markup::of(&NextField) }))
 }

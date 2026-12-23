@@ -8,17 +8,17 @@ pub struct GateProbe {
 }
 hermet::template!(GateProbe, "components/gate_probe.html");
 
-pub async fn gate_probe(deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<GateProbe> {
-    let p = crate::gate::probe(deps.bindings(), &deps.shared()).await;
+pub async fn gate_probe(ctx: hermet::context::ServerIsland) -> hermet::Result<GateProbe> {
+    let p = crate::gate::probe(ctx.bindings(), ctx.shared()).await;
     Ok(GateProbe { direct: p.direct, shared: p.shared })
 }
 
-/// The login link the Island is given (`GetDeps::login_url`), or `NONE`.
+/// The login link the Island is given (`ctx.login_url()`), or `NONE`.
 pub struct LoginLink {
     pub link: String,
 }
 hermet::template!(LoginLink, "components/login_link.html");
 
-pub async fn login_link(deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<LoginLink> {
-    Ok(LoginLink { link: deps.login_url().map_or_else(|| "NONE".to_string(), |url| url.as_str().to_string()) })
+pub async fn login_link(ctx: hermet::context::ServerIsland) -> hermet::Result<LoginLink> {
+    Ok(LoginLink { link: ctx.login_url().map_or_else(|| "NONE".to_string(), |url| url.as_str().to_string()) })
 }

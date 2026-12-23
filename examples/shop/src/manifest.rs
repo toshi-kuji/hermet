@@ -85,16 +85,15 @@ fn local_checks(app: App) -> App {
         // A check page: Island timeout (plan 8.1). One fast Island and one Island that deliberately never returns
         .page(Page::at("/checks/island-timeout", pages::island_timeout::page()).until_deploy())
         // Check pages: a load function registered as it is (no PageBody). Its view is a whole document. A None is a 404,
-        // and a load that takes Member is rendered per member type and needs only_for before the cache is chosen
+        // and a load whose context has member() is rendered per member type and needs only_for before the cache is chosen
         .page(Page::at("/checks/direct/{id}", pages::direct_check::by_id).cache(Cache::Ttl(60)))
         .page(Page::at("/checks/direct-member", pages::direct_check::for_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
-        .page(Page::at("/checks/direct-member-shared", pages::direct_check::for_member_with_shared).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
         // A load registered directly whose view has a Server Island wired in its template (prototype): the manifest still
         // gets only the load
         .page(Page::at("/checks/direct-island", pages::direct_check::with_island).until_deploy())
         // A check page: a Load that returns plain data (not a template), turned into a whole document with .map
         .page(Page::at("/checks/plain-data", pages::direct_check::plain_data_page()).until_deploy())
-        // The same with one context value (hermet::context), beside the functions above
+        // Each context of a page (hermet::context), and the two of a Server Island in one template
         .page(Page::at("/checks/context/{id}", pages::direct_check::context_page).cache(Cache::Ttl(60)))
         .page(Page::at("/checks/context-bundled/{id}", pages::direct_check::context_bundled).until_deploy())
         .page(Page::at("/checks/context-member", pages::direct_check::context_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))

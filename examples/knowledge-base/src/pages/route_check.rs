@@ -2,7 +2,7 @@
 //! and the `load` asks for `slug`, the mistake `RouteParams::require` is there to show: the answer is 500 and the log
 //! says `load /checks/route-param/1: no route parameter "slug" (the route has: id)`. With
 //! `params.get("slug").unwrap_or_default()` the same page would answer 404, as if the entry did not exist.
-use hermet::{BundledPageBody, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -21,7 +21,7 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(params: RouteParams) -> Result<Option<RouteCheckView>> {
-    let value = params.require("slug")?.to_string();
+pub async fn load(ctx: context::BundledPage) -> Result<Option<RouteCheckView>> {
+    let value = ctx.params().require("slug")?.to_string();
     Ok(Some(RouteCheckView { value }))
 }

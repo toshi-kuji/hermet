@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Section 2-7 in both editions uses this same starting site. Run with the
-# checkout's hermet on PATH, as in the Website build.
+# Section 2-7 in both editions uses this same starting site. The book is written
+# for one released version, so this installs that version of the hermet command, as
+# the book does, and the site builds with that version of Hermet. Nothing of this
+# checkout but the practice files is used.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-hermet new hidamari --hermet-path "$repo"
+# The version the book installs (docs/beginners-book). Change it together with the book.
+version=0.13.0
+cargo install hermet-cli --version "$version" --locked --root "$work/cli"
+export PATH="$work/cli/bin:$PATH"
+[[ $(hermet --version) == *"$version"* ]] || { echo "hermet on PATH is not $version: $(hermet --version)" >&2; exit 1; }
+hermet new hidamari
 cd hidamari
 # Replace the directory, so a generated file cannot fill a gap in the book.
 mv src ../hidamari-hello
 cp -R "$repo/docs/beginners-book/practice/src" src
-# The book installs Hermet 0.13.0, and its files are those of that version. Here
-# they run on this checkout, where the entry point has its new name.
-sed -i.old -e 's/"Renderer"/"SharedRenderer"/' -e 's/fn renderer(/fn shared_renderer(/' \
-    -e 's/hermet::renderer(/hermet::shared_renderer(/' src/lib.rs
-rm src/lib.rs.old
 
 hermet check --full
 hermet build

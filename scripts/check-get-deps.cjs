@@ -1,15 +1,19 @@
-// Checks, by compiling for wasm32, that GetDeps (what Hermet passes to GET handlers) cannot call session operations or purge.
-// GetDeps lives in the part that runs only on Workers (runtime), so an ordinary compile_fail doctest (native) cannot check this.
+// Checks, by compiling for wasm32, that the contexts of the GET entry points (hermet::context) cannot call session operations
+// or purge. It compiles a site's crate for the target a site is built for; the compile_fail doctests of `context.rs` run natively.
 //
-//  - Compiles: GetDeps's bindings(), shared(), cookie(), login_url(). Deps's sessions() and purge() (control: they do exist)
-//  - Fails: GetDeps's sessions() and purge() (each separately), and dereferencing to Deps (it has no Deref)
-//  - The contexts: context::ApiPost and context::Form have sessions(), purge() and queue(), and those of the GET entry points
-//    (context::ApiGet, context::Download, context::WebSocket) have none of them
+//  - Compiles: what every GET context has (bindings(), shared(), cookie(), session()), and login_url() on a Server Island.
+//    Deps's sessions() and purge(), and those of context::ApiPost and context::Form (controls: they do exist)
+//  - Fails: sessions(), purge() and queue() on context::ServerIsland, context::ServerIslandWithQuery, context::ApiGet,
+//    context::Download and context::WebSocket (each separately), and passing one of them where `&Deps` is asked for
+//  - The contexts of a page have no bindings(), session(), cookie(), purge() or queue(), and shared() is on the two that
+//    read the shared data only
+//  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
+//    fails for the method it is about, and not because the type is private
 //  - What nobody is signed in for: context::Webhook and context::Queue purge now (purge()), context::Cron records what to purge
 //    (purge_later()), and none has the other's method or sessions(). context::Room has neither, and no bindings()
-//  - Queues: queue() compiles on the contexts that may change something, and fails on GetDeps, Shared and Bindings
+//  - Queues: queue() compiles on the contexts that may change something, and fails on those of a GET, on Shared and on Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
-//  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (GetDeps too: a GET may read),
+//  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (a GET too: it may read),
 //    and fails on Shared (what the load of a shared page receives) and with a constant of another kind
 //
 // Usage: node scripts/check-get-deps.cjs (needs the wasm32-unknown-unknown target)
@@ -40,24 +44,13 @@ hermet = { path = ${JSON.stringify(path.join(repo, "crates/hermet"))} }
 fs.copyFileSync(path.join(repo, "Cargo.lock"), path.join(dir, "Cargo.lock"));
 
 const cases = [
-  { name: "GetDeps read features are usable", ok: true, code: `
-pub async fn f(d: hermet::GetDeps) {
-    let _ = d.bindings();
-    let _ = d.shared();
-    let _ = d.cookie("cart");
-    let _ = d.login_url();
-}` },
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].map((type) => ({ name: `control: what a GET reads can be called on context::${type}`, ok: true, code: `
+pub fn f(ctx: hermet::context::${type}) {
+    let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.session());${type.startsWith("ServerIsland") ? "\n    let _ = ctx.login_url();" : ""}
+}` })),
   { name: "control: sessions() and purge() can be called on Deps", ok: true, code: `
 pub async fn f(d: hermet::Deps) {
     let _ = d.sessions().end().await;
-    let _ = d.purge(&[]).await;
-}` },
-  { name: "sessions() cannot be called on GetDeps", ok: false, want: "no method named `sessions`", code: `
-pub async fn f(d: hermet::GetDeps) {
-    let _ = d.sessions();
-}` },
-  { name: "purge() cannot be called on GetDeps", ok: false, want: "no method named `purge`", code: `
-pub async fn f(d: hermet::GetDeps) {
     let _ = d.purge(&[]).await;
 }` },
   ...["ApiPost", "Form"].map((type) => ({ name: `control: sessions(), purge() and queue() can be called on context::${type}`, ok: true, code: `
@@ -67,7 +60,7 @@ pub async fn f(ctx: hermet::context::${type}) {
     let _ = ctx.purge(&[]).await;
     let _ = ctx.queue(JOBS);
 }` })),
-  ...["ApiGet", "Download", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` }))),
@@ -89,17 +82,21 @@ pub async fn f(ctx: hermet::context::Cron) {
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` })),
-  { name: "queue() cannot be called on GetDeps", ok: false, want: "no method named `queue`", code: `
-pub fn f(d: hermet::GetDeps) {
-    let _ = d.queue("JOBS");
-}` },
+  // In one crate for each context: rustc reports every one of these calls
+  ...[["Page", []], ["BundledPage", ["shared()"]], ["MemberPage", []], ["BundledMemberPage", ["shared()"]]].map(([type, more]) => {
+    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    return { name: `${calls.join(", ")} cannot be called on context::${type}`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct`), code: `
+pub fn f(ctx: hermet::context::${type}) {
+${calls.map((call) => `    let _ = ctx.${call};`).join("\n")}
+}` };
+  }),
   { name: "queue() cannot be called on Shared (what a page's load receives)", ok: false, want: "no method named `queue`", code: `
 pub fn f(s: hermet::Shared) {
     let _ = s.queue("JOBS");
 }` },
-  { name: "queue() cannot be called on Bindings (GetDeps holds one)", ok: false, want: "private method", code: `
-pub fn f(d: hermet::GetDeps) {
-    let _ = d.bindings().queue("JOBS");
+  { name: "queue() cannot be called on Bindings (every GET context gives one)", ok: false, want: "method `queue` is private", code: `
+pub fn f(ctx: hermet::context::ServerIsland) {
+    let _ = ctx.bindings().queue("JOBS");
 }` },
   { name: "control: a consumer is a function, or a closure that captures nothing", ok: true, code: `
 pub async fn run(_ctx: hermet::context::Queue, _job: u32) -> Result<(), hermet::Retry> {
@@ -120,8 +117,8 @@ pub fn f(d: hermet::Deps) {
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = d.queue(MAIL);
 }` },
-  { name: "control: durable_object() can be called wherever Bindings is reached, GetDeps included", ok: true, code: `
-pub fn f(d: hermet::Deps, g: hermet::GetDeps, w: hermet::context::Webhook, c: hermet::context::Cron, q: hermet::context::Queue) {
+  { name: "control: durable_object() can be called wherever Bindings is reached, a GET's context included", ok: true, code: `
+pub fn f(d: hermet::Deps, g: hermet::context::ServerIsland, w: hermet::context::Webhook, c: hermet::context::Cron, q: hermet::context::Queue) {
     const COUNTER: hermet::DurableObject = hermet::DurableObject::binding("COUNTER");
     let _ = (d.bindings().durable_object(COUNTER), g.bindings().durable_object(COUNTER), w.bindings().durable_object(COUNTER), c.bindings().durable_object(COUNTER), q.bindings().durable_object("COUNTER"));
 }` },
@@ -134,10 +131,16 @@ pub fn f(d: hermet::Deps) {
     const DB: hermet::D1 = hermet::D1::binding("DB");
     let _ = d.bindings().durable_object(DB);
 }` },
-  { name: "GetDeps has no dereference to Deps", ok: false, want: "cannot be dereferenced", code: `
-pub fn f(d: &hermet::GetDeps) {
-    let _: &hermet::Deps = &**d;
+  { name: "control: context::ApiPost and context::Form go where `&Deps` is asked for", ok: true, code: `
+pub fn f<'a>(post: &'a hermet::context::ApiPost, form: &'a hermet::context::Form) -> [&'a hermet::Deps; 2] {
+    [post, form]
 }` },
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].map((type) => ({ name: `context::${type} does not go where \`&Deps\` is asked for`, ok: false, want: "expected `&Deps`, found `&", code: `
+pub fn f(ctx: &hermet::context::${type}) -> &hermet::Deps {
+    ctx
+}` })),
+  { name: "a site cannot name what the GET contexts hold", ok: false, want: "struct `GetDeps` is private", code: `
+pub fn f(_: hermet::GetDeps) {}` },
 ];
 
 const target = path.join(repo, "target");
@@ -149,7 +152,7 @@ for (const c of cases) {
   });
   const out = (r.stdout || "") + (r.stderr || "");
   // A failing case passes only when it fails for the expected reason (failing for another reason proves nothing about the type guard)
-  const pass = c.ok ? r.status === 0 : r.status !== 0 && out.includes(c.want);
+  const pass = c.ok ? r.status === 0 : r.status !== 0 && [c.want].flat().every((want) => out.includes(want));
   if (!pass) failed++;
   console.log(`${pass ? "OK  " : "NG  "} ${c.name}${pass ? "" : "\n" + out.split("\n").filter((l) => /error/.test(l)).slice(0, 5).join("\n")}`);
 }

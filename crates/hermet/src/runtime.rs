@@ -1324,20 +1324,19 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 }
 
 
-/// The type Hermet passes to a Server Island written with arguments (split out 2026-11-21 after review). The other GET entry
-/// points receive a context with the same limits: [`context::ServerIsland`], [`context::ApiGet`], [`context::Download`] and
-/// [`context::WebSocket`].
+/// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::Download`] and
+/// [`context::WebSocket`] (split out of `Deps` 2026-11-21 after review; Hermet's own since #317: a site has the contexts).
 ///
-/// Only `bindings()`, `shared()`, `cookie()`, and `login_url()` are public (no `Deref` to `Deps`).
+/// It has `bindings()`, `shared()`, `cookie()`, and `login_url()`, and no way to `Deps`.
 /// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a signed-in user just follows
 /// a link on another site (the session cookie is `SameSite=Lax`, so it is sent on top-level navigation).
 /// They cannot be called, by type, so that merely opening a link cannot log out, revoke, or purge (which is rate limited).
 ///
 /// Writes to D1 and KV are not blocked by type. Recording the fact that a page was opened (browsing history etc.) can go in a GET.
 /// Operations that need the user's intent, such as purchases, contract changes, or granting permissions, go in a form or `Api::post`.
-/// The signed-in user is read from the `Option<Session>` argument.
+/// The signed-in user is read from the context's `session()`.
 #[derive(Clone)]
-pub struct GetDeps {
+pub(crate) struct GetDeps {
     bindings: Bindings,
     cookie_header: Option<String>,
     login_url: Option<Url>,
@@ -1352,22 +1351,22 @@ impl GetDeps {
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
     /// `None` when `App::guest_redirect` is not set, and on the login page itself (2026-11-21. Before, `Deps` had it too,
     /// but only Islands have a value, so it is only here now).
-    pub fn login_url(&self) -> Option<&Url> {
+    pub(crate) fn login_url(&self) -> Option<&Url> {
         self.login_url.as_ref()
     }
 
     /// The site's D1, KV, secrets, and variables (same as `Deps::bindings`).
-    pub fn bindings(&self) -> &Bindings {
+    pub(crate) fn bindings(&self) -> &Bindings {
         &self.bindings
     }
 
     /// Reads shared data (read-only).
-    pub fn shared(&self) -> Shared {
+    pub(crate) fn shared(&self) -> Shared {
         self.bindings.shared()
     }
 
-    /// A request cookie value (a cart, etc.). Sign-in state is decided from the `Session` argument.
-    pub fn cookie(&self, name: &str) -> Option<String> {
+    /// A request cookie value (a cart, etc.). Sign-in state is decided from the session.
+    pub(crate) fn cookie(&self, name: &str) -> Option<String> {
         self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
     }
 }
@@ -3169,10 +3168,10 @@ struct Island {
 ///
 /// | Load signature | Constructor | Closed type |
 /// |---|---|---|
-/// | `(Shared, RouteParams)` | `PageBody::new` | `PageBody` |
-/// | `(RouteParams)` | `PageBody::bundled` | `BundledPageBody` |
-/// | `(Shared, RouteParams, Member)` | `PageBody::per_member` | `MemberPageBody` |
-/// | `(RouteParams, Member)` | `PageBody::per_member_bundled` | `BundledMemberPageBody` |
+/// | `(ctx: context::Page)` | `PageBody::new` | `PageBody` |
+/// | `(ctx: context::BundledPage)` | `PageBody::bundled` | `BundledPageBody` |
+/// | `(ctx: context::MemberPage)` | `PageBody::per_member` | `MemberPageBody` |
+/// | `(ctx: context::BundledMemberPage)` | `PageBody::per_member_bundled` | `BundledMemberPageBody` |
 pub struct PageBody<V = Closed, K = Everyone, D = Live> {
     load: LoadFn<V>,
     per_member: bool,
@@ -3264,25 +3263,6 @@ impl IslandWiring for OnInvalidPage {
 #[cfg(feature = "locales")]
 const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout, which have no language to give it. Show the page from a handler that takes the language (context::Form<Lang>, with ctx.invalid_page or ctx.invalid_page_in_layout), or a template whose Islands take no language";
 
-/// What `islands { "name": render }` accepts as `render`: a function that takes `context::ServerIsland`, or the three
-/// arguments of before (`GetDeps, Option<Session>, RouteParams`), and returns `Result<View>`. `Form` tells the two
-/// apart; the site never writes it.
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "this is not a Server Island's render function",
-    label = "an Island takes `ctx: context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`",
-    note = "an Island that reads the page's query is registered `\"name\": render with query(\"sort\")` and takes `context::ServerIslandWithQuery`"
-)]
-pub trait IslandRender<Form>: Sized + 'static {
-    /// What the function returns. It is asked to be embeddable where the Island is registered, so that a view with
-    /// placeholders of its own is reported as that, and not as a function of the wrong form.
-    type View: Template;
-    /// The language type the function's context takes, if any (`context::ServerIsland<Lang>`)
-    #[cfg(feature = "locales")]
-    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = None;
-    fn into_island_fn(self) -> IslandFn;
-}
-
 /// The language type of an Island's context, as [`Island::locale`] keeps it: `None` for [`NoLocale`].
 #[cfg(feature = "locales")]
 const fn island_locale<L: SiteLocale>() -> Option<fn() -> (std::any::TypeId, &'static str)> {
@@ -3292,96 +3272,29 @@ const fn island_locale<L: SiteLocale>() -> Option<fn() -> (std::any::TypeId, &'s
     if L::LOCALIZED { Some(of::<L>) } else { None }
 }
 
-impl<F, Fut, T> IslandRender<(GetDeps, Option<Session>, RouteParams)> for F
-where
-    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
-    Fut: Future<Output = Result<T>> + 'static,
-    T: Template,
-{
-    type View = T;
-    fn into_island_fn(self) -> IslandFn {
-        island_fn(self)
-    }
-}
-
-impl<F, Fut, T, L> IslandRender<(context::ServerIsland<L>,)> for F
-where
-    F: Fn(context::ServerIsland<L>) -> Fut + 'static,
-    Fut: Future<Output = Result<T>> + 'static,
-    T: Template,
-    L: SiteLocale,
-{
-    type View = T;
-    #[cfg(feature = "locales")]
-    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = island_locale::<L>();
-    fn into_island_fn(self) -> IslandFn {
-        // An Island registered without `with query(…)` reads no query
-        std::rc::Rc::new(move |deps, session, params, _query, lang| {
-            let fut = self(context::ServerIsland::new(deps, session, params, lang));
-            Box::pin(async move { Ok(Some(fut.await?.to_html())) })
-        })
-    }
-}
-
-/// As [`IslandRender`], for an entry registered `with query(…)`: a function that takes
-/// `context::ServerIslandWithQuery`, or the four arguments of before, and returns `Result<Option<View>>`.
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "this is not the render function of a Server Island registered `with query(…)`",
-    label = "an Island registered `with query(…)` takes `ctx: context::ServerIslandWithQuery` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`",
-    note = "`None` leaves the placeholder as the Shared Renderer rendered it. An Island that does not read the query is registered without `with query(…)`"
-)]
-pub trait IslandRenderWithQuery<Form>: Sized + 'static {
-    /// As [`IslandRender::View`].
-    type View: Template;
-    /// As [`IslandRender::LOCALE`].
-    #[cfg(feature = "locales")]
-    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = None;
-    fn into_island_fn(self) -> IslandFn;
-}
-
-impl<F, Fut, T> IslandRenderWithQuery<(GetDeps, Option<Session>, RouteParams, Query)> for F
-where
-    F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
-    Fut: Future<Output = Result<Option<T>>> + 'static,
-    T: Template,
-{
-    type View = T;
-    fn into_island_fn(self) -> IslandFn {
-        island_fn_with_query(self)
-    }
-}
-
-impl<F, Fut, T, L> IslandRenderWithQuery<(context::ServerIslandWithQuery<L>,)> for F
-where
-    F: Fn(context::ServerIslandWithQuery<L>) -> Fut + 'static,
-    Fut: Future<Output = Result<Option<T>>> + 'static,
-    T: Template,
-    L: SiteLocale,
-{
-    type View = T;
-    #[cfg(feature = "locales")]
-    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = island_locale::<L>();
-    fn into_island_fn(self) -> IslandFn {
-        std::rc::Rc::new(move |deps, session, params, query, lang| {
-            let fut = self(context::ServerIslandWithQuery { island: context::ServerIsland::new(deps, session, params, lang), query });
-            Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
-        })
-    }
-}
-
 impl<K: IslandWiring> IslandRegistry<K> {
     /// Registers `render` for the placeholder `data-island="{name}"`. The macro checked that the template has it. What
     /// `render` returns has no placeholders of its own ([`crate::EmbeddableTemplate`]): nothing would wire them (2026-11-27).
-    pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F)
+    ///
+    /// The bounds are on the function itself, with no trait of Hermet's between: a function with other arguments, or that
+    /// returns something else, is reported by the compiler as that.
+    pub fn add<F, Fut, T, L>(&mut self, name: &'static str, render: F)
     where
-        F::View: crate::EmbeddableTemplate,
+        F: Fn(context::ServerIsland<L>) -> Fut + 'static,
+        Fut: Future<Output = Result<T>> + 'static,
+        T: crate::EmbeddableTemplate,
+        L: SiteLocale,
     {
         #[cfg(feature = "locales")]
         const {
-            assert!(K::LANGUAGES || F::LOCALE.is_none(), "{}", INVALID_PAGE_LANGUAGE)
+            assert!(K::LANGUAGES || !L::LOCALIZED, "{}", INVALID_PAGE_LANGUAGE)
         };
-        self.islands.push(Island { name, query_keys: &[], #[cfg(feature = "locales")] locale: F::LOCALE.map(|of| of()), render: render.into_island_fn() });
+        // An Island registered without `with query(…)` reads no query
+        let render: IslandFn = std::rc::Rc::new(move |deps, session, params, _query, lang| {
+            let fut = render(context::ServerIsland::new(deps, session, params, lang));
+            Box::pin(async move { Ok(Some(fut.await?.to_html())) })
+        });
+        self.islands.push(Island { name, query_keys: &[], #[cfg(feature = "locales")] locale: island_locale::<L>().map(|of| of()), render });
     }
 
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
@@ -3392,15 +3305,22 @@ impl<K: IslandWiring> IslandRegistry<K> {
     ///
     /// The Shared Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
     /// function returns depends on it.
-    pub fn add_with_query<Form, F: IslandRenderWithQuery<Form>>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
+    pub fn add_with_query<F, Fut, T, L>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
     where
-        F::View: crate::EmbeddableTemplate,
+        F: Fn(context::ServerIslandWithQuery<L>) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<T>>> + 'static,
+        T: crate::EmbeddableTemplate,
+        L: SiteLocale,
     {
         #[cfg(feature = "locales")]
         const {
-            assert!(K::LANGUAGES || F::LOCALE.is_none(), "{}", INVALID_PAGE_LANGUAGE)
+            assert!(K::LANGUAGES || !L::LOCALIZED, "{}", INVALID_PAGE_LANGUAGE)
         };
-        self.islands.push(Island { name, query_keys: query, #[cfg(feature = "locales")] locale: F::LOCALE.map(|of| of()), render: render.into_island_fn() });
+        let render: IslandFn = std::rc::Rc::new(move |deps, session, params, query, lang| {
+            let fut = render(context::ServerIslandWithQuery { island: context::ServerIsland::new(deps, session, params, lang), query });
+            Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
+        });
+        self.islands.push(Island { name, query_keys: query, #[cfg(feature = "locales")] locale: island_locale::<L>().map(|of| of()), render });
     }
 }
 
@@ -3415,67 +3335,46 @@ fn registered_twice(islands: &[Island]) -> Option<&'static str> {
     islands.iter().enumerate().find(|(i, island)| islands[..*i].iter().any(|before| before.name == island.name)).map(|(_, island)| island.name)
 }
 
-fn island_fn<F, Fut, T>(render: F) -> IslandFn
-where
-    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
-    Fut: Future<Output = Result<T>> + 'static,
-    T: Template,
-{
-    std::rc::Rc::new(move |deps, session, params, _query, _lang| {
-        let fut = render(deps, session, params);
-        Box::pin(async move { Ok(Some(fut.await?.to_html())) })
-    })
-}
-
-fn island_fn_with_query<F, Fut, T>(render: F) -> IslandFn
-where
-    F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
-    Fut: Future<Output = Result<Option<T>>> + 'static,
-    T: Template,
-{
-    std::rc::Rc::new(move |deps, session, params, query, _lang| {
-        let fut = render(deps, session, params, query);
-        Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
-    })
-}
-
 fn member_missing<V: 'static>() -> Boxed<Result<Option<V>>> {
     Box::pin(async { Err(Error::RustError("a per_member page did not receive the member type".into())) })
 }
 
 impl<V: 'static> PageBody<V, Everyone, Live> {
-    /// A Shared Renderer that is the same for everyone (for an `only_for` page, everyone allowed in). Load receives Shared and RouteParams. `Ok(None)` is a 404.
+    /// A Shared Renderer that is the same for everyone (for an `only_for` page, everyone allowed in). Load receives
+    /// [`context::Page`]. `Ok(None)` is a 404.
     pub fn new<F, Fut>(load: F) -> Self
     where
-        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        F: Fn(context::Page) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
-        Self::from_load(Box::new(move |shared, params, _member| Box::pin(load(shared, params))), false)
+        Self::from_load(Box::new(move |shared, params, _member| Box::pin(load(context::Page { params, shared, here: () }))), false)
     }
 }
 
 impl<V: 'static> PageBody<V, Everyone, Bundled> {
-    /// A Shared Renderer that is the same for everyone, and Load does not receive `Shared`. `.until_deploy()` can be chosen in the manifest.
+    /// A Shared Renderer that is the same for everyone, and Load does not receive `Shared`: it takes
+    /// [`context::BundledPage`]. `.until_deploy()` can be chosen in the manifest.
     pub fn bundled<F, Fut>(load: F) -> Self
     where
-        F: Fn(RouteParams) -> Fut + 'static,
+        F: Fn(context::BundledPage) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
-        Self::from_load(Box::new(move |_shared, params, _member| Box::pin(load(params))), false)
+        Self::from_load(Box::new(move |_shared, params, _member| Box::pin(load(context::BundledPage { params, here: () }))), false)
     }
 }
 
 impl<V: 'static> PageBody<V, PerMember, Live> {
-    /// A Shared Renderer per member type (plan 7.3). Load also receives `Member`, and there is one cache entry per member type.
+    /// A Shared Renderer per member type (plan 7.3). Load receives [`context::MemberPage`], with the member type, and there is
+    /// one cache entry per member type.
     /// `.cache()` is not available until `.only_for()` is written in the manifest. It does not receive User.
     pub fn per_member<F, Fut>(load: F) -> Self
     where
-        F: Fn(Shared, RouteParams, Member) -> Fut + 'static,
+        F: Fn(context::MemberPage) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
         Self::from_load(
             Box::new(move |shared, params, member| match member {
-                Some(member) => Box::pin(load(shared, params, member)),
+                Some(member) => Box::pin(load(context::MemberPage { params, shared, member, here: () })),
                 None => member_missing(),
             }),
             true,
@@ -3484,15 +3383,15 @@ impl<V: 'static> PageBody<V, PerMember, Live> {
 }
 
 impl<V: 'static> PageBody<V, PerMember, Bundled> {
-    /// A Shared Renderer per member type, and Load does not receive `Shared`.
+    /// A Shared Renderer per member type, and Load does not receive `Shared`: it takes [`context::BundledMemberPage`].
     pub fn per_member_bundled<F, Fut>(load: F) -> Self
     where
-        F: Fn(RouteParams, Member) -> Fut + 'static,
+        F: Fn(context::BundledMemberPage) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
         Self::from_load(
             Box::new(move |_shared, params, member| match member {
-                Some(member) => Box::pin(load(params, member)),
+                Some(member) => Box::pin(load(context::BundledMemberPage { params, member, here: () })),
                 None => member_missing(),
             }),
             true,
@@ -3854,19 +3753,21 @@ where
 /// A `PageBody` that is the same for everyone becomes `PageAt`; one per member type becomes `MemberPageAt`. Its view is
 /// either a whole document (rendered as it is) or already rendered into the site's layout with `.map(f)`.
 ///
-/// A `load` function is an `async fn` that takes, in this order and each at most once, `Shared` (the shared data: with it
-/// the page cannot be `.until_deploy()`), `RouteParams` (the values in the path) and `Member` (the page is rendered once per
-/// member type, and needs `.only_for(…)` before the cache is chosen): eight shapes, from `load()` to
-/// `load(Shared, RouteParams, Member)`. It returns `Result<View>` or `Result<Option<View>>` (`None` is a 404). The request,
-/// the session and `Deps` cannot be taken: what is per user goes in a Server Island.
+/// A `load` function is an `async fn` that takes one context, or nothing: `load(ctx: context::Page)` (it reads the shared
+/// data: such a page cannot be `.until_deploy()`), `load(ctx: context::BundledPage)`, `load(ctx: context::MemberPage)` and
+/// `load(ctx: context::BundledMemberPage)` (the page is rendered once per member type, and needs `.only_for(…)` before the
+/// cache is chosen), or `load()` for a page that needs none of what they have. It returns `Result<View>` or
+/// `Result<Option<View>>` (`None` is a 404). The request, the session and `Deps` cannot be taken: what is per user goes in
+/// a Server Island.
 ///
-/// `M` only tells the shapes apart; it is inferred.
+/// `M` only tells the kinds of `load` apart; it is inferred.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be registered as a page with `Page::at`",
     label = "not a page Hermet can register as it is",
     note = "a `PageBody` goes to `Page::at` as it is only when its view is a whole HTML document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`); a fragment is put in the site's layout first, on the page side: `.map(layout)` (`framed(…)` in the samples), where `layout` returns a whole document",
     note = "a `PageBody` whose `load` returns rendered `Markup` is not a page: return the view, and let `.map(layout)` or the view's own whole-document template make the page",
-    note = "a `load` function is an `async fn` taking one context value (`context::Page`, `context::BundledPage`, `context::MemberPage`, `context::BundledMemberPage`), or, in this order and each optional, `Shared`, `RouteParams`, `Member`; it returns `Result<View>` or `Result<Option<View>>`",
+    note = "a `load` function is an `async fn` that takes one context value (`ctx: context::Page`, `context::BundledPage`, `context::MemberPage` or `context::BundledMemberPage`), or nothing (`load()`); it returns `Result<View>` or `Result<Option<View>>`",
+    note = "a `load` that took `Shared`, `RouteParams` or `Member` takes the context that has them: `ctx.shared()`, `ctx.params()`, `ctx.member()`",
     note = "a page's `load` cannot take the request, the session or `Deps`: its HTML is shared. Render what is per user in a Server Island"
 )]
 pub trait IntoPageAt<M = ()> {
@@ -4026,9 +3927,9 @@ fn page_markup<T: Template>((): (), document: &T) -> Markup {
     Markup::wired(document)
 }
 
-/// A `load` function as a page: one impl per shape of its arguments. `$data` says whether the shape takes `Shared`
-/// (`Live`) or not (`Bundled`); a shape with `Member` is a page per member type. The closure calls `load` with what the
-/// shape takes.
+/// A `load` function as a page: one impl per context, and one for a `load` without arguments. `$data` says whether the
+/// context has `Shared` (`Live`) or not (`Bundled`); a context with `member()` is a page per member type. The closure
+/// calls `load` with what it takes.
 macro_rules! direct_load {
     (everyone, $data:ty, [$($g:tt)*], $locale:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident| $call:expr) => {
         impl<F, Fut, O, R, $($g)*> IntoPageAt<(($($arg,)*), R)> for F
@@ -4132,15 +4033,9 @@ macro_rules! direct_load {
         }
     };
 }
+// A page that needs nothing: no argument
 direct_load!(everyone, Bundled, [], NoLocale, (), |load, _shared, _params| load());
-direct_load!(everyone, Bundled, [], NoLocale, (RouteParams), |load, _shared, params| load(params));
-direct_load!(everyone, Live, [], NoLocale, (Shared), |load, shared, _params| load(shared));
-direct_load!(everyone, Live, [], NoLocale, (Shared, RouteParams), |load, shared, params| load(shared, params));
-direct_load!(per_member, Bundled, [], NoLocale, (Member), |load, _shared, _params, member| load(member));
-direct_load!(per_member, Bundled, [], NoLocale, (RouteParams, Member), |load, _shared, params, member| load(params, member));
-direct_load!(per_member, Live, [], NoLocale, (Shared, Member), |load, shared, _params, member| load(shared, member));
-direct_load!(per_member, Live, [], NoLocale, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
-// One context value (#317): the same four kinds of page, each with what it may read. `Lc` is the site's language type,
+// One context value (#317): four kinds of page, each with what it may read. `Lc` is the site's language type,
 // or `NoLocale`; the context takes the page's language when the `load` is called (`SiteLocale::here`), which is when the
 // Shared Renderer has set it (`crate::locale::with_page`)
 direct_load!(everyone, Bundled, [Lc: SiteLocale], Lc, (context::BundledPage<Lc>), |load, _shared, params| load(context::BundledPage { params, here: Lc::here() }));
@@ -9085,13 +8980,10 @@ mod tests {
         async fn bundled_member(ctx: context::BundledMemberPage) -> crate::Result<Option<Main>> {
             Ok(Some(Main(format!("bundled member {}", ctx.member().name()))))
         }
-        async fn before_member(member: Member) -> crate::Result<Main> {
-            Ok(Main(format!("before member {}", member.name())))
-        }
         let pages = [
             ("member", Page::at("/a", member_page).layout(frame).only_for([REGULAR]).cache(Cache::None)),
             ("bundled member", Page::at("/b", bundled_member).layout(frame).only_for([REGULAR]).until_deploy()),
-            ("before member", Page::at("/c", before_member).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60))),
+            ("member", Page::at("/c", member_page).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60))),
         ];
         for (text, page) in pages {
             assert!(page.body.per_member, "{text}");
@@ -9421,8 +9313,8 @@ mod tests {
         impl crate::Islands for WithIslands {
             const PLACEHOLDER_NAMES: &'static [&'static str] = &["header", "favorite"];
             fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>) {
-                islands.add("header", |_deps, _session, _params| async { Ok(Part) });
-                islands.add("favorite", |_deps, _session, _params| async { Ok(Part) });
+                islands.add("header", |_ctx: context::ServerIsland| async { Ok(Part) });
+                islands.add("favorite", |_ctx: context::ServerIsland| async { Ok(Part) });
             }
         }
         impl crate::DocumentTemplate for WithIslands {}
@@ -9721,7 +9613,7 @@ mod tests {
             }
         }
         impl crate::EmbeddableTemplate for IslandFrag {}
-        async fn island_handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<IslandFrag> {
+        async fn island_handler(_ctx: context::ServerIsland) -> crate::Result<IslandFrag> {
             Ok(IslandFrag)
         }
 
@@ -9740,7 +9632,7 @@ mod tests {
         async fn island_page_load() -> crate::Result<DocWithIsland> {
             Ok(DocWithIsland)
         }
-        async fn per_member_load(_params: RouteParams, _member: Member) -> crate::Result<Option<LoginDoc>> {
+        async fn per_member_load(_ctx: context::BundledMemberPage) -> crate::Result<Option<LoginDoc>> {
             Ok(Some(LoginDoc))
         }
         fn prefer_other(_session: Option<&Session>, _params: &RouteParams) -> Go {
@@ -9789,7 +9681,7 @@ mod tests {
             }
         }
         impl crate::EmbeddableTemplate for Frag {}
-        async fn handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<Frag> {
+        async fn handler(_ctx: context::ServerIsland) -> crate::Result<Frag> {
             Ok(Frag)
         }
 
@@ -9982,7 +9874,7 @@ mod tests {
             }
         }
         impl crate::EmbeddableTemplate for Frag {}
-        async fn handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<Frag> {
+        async fn handler(_ctx: context::ServerIsland) -> crate::Result<Frag> {
             Ok(Frag)
         }
 

@@ -1,7 +1,7 @@
 //! The landing page (static generation). Everything on it is the same for every visitor, so the whole page is shared
 //! HTML; what moves is done by Client Islands in the browser.
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{Markup, Result};
 
 use crate::components::{CodeCheck, FontPreload, IslandDemo, PlayButton, SiteHeader, StartCommands, Terminal};
 
@@ -18,7 +18,7 @@ hermet::template!(Home, "pages/home.html");
 /// The page's Load. `home.html` is a whole document and the page has no Server Island, so the manifest registers this
 /// function as it is. At build time the render program calls it once, for `/` (`.prerender()` in the manifest); it
 /// takes no `Shared`, so it uses only what is deployed with the code.
-pub async fn load(_params: RouteParams) -> Result<Option<Home>> {
+pub async fn load() -> Result<Option<Home>> {
     // Each demo has its own play button: the same component, rendered once per demo with its label
     let play = |demo| Markup::of(&PlayButton { demo });
     Ok(Some(Home {

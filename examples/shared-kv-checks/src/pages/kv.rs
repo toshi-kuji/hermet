@@ -1,6 +1,6 @@
 //! The check pages. Their loads run in the Shared Renderer and get only `Shared` and the route parameters.
 
-use hermet::{Result, RouteParams, Shared, TrustedHtml};
+use hermet::{context, Result, TrustedHtml};
 
 use crate::bindings::{NOTICES, OTHER};
 
@@ -27,35 +27,35 @@ struct Notice {
 }
 
 /// `/kv/{kind}/{key}`: kind is text, json or bytes. An error from `Shared` is returned as it is (the page becomes a 500).
-pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<Value>> {
-    let key = params.require("key")?;
-    let value = match params.require("kind")? {
-        "text" => shared.kv_text(NOTICES, key).await?,
-        "json" => shared.kv_json::<Notice>(NOTICES, key).await?.map(|n| format!("title={} n={}", n.title, n.n)),
-        "bytes" => shared.kv_bytes(NOTICES, key).await?.map(|b| format!("{} bytes: {}", b.len(), b.iter().map(|x| format!("{x:02x}")).collect::<String>())),
+pub async fn load(ctx: context::Page) -> Result<Option<Value>> {
+    let key = ctx.params().require("key")?;
+    let value = match ctx.params().require("kind")? {
+        "text" => ctx.shared().kv_text(NOTICES, key).await?,
+        "json" => ctx.shared().kv_json::<Notice>(NOTICES, key).await?.map(|n| format!("title={} n={}", n.title, n.n)),
+        "bytes" => ctx.shared().kv_bytes(NOTICES, key).await?.map(|b| format!("{} bytes: {}", b.len(), b.iter().map(|x| format!("{x:02x}")).collect::<String>())),
         _ => return Ok(None),
     };
     Ok(Some(Value { value: value.unwrap_or_else(|| "NONE".to_string()) }))
 }
 
 /// `/html/{key}`: the value as trusted HTML. A key that is not there is a 404 (a site cannot make a `TrustedHtml` itself).
-pub async fn load_html(shared: Shared, params: RouteParams) -> Result<Option<Html>> {
-    let key = params.require("key")?;
-    Ok(shared.kv_html(NOTICES, key).await?.map(|html| Html { html }))
+pub async fn load_html(ctx: context::Page) -> Result<Option<Html>> {
+    let key = ctx.params().require("key")?;
+    Ok(ctx.shared().kv_html(NOTICES, key).await?.map(|html| Html { html }))
 }
 
 /// `/undeclared`: reads a KV the manifest did not declare with `App::shared_kv` (must be an error).
-pub async fn load_undeclared(shared: Shared, _params: RouteParams) -> Result<Option<Value>> {
-    let value = shared.kv_text(OTHER, "text").await?;
+pub async fn load_undeclared(ctx: context::Page) -> Result<Option<Value>> {
+    let value = ctx.shared().kv_text(OTHER, "text").await?;
     Ok(Some(Value { value: value.unwrap_or_else(|| "NONE".to_string()) }))
 }
 
 /// `/form-done`: where the form redirects (its result is in the query, which the test reads from the Location header).
-pub async fn load_done(_params: RouteParams) -> Result<Option<Value>> {
+pub async fn load_done() -> Result<Option<Value>> {
     Ok(Some(Value { value: "form done".to_string() }))
 }
 
 /// `/island`: a whole document, so its `load` goes to `Page::at` as it is; its Server Islands come with the template.
-pub async fn load_island(_params: RouteParams) -> Result<Option<Island>> {
+pub async fn load_island() -> Result<Option<Island>> {
     Ok(Some(Island))
 }

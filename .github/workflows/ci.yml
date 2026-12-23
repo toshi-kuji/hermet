@@ -716,7 +716,7 @@ jobs:
           # 2026-11-23. Before, each copy was built from scratch and this step took about 6 min. Locally, about 2 min with this setting)
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked -p hermet-build --test generate -- --nocapture
-      - name: Type of the GET handler entry (GetDeps cannot call sessions() or purge())
+      - name: Types of the GET entry points (their contexts cannot call sessions() or purge())
         run: node scripts/check-get-deps.cjs
       # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.172.1's local R2 gave for the same
       # calls: puts, gets with ranges and conditions, lists, deletes; values of 0 bytes, 1 MiB and 2.5 MiB. No Wrangler here

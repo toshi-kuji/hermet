@@ -781,7 +781,7 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountde
     assert!(text.contains(imports) && text.contains(framed), "the sample's manifest changed: {text}");
     let text = text
         .replace(imports, "use hermet::{App, Page, PageBody};")
-        .replace(framed, &format!("{framed}\n        .page(Page::at(\"/kept\", PageBody::bundled(pages::framed::load).layout(layout)).prerender())"));
+        .replace(framed, &format!("{framed}\n        .page(Page::at(\"/kept\", PageBody::bundled(|_ctx| pages::framed::load()).layout(layout)).prerender())"));
     fs::write(&manifest, text).unwrap();
     (dir, repo, page)
 }

@@ -5,6 +5,6 @@
 pub struct Login;
 hermet::template!(Login, "pages/login.html", islands { "login-link": crate::components::login_link });
 
-pub async fn load(_params: hermet::RouteParams) -> hermet::Result<Option<Login>> {
+pub async fn load() -> hermet::Result<Option<Login>> {
     Ok(Some(Login))
 }

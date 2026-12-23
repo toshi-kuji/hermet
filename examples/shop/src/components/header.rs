@@ -1,6 +1,6 @@
 //! Server Island "header": the cart count and the login state. Added to every page.
 
-use hermet::{GetDeps, Markup, Result, RouteParams, Session, Url};
+use hermet::{context, Markup, Result, Url};
 
 pub struct HeaderView {
     count: usize,
@@ -19,12 +19,12 @@ struct Guest {
 }
 hermet::template!(Guest, "components/header/guest.html");
 
-pub async fn render(deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<HeaderView> {
-    let count = crate::api::cart::items(deps.bindings(), session.as_ref()).await?.len();
-    let account = match session {
-        Some(s) => Markup::of(&SignedIn { name: s.user.id }),
+pub async fn render(ctx: context::ServerIsland) -> Result<HeaderView> {
+    let count = crate::api::cart::items(ctx.bindings(), ctx.session()).await?.len();
+    let account = match ctx.session() {
+        Some(s) => Markup::of(&SignedIn { name: s.user.id.clone() }),
         None => {
-            let login = deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("same-site path"));
+            let login = ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("same-site path"));
             Markup::of(&Guest { login })
         }
     };

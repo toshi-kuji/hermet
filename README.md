@@ -708,13 +708,13 @@ pub struct ProductView { name: &'static str, price: String }
 hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });
 
 // The load goes to Page::at as it is (see the manifest below); the Island comes with the view
-pub async fn load(_shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
-    let Some(p) = catalog::find(params.require("id")?) else { return Ok(None) }; // 404
+pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
+    let Some(p) = catalog::find(ctx.params().require("id")?) else { return Ok(None) }; // 404
     Ok(Some(ProductView { name: p.name, price: catalog::yen(p.price) }))
 }
 ```
 
-**Reading a path value: `params.require("id")?` for one the route must have, `params.get("id")` for one that may not be there.** `require` returns an error when the route has no such name, which happens when the name here and the `{id}` in the manifest differ. The mistake is not caught at build time; it shows when the entry point runs, as what it is: a page's `load` answers 500 and the log says `load /products/1: no route parameter "idd" (the route has: id)`. A Server Island that uses it fails alone ("Could not load." in its place, the rest of the page is served), and a `Download::private` handler answers 500. With `params.get("idd").unwrap_or_default()` the same mistake gives an empty value, and a product that exists answers 404 as if it did not. `get` stays for values that are optional, such as an Island in the shared layout that looks at `slug` only on pages that have one.
+**Reading a path value: `ctx.params().require("id")?` for one the route must have, `ctx.params().get("id")` for one that may not be there.** `require` returns an error when the route has no such name, which happens when the name here and the `{id}` in the manifest differ. The mistake is not caught at build time; it shows when the entry point runs, as what it is: a page's `load` answers 500 and the log says `load /products/1: no route parameter "idd" (the route has: id)`. A Server Island that uses it fails alone ("Could not load." in its place, the rest of the page is served), and a `Download::private` handler answers 500. With `ctx.params().get("idd").unwrap_or_default()` the same mistake gives an empty value, and a product that exists answers 404 as if it did not. `get` stays for values that are optional, such as an Island in the shared layout that looks at `slug` only on pages that have one.
 
 **A path value is the text, not the `%xx` spelling.** `/tags/c%2B%2B` gives `c++` and `/tags/%E6%86%B2%E6%B3%95` gives `憲法`, so the value can go to `WHERE tag = ?` as it is. A value that is not UTF-8, or that would hold a `/` (`%2F`), matches no route: the path answers 404. `+` stays `+` (it is a space only in a query). Fixed segments are compared as written.
 
@@ -741,7 +741,7 @@ If the build produces any JS or CSS (that is, if the site has a `data-island`, a
 
 | Manifest | Use it when |
 |---|---|
-| `.until_deploy()` | The page changes only when you deploy. Only pages whose Load does not take `Shared` (`PageBody::bundled`) can choose this |
+| `.until_deploy()` | The page changes only when you deploy. Only pages whose Load cannot read `Shared` (`context::BundledPage` or `context::BundledMemberPage`, or a `load()` without arguments) can choose this |
 | `.cache(Cache::Ttl(seconds))` | You can state the acceptable staleness in seconds |
 | `.cache(Cache::Ttl(seconds)).keep_across_deploys(version)` | The same, and a deploy that did not change the page should not render it again ([Keeping a page across deploys](#keeping-a-page-across-deploys)) |
 | `.cache(Cache::None)` | No staleness is acceptable (the Shared Renderer entrypoint renders it every time) |
@@ -750,11 +750,11 @@ If the build produces any JS or CSS (that is, if the site has a `data-island`, a
 
 How Hermet does it: Cloudflare keeps a response of the Shared Renderer under the path and the props of the call (`ctx.props`). The Worker's cache is shared by its versions (`cross_version_cache`, which Hermet writes into every mode's configuration; `cloudflare.rs` has no setting for it), and the Gate names the Worker's version in the props of each call, so two versions never read each other's entries. The version comes from a binding Hermet adds to every Worker (`HERMET_WORKER_VERSION`, Cloudflare's version metadata). For a kept page the Gate names what the page's HTML was made of in place of the version. The Shared Renderer works out the same props for the response it is about to return and answers 500, without storing, when a call arrived with any other: nothing is cached under props Hermet did not choose. Without the version in the key, cached HTML would outlive its build: older HTML can name CSS or JS files that are no longer deployed, and the Gate sends the new build's Content-Security-Policy, which can refuse the older inline styles and scripts.
 
-An until-deploy cache entry is rendered separately in each data center, whenever the first request arrives there. If Load could read a database, each data center could keep different content until the next deploy, so writing `.until_deploy()` on a page whose Load takes `Shared` is a compile error. Data that ships with the deploy is read directly, from Rust constants or `include_str!`.
+An until-deploy cache entry is rendered separately in each data center, whenever the first request arrives there. If Load could read a database, each data center could keep different content until the next deploy, so writing `.until_deploy()` on a page whose Load can read `Shared` (`context::Page`, `context::MemberPage`) is a compile error. Data that ships with the deploy is read directly, from Rust constants or `include_str!`.
 
 ```rust
 pub fn page() -> BundledPageBody { framed(PageBody::bundled(load)) }
-pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> { … }   // does not take Shared
+pub async fn load(ctx: context::BundledPage) -> Result<Option<AboutView>> { … }   // has no shared()
 ```
 
 #### Keeping a page across deploys
@@ -838,7 +838,7 @@ A page that is the same for everyone can take its layout in the manifest, after 
 - `layout` is the same function (`fn layout<V: PageView>(main: PageMain<V>) -> Layout`), and the Islands of the page's view and of the layout are wired as with `PageBody::layout`.
 - The cache is chosen after it, as for any page: `.cache(…)`, `.until_deploy()`, `.prerender()` or `.prerender_each(paths)`.
 - For a page generated at build time, this is the form that leaves the page out of the Worker (see [Rendering and serving HTML](#rendering-and-serving-html)). The same page written `Page::at(pattern, PageBody::bundled(load).layout(layout))` is generated the same, and stays in the Worker's Wasm as code nothing calls; `hermet build` warns and names the page.
-- A page per member type (a `load` that takes `Member`, or `context::MemberPage` / `context::BundledMemberPage`) is put in the layout the same way. `.layout(f)` comes before or after `.only_for(…)`, and the page and its layout are rendered once per member type: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`.
+- A page per member type (`context::MemberPage` or `context::BundledMemberPage`) is put in the layout the same way. `.layout(f)` comes before or after `.only_for(…)`, and the page and its layout are rendered once per member type: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`.
 
 ```rust
 // src/manifest.rs: the route, who may open it, and how long it is cached. The Islands stay with the pages and the layout
@@ -874,7 +874,7 @@ pub async fn load() -> Result<HomeView> {
 .page(Page::at("/", home::load).until_deploy())
 ```
 
-- **Arguments**: one context value, or the arguments it holds. The context names the kind of page, and `ctx.` completes to what that page may read:
+- **Argument**: one context value. It names the kind of page, and `ctx.` completes to what that page may read:
 
   | Context | The page | `ctx.` has |
   |---|---|---|
@@ -904,9 +904,9 @@ pub async fn load() -> Result<HomeView> {
 
   No context has the session, a cookie or the query: the page's HTML is shared, and what is per visitor is a Server Island.
 
-  A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)`, for every context. `PageBody::new`, `PageBody::bundled`, `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments (`Shared`, `RouteParams`, `Member`), not a context.
+  A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)`, for every context. A `PageBody` takes the same contexts: `PageBody::new` takes `context::Page`, `PageBody::bundled` `context::BundledPage`, `PageBody::per_member` `context::MemberPage`, and `PageBody::per_member_bundled` `context::BundledMemberPage`.
 
-  The arguments themselves are accepted too: `Shared`, `RouteParams` and `Member`, in this order, each optional (eight shapes, from `load()` to `load(Shared, RouteParams, Member)`), with the same meaning. The two forms can be mixed in one site. The request, the session and `Deps` cannot be taken in either.
+  A page that needs none of it is written without an argument, `async fn load() -> Result<View>` (the page above), and goes to `Page::at`. It is a bundled page: it can choose every cache in the table. The request, the session and `Deps` cannot be taken.
 - **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.
 - **The view must be a whole document.** `hermet::template!` marks a template that has `<head>…</head>` and then `<body>` (outside comments, `<template>`, `<style>`, `<script>` and attribute values) as a `DocumentTemplate`, and choosing the cache (`.cache()`, `.until_deploy()`, `.prerender()`) asks for one. A fragment meant for a shared layout, or a `load` that returns `Markup`, does not compile: put that page in the layout, with `.layout(layout)` after `Page::at(pattern, load)` or with a `PageBody` (`framed(PageBody::new(load))` in the samples, which uses `.layout`). This is decided by the template alone, so it holds on a site with no JS or CSS too.
 - **Server Islands** come with the view: its template's `islands { … }` (the product page above), never the manifest. A template with placeholders must have the block (there is no other way to register a Server Island, since 2026-11-27).
@@ -1190,14 +1190,15 @@ A page's Load reads data through `Shared`, from a D1 database declared in the ma
 ```rust
 App::new(hermet::generated!()).shared_d1("DB")   // the D1 database the Shared Renderer may read
 
-pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
-    let row: Option<Row> = shared.first("DB", "SELECT * FROM products WHERE id = ?", &[id.into()]).await?;
+pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
+    let id = ctx.params().require("id")?;
+    let row: Option<Row> = ctx.shared().first("DB", "SELECT * FROM products WHERE id = ?", &[id.into()]).await?;
     …
 }
 ```
 
 - `Shared` is read-only. It accepts a single statement that starts with `SELECT`.
-- Use `shared.first` for one row (`Option<Row>`) and `shared.all` for several (`Vec<Row>`; same arguments). `Row` is a `serde::Deserialize` type that you define.
+- Use `ctx.shared().first` for one row (`Option<Row>`) and `ctx.shared().all` for several (`Vec<Row>`; same arguments). `Row` is a `serde::Deserialize` type that you define.
 - Server Islands, forms, APIs, and middleware do not receive `Env`. They get their connections from `ctx.bindings()` (middleware receives the same `Bindings` as an argument; `d1`, `kv`, `secret`, `var`): any D1 or KV of the site, the declared one included, to read and to write. A form can write what every visitor sees and purge its pages in the same request:
   ```rust
   let db = ctx.bindings().d1("DB")?;
@@ -1212,9 +1213,9 @@ A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` onl
 ```rust
 App::new(hermet::generated!()).shared_kv("NOTICES")   // a KV namespace for shared data
 
-pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<NoticeView>> {
-    let text: Option<String> = shared.kv_text("NOTICES", "banner").await?;
-    let notice: Option<Notice> = shared.kv_json("NOTICES", "maintenance").await?;   // Notice: serde::Deserialize
+pub async fn load(ctx: context::Page) -> Result<Option<NoticeView>> {
+    let text: Option<String> = ctx.shared().kv_text("NOTICES", "banner").await?;
+    let notice: Option<Notice> = ctx.shared().kv_json("NOTICES", "maintenance").await?;   // Notice: serde::Deserialize
     …
 }
 ```
@@ -1301,8 +1302,8 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   pub fn paths() -> Vec<String> {
       vec!["/notes/hello/".into(), "/notes/second/".into()]
   }
-  pub async fn load(params: RouteParams) -> Result<Option<Note>> {   // called at build time, once per URL of paths()
-      Ok(find(params.require("slug")?))
+  pub async fn load(ctx: context::BundledPage) -> Result<Option<Note>> {   // called at build time, once per URL of paths()
+      Ok(find(ctx.params().require("slug")?))
   }
 
   // my-site/src/bin/render.rs: the whole file
@@ -1338,7 +1339,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - In the program the site's items are not a library's: a `pub` item that nothing calls is reported as never used there. Remove it, or mark it `#[allow(dead_code)]` if a test is what uses it.
     - A site that is used as a library keeps `rlib`: an integration test in `tests/` or another crate that writes `use my_site::…`. It is then built without LTO. To have both, move what the other crate uses into a package of its own.
     - **A site made before this** (with `crate-type = ["cdylib", "rlib"]` and `hermet::render_main!(my_site::manifest::app);`) changes two files: `Cargo.toml` and `src/bin/render.rs`, to the forms above. `hermet update` does not change them. Then run `hermet check --full` and `hermet build`: both must end without a new warning.
-  - Only a page whose `load` does not take `Shared` can be declared with `.prerender()` or `.prerender_each(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). For pages from a folder of Markdown, declare the folder with `App::markdown` (below). To generate pages from other sources, such as Markdown converted by a tool of your choice, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender()` or `.prerender_each(…)` is optional in that form and its `load` is never called, and it still may not take `Shared`.
+  - Only a page whose `load` cannot read `Shared` (`context::BundledPage`, or `load()` without arguments) can be declared with `.prerender()` or `.prerender_each(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). For pages from a folder of Markdown, declare the folder with `App::markdown` (below). To generate pages from other sources, such as Markdown converted by a tool of your choice, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender()` or `.prerender_each(…)` is optional in that form and its `load` is never called, and it still may not be one that can read `Shared`.
   - A `load` called at build time cannot use the Worker runtime either: the time (`worker::Date::now()`), random numbers, `fetch`. There is no Worker there, and such a call stops the generation.
   - The generation stops, with the URL and the page's path in the reason (exit code 1), when:
     - a URL of `paths()` does not match the page's path (`/note/a` for `Page::at("/notes/{slug}", …)`);
@@ -1352,8 +1353,8 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
     ```rust
     #[hermet::build_time]
-    pub async fn load(params: RouteParams) -> Result<Option<Note>> {
-        let body = hermet::built_html(convert(params.require("slug")?)).map_err(worker::Error::RustError)?;
+    pub async fn load(ctx: context::BundledPage) -> Result<Option<Note>> {
+        let body = hermet::built_html(convert(ctx.params().require("slug")?)).map_err(worker::Error::RustError)?;
         Ok(Some(Note { body }))
     }
     ```
@@ -1362,7 +1363,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - A page rendered on request (`.cache(…)`, `.until_deploy()`) cannot have such a `load`. The manifest stops at startup, before any request is answered, and the message names the page and what to write; `Page::at(…).layout(f)` keeps the mark, so the page is refused there too. A `PageBody` does not take such a `load` (it does not compile).
     - If the function were called in the Worker all the same, it would return an error that says it is marked `#[hermet::build_time]` and has no body there.
     - Inside the body, name what exists only natively by its path (`hermet::built_html(…)`). A `use hermet::built_html;` at the top of the file does not compile for the Worker; a `use` or a helper function that only the body needs is unused in the Worker's build, which warns, unless it is written inside the body or has `#[cfg(not(target_arch = "wasm32"))]`.
-    - It goes on an `async fn` without type parameters that says what it returns. In a test, `load(params).await` works as for any other `load`.
+    - It goes on an `async fn` without type parameters that says what it returns.
     - `examples/prerender-worker` has one (`src/pages/built.rs`): CI builds it for the Worker and natively, and `tests/prerender.cjs` checks that the page rendered on request of `examples/prerender-refusals` is refused.
   - `hermet::render_main!` writes both forms of `main`: natively, the folder to write to is the first argument (`hermet build` passes a temporary one) and the exit code is 0, 1 with the reason, or 2 without the argument; in the Worker build the binary is compiled too and `main` is empty. To do more around it, call `my_site::manifest::app().write_prerendered(out)` from your own `main`.
   - Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own (`paths()` and `view()` beside `load()`), and nothing checked that it agreed with the manifest.
@@ -1824,11 +1825,9 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
 | `ctx.query()` | only on `context::ServerIslandWithQuery`, for an Island registered `with query(…)` (below) |
 | `ctx.locale()` | only on `context::ServerIsland<Lang>` (and `context::ServerIslandWithQuery<Lang>`), on a site with languages: the language of the page ([Serving a site in its languages](#serving-a-site-in-its-languages)) |
 
-The three arguments the context holds are accepted too, as before: `render(deps: GetDeps, session: Option<Session>, params: RouteParams)`. The two forms can be mixed, even in one template's `islands { … }`.
-
 Wire it in the declaration of the template that holds its placeholder (`data-island="cart"`), on the page or in the layout: `hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });`. The manifest does not mention it.
 
-**GET entry points (Server Islands, `Api::get`, `Download::private`, a WebSocket route's function) cannot change sessions or purge.** Their contexts (`context::ServerIsland`, `context::ApiGet`, `context::Download`, `context::WebSocket`), and the `GetDeps` of an Island written with arguments, offer only `bindings()`, `shared()` and `cookie()` of what forms get. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms (`context::Form`) and `Api::post` (`context::ApiPost`) have, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
+**GET entry points (Server Islands, `Api::get`, `Download::private`, a WebSocket route's function) cannot change sessions or purge.** Their contexts (`context::ServerIsland`, `context::ApiGet`, `context::Download`, `context::WebSocket`) offer only `bindings()`, `shared()` and `cookie()` of what forms get. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms (`context::Form`) and `Api::post` (`context::ApiPost`) have, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
 
 - Read the signed-in user from `ctx.session()`. It is an `Option<&Session>`, and in `Download::private` a `&Session`: a guest is answered 401 before that handler.
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
@@ -1864,14 +1863,13 @@ pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<TagLis
     }
     listing(ctx.shared(), ctx.params().require("tag")?, view).await
 }
-// Written with arguments, the query is a fourth one: render(deps: GetDeps, session: Option<Session>, params: RouteParams, query: Query)
 ```
 
 - **Render the default view in the page, and let the Island replace it only when the query asks for something else.** Put the default content (first page, default order) inside the placeholder, from the page's Load: it is cached, costs no read on the most common visit, and is what a browser without JS (or a crawler that runs none) sees. A listing rendered only by the Island would be read from the database on every visit and be invisible without JS (an Island's HTML arrives hidden and Hermet's script moves it into place).
 - **`ctx.query()` holds only the declared names** (so does the `Query` argument). `utm_source` and the like are not in it. (This is about the query: `ctx.login_url()`, which any Island of the page can call, carries the page's whole path and query in `?next=`, so that signing in returns to the same URL.) The query is read pair by pair: the value of an undeclared pair is never decoded, and a declared pair that is broken (bad `%xx`, not UTF-8) or whose value is over 2,048 bytes has no value (it is dropped, not cut). A query over 8,192 bytes is not read. Nothing here answers 400: an Island is part of a page, and the page still opens. The first pair of a repeated name decides, as `URLSearchParams.get` reads it: if that one is broken or too long, the name has no value.
 - **The query is available only inside that Island.** The rest of the page is the same whatever the query, so anything that shows the query (a heading with the search words, a form that keeps its value: `<input name="q" value="{q}">`) belongs in the HTML the Island returns. Values go through the template's escaping like any other.
 - **Build links with `Url::with_query`**: `Url::local("/tags/d1")?.with_query(&[("sort", "oldest"), ("page", "2")])` percent-encodes each name and value, so a value holding `&`, `=` or `#` stays one value. Leave default values out so the default view links to the plain path (the cached page, with no Island work).
-- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function that takes `context::ServerIsland` (or three arguments) under `with query(…)`, or one that takes `context::ServerIslandWithQuery` (or four arguments) without it.
+- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function that takes `context::ServerIsland` under `with query(…)`, or one that takes `context::ServerIslandWithQuery` without it.
 - **Which to use**: a path segment (`/tags/{tag}`) for what should be cached and shared; the query with a Server Island for results, orders, pages and filters that a URL names and a page load may show; an `Api::get` called from a Client Island to change what is shown without loading a page (search as you type, a panel read when opened). `examples/knowledge-base` has all three.
 
 ### Client Islands
@@ -2171,7 +2169,7 @@ hermet::websocket_classes!(manifest::app());
 - **Adding WebSocket routes to a site that has the record alone**: after that deploy a user's record can still run the version without the rooms for a while ("During a deploy" above; it concerns a user whose record was active at the deploy, one revoked in the seconds before it). That version has no room to tell when a session ends, so it takes no registration of a connection: the member's WebSocket handshake answers 503 until the record runs the new version, and the browser connects again. No connection opens that a revocation could then miss.
 - **On `hermet dev`** the record runs in the local Worker, and its data is kept with the other local storage. The local KV has no limit on writes to a key, so the 429 is seen on Cloudflare only.
 
-A login link can be built in a Server Island with `ctx.login_url()` (an Island written with arguments calls `deps.login_url()` on its `GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Download::private`, and on the login page itself; what forms and APIs receive does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
+A login link can be built in a Server Island with `ctx.login_url()`. It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Download::private`, and on the login page itself; what forms and APIs receive does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
 
 ```rust
 let login = ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
@@ -2266,7 +2264,7 @@ A page chooses one of two ways to render its shared HTML.
 
 | | `PageBody::new(load)` | `PageBody::per_member(load)` |
 |---|---|---|
-| What Load receives | `Shared`, `RouteParams` | `Shared`, `RouteParams`, `Member` |
+| What Load receives | `context::Page`: `shared()`, `params()` | `context::MemberPage`: `shared()`, `params()`, `member()` |
 | Shared cache | One entry for everyone allowed in | One entry per member type (the Gate puts the type name in `ctx.props`) |
 | Use it when | Everyone allowed in sees the same content | Content differs by member type (offers, prices, and so on) |
 
@@ -2274,8 +2272,8 @@ A page chooses one of two ways to render its shared HTML.
 // offers.html is a whole document; the page has no Server Island, so the manifest could also take `offers::load` directly
 pub fn page() -> MemberPageBody<OffersView> { PageBody::per_member(load) }
 
-pub async fn load(_shared: Shared, _params: RouteParams, member: Member) -> Result<Option<OffersView>> {
-    let list = match member {
+pub async fn load(ctx: context::MemberPage) -> Result<Option<OffersView>> {
+    let list = match ctx.member() {
         m if m == VIP => Markup::of(&VipOffers),
         _ => Markup::of(&RegularOffers),
     };
@@ -3588,9 +3586,9 @@ The build fails on mistakes like these:
 - A misspelled template field, a string in `href`, `onclick`, interpolation into an unquoted attribute value
 - A tag inside an HTML comment, a hand-written `impl Template`
 - A page without `.cache()`
-- Adding the Request to Load's arguments (including adding `Member` to a Load that is not `per_member`)
-- `.until_deploy()` on a page whose Load takes `Shared`
-- A `load` passed to `Page::at` that takes something other than `Shared`, `RouteParams`, `Member`, or a `load` or `PageBody` whose view is not a whole document (a fragment without the site's layout, or a `load` returning `Markup`); `.map(f)` or `.layout(f)` whose `f` does not return a whole document; a hand-written `impl DocumentTemplate` or `impl EmbeddableTemplate`, or a site's `impl PageDocument`; `Markup::of`, `Markup::each` or a Server Island's render function given a template with a `data-island` placeholder (or a whole document); a template with a `data-island` placeholder and no `islands { … }`; a placeholder inside another; the page's HTML (`PageMarkup`) inside a placeholder or in a fragment
+- Adding the Request to Load's arguments, or reading the member type (`ctx.member()`) in a page that is the same for everyone
+- `.until_deploy()` on a page whose Load can read `Shared`
+- A `load` passed to `Page::at` that takes something other than one context of a page (`load()` without arguments is one too), or a `load` or `PageBody` whose view is not a whole document (a fragment without the site's layout, or a `load` returning `Markup`); `.map(f)` or `.layout(f)` whose `f` does not return a whole document; a hand-written `impl DocumentTemplate` or `impl EmbeddableTemplate`, or a site's `impl PageDocument`; `Markup::of`, `Markup::each` or a Server Island's render function given a template with a `data-island` placeholder (or a whole document); a template with a `data-island` placeholder and no `islands { … }`; a placeholder inside another; the page's HTML (`PageMarkup`) inside a placeholder or in a fragment
 - `hermet::html!` on a file with a `{field}` or a Server Island placeholder (it takes no value and wires no Island: write a type and a `load`), or on a fragment without `.layout(f)`
 - In a template's `islands { … }`: a name with no `data-island` outside `<template>`, a placeholder with no entry, a placeholder or a name written twice, an entry that is not a function's path, a function of the wrong type; a page and its layout with the same placeholder name (all of them `hermet check --full`)
 - A CSP header larger than 8 KB (there is one CSP for the whole site; hashes for other pages are allowed on every page, also when a page's `<head>` leaves out the scripts it does not use)
@@ -3650,7 +3648,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps, context::ApiGet, context::Download or context::WebSocket; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::Download or context::WebSocket, and a page's context has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -3948,10 +3946,16 @@ Cloudflare keeps a separate cache for each entry point, so the rename also start
 - To remove it all the same, run `Purge::Everything` in the older version before you upgrade. A page that is requested between the purge and the switch to the new version is cached under the old name again, so mind the traffic at that moment.
 - If you roll back to the older version, it can serve an entry from before the upgrade that has not expired. If that matters, purge again in the older version.
 
-The handlers of forms, APIs, private downloads, webhooks, queues and the scheduled job, and the functions of a WebSocket route, take one context in place of the arguments of before. `hermet update` does not make this edit, and `hermet check --full` names each handler that still has the old arguments:
+The `load` of a page, a Server Island, the handlers of forms, APIs, private downloads, webhooks, queues and the scheduled job, and the functions of a WebSocket route take one context in place of the arguments of before. `hermet update` does not make this edit, and `hermet check --full` names each function that still has the old arguments:
 
 | Registered with | Before | Now |
 |---|---|---|
+| `Page::at`, `PageBody::new` | `(shared: Shared)`, `(shared: Shared, params: RouteParams)` | `(ctx: context::Page)` |
+| `Page::at`, `PageBody::bundled` | `(params: RouteParams)` | `(ctx: context::BundledPage)` |
+| `Page::at`, `PageBody::per_member` | `(shared: Shared, member: Member)`, `(shared: Shared, params: RouteParams, member: Member)` | `(ctx: context::MemberPage)` |
+| `Page::at`, `PageBody::per_member_bundled` | `(member: Member)`, `(params: RouteParams, member: Member)` | `(ctx: context::BundledMemberPage)` |
+| A template's `islands { … }` | `(deps: GetDeps, session: Option<Session>, params: RouteParams)` | `(ctx: context::ServerIsland)` |
+| The same, `with query(…)` | `(deps: GetDeps, session: Option<Session>, params: RouteParams, query: Query)` | `(ctx: context::ServerIslandWithQuery)` |
 | `Api::get` | `(deps: GetDeps, session: Option<Session>, query: Query)` | `(ctx: context::ApiGet)` |
 | `Api::post` | `(deps: Deps, session: Option<Session>, body: ApiBody)` | `(ctx: context::ApiPost, body: ApiBody)` |
 | `Form::at` | `(deps: Deps, session: Option<Session>, form: FormData)` | `(ctx: context::Form, form: FormData)` |
@@ -3964,12 +3968,16 @@ The handlers of forms, APIs, private downloads, webhooks, queues and the schedul
 | `.message(…)` | `(room: RoomDeps<Line>, connection: Connection<Line>, post: Post)` | `(ctx: context::Room<Line>, connection: Connection<Line>, post: Post)` |
 | `.from_handler(…)` | `(room: RoomDeps<Line>, notice: Notice)` | `(ctx: context::Room<Line>, notice: Notice)` |
 
-In the handler, with `use hermet::context;`:
+In the function, with `use hermet::context;`:
 
+- A page's `load()` without arguments does not change when it goes to `Page::at`. One given to a `PageBody` takes its context, as it took the arguments of before.
+- The row of a page is the one that has what its `load` took. A `load` that took `Shared` and did not use it can take `context::BundledPage`, or nothing: the page can then also choose `.until_deploy()` and `.prerender()`.
+- `shared` is `ctx.shared()`, a `&Shared`, `params` is `ctx.params()`, a `&RouteParams`, and `member` is `ctx.member()`, a `Member` as before. Where the code had `&shared`, write `ctx.shared()`.
+- A Server Island's `session` was an `Option<Session>` and `ctx.session()` is an `Option<&Session>`: to keep a part of it, clone that part (`s.user.id.clone()`).
 - `deps.` is `ctx.`, `query.get(…)` is `ctx.query().get(…)`, and `params.require(…)` is `ctx.params().require(…)`.
 - `session` is `ctx.session()`, an `Option<&Session>`: `ctx.session().ok_or(Reject::Login)?` for a user who must be signed in. In a private download it is a `&Session`, as Hermet answers a guest before the handler.
 - `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was, and `ctx.shared().clone()` where the code needs a `Shared` of its own.
-- A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. One that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
+- A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. `GetDeps` is no longer part of the public API: a function of your own that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
 - `WebhookDeps`, `QueueDeps`, `CronDeps` and `RoomDeps` are gone, and `context::Webhook`, `context::Queue`, `context::Cron` and `context::Room` have the same methods, with one renamed: `room.room()`, the room's name, is `ctx.room_name()`. A webhook and a consumer purge with `ctx.purge`, and the scheduled job with `ctx.purge_later`, as before. In a room's callback, `room.` is `ctx.`. A function of your own that takes one of the old types takes the new one, or the part it uses.
 - A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
@@ -4193,8 +4201,8 @@ pub struct ProductView {
 }
 hermet::template!(ProductView, "pages/product.html");
 
-pub async fn load(_shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
-    let Some(p) = catalog::find(params.require("id")?) else { return Ok(None) };
+pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
+    let Some(p) = catalog::find(ctx.params().require("id")?) else { return Ok(None) };
     // The fields to publish are named here
     let structured_data = Markup::json_ld(&serde_json::json!({
         "@context": "https://schema.org",
