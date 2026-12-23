@@ -10,9 +10,9 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 
 ## Contents
 
-- [How it works](#how-it-works): the four roles (Builder, Gate, Shared Renderer, Patcher), the Gate and the Shared Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
+- [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
 - [Design philosophy](#design-philosophy): the eight principles behind Hermet
-- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler)
+- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
 - [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
@@ -25,33 +25,55 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 Browser
   │
   ▼
-Gate (the Worker's default entrypoint; runs on every request, in front of the cache)
+Gate (the Worker's default entrypoint; runs on every request handled by the Worker, in front of the cache)
   ├─ Authentication, members-only checks, forms and APIs
   ├─ Requests the page from the Shared Renderer entrypoint, path only ──▶ Workers Cache ──▶ Shared Renderer (does not run on a HIT)
   │                                                                                         └─ Renders the page's HTML, the same for everyone (SSR)
   └─ Streams that HTML, then streams each Server Island as the Gate renders it
 ```
 
-| Part | Where it runs | What it holds |
-|---|---|---|
-| **Shared Renderer** | The Worker's entrypoint named `SharedRenderer`, behind Workers Cache | Renders, on request, the page's HTML that is the same for everyone (or for everyone allowed in): layout and body together. It never receives the Request, cookies, or the user |
-| **Server Islands** | Gate | Per-user data (cart contents, login state, and so on), streamed as a continuation of the same response |
-| **Client Islands** | Browser | Client-side behavior, as Custom Elements (Declarative Shadow DOM or light DOM) |
+### The four roles
+
+| Role | What it does | Where it runs | In code |
+|---|---|---|---|
+| **Gate** | Authenticate and authorize requests. It also handles forms, APIs and webhooks | The Worker's default entrypoint, on every request handled by the Worker, in front of the cache | `hermet::gate()` |
+| **Shared Renderer** | Render shared HTML and cache it at the edge. The HTML is the same for everyone (or for everyone allowed in), layout and body together. It never receives the Request, cookies, or the user | The Worker's entrypoint named `SharedRenderer`, behind Workers Cache; it does not run on a cache hit | `hermet::shared_renderer()`. A page's Load reads the data of shared HTML: `context::Page`, `Shared` |
+| **Server Islands** | Render and stream personalized content (cart contents, login state, and so on), as a continuation of the same response | The Gate, on each request | `context::ServerIsland` |
+| **Client Islands** | Add JavaScript with custom elements (Declarative Shadow DOM or light DOM) | The browser | Custom elements, `data-*` |
 
 A page is rendered on the server when it is requested (SSR), and the HTML that is the same for everyone is cached: on a cache miss, the Shared Renderer entrypoint renders the shared layout, the page body and the components factored out of it (`components/`) together, for that URL, and Workers Cache keeps the result. Islands add what cannot be shared: a Server Island is rendered per request by the Gate and streamed after the shared HTML; a Client Island carries client-side JS. An Island can do both. (In this README, "shell" means only an outer frame prerendered at build time, into which content is put when the page is served. Hermet does not have one yet.)
 
 Because Hermet targets Cloudflare only, application code (the Gate) can sit in front of the cache. That makes a few things straightforward: redirecting signed-out visitors to the login page on the server, sharing one cached copy of a members-only page among all members, and delivering per-user content without a second request.
 
+### Where does your data belong?
+
+- **Shared HTML**: data everyone can share. Render public content once and share it across requests. Product descriptions, blog posts, navigation, public information.
+- **Server Islands**: personal data and authoritative state. Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Signed-in user information, shopping cart contents, account balances, order status.
+- **Client Islands**: local and ephemeral UI state. Keep temporary UI state in `data-*` attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.
+
+| The data | Where it goes | Where it is kept, and how the browser gets it |
+|---|---|---|
+| The same for everyone | Shared HTML | Shared data (`shared_d1`, `shared_kv`, `shared_r2`). The Shared Renderer renders it into HTML; Workers Cache shares it |
+| Different for each person | Server Islands | Sessions and user data (the cart in `examples/shop` is a table of the shop's D1, next to the products). The Gate reads the session; a Server Island renders the HTML and streams it in the same response |
+| Decided by the server, and it matters on each request | Server Islands | The site's data on the server, read on each request and not from the cached HTML. It arrives in the same way |
+| Secondary display state | Client Islands, in `data-*` | The element's attributes: `data-*`, and the ones HTML has for it (`hidden`, `disabled`, `aria-*`). It stays on that page and is not carried to another |
+| State of an interaction in progress (ephemeral) | Client Islands, in `data-*` | The attributes, or the Client Island's own variables. Typed input stays in the form's own fields, and is sent when the visitor submits the form |
+
+A page can also have one shared version per member type (`.only_for(…)` with `context::MemberPage`): that version is shared HTML too, for everyone of that type.
+
+A `data-*` attribute of a Client Island can be changed in the browser. Always check a value that a decision rests on (a price, a permission, a balance) on the server.
+
+> Share public content.<br>
+> Stream personalized content.<br>
+> Keep ephemeral state in the DOM.
+
+Keep authoritative data on the server. Use custom elements and `data-*` attributes for local UI state.
+
 ### Where state lives (why most sites need no client-side store)
 
 What a Hermet site usually does without is a client-side store: application state kept in the browser and kept in sync with the server (Redux, Zustand, React Context, a client-side fetch cache). Hermet puts together what each page needs on the server, on every request.
 
-| What | Where it lives | How the browser gets it |
-|---|---|---|
-| Content that is the same for everyone (or for every member of a type) | Shared data (`shared_d1`, `shared_kv`, `shared_r2`) | The Shared Renderer renders it into HTML; Workers Cache shares it |
-| Content per user (cart, favorites, the signed-in name) | Sessions and user data (the cart in `examples/shop` is a table of the shop's D1, next to the products) | The Gate reads the session; a Server Island renders the HTML and streams it in the same response |
-| The result of a form | The server: the handler checks the input, changes the data, and purges the cached shared HTML the change affects | A 303 to the next page, which is rendered from the data as it is now. For an input it did not accept (nothing changed), the page again with the input and the reasons, 422 |
-| What is happening on screen (editing, reviewing, sending; a menu open) | The Client Island's own variables and attributes (`hidden`, `disabled`); typed input stays in the form's own fields | It stays on that page; it is never sent anywhere or carried to another page |
+The result of a form lives on the server too: the handler checks the input, changes the data, and purges the cached shared HTML the change affects. The browser gets a 303 to the next page, which is rendered from the data as it is now. For an input the handler did not accept (nothing changed), it gets the page again with the input and the reasons, 422.
 
 Why that is enough:
 
@@ -526,12 +548,12 @@ npx wrangler@4.172.1 dev --config .hermet/wrangler/default.json    # run in the 
 - The samples' READMEs describe the local run with `hermet dev` (workflow B), with its port, variables and local data ([examples/law/README.md](examples/law/README.md), [examples/shop/README.md](examples/shop/README.md)); none of them is set up for `wrangler dev`.
 - The checks and tests from A work here too. Deploy the same way as in A (`hermet deploy`, from CI or by hand).
 
-### Four roles
+### Where each part of Hermet runs
 
 | Role | Where and when it runs | What it does |
 |---|---|---|
 | **Builder** (`hermet build`) | At build time, locally or in CI | Checks the HTML, CSS, JS and configuration; collects the CSS; extracts Client Island JS; computes the CSP hashes; static generation |
-| **Gate** (`exports.default`) | In the Worker, on every request (cache off) | Authentication, members-only checks (`only_for`) and redirects; forms, APIs and webhooks; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
+| **Gate** (`exports.default`) | In the Worker, on every request handled by the Worker (cache off) | Authentication, members-only checks (`only_for`) and redirects; forms, APIs and webhooks; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
 | **Shared Renderer** (`exports.SharedRenderer`) | In the Worker, behind Workers Cache (cache on; does not run on a HIT) | Renders the shared HTML (SSR) and checks its `data-island` placeholders and `{hermet:head}` (a mismatch returns 500 and is not stored); serves shared public files and public text; purges the cache when the Gate asks (`POST /__hermet/purge`) |
 | **Patcher** (`hermet-patch`) | In the visitor's browser | Moves each `<hermet-patch>` that arrives later in the stream into its `data-island` element |
 

@@ -17,30 +17,30 @@ The Gate receives the request
   └─ At the same time, render the Server Island
   ↓
 The Gate sends the shared HTML, then the Server Island,
-to the browser in the same response</code></pre></x-code><div class="doc-note"><b>The Gate and the Shared Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.</b><p>The Gate is the Worker's public entrypoint, which receives requests from browsers. The Shared Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.</p><p>In the Worker's configuration, the cache is off for the Gate (<code>exports.default</code>), which receives public requests, and on for the Shared Renderer (<code>exports.SharedRenderer</code>), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (<code>main</code>) and, when needed, the location of the public directory.</p></div><p>A Server Island that finishes early still waits until the shared HTML has been sent. If the Shared Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Shared Renderer's response as it is.</p><h2>Four roles</h2><p>Hermet's work is split into four roles, by when and where each one runs.</p><div class="doc-table" role="region" tabindex="0" aria-label="Four roles in Hermet"><table>
+to the browser in the same response</code></pre></x-code><div class="doc-note"><b>The Gate and the Shared Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.</b><p>The Gate is the Worker's public entrypoint, which receives requests from browsers. The Shared Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.</p><p>In the Worker's configuration, the cache is off for the Gate (<code>exports.default</code>), which receives public requests, and on for the Shared Renderer (<code>exports.SharedRenderer</code>), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (<code>main</code>) and, when needed, the location of the public directory.</p></div><p>A Server Island that finishes early still waits until the shared HTML has been sent. If the Shared Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Shared Renderer's response as it is.</p><h2>Where each part of Hermet runs</h2><p>Hermet's work is split into four parts, by when and where each one runs. Server Islands and Client Islands are what your site adds: the Gate renders the first, and the browser runs the second.</p><div class="doc-table" role="region" tabindex="0" aria-label="Where each part of Hermet runs"><table>
 <thead>
 <tr>
-<th scope="col">Role</th><th scope="col">Where and when it runs</th><th scope="col">What it does</th>
+<th scope="col">Part</th><th scope="col">Where and when it runs</th><th scope="col">What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td data-label="Role">Builder (<code>hermet build</code>)</td>
+<td data-label="Part">Builder (<code>hermet build</code>)</td>
 <td data-label="Where and when it runs">At build time, before you deploy (locally or in CI)</td>
 <td data-label="What it does">Checks the HTML, CSS, JavaScript and configuration, collects the CSS, extracts the Client Island JavaScript, and builds the CSP. Static generation also happens here.</td>
 </tr>
 <tr>
-<td data-label="Role">Gate</td>
-<td data-label="Where and when it runs">In the Worker, on every request (cache off)</td>
+<td data-label="Part">Gate</td>
+<td data-label="Where and when it runs">In the Worker, on every request handled by the Worker (cache off)</td>
 <td data-label="What it does">Checks login and who may view the page; handles redirects, forms, APIs and webhooks; calls the Shared Renderer; renders and sends Server Islands.</td>
 </tr>
 <tr>
-<td data-label="Role">Shared Renderer</td>
+<td data-label="Part">Shared Renderer</td>
 <td data-label="Where and when it runs">In the Worker, behind Workers Cache. Does not run on a cache hit</td>
 <td data-label="What it does">Renders the shared HTML. Also checks that the Server Island placeholders match the registrations and that <code>&#123;hermet:head}</code> is present. If not, it returns 500 and stores nothing. Purges the cache when the Gate asks.</td>
 </tr>
 <tr>
-<td data-label="Role">Patcher (<code>hermet-patch</code>)</td>
+<td data-label="Part">Patcher (<code>hermet-patch</code>)</td>
 <td data-label="Where and when it runs">In the user's browser</td>
 <td data-label="What it does">Puts the Server Island HTML that arrives later into its placeholder on the page (<code>data-island</code>).</td>
 </tr>

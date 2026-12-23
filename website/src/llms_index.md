@@ -4,6 +4,23 @@
 
 Hermet is under active development and its API will change. The guide below is for people who use Hermet and Cloudflare Workers for the first time; it assumes the basics of Rust and HTML. The README in the repository holds the detailed rules and limits of each feature.
 
+The four roles:
+
+- Gate (`hermet::gate()`): Authenticate and authorize requests.
+- Shared Renderer (`hermet::shared_renderer()`): Render shared HTML and cache it at the edge.
+- Server Islands (`context::ServerIsland`): Render and stream personalized content.
+- Client Islands (custom elements): Add JavaScript with custom elements.
+
+Where does your data belong?
+
+- The same for everyone: shared HTML. A page's Load reads it with `context::Page` and `Shared`.
+- Different for each person: Server Islands.
+- Decided by the server, and it matters on each request: Server Islands.
+- Secondary display state: Client Islands, in `data-*`.
+- State of an interaction in progress (ephemeral): Client Islands, in `data-*`.
+
+Share public content. Stream personalized content. Keep ephemeral state in the DOM. A `data-*` attribute can be changed in the browser: always check a value that a decision rests on (a price, a permission, a balance) on the server.
+
 <!-- chapters -->
 
 ## Reference

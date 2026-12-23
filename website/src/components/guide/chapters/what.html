@@ -3,7 +3,67 @@
 <li><strong>The product name and price are the same for everyone.</strong> The Worker reads them from a database and builds the HTML on the server. Building the HTML on the server when a page is requested is called <strong>SSR (server-side rendering)</strong>. Because this HTML is the same for every visitor, it can be saved for a while and reused when another person opens the same URL. The place that saves it is called the <strong>cache</strong>.</li>
 <li><strong>Your cart count is different for each person.</strong> The server renders this part separately, for the person who asked, and adds it to the page. A part like this is called a <strong>Server Island</strong>.</li>
 <li><strong>The "Add to cart" button changes the screen when you click it.</strong> JavaScript that runs in the browser sends the request and updates the count you see. A part like this is called a <strong>Client Island</strong>.</li>
-</ul><p>Most of the page is plain HTML, and only the places that need more are handled as independent parts. This idea is called <strong>Islands</strong>.</p><p>The page function for the shared HTML does not receive the user's session (login state) or cookies (values that the browser sends). Pass per-user data to a Server Island, which can receive the session. This separation makes it easier to keep per-user HTML out of the shared cache. The data that your site chooses to share must also be the same for everyone who can view the same page.</p><p>The name Hermet comes from this design: <strong>hermetic</strong>, because what is made for one person is sealed off from the shared cache, and <strong>hermit crab</strong>, because one shell that everyone shares holds what is personal inside it.</p><h2>Where this design helps</h2><ul>
+</ul><p>Most of the page is plain HTML, and only the places that need more are handled as independent parts. This idea is called <strong>Islands</strong>.</p><p>The page function for the shared HTML does not receive the user's session (login state) or cookies (values that the browser sends). Pass per-user data to a Server Island, which can receive the session. This separation makes it easier to keep per-user HTML out of the shared cache. The data that your site chooses to share must also be the same for everyone who can view the same page.</p><p>The name Hermet comes from this design: <strong>hermetic</strong>, because what is made for one person is sealed off from the shared cache, and <strong>hermit crab</strong>, because one shell that everyone shares holds what is personal inside it.</p><h2>The four roles</h2><p>Four parts of a Hermet site share the work.</p><div class="doc-table" role="region" tabindex="0" aria-label="The four roles"><table>
+<thead>
+<tr>
+<th scope="col">Role</th><th scope="col">What it does</th><th scope="col">In code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="Role">Gate</td>
+<td data-label="What it does">Authenticate and authorize requests.</td>
+<td data-label="In code"><code>hermet::gate()</code></td>
+</tr>
+<tr>
+<td data-label="Role">Shared Renderer</td>
+<td data-label="What it does">Render shared HTML and cache it at the edge.</td>
+<td data-label="In code"><code>hermet::shared_renderer()</code>. A page reads the data of shared HTML with <code>context::Page</code> and <code>Shared</code></td>
+</tr>
+<tr>
+<td data-label="Role">Server Islands</td>
+<td data-label="What it does">Render and stream personalized content.</td>
+<td data-label="In code"><code>context::ServerIsland</code></td>
+</tr>
+<tr>
+<td data-label="Role">Client Islands</td>
+<td data-label="What it does">Add JavaScript with custom elements.</td>
+<td data-label="In code">Custom elements, <code>data-*</code></td>
+</tr>
+</tbody>
+</table></div><p><a href="/guide/how">How it works</a> follows one request through them.</p><h2>Where does your data belong?</h2><ul>
+<li><strong>Shared HTML: data everyone can share.</strong> Render public content once and share it across requests. Product descriptions, blog posts, navigation, public information.</li>
+<li><strong>Server Islands: personal data and authoritative state.</strong> Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Signed-in user information, shopping cart contents, account balances, order status.</li>
+<li><strong>Client Islands: local and ephemeral UI state.</strong> Keep temporary UI state in <code>data-*</code> attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.</li>
+</ul><div class="doc-table" role="region" tabindex="0" aria-label="Where does your data belong?"><table>
+<thead>
+<tr>
+<th scope="col">The data</th><th scope="col">Where it goes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="The data">The same for everyone</td>
+<td data-label="Where it goes">Shared HTML</td>
+</tr>
+<tr>
+<td data-label="The data">Different for each person</td>
+<td data-label="Where it goes">Server Islands</td>
+</tr>
+<tr>
+<td data-label="The data">Decided by the server, and it matters on each request</td>
+<td data-label="Where it goes">Server Islands</td>
+</tr>
+<tr>
+<td data-label="The data">Secondary display state</td>
+<td data-label="Where it goes">Client Islands, in <code>data-*</code></td>
+</tr>
+<tr>
+<td data-label="The data">State of an interaction in progress (ephemeral)</td>
+<td data-label="Where it goes">Client Islands, in <code>data-*</code></td>
+</tr>
+</tbody>
+</table></div><p>A page can also have one shared version per member type: that version is shared HTML too, for everyone of that type. See <a href="/guide/members">Login and members-only pages</a>.</p><p>A <code>data-*</code> attribute of a Client Island can be changed in the browser. Always check a value that a decision rests on (a price, a permission, a balance) on the server.</p><div class="doc-note"><b>Share public content. Stream personalized content. Keep ephemeral state in the DOM.</b><p>Keep authoritative data on the server. Use custom elements and <code>data-*</code> attributes for local UI state. <a href="/guide/state">Where state lives</a> says more about the split between the server and the browser.</p></div><h2>Where this design helps</h2><ul>
 <li>On a page that is mostly the same for everyone and has a small per-user part, like the product page above, you can reuse the shared HTML and add only the per-user part with a Server Island.</li>
 <li>On a members-only page, you can check that the person may view the page, and then return the shared HTML that this person is allowed to see.</li>
 <li>For pages whose content is fixed when you deploy, such as documentation, you can render the HTML as files at build time and serve them.</li>
