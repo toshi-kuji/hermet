@@ -9,7 +9,7 @@
 //! - A saved post is submitted for review at once (there is no separate "send for review" step yet).
 //! - The limits on the number of drafts are checked by the same statement that inserts the draft, so two forms sent at
 //!   once cannot both pass a check made before either insert.
-use hermet::{Deps, FormData, InvalidPage, LocalUrl, Redirect, Reject, Session};
+use hermet::{context, FormData, InvalidPage, LocalUrl, Redirect, Reject};
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
 
@@ -34,9 +34,9 @@ struct Saved {
     own: u32,
 }
 
-pub async fn save(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+pub async fn save(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     // The Gate let only a writer through (only_for); a session is always there
-    let session = session.ok_or(Reject::Login)?;
+    let session = ctx.session().ok_or(Reject::Login)?;
     let author = session.user.id.as_str();
     let name = session.value(NAME).unwrap_or(author);
     // The declared rules (the three texts), then the site's own check of the tags: every reason is shown at once
@@ -50,7 +50,7 @@ pub async fn save(deps: Deps, session: Option<Session>, form: FormData) -> Resul
     let Some(draft) = input.filter(|_| !state.is_refused()).map(PostInput::draft) else { return Err(refused(state)) };
     // The ID is made here so the statements after the insert can ask "did that row go in?" by it
     let id = draft_id()?;
-    let db = deps.bindings().d1(DB)?;
+    let db = ctx.bindings().d1(DB)?;
     let results = db
         .batch(vec![
             // The insert happens only while both counts are under their limits: the check and the insert are one write

@@ -61,7 +61,7 @@ impl Contact {
 ///    never the visitor's text) and the answer is 500; the place taken stays used, so a failure that repeats cannot
 ///    be driven without limit either.
 #[cfg(target_arch = "wasm32")]
-pub async fn receive(deps: hermet::Deps, _session: Option<hermet::Session>, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn receive(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     use hermet::Reject;
     use worker::wasm_bindgen::JsValue;
 
@@ -70,14 +70,14 @@ pub async fn receive(deps: hermet::Deps, _session: Option<hermet::Session>, form
         Err(state) => return Err(Reject::Invalid(hermet::InvalidPage::of(&crate::pages::home::HomeView::of(&state.worded(wording))))),
     };
 
-    let bindings = deps.bindings();
+    let bindings = ctx.bindings();
     let (from, to) = (bindings.var("MAIL_FROM")?, bindings.var("MAIL_TO")?);
     // After the checks, so that input answered with 422 uses none of the number; before the send, so that the number
     // holds whatever happens to the send. Counted per recipient: the inbox is what the number protects
-    deps.limit_exact(hermet::Limit::exact(crate::bindings::LIMITS, SENDS_PER_WINDOW, hermet::Per::Hour), &to).await?;
+    ctx.limit_exact(hermet::Limit::exact(crate::bindings::LIMITS, SENDS_PER_WINDOW, hermet::Per::Hour), &to).await?;
 
     let email = worker::SendEmailBuilder::builder(&from, &to, SUBJECT).text(&contact.text()).build();
-    if let Err(error) = deps.email(crate::bindings::MAIL)?.send_with_builder(&email).await {
+    if let Err(error) = ctx.email(crate::bindings::MAIL)?.send_with_builder(&email).await {
         let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code")).ok().and_then(|c| c.as_string()).unwrap_or_else(|| "no code".to_string());
         return Err(Reject::Internal(worker::Error::RustError(format!("contact form: the email was not sent ({code})"))));
     }

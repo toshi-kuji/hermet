@@ -26,7 +26,7 @@ use crate::{
     members::{self, RoomNotice, Told, WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED},
     registry::{Closing, Entered, OperationRefused, Reason, Refusal, Refused, RoomRef},
     room_check::{self, Verdict},
-    runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams, Session,
+    context, runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams,
 };
 
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
@@ -937,7 +937,7 @@ impl ClosedConnection {
     }
 }
 
-type ChooseFn = Box<dyn Fn(GetDeps, Option<Session>, RouteParams) -> Boxed<std::result::Result<Room, Reject>>>;
+type ChooseFn = Box<dyn Fn(context::WebSocket) -> Boxed<std::result::Result<Room, Reject>>>;
 type OpenedFn<S> = Box<dyn Fn(RoomDeps<S>, Connection<S>) -> Boxed<Result<()>>>;
 type MessageFn<B, S> = Box<dyn Fn(RoomDeps<S>, Connection<S>, B) -> Boxed<Result<()>>>;
 type ClosedFn<S> = Box<dyn Fn(RoomDeps<S>, ClosedConnection) -> Boxed<Result<()>>>;
@@ -964,8 +964,8 @@ struct Callbacks<B, H, S> {
 ///
 /// ```ignore
 /// app.websocket(
-///     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |_deps, _session, params| async move {
-///         Ok(Room::named(params.require("room")?))
+///     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |ctx| async move {
+///         Ok(Room::named(ctx.params().require("room")?))
 ///     })
 ///     .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text }).await?) }),
 /// )
@@ -974,10 +974,10 @@ struct Callbacks<B, H, S> {
 /// - The route: its typed constant ([`WebSocketRoute`]), named as a constant.
 /// - The URL pattern, as a page's.
 /// - The function that chooses the room. It runs in the Gate for each handshake, after the Gate has checked that the
-///   handshake comes from a page of the site itself. It receives what a GET handler receives and the route's values,
-///   and answers with the room or with a refusal: a room named by the path, a room per member, a room the site first
-///   looks up in its database. **Who may enter which room is decided here**: a room named by a value of the path
-///   alone lets in everyone who may connect.
+///   handshake comes from a page of the site itself. It receives [`context::WebSocket`](crate::context::WebSocket):
+///   the session, the route's values and what a GET handler may use. It answers with the room or with a refusal: a room
+///   named by the path, a room per member, a room the site first looks up in its database. **Who may enter which room
+///   is decided here**: a room named by a value of the path alone lets in everyone who may connect.
 ///
 /// **This line is the route's registration, and the build reads it.** Besides the value for `App::websocket`, it leaves
 /// the route's ID in the built Worker, where `hermet build` and `hermet deploy` find it without running the Worker:
@@ -1024,13 +1024,13 @@ where
     B: DeserializeOwned + 'static,
     H: Serialize + DeserializeOwned + 'static,
     S: Serialize + 'static,
-    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+    F: Fn(context::WebSocket) -> Fut + 'static,
     Fut: Future<Output = std::result::Result<Room, Reject>> + 'static,
 {
     WebSocketAt {
         route,
         pattern: Pattern::parse(pattern),
-        choose: Box::new(move |deps, session, params| Box::pin(room(deps, session, params))),
+        choose: Box::new(move |ctx| Box::pin(room(ctx))),
         only_for: None,
         limits: Vec::new(),
         callbacks: Callbacks { opened: None, message: None, closed: None, from_handler: None },
@@ -1422,7 +1422,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     };
     let deps = GetDeps::new(app.bindings(env), cookie_header);
     let kept = Kept { id: hex(&runtime::random_16()?), params: params.pairs().to_vec(), member };
-    let room = match (entry.choose)(deps, session, params).await {
+    let room = match (entry.choose)(context::WebSocket::new(deps, session, params)).await {
         Ok(room) => room,
         Err(reject) => return runtime::reject_response(path, reject),
     };
@@ -2461,7 +2461,7 @@ mod tests {
     #[test]
     fn a_registration_and_what_the_build_reads() {
         const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("chat");
-        let at = crate::websocket_route!(CHAT, "/rooms/{room}/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) });
+        let at = crate::websocket_route!(CHAT, "/rooms/{room}/ws", |_ctx| async { Ok(Room::named("lobby")) });
         assert_eq!((at.route.id(), at.pattern.source()), ("chat", "/rooms/{room}/ws".to_string()));
         // The entry the macro leaves in the Wasm: the length of the ID, then the ID
         const ENTRY: [u8; 5] = __websocket_route_entry("chat");
@@ -2477,7 +2477,7 @@ mod tests {
     fn a_route_with_the_shape_of_what_answers_get() {
         const SAME: WebSocketRoute<String, String, String> = WebSocketRoute::new("same");
         fn route(pattern: &str) -> WebSocketAt<String, String, String> {
-            crate::websocket_route!(SAME, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+            crate::websocket_route!(SAME, pattern, |_ctx| async { Ok(Room::named("lobby")) })
         }
         async fn api(_ctx: crate::context::ApiGet) -> std::result::Result<u8, Reject> {
             Ok(0)
@@ -2517,10 +2517,10 @@ mod tests {
         const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("chat");
         const NOTICE: WebSocketRoute<String, String, String> = WebSocketRoute::new("notice");
         fn chat(pattern: &str) -> WebSocketAt<String, String, String> {
-            crate::websocket_route!(CHAT, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+            crate::websocket_route!(CHAT, pattern, |_ctx| async { Ok(Room::named("lobby")) })
         }
         fn notice(pattern: &str) -> WebSocketAt<String, String, String> {
-            crate::websocket_route!(NOTICE, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+            crate::websocket_route!(NOTICE, pattern, |_ctx| async { Ok(Room::named("lobby")) })
         }
         assert_eq!(
             stopped(|| app().websocket(chat("/rooms/{room}/ws")).websocket(notice("/rooms/{name}/ws"))),
@@ -2544,8 +2544,8 @@ mod tests {
         const ONLY_IN_A: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-a");
         const ONLY_IN_B: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-b");
         const OTHER_TYPES: WebSocketRoute<String, u8, String> = WebSocketRoute::new("only-in-a");
-        let a = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_A, "/a/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
-        let b = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_B, "/b/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
+        let a = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_A, "/a/ws", |_ctx| async { Ok(Room::named("lobby")) }));
+        let b = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_B, "/b/ws", |_ctx| async { Ok(Room::named("lobby")) }));
         let none = App::new(&GENERATED);
         let env = || worker::wasm_bindgen::JsValue::NULL.unchecked_into::<Env>();
         let operation = OperationId::parse("01940000-0000-7000-8000-000000000000").unwrap();

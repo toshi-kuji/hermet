@@ -1,5 +1,5 @@
 //! Favorite articles. This is user data, a table of the site's one database, read and written from `Deps` (plan chapter 13, D27).
-use hermet::{context, login_location, Bindings, Deps, FormData, LocalUrl, Redirect, Reject, Session, Url};
+use hermet::{context, login_location, Bindings, FormData, LocalUrl, Redirect, Reject, Url};
 use serde::{Deserialize, Serialize};
 
 /// Name of the D1 binding for user data.
@@ -35,20 +35,20 @@ pub async fn nums(bindings: &Bindings, user: &str, slug: &str) -> worker::Result
 
 /// Form: `POST /favorites/toggle` (slug, num) → adds or removes the favorite and redirects 303 to the article page. Guests go to the login page.
 /// 400 if the article does not exist (checked against the statute tables, which this handler only reads).
-pub async fn toggle(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+pub async fn toggle(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     let slug = form.get("slug").ok_or(Reject::BadRequest)?;
     let num = form.get("num").ok_or(Reject::BadRequest)?;
-    if !crate::laws::exists(&deps.shared(), slug, num).await? {
+    if !crate::laws::exists(ctx.shared(), slug, num).await? {
         return Err(Reject::BadRequest);
     }
     let back = LocalUrl::new(&format!("/law/{slug}/{num}")).ok_or(Reject::BadRequest)?;
-    let Some(s) = session else {
+    let Some(s) = ctx.session() else {
         let login = Url::local("/login").expect("a same-site path");
         return Ok(Redirect::to(LocalUrl::new(&login_location(&login, back.as_str())).ok_or(Reject::BadRequest)?));
     };
-    let db = deps.bindings().d1(DB)?;
+    let db = ctx.bindings().d1(DB)?;
     let user = s.user.id.as_str();
-    if is_favorite(deps.bindings(), user, slug, num).await? {
+    if is_favorite(ctx.bindings(), user, slug, num).await? {
         db.prepare("DELETE FROM favorites WHERE user_id = ? AND slug = ? AND num = ?").bind(&[user.into(), slug.into(), num.into()])?.run().await?;
     } else {
         db.prepare("INSERT OR IGNORE INTO favorites (user_id, slug, num, added_at) VALUES (?, ?, ?, ?)")

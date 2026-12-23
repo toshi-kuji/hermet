@@ -750,7 +750,7 @@ fn in_layout(f: Fragment) -> Doc { Doc { text: f.text } }
 pub fn framed_page() -> hermet::BundledPageBody { hermet::PageBody::bundled(fragment_body).map(in_layout) }
 
 // A form and the two kinds of API, for .only_for(…) on each (2026-11-28)
-pub async fn form(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> std::result::Result<hermet::Redirect, hermet::Reject> {
+pub async fn form(_ctx: hermet::context::Form, _form: hermet::FormData) -> std::result::Result<hermet::Redirect, hermet::Reject> {
     Err(hermet::Reject::Forbidden)
 }
 pub async fn api_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) -> std::result::Result<hermet::Json<u8>, hermet::Reject> {

@@ -36,7 +36,7 @@ pub fn wording(field: &str, reason: &Reason) -> Option<String> {
 /// reason under each field (`Reject::Invalid`). Nothing was saved, so there is nothing a reload could send twice. The name
 /// and the message are not logged or stored.
 #[cfg(target_arch = "wasm32")]
-pub async fn receive(_deps: hermet::Deps, _session: Option<hermet::Session>, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn receive(_ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     if let Err(state) = form.read::<ContactInput>()? {
         let page = crate::pages::home::HomeView::with(crate::components::ContactFormView::of(&state.worded(wording)));
         return Err(hermet::Reject::Invalid(hermet::InvalidPage::of(&page)));

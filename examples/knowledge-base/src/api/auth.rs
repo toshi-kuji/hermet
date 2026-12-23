@@ -4,15 +4,15 @@
 //! random bits made here at login, so two browsers that enter the same name are two authors, and knowing a name gives
 //! nothing. The sample names (alice, bob, carol) keep their fixed IDs, for the sample posts, and are read-only.
 //! A session cannot be returned to after it ends (log out, or 7 days): this is a demo, with no account behind it.
-use hermet::{Deps, FormData, LocalUrl, Redirect, Reject, Session, User};
+use hermet::{context, Deps, FormData, LocalUrl, Redirect, Reject, User};
 
 use crate::{members::WRITER, session::valid_name};
 
 /// `POST /login` (name, next) → starts a session and redirects 303 to the original page (next, a same-site path).
-pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     let name = form.get("name").map(str::trim).filter(|n| valid_name(n)).ok_or(Reject::BadRequest)?;
     let next = form.get("next").and_then(LocalUrl::new).unwrap_or_else(|| LocalUrl::new("/").expect("a same-site path"));
-    let cookie = start(&deps, name).await?;
+    let cookie = start(&ctx, name).await?;
     Ok(Redirect::to(next).set_cookie(cookie))
 }
 
@@ -44,7 +44,7 @@ fn author_id() -> Result<String, Reject> {
 }
 
 /// `POST /logout` → ends the session and redirects 303 to the list.
-pub async fn logout(deps: Deps, _session: Option<Session>, _form: FormData) -> Result<Redirect, Reject> {
-    let cookie = deps.sessions().end().await?;
+pub async fn logout(ctx: context::Form, _form: FormData) -> Result<Redirect, Reject> {
+    let cookie = ctx.sessions().end().await?;
     Ok(Redirect::to(LocalUrl::new("/").expect("a same-site path")).set_cookie(cookie))
 }

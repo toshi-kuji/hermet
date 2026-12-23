@@ -1,7 +1,7 @@
 //! `GET /my/posts.csv`: the signed-in user's posts as a CSV file (`Download::private`, plan 12.1, D32 stage 3).
 //! Hermet answers 401 without a session and never calls this handler then; the rows are chosen by the session's user,
 //! never by anything in the request. The posts are the table `posts` of the site's database, read through `bindings()`.
-use hermet::{File, FileKind, GetDeps, Reject, RouteParams, Session};
+use hermet::{context, File, FileKind, Reject};
 use serde::Deserialize;
 
 use crate::csv;
@@ -18,12 +18,12 @@ struct Post {
     updated_at: String,
 }
 
-pub async fn csv(deps: GetDeps, session: Session, _params: RouteParams) -> Result<Option<File>, Reject> {
-    let posts: Vec<Post> = deps
+pub async fn csv(ctx: context::Download) -> Result<Option<File>, Reject> {
+    let posts: Vec<Post> = ctx
         .bindings()
         .d1(DB)?
         .prepare("SELECT id, title, status, slug, updated_at FROM posts WHERE author = ? ORDER BY updated_at DESC, id DESC")
-        .bind(&[session.user.id.as_str().into()])?
+        .bind(&[ctx.session().user.id.as_str().into()])?
         .all()
         .await?
         .results()?;

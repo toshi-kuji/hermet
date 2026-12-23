@@ -9,7 +9,7 @@
 //! the secret was written as is into the session in KV and into `cart_items` and `recent_views`, tables of the database
 //! the pages also read: whoever read such a row could log in as the administrator.
 
-use hermet::{Deps, FormData, LocalUrl, Purge, Redirect, Reject, Session, Url, User};
+use hermet::{context, Deps, FormData, LocalUrl, Purge, Redirect, Reject, Url, User};
 
 /// The administrator's user ID. `@` is not allowed in a login name (`session::valid_name`), so no visitor's name is this ID.
 pub const ADMIN_ID: &str = "@admin";
@@ -22,11 +22,11 @@ pub fn admin_name(deps: &Deps) -> Option<String> {
 
 /// `POST /admin/purge` (scope=product with product_id, catalog, offers-page, offers) → purges the Shared Renderer cache and returns to that page.
 /// scope=revoke with user → revokes all of that user's sessions.
-pub async fn purge(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
-    let Some(secret_name) = admin_name(&deps) else {
+pub async fn purge(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
+    let Some(secret_name) = admin_name(&ctx) else {
         return Err(Reject::NotFound);
     };
-    if session.map(|s| s.user.id).as_deref() != Some(ADMIN_ID) {
+    if ctx.session().map(|s| s.user.id.as_str()) != Some(ADMIN_ID) {
         return Err(Reject::Login);
     }
     // Revoke all of that user's sessions (the member type changed, the contract ended, and so on; plan 7.3, D37).
@@ -37,7 +37,7 @@ pub async fn purge(deps: Deps, session: Option<Session>, form: FormData) -> Resu
     // meant to be written nowhere)
     if form.get("scope") == Some("revoke") {
         let user = form.get("user").filter(|u| *u == ADMIN_ID || (*u != secret_name && crate::session::valid_name(u))).ok_or(Reject::BadRequest)?;
-        deps.sessions().revoke_user(&User { id: user.to_string() }).await?;
+        ctx.sessions().revoke_user(&User { id: user.to_string() }).await?;
         return Ok(Redirect::to(LocalUrl::new("/about?revoked=1").ok_or(Reject::BadRequest)?));
     }
     let id = form.get("product_id").unwrap_or("1");
@@ -56,7 +56,7 @@ pub async fn purge(deps: Deps, session: Option<Session>, form: FormData) -> Resu
     };
     // Purge is rate limited (5 per minute, with a bucket of 25; plan 7.4).
     // A purge refused by the limit is not an error; the outcome is reported in the redirect query (it is queued and the scheduled job purges it later)
-    let note = match deps.purge(&[target]).await? {
+    let note = match ctx.purge(&[target]).await? {
         hermet::PurgeOutcome::Done => "done",
         hermet::PurgeOutcome::RateLimited(_) => "limited",
         hermet::PurgeOutcome::Skipped => "skipped",

@@ -82,8 +82,8 @@ async fn call(bindings: &hermet::Bindings, path: &str) -> hermet::Result<u32> {
 
 /// `POST /`: adds one and sends the browser back to the page (303).
 #[cfg(target_arch = "wasm32")]
-pub async fn add(deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
-    call(deps.bindings(), ADD).await?;
+pub async fn add(ctx: hermet::context::Form, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+    call(ctx.bindings(), ADD).await?;
     Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
 }
 

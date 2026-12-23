@@ -46,10 +46,10 @@ pub fn state_label(state: &str) -> &'static str {
 /// The rows are added before the messages are sent. If the send fails, the answer is 500 and the rows stay "queued":
 /// nothing will run them, and the page shows that.
 #[cfg(target_arch = "wasm32")]
-pub async fn enqueue(deps: hermet::Deps, _session: Option<hermet::Session>, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn enqueue(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     use crate::bindings::{JOBS, LOG};
     let kinds = chosen(form.get("jobs").unwrap_or_default()).ok_or(hermet::Reject::BadRequest)?;
-    let db = deps.bindings().d1(LOG)?;
+    let db = ctx.bindings().d1(LOG)?;
     let mut statements = Vec::new();
     for kind in kinds {
         statements.push(db.prepare("INSERT INTO jobs (kind) VALUES (?1) RETURNING id").bind(&[(*kind).into()])?);
@@ -61,7 +61,7 @@ pub async fn enqueue(deps: hermet::Deps, _session: Option<hermet::Session>, form
     for result in results.iter().take(kinds.len()) {
         jobs.extend(result.results::<Job>()?);
     }
-    deps.queue(JOBS)?.send_batch(jobs).await?;
+    ctx.queue(JOBS)?.send_batch(jobs).await?;
     Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
 }
 

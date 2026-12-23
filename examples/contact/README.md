@@ -9,7 +9,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 |---|---|
 | `cloudflare.rs` | The binding that sends (`MAIL`), restricted to the owner's address and the site's sender; the D1 database of the count (`LIMITS`); the brake at the form's entrance (`BRAKE`, Rate Limiting); the two addresses as variables. Two modes: `default` (deployed; reads the addresses and the database ID from the environment) and `local` (addresses at `example.com`, local storage) |
 | `src/manifest.rs` | `/` and `/thanks`, and `Form::at("/", contact::receive)` with the brake declared on it (`.limit(Limit::brake(BRAKE).per_client())`) |
-| `src/contact.rs` | The checks of the input, the text of the email (plain Rust, tested natively), and the handler, which counts the emails with `deps.limit_exact` |
+| `src/contact.rs` | The checks of the input, the text of the email (plain Rust, tested natively), and the handler, which counts the emails with `ctx.limit_exact` |
 | `src/pages/` | The two views and their HTML. The contact page is also the page shown again when the input is not accepted |
 | `db/migrations/LIMITS/` | The table of the count: `0002_hermet_limits.sql` makes the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`). The table of `0001_sends.sql`, which the sample kept by itself before `Limit::exact` was there, is no longer used; it stays for a site deployed before (see "Upgrading a deployed site") |
 | `tests/local.py` | The form on `hermet dev`: the email that is kept, the answers that send none, the limit, and the brake |
@@ -25,7 +25,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 4. One send is taken from the hour's number, with Hermet's exact limit, counted in D1 under the recipient's address:
 
    ```rust
-   deps.limit_exact(Limit::exact(LIMITS, SENDS_PER_WINDOW, Per::Hour), &to).await?;
+   ctx.limit_exact(Limit::exact(LIMITS, SENDS_PER_WINDOW, Per::Hour), &to).await?;
    ```
 
    The statement that checks the count is the one that adds to it, so two requests at once cannot both take the last
@@ -34,7 +34,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
    sends nothing. The count starts again with each hour, so across the end of an hour up to 40 can be sent in a
    short time. The call is in the handler and not declared on the route, so that input that is not accepted (422)
    uses none of the number.
-5. The email is sent with `deps.email(MAIL)?` and the workers-rs `SendEmailBuilder`. If Cloudflare refuses it, its
+5. The email is sent with `ctx.email(MAIL)?` and the workers-rs `SendEmailBuilder`. If Cloudflare refuses it, its
    `code` goes to the log and the answer is 500. The place taken stays used.
 6. On success the answer is a 303 to `/thanks`.
 

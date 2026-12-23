@@ -111,12 +111,12 @@ fn to_login(next: &str) -> Result<Redirect, Reject> {
 /// did not keep the limit either).
 /// (Not a 422 with the page, `Reject::Invalid`: the product page's Islands need the product's ID, and a form's page
 /// gets no path values. Before 2026-11-28 this was a bare 400.)
-pub async fn add(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+pub async fn add(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     let id = form.get("product_id").ok_or(Reject::BadRequest)?;
     let back = LocalUrl::new(&format!("/products/{id}")).ok_or(Reject::BadRequest)?;
-    let Some(s) = session else { return to_login(back.as_str()) };
+    let Some(s) = ctx.session() else { return to_login(back.as_str()) };
     // Added or sold out, the visitor goes back to the product page
-    add_item(&deps, &s.user.id, id, quantity(form.get("qty"))?).await?;
+    add_item(&ctx, &s.user.id, id, quantity(form.get("qty"))?).await?;
     Ok(Redirect::to(back))
 }
 
@@ -148,11 +148,11 @@ fn back_to_cart() -> Redirect {
 }
 
 /// Form: `POST /cart/remove` (product_id) → removes one of that product and returns to the cart.
-pub async fn remove(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
-    let Some(s) = session else { return to_login("/cart") };
+pub async fn remove(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
+    let Some(s) = ctx.session() else { return to_login("/cart") };
     let id = form.get("product_id").ok_or(Reject::BadRequest)?;
     // Remove the most recently added one
-    db(&deps)?
+    db(&ctx)?
         .prepare("DELETE FROM cart_items WHERE seq = (SELECT max(seq) FROM cart_items WHERE user_id = ? AND product_id = ?)")
         .bind(&[s.user.id.as_str().into(), id.into()])?
         .run()
@@ -161,8 +161,8 @@ pub async fn remove(deps: Deps, session: Option<Session>, form: FormData) -> Res
 }
 
 /// Form: `POST /cart/clear` → empties the cart and returns to the cart.
-pub async fn clear(deps: Deps, session: Option<Session>, _form: FormData) -> Result<Redirect, Reject> {
-    let Some(s) = session else { return to_login("/cart") };
-    db(&deps)?.prepare("DELETE FROM cart_items WHERE user_id = ?").bind(&[s.user.id.as_str().into()])?.run().await?;
+pub async fn clear(ctx: context::Form, _form: FormData) -> Result<Redirect, Reject> {
+    let Some(s) = ctx.session() else { return to_login("/cart") };
+    db(&ctx)?.prepare("DELETE FROM cart_items WHERE user_id = ?").bind(&[s.user.id.as_str().into()])?.run().await?;
     Ok(back_to_cart())
 }

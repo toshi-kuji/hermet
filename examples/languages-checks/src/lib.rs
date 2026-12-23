@@ -9,7 +9,7 @@
 //! - `/checks/plain/{id}`: at its path only (`.unlocalized()`), one entry in the cache (`<id>:plain`).
 //!
 //! The contact form (`POST /checks/contact`, Issue #302 part 6) takes the language of the page it was sent from
-//! (`Form::with_context`, `{hermet:lang-field}`):
+//! (`context::Form<Lang>`, `{hermet:lang-field}`):
 //! - `/en/checks/contact`, `/ja/checks/contact`: the form, a part its `load` renders itself (`Markup::of`), and a Server
 //!   Island (`where`) that shows its language and has a form of its own; each writes the field in the page's language;
 //! - a name that is accepted goes to `/en/checks/thanks` or `/ja/checks/thanks`, in the form's language;
@@ -21,7 +21,7 @@
 //! (`other::Lang`). The Gate answers 500 before either Island runs: `GET /checks/island-calls` counts the calls of both
 //! Islands in the Gate's isolate, and stays at 0.
 //!
-//! `POST /checks/no-language` is a form without the language (`Form::at`), so its handler writes `{hermet:lang-field}`
+//! `POST /checks/no-language` is a form without the language (`context::Form`), so its handler writes `{hermet:lang-field}`
 //! where no language is known (written as nothing, and logged), by what `show` asks:
 //! - `page`: a page again whose form has the field (`again`): 500, as the page would have a form that is refused;
 //! - `redirect`: a part with the field, then a redirect: the 303 is left as it is (the handler may have written
@@ -45,7 +45,7 @@
 //! that language alone (a translation changed), in every language (a translation added, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
-use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Session, Sessions, Url, User, WithPage};
+use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
 use serde::Deserialize;
 
 /// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer`)
@@ -75,8 +75,8 @@ pub fn app() -> App<Lang> {
         .form(Form::at("/checks/notes", write))
         .page(Page::at("/checks/contact", contact).until_deploy())
         .page(Page::at("/checks/thanks", thanks).until_deploy())
-        .form(Form::with_context("/checks/contact", send))
-        .form(Form::with_context("/checks/mixed", mixed))
+        .form(Form::at("/checks/contact", send))
+        .form(Form::at("/checks/mixed", mixed))
         .api(hermet::Api::get("/checks/island-calls", island_calls))
         .form(Form::at("/checks/no-language", no_language))
         .api(hermet::Api::get("/checks/no-language", no_language_api))
@@ -192,7 +192,7 @@ async fn help(_ctx: context::BundledMemberPage) -> Result<Note> {
 }
 
 /// `POST /checks/members`: a form for members
-async fn members(_deps: Deps, _session: Option<Session>, _form: FormData) -> std::result::Result<Redirect, Reject> {
+async fn members(_ctx: context::Form, _form: FormData) -> std::result::Result<Redirect, Reject> {
     Ok(Redirect::to(LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?))
 }
 
@@ -268,7 +268,7 @@ impl Translation {
 }
 
 /// `POST /checks/notes`: writes the text and purges, then goes to a page of the site (303)
-async fn write(deps: Deps, _session: Option<Session>, form: FormData) -> std::result::Result<Redirect, Reject> {
+async fn write(ctx: context::Form, form: FormData) -> std::result::Result<Redirect, Reject> {
     let purge = match form.get("purge") {
         Some("one") => Purged::One,
         Some("every") => Purged::Every,
@@ -278,8 +278,8 @@ async fn write(deps: Deps, _session: Option<Session>, form: FormData) -> std::re
     let field = |name| form.get(name).unwrap_or_default().to_string();
     let translation = Translation { id: field("id"), lang: field("lang"), text: field("text"), purge };
     let (key, purges) = translation.plan().ok_or(Reject::BadRequest)?;
-    put(&deps.bindings().kv(NOTES)?, &key, &translation.text).await?;
-    match deps.purge(&purges).await? {
+    put(&ctx.bindings().kv(NOTES)?, &key, &translation.text).await?;
+    match ctx.purge(&purges).await? {
         PurgeOutcome::Done => {}
         // Not purged now: the checks are to see that it was, so the answer says it
         other => return Err(Reject::Internal(worker::Error::RustError(format!("the purge was not done: {other:?}")))),
@@ -419,8 +419,8 @@ async fn bare_island(_ctx: context::ServerIsland) -> Result<Where> {
     Ok(Where { tag: "none" })
 }
 
-/// `POST /checks/no-language`: a form's handler that does not take the language ([`Form::at`])
-async fn no_language(_deps: Deps, _session: Option<Session>, form: FormData) -> std::result::Result<Redirect, Reject> {
+/// `POST /checks/no-language`: a form's handler that does not take the language (`context::Form`)
+async fn no_language(_ctx: context::Form, form: FormData) -> std::result::Result<Redirect, Reject> {
     match form.get("show") {
         Some("page") => Err(Reject::Invalid(hermet::InvalidPage::of(&Again))),
         Some("redirect") => {
