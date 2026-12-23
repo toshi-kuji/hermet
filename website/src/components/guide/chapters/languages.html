@@ -36,6 +36,7 @@ pub enum Lang {
 }</code></pre></x-code><ul>
 <li>Write the type in <code>.locales::&lt;Lang&gt;()</code> here. The compiler reads the closures before it reads the return type of the function.</li>
 <li>A closure that reads no language can use <code>routes</code> too.</li>
+<li>A form's handler written as a closure takes its path from <code>routes.form(…)</code> (<a href="#form-closures">below</a>).</li>
 </ul><h2 id="urls">Which URL answers what</h2><p>On the site above with <code>#[locale(prefix = "all")]</code>:</p><div class="doc-table" role="region" tabindex="0" aria-label="The answers of a site with a prefix on every language"><table>
 <thead>
 <tr>
@@ -268,7 +269,10 @@ fn wording(lang: Lang) -&gt; impl Fn(&amp;str, &amp;Reason) -&gt; Option&lt;Stri
         (Lang::Ja, _, Reason::TooLong &#123; max }) =&gt; Some(format!("&#123;max}文字以内で入力してください。")),
         _ =&gt; None,
     }
-}</code></pre></x-code><ul>
+}</code></pre></x-code><p id="form-closures">A handler written as a closure says on the path that it reads the language, with <code>routes.form(…)</code>. It names no type.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>let site = App::new(hermet::generated!()).locales::&lt;Lang&gt;();
+let routes = site.routes();
+site.form(Form::at(routes.form("/contact"), |ctx, form| async move &#123; /* ctx.locale() is a Lang */ }))
+    .form(Form::at("/newsletter", |ctx: context::Form, form| async move &#123; /* reads no language */ }))</code></pre></x-code><p>A path alone with no type, <code>Form::at("/contact", |ctx, form| …)</code>, is for a site without languages. When the site gets languages, it stops compiling until you choose one of the two above. <code>routes.form(…)</code> does not compile on a site without languages: the form could not write <code>&#123;hermet:lang-field}</code>, and it would answer 400 to everyone once languages were added.</p><ul>
 <li><strong>Where the field is written</strong>: once, as the content of a <code>&lt;form method="post"&gt;</code> of the same file. Outside a form, twice in one form, or in a form that does not send POST, the template does not compile. It has the page's language in the page's template, in a part its <code>load</code> renders itself (<code>Markup::of</code>), in a Server Island's view, and in the page <code>ctx.invalid_page</code> shows again.</li>
 <li><strong>Where no page's language is known</strong> (a view rendered by a form's handler that takes <code>context::Form</code> without a language, by an API, or by a queue's consumer), the field does not write the default language: it writes nothing, and the reason goes to the log. Each request's work keeps its own record of it, across its awaits. The page a form shows again with the field is a 500. A Server Island that writes it fails as one that returns an error does, and keeps its placeholder. A page the Shared Renderer renders with it (on a site that declares no languages, from a part its <code>load</code> renders) is a 500 that is not cached. A redirect or an API's answer is left as it is: the handler may already have written something, and a 500 would have the visitor send it again.</li>
 <li><strong>What the Gate refuses</strong>: a field that is missing, empty, sent twice, or not a tag of the site as Hermet writes it (<code>ja</code>; not <code>JA</code> or <code>/ja</code>) is a 400, and the handler is not called. The handler gets the form's values without the field.</li>

@@ -66,8 +66,9 @@
 //! `Api::get` at a path alone an [`ApiGet`]. For a page ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
 //! [`Page`], [`bundled`](crate::bundled) a [`BundledPage`], [`per_member`](crate::per_member) a [`MemberPage`], and
 //! [`per_member_bundled`](crate::per_member_bundled) a [`BundledMemberPage`], each in the site's language type when the path
-//! is from [`App::routes`](crate::App::routes). [`Form`] alone is still named: its type says whether the form reads a
-//! language.
+//! is from [`App::routes`](crate::App::routes). `Form::at(path, |ctx, form| …)` has a [`Form`]. On a site with languages, a form's
+//! closure says whether it reads the language: with the path from [`Routes::form`](crate::Routes::form) it does, and one that
+//! reads none is `|ctx: context::Form, form|`.
 //!
 //! What a context does not have does not compile:
 //!

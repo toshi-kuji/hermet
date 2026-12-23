@@ -65,9 +65,9 @@ pub enum Lang {
 }
 
 pub fn app() -> App<Lang> {
-    App::new(hermet::generated!())
-        .locales()
-        .shared_kv(NOTES)
+    let site = App::new(hermet::generated!()).locales::<Lang>();
+    let routes = site.routes();
+    site.shared_kv(NOTES)
         // One cache policy for every language; one entry per language
         .page(Page::at("/checks/notes/{id}", note).cache(Cache::Ttl(3600)))
         .page(Page::at("/checks/kept/{id}", note).cache(Cache::Ttl(3600)).keep_across_deploys(1))
@@ -76,7 +76,8 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/checks/contact", contact).until_deploy())
         .page(Page::at("/checks/thanks", thanks).until_deploy())
         .form(Form::at("/checks/contact", send))
-        .form(Form::at("/checks/mixed", mixed))
+        // A closure that reads the language names no type: its path is from the site's routes
+        .form(Form::at(routes.form("/checks/mixed"), |ctx, _form| async move { Err(Reject::Invalid(ctx.invalid_page(&Mixed))) }))
         .api(hermet::Api::get("/checks/island-calls", island_calls))
         .form(Form::at("/checks/no-language", no_language))
         .api(hermet::Api::get("/checks/no-language", no_language_api))
@@ -395,11 +396,6 @@ async fn first_island(ctx: context::ServerIsland<Lang>) -> Result<Where> {
 async fn second_island(ctx: context::ServerIsland<other::Lang>) -> Result<Where> {
     ISLAND_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(Where { tag: ctx.locale().tag() })
-}
-
-/// `POST /checks/mixed`: the page again, with an Island of another language type
-async fn mixed(ctx: context::Form<Lang>, _form: FormData) -> std::result::Result<Redirect, Reject> {
-    Err(Reject::Invalid(ctx.invalid_page(&Mixed)))
 }
 
 /// `GET /checks/island-calls`: how many times the Islands of `Mixed` were called

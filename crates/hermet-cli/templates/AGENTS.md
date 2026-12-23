@@ -24,6 +24,9 @@ Hermet is a Rust web framework for Cloudflare Workers.
 - A page can be a closure. Name its kind on the path, and `ctx` needs no type:
   `Page::at(shared("/x"), |ctx| async move { … })`. The others are `bundled`,
   `per_member` and `per_member_bundled`. With languages, use `site.routes()`.
+- A form's handler can be a closure: `Form::at("/x", |ctx, form| async move { … })`.
+  With languages, use `routes.form("/x")`, or `|ctx: context::Form, form|` for a
+  form that reads no language.
 - `.markdown(…)` builds pages from Markdown. Raw HTML stops the build.
   Use the folder's `style.css` for CSS and `layout.html` for the page layout.
   The layout can have its own `<style>` and Client Island `<script>`.
