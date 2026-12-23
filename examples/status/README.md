@@ -29,10 +29,10 @@ And where shared data lives (both declared in the manifest and only read by page
 
 1. Reads `https://www.cloudflarestatus.com/api/v2/summary.json` (about 220 KB; the demo keeps seven of its ~480
    components: Workers, Workers KV, D1, R2, Workers Assets, CDN/Cache, CDN Cache Purge).
-2. Writes the snapshot and its states to D1 in one batch (a transaction), with `CronDeps::shared_d1`.
+2. Writes the snapshot and its states to D1 in one batch (a transaction), with `context::Cron::shared_d1`.
    The same batch adds a purge of the tag `status` to the purge queue, so the cached page follows D1 even if a later
    step fails; `hermet::scheduled` processes the queue after the job.
-3. Writes the incident texts to KV with `CronDeps::shared_kv`. If that fails, the job reports it, and the pages show the
+3. Writes the incident texts to KV with `context::Cron::shared_kv`. If that fails, the job reports it, and the pages show the
    new states with the previous texts.
 
 If the summary cannot be read, nothing is written and the last snapshot stays on the page.

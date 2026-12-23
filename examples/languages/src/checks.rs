@@ -2,7 +2,7 @@
 //! route. A site that turns its languages on keeps their URLs: none of them gets a language.
 
 use hermet::{
-    context, App, ClosedConnection, Connection, Reject, Result, Room, RoomDeps, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
+    context, App, ClosedConnection, Connection, Reject, Result, Room, Verify, Webhook, WebhookBody, WebSocketRoute,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +42,7 @@ struct Event {
     id: String,
 }
 
-async fn webhook(_deps: WebhookDeps, body: WebhookBody) -> std::result::Result<(), Reject> {
+async fn webhook(_ctx: context::Webhook, body: WebhookBody) -> std::result::Result<(), Reject> {
     let event: Event = body.json()?;
     if event.id.is_empty() {
         return Err(Reject::BadRequest);
@@ -54,21 +54,20 @@ async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
     Ok(Room::named(ctx.params().require("room")?))
 }
 
-async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {
-    let _ = room;
+async fn opened(_ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
     connection.reply(&Line::Hello { room: "echo".to_string() }).await?;
     Ok(())
 }
 
-async fn message(_room: RoomDeps<Line>, connection: Connection<Line>, text: String) -> Result<()> {
+async fn message(_ctx: context::Room<Line>, connection: Connection<Line>, text: String) -> Result<()> {
     connection.reply(&Line::Heard { text }).await?;
     Ok(())
 }
 
-async fn closed(_room: RoomDeps<Line>, _connection: ClosedConnection) -> Result<()> {
+async fn closed(_ctx: context::Room<Line>, _connection: ClosedConnection) -> Result<()> {
     Ok(())
 }
 
-async fn from_handler(_room: RoomDeps<Line>, _text: String) -> Result<()> {
+async fn from_handler(_ctx: context::Room<Line>, _text: String) -> Result<()> {
     Ok(())
 }

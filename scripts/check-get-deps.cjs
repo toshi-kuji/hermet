@@ -5,7 +5,9 @@
 //  - Fails: GetDeps's sessions() and purge() (each separately), and dereferencing to Deps (it has no Deref)
 //  - The contexts: context::ApiPost and context::Form have sessions(), purge() and queue(), and those of the GET entry points
 //    (context::ApiGet, context::Download, context::WebSocket) have none of them
-//  - Queues: queue() compiles on Deps, WebhookDeps, CronDeps and QueueDeps, and fails on GetDeps, Shared and Bindings
+//  - What nobody is signed in for: context::Webhook and context::Queue purge now (purge()), context::Cron records what to purge
+//    (purge_later()), and none has the other's method or sessions(). context::Room has neither, and no bindings()
+//  - Queues: queue() compiles on the contexts that may change something, and fails on GetDeps, Shared and Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
 //  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (GetDeps too: a GET may read),
 //    and fails on Shared (what the load of a shared page receives) and with a constant of another kind
@@ -69,11 +71,24 @@ pub async fn f(ctx: hermet::context::${type}) {
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` }))),
-  { name: "control: queue() can be called on Deps, WebhookDeps, CronDeps and QueueDeps", ok: true, code: `
-pub fn f(d: hermet::Deps, w: hermet::WebhookDeps, c: hermet::CronDeps, q: hermet::QueueDeps) {
+  ...["Webhook", "Queue"].map((type) => ({ name: `control: purge(), queue() and email() can be called on context::${type}`, ok: true, code: `
+pub async fn f(ctx: hermet::context::${type}) {
     const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
-    let _ = (d.queue(JOBS), w.queue(JOBS), c.queue(JOBS), q.queue(JOBS));
+    const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+    let _ = ctx.purge(&[]).await;
+    let _ = (ctx.queue(JOBS), ctx.email(MAIL));
+}` })),
+  { name: "control: purge_later(), shared_d1(), queue() and email() can be called on context::Cron", ok: true, code: `
+pub async fn f(ctx: hermet::context::Cron) {
+    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+    let _ = ctx.purge_later(&[]).await;
+    let _ = (ctx.shared_d1("DB"), ctx.queue(JOBS), ctx.email(MAIL));
 }` },
+  ...[["Webhook", "sessions()"], ["Webhook", "purge_later(&[])"], ["Queue", "sessions()"], ["Queue", "purge_later(&[])"], ["Cron", "sessions()"], ["Cron", "purge(&[])"], ["Room<String>", "bindings()"], ["Room<String>", "purge(&[])"]].map(([type, call]) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+pub fn f(ctx: hermet::context::${type}) {
+    let _ = ctx.${call};
+}` })),
   { name: "queue() cannot be called on GetDeps", ok: false, want: "no method named `queue`", code: `
 pub fn f(d: hermet::GetDeps) {
     let _ = d.queue("JOBS");
@@ -86,31 +101,27 @@ pub fn f(s: hermet::Shared) {
 pub fn f(d: hermet::GetDeps) {
     let _ = d.bindings().queue("JOBS");
 }` },
-  { name: "a consumer has no session control", ok: false, want: "no method named `sessions`", code: `
-pub fn f(q: hermet::QueueDeps) {
-    let _ = q.sessions();
-}` },
   { name: "control: a consumer is a function, or a closure that captures nothing", ok: true, code: `
-pub async fn run(_job: u32, _deps: hermet::QueueDeps) -> Result<(), hermet::Retry> {
+pub async fn run(_ctx: hermet::context::Queue, _job: u32) -> Result<(), hermet::Retry> {
     Ok(())
 }
 pub fn f(app: hermet::App) -> hermet::App {
     const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
     const OTHER: hermet::Consumer = hermet::Consumer::of("OTHER", "other");
-    app.consumer(RUN, run).consumer(OTHER, |_job: u32, _deps| async { Ok(()) })
+    app.consumer(RUN, run).consumer(OTHER, |_ctx, _job: u32| async { Ok(()) })
 }` },
   { name: "a consumer cannot be a closure that captures (it would hold state of one App)", ok: false, want: "closures can only be coerced to `fn` types if they do not capture any variables", code: `
 pub fn f(app: hermet::App, prefix: String) -> hermet::App {
     const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
-    app.consumer(RUN, move |_job: u32, _deps| { let prefix = prefix.clone(); async move { let _ = prefix; Ok(()) } })
+    app.consumer(RUN, move |_ctx, _job: u32| { let prefix = prefix.clone(); async move { let _ = prefix; Ok(()) } })
 }` },
-  { name: "a binding of another kind is not a queue", ok: false, want: "`Email: BindingName<Queue>` is not satisfied", code: `
+  { name: "a binding of another kind is not a queue", ok: false, want: "`Email: BindingName<hermet::Queue>` is not satisfied", code: `
 pub fn f(d: hermet::Deps) {
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = d.queue(MAIL);
 }` },
   { name: "control: durable_object() can be called wherever Bindings is reached, GetDeps included", ok: true, code: `
-pub fn f(d: hermet::Deps, g: hermet::GetDeps, w: hermet::WebhookDeps, c: hermet::CronDeps, q: hermet::QueueDeps) {
+pub fn f(d: hermet::Deps, g: hermet::GetDeps, w: hermet::context::Webhook, c: hermet::context::Cron, q: hermet::context::Queue) {
     const COUNTER: hermet::DurableObject = hermet::DurableObject::binding("COUNTER");
     let _ = (d.bindings().durable_object(COUNTER), g.bindings().durable_object(COUNTER), w.bindings().durable_object(COUNTER), c.bindings().durable_object(COUNTER), q.bindings().durable_object("COUNTER"));
 }` },

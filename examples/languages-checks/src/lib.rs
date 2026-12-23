@@ -45,7 +45,7 @@
 //! that language alone (a translation changed), in every language (a translation added, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
-use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
+use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
 use serde::Deserialize;
 
 /// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer`)
@@ -288,10 +288,10 @@ async fn write(ctx: context::Form, form: FormData) -> std::result::Result<Redire
 }
 
 /// The consumer of the queue TRANSLATED: the same as the form, for a translation that arrives by a queue
-async fn translated(translation: Translation, deps: QueueDeps) -> std::result::Result<(), Retry> {
+async fn translated(ctx: context::Queue, translation: Translation) -> std::result::Result<(), Retry> {
     let (key, purges) = translation.plan().ok_or_else(|| Retry::because("a translation of an id or a language the site does not have"))?;
-    put(&deps.bindings().kv(NOTES)?, &key, &translation.text).await?;
-    match deps.purge(&purges).await? {
+    put(&ctx.bindings().kv(NOTES)?, &key, &translation.text).await?;
+    match ctx.purge(&purges).await? {
         PurgeOutcome::Done => Ok(()),
         other => Err(Retry::because(format!("the purge was not done: {other:?}"))),
     }

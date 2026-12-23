@@ -55,9 +55,9 @@ pub struct Shared {
 /// The shared-data bindings the manifest declared (`App::shared_d1`, `App::shared_kv`). One list for both kinds, behind one
 /// `Rc`: every page's load holds a `Shared`, so a second `Rc` there cost about 140 bytes of Wasm per page (2026-11-27).
 #[derive(Clone, Default)]
-struct SharedNames {
-    d1: Vec<&'static str>,
-    kv: Vec<&'static str>,
+pub(crate) struct SharedNames {
+    pub(crate) d1: Vec<&'static str>,
+    pub(crate) kv: Vec<&'static str>,
 }
 
 impl Shared {
@@ -177,9 +177,9 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
 /// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
 #[derive(Clone)]
 pub struct Bindings {
-    env: Env,
+    pub(crate) env: Env,
     /// The shared-data D1s and KVs (`App::shared_d1`, `App::shared_kv`)
-    shared: std::rc::Rc<SharedNames>,
+    pub(crate) shared: std::rc::Rc<SharedNames>,
     /// The session KV. Only Hermet reads and writes it (so the site cannot forge sessions)
     sessions_kv: Option<&'static str>,
     /// Names of webhook signing secrets. Only Hermet reads them, to verify signatures (2026-11-21)
@@ -188,7 +188,7 @@ pub struct Bindings {
     login_secrets: std::rc::Rc<Vec<&'static str>>,
     /// The WebSocket routes of the manifest these were made from (`App::websockets`): a handler names a room of one
     /// of these, and of no route that another manifest registered
-    websockets: u64,
+    pub(crate) websockets: u64,
 }
 
 impl Bindings {
@@ -242,16 +242,16 @@ impl Bindings {
         Ok(self.env.secret(name)?.to_string())
     }
 
-    /// Reached through `Deps::email` and `CronDeps::email` only: `GetDeps` holds the same `Bindings`, and a page or a
+    /// Reached through `Deps::email`, `context::Webhook::email`, `context::Queue::email` and `context::Cron::email` only: `GetDeps` holds the same `Bindings`, and a page or a
     /// Server Island must not send.
-    fn email(&self, name: &str) -> Result<SendEmail> {
+    pub(crate) fn email(&self, name: &str) -> Result<SendEmail> {
         self.check(name)?;
         self.env.send_email(name)
     }
 
-    /// Reached through `Deps::queue`, `WebhookDeps::queue`, `CronDeps::queue` and `QueueDeps::queue` only, for the reason
+    /// Reached through `Deps::queue`, `context::Webhook::queue`, `context::Cron::queue` and `context::Queue::queue` only, for the reason
     /// `email` is: a page or a Server Island must not send.
-    fn queue(&self, name: &str) -> Result<worker::Queue> {
+    pub(crate) fn queue(&self, name: &str) -> Result<worker::Queue> {
         self.check(name)?;
         self.env.queue(name)
     }
@@ -1396,7 +1396,7 @@ impl Deps {
     /// named with its typed constant, so a message of another type than the route's `FromHandler` does not compile.
     /// The message arrives at the route's `from_handler` callback, in the room ([`crate::RoomCall::send`]).
     ///
-    /// Sending is a side effect, so it is here and on `WebhookDeps`, `QueueDeps` and `CronDeps`, and not on `GetDeps`.
+    /// Sending is a side effect, so it is here and on `context::Webhook`, `context::Queue` and `context::Cron`, and not on `GetDeps`.
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
@@ -1413,7 +1413,7 @@ impl Deps {
     /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
     /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
     ///
-    /// Here, on `WebhookDeps` and on `CronDeps` only. What pages, Server Islands and `Api::get` receive has no `email`: a cached page is rendered
+    /// Here, on `context::Webhook`, on `context::Queue` and on `context::Cron` only. What pages, Server Islands and `Api::get` receive has no `email`: a cached page is rendered
     /// once and served many times, and a GET arrives when someone merely follows a link.
     pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
         self.bindings.email(name.binding_name())
@@ -1432,7 +1432,7 @@ impl Deps {
     /// `Set` as `{}`, a `BigInt` is not read at all (the message is retried), and `hermet dev` refuses a v8 message
     /// when it is sent.
     ///
-    /// Here, on `WebhookDeps`, on `CronDeps` and on `QueueDeps` only. What pages, Server Islands and `Api::get` receive has
+    /// Here, on `context::Webhook`, on `context::Cron` and on `context::Queue` only. What pages, Server Islands and `Api::get` receive has
     /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
     /// arrives when someone merely follows a link.
     pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
@@ -1571,7 +1571,7 @@ async fn purge_via(shared_renderer: &Fetcher, items: &[Purge]) -> std::result::R
 }
 
 /// Adds to the purge queue (plan 7.4, D38). The table is written only by Hermet, so this is not a write by site code to shared data.
-async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result::Result<(), Reject> {
+pub(crate) async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result::Result<(), Reject> {
     let d1 = env.d1(db)?;
     // Nothing to purge: succeed without doing anything (so the site's scheduled job can call it with nothing when nothing changed)
     if items.is_empty() {
@@ -1716,70 +1716,7 @@ pub enum PurgeOutcome {
     Queued,
 }
 
-type CronFn = Box<dyn Fn(CronDeps) -> Boxed<Result<()>>>;
-
-/// What the site's scheduled job receives (plan chapter 13, D31).
-///
-/// Trust in the data a job writes is a separate matter from being able to write it: Hermet always checks trusted HTML when it is read.
-pub struct CronDeps {
-    bindings: Bindings,
-    queue: Option<&'static str>,
-}
-
-impl CronDeps {
-    /// A D1 the Shared Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)` gives
-    /// (since 2026-11-28); this one also checks the declaration.
-    pub fn shared_d1(&self, name: impl crate::BindingName<crate::D1>) -> Result<D1Database> {
-        let name = name.binding_name();
-        if !crate::is_shared(name, &self.bindings.shared.d1) {
-            return Err(Error::RustError(format!("{name} is not a shared-data D1 declared with App::shared_d1")));
-        }
-        self.bindings.env.d1(name)
-    }
-
-    /// A KV the Shared Renderer reads (declared with `App::shared_kv`), readable and writable. The same store `bindings().kv(name)` gives.
-    /// In production a value written here may take a while to be read everywhere (KV is eventually consistent): see `Shared::kv_text`.
-    pub fn shared_kv(&self, name: impl crate::BindingName<crate::Kv>) -> Result<worker::kv::KvStore> {
-        let name = name.binding_name();
-        if !crate::is_shared(name, &self.bindings.shared.kv) {
-            return Err(Error::RustError(format!("{name} is not a shared-data KV declared with App::shared_kv")));
-        }
-        self.bindings.env.kv(name)
-    }
-
-    /// The site's bindings (D1, KV, secrets, variables).
-    pub fn bindings(&self) -> &Bindings {
-        &self.bindings
-    }
-
-    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
-        crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
-    }
-
-    /// The binding that sends email (Cloudflare Email Service), declared in `cloudflare.rs` with `bindings::send_email()`.
-    /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
-    ///
-    /// The message is built and sent with the workers-rs types as they are:
-    /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
-    /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
-    ///
-    /// The same binding `Deps::email` gives: a scheduled job sends a report or a reminder with it.
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
-        self.bindings.email(name.binding_name())
-    }
-
-    /// The binding that sends to a queue (same as `Deps::queue`): a scheduled job hands each piece of its work to a consumer.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
-        self.bindings.queue(name.binding_name())
-    }
-
-    /// Queues things to purge. After the job, the same scheduled run processes the queue.
-    pub async fn purge_later(&self, items: &[Purge]) -> Result<()> {
-        let db = self.queue.ok_or_else(|| Error::RustError("App::purge_queue is not declared".into()))?;
-        enqueue(&self.bindings.env, db, items).await.map_err(|e| Error::RustError(format!("{e:?}")))
-    }
-}
+type CronFn = Box<dyn Fn(context::Cron) -> Boxed<Result<()>>>;
 
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
 /// Runs the site's jobs (`App::cron`), then removes the login requests that are over (`App::email_login`) and
@@ -1790,8 +1727,8 @@ pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: Schedu
 
 async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()> {
     if let Some(job) = &app.core.cron {
-        let deps = CronDeps { bindings: app.bindings(&env), queue: app.core.purge_queue };
-        if let Err(e) = job(deps).await {
+        let ctx = context::Cron::new(app.bindings(&env), app.core.purge_queue);
+        if let Err(e) = job(ctx).await {
             console_error!("cron: the site job failed: {e}");
         }
     }
@@ -1858,61 +1795,6 @@ async fn sweep_logins(env: &Env, db: crate::D1) -> Result<()> {
     Ok(())
 }
 
-/// What a queue's consumer can use (`App::consumer`). Nobody is signed in where a message is handled, so there is no
-/// session or cookie. It has what `WebhookDeps` has, and `queue` to send on.
-pub struct QueueDeps {
-    inner: Deps,
-}
-
-impl QueueDeps {
-    /// The site's D1, KV, secrets, and variables.
-    pub fn bindings(&self) -> &Bindings {
-        self.inner.bindings()
-    }
-
-    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
-        self.inner.room(route, room)
-    }
-
-    /// Reads shared data (read-only).
-    pub fn shared(&self) -> Shared {
-        self.inner.shared()
-    }
-
-    /// Purges the Shared Renderer cache (same as `Deps::purge`).
-    pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
-        self.inner.purge(items).await
-    }
-
-    /// The binding that sends email (same as `Deps::email`).
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
-        self.inner.email(name)
-    }
-
-    /// The binding that sends to a queue (same as `Deps::queue`): a consumer passes the next step on.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
-        self.inner.queue(name)
-    }
-
-    /// Revokes all of a user's sessions (same as `SessionCtl::revoke_user`).
-    pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
-        self.inner.sessions().revoke_user(user).await
-    }
-
-    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
-    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
-        self.inner.sessions().revoke_user_with_disconnect(user, operation).await
-    }
-
-    /// Goes on with the closing of an ended session's WebSocket connections, from the value a handler saved in the
-    /// message (same as `SessionCtl::retry_session_disconnect`).
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
-        self.inner.sessions().retry_session_disconnect(value).await
-    }
-}
-
 /// A consumer's answer that a message is not done: Cloudflare delivers it again, up to the queue's `max_retries`, and
 /// then moves it to the dead letter queue when the consumer has one (without one, the message is dropped).
 ///
@@ -1940,7 +1822,7 @@ impl From<Reject> for Retry {
 }
 
 /// A consumer as the manifest holds it: reads the message (JSON text) as the handler's type and calls the handler.
-type ConsumerFn = std::rc::Rc<dyn Fn(&str, QueueDeps) -> Boxed<std::result::Result<(), Retry>>>;
+type ConsumerFn = std::rc::Rc<dyn Fn(context::Queue, &str) -> Boxed<std::result::Result<(), Retry>>>;
 
 struct Registered {
     consumer: crate::Consumer,
@@ -2018,11 +1900,9 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
     let name = &name;
     let handle = &handle;
     dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
-        let deps = QueueDeps {
-            inner: Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None },
-        };
+        let ctx = context::Queue::new(Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None });
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
-            Some(text) => handle(&text, deps).await,
+            Some(text) => handle(ctx, &text).await,
             None => Err(Retry("the message is not JSON".into())),
         };
         match done {
@@ -4939,72 +4819,14 @@ impl WebhookBody {
     }
 }
 
-/// What a webhook handler can use. The sender is not a user, so there is no session or cookie.
-/// `bindings()` reads and writes the site's D1 and KV, including the ones the pages' Loads read (since 2026-11-28;
-/// before, it refused those), with the same refusals documented on [`Bindings`]. What a notification
-/// writes may end up on pages everyone sees: check its values as for any input, even after its signature passed.
-/// `shared()` reads only.
-pub struct WebhookDeps {
-    inner: Deps,
-}
-
-impl WebhookDeps {
-    /// The site's D1, KV, secrets, and variables.
-    pub fn bindings(&self) -> &Bindings {
-        self.inner.bindings()
-    }
-
-    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
-        self.inner.room(route, room)
-    }
-
-    /// Reads shared data (read-only).
-    pub fn shared(&self) -> Shared {
-        self.inner.shared()
-    }
-
-    /// Purges the Shared Renderer cache (same as `Deps::purge`).
-    pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
-        self.inner.purge(items).await
-    }
-
-    /// The binding that sends email (same as `Deps::email`): a receipt after a payment, say.
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
-        self.inner.email(name)
-    }
-
-    /// The binding that sends to a queue (same as `Deps::queue`): answer the sender at once and do the work in a consumer.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
-        self.inner.queue(name)
-    }
-
-    /// Revokes all of a user's sessions (cancellation, revoked permissions; same as `SessionCtl::revoke_user`).
-    pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
-        self.inner.sessions().revoke_user(user).await
-    }
-
-    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
-    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
-        self.inner.sessions().revoke_user_with_disconnect(user, operation).await
-    }
-
-    /// Goes on with the closing of an ended session's WebSocket connections (same as
-    /// `SessionCtl::retry_session_disconnect`).
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
-        self.inner.sessions().retry_session_disconnect(value).await
-    }
-}
-
-type WebhookFn = Box<dyn Fn(WebhookDeps, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
+type WebhookFn = Box<dyn Fn(context::Webhook, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
 
 /// A webhook entry point (plan 12.1, D33). Another service reports events by POST.
 ///
 /// - POST only. Fixed paths only. Body up to 1 MiB (413 beyond that)
 /// - The handler is called **only after the signature is verified**. If it fails, 400 (the reason goes only to the log). If the secret is not configured, 500 (nothing passes)
 /// - Requests from a browser (with `Sec-Fetch-Site`) get 403. `Origin` alone is not a reason to refuse
-/// - The handler receives the verified raw body and `WebhookDeps`. It returns only success or `Reject`, and the response is only a status code
+/// - The handler receives [`context::Webhook`] and the verified raw body. It returns only success or `Reject`, and the response is only a status code
 ///   (200 on success. `Reject::Internal` is 500, and the sender retries)
 /// - **The same event can arrive twice** (the sender retries when it cannot tell whether it arrived). Commit the record of the event ID and the data update
 ///   in the same D1 transaction (`batch`). If the ID is recorded first and the update right after it fails, the retry is discarded too
@@ -5017,10 +4839,10 @@ pub struct Webhook {
 impl Webhook {
     pub fn at<F, Fut>(pattern: &str, verify: Verify, handle: F) -> Self
     where
-        F: Fn(WebhookDeps, WebhookBody) -> Fut + 'static,
+        F: Fn(context::Webhook, WebhookBody) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<(), Reject>> + 'static,
     {
-        Webhook { pattern: fixed_write_path(pattern), verify, handle: Box::new(move |deps, body| Box::pin(handle(deps, body))) }
+        Webhook { pattern: fixed_write_path(pattern), verify, handle: Box::new(move |ctx, body| Box::pin(handle(ctx, body))) }
     }
 }
 
@@ -6174,18 +5996,18 @@ impl<L: SiteLocale> App<L> {
     /// The site's scheduled job (plan D31): importing data from outside, and the like.
     pub fn cron<F, Fut>(mut self, job: F) -> Self
     where
-        F: Fn(CronDeps) -> Fut + 'static,
+        F: Fn(context::Cron) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.core.cron = Some(Box::new(move |deps| Box::pin(job(deps))));
+        self.core.cron = Some(Box::new(move |ctx| Box::pin(job(ctx))));
         self
     }
 
     /// The consumer of a queue the site receives from (Cloudflare Queues): `app.consumer(bindings::NOTIFY, jobs::notify)`
-    /// with `async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry>`.
+    /// with `async fn notify(ctx: context::Queue, job: Notify) -> Result<(), Retry>`.
     ///
     /// `consumer` is the constant the build writes for `triggers::queue(NOTIFY)` of `cloudflare.rs`
-    /// (`hermet::bindings!()`). The handler is called once per message, with the message read as its first argument's
+    /// (`hermet::bindings!()`). The handler is called once per message, with the message read as its second argument's
     /// type (`serde::Deserialize`, from the JSON `Queue::send` wrote). `Ok(())` finishes the message; `Err` has
     /// Cloudflare deliver it again (see `Retry`), and the other messages of the same batch are not affected.
     ///
@@ -6196,11 +6018,11 @@ impl<L: SiteLocale> App<L> {
     /// twice for one message does no harm (record what was done, in the same D1 `batch` as the work).
     ///
     /// The handler is a function, or a closure that captures nothing (anything else does not compile): what a
-    /// consumer works with comes from `QueueDeps`.
+    /// consumer works with comes from [`context::Queue`].
     ///
     /// The site's `#[event(queue)]` hands the batches to `hermet::queue`, which calls the consumers of the `App` it is
     /// given and no other. Stops at startup if a consumer is registered twice.
-    pub fn consumer<T, Fut>(self, consumer: crate::Consumer, handle: fn(T, QueueDeps) -> Fut) -> Self
+    pub fn consumer<T, Fut>(self, consumer: crate::Consumer, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -6222,7 +6044,7 @@ impl<L: SiteLocale> App<L> {
     /// multiple concurrent subrequests) is the practical upper bound for I/O-bound consumers.
     ///
     /// Stops at startup if `concurrency` is 0 or if the consumer is registered twice.
-    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer, concurrency: usize, handle: fn(T, QueueDeps) -> Fut) -> Self
+    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -6231,7 +6053,7 @@ impl<L: SiteLocale> App<L> {
         self.register_consumer(consumer, concurrency, handle)
     }
 
-    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer, concurrency: usize, handle: fn(T, QueueDeps) -> Fut) -> Self
+    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -6240,7 +6062,7 @@ impl<L: SiteLocale> App<L> {
         // registers it with the same concurrency. (A closure that captures would be a different handler in each `App`;
         // it does not compile here.) The pointer's type is part of what names it: two functions of different types
         // never share an entry
-        let handler = (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize);
+        let handler = (std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(), handle as usize);
         self.core.consumers = CONSUMERS.with(|all| {
             let mut all = all.borrow_mut();
             let mut set = match self.core.consumers {
@@ -6252,8 +6074,8 @@ impl<L: SiteLocale> App<L> {
             let entry = match all.entries.iter().position(same) {
                 Some(entry) => entry,
                 None => {
-                    let call: ConsumerFn = std::rc::Rc::new(move |text: &str, deps| match serde_json::from_str::<T>(text) {
-                        Ok(job) => Box::pin(handle(job, deps)) as Boxed<std::result::Result<(), Retry>>,
+                    let call: ConsumerFn = std::rc::Rc::new(move |ctx, text: &str| match serde_json::from_str::<T>(text) {
+                        Ok(job) => Box::pin(handle(ctx, job)) as Boxed<std::result::Result<(), Retry>>,
                         Err(e) => {
                             // serde's message can quote a value of the message: only where it stopped goes to the log
                             let why = format!("the message does not fit the consumer's type ({:?} at column {} of its JSON)", e.classify(), e.column());
@@ -8311,8 +8133,8 @@ async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher
         return plain(400, "Bad Request");
     }
     let sessions = app.session_ctl(&env, None, None);
-    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None } };
-    match (hook.handle)(deps, WebhookBody(body)).await {
+    let ctx = context::Webhook::new(Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None });
+    match (hook.handle)(ctx, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),
     }
@@ -9340,16 +9162,16 @@ mod tests {
 
     #[derive(serde::Deserialize)]
     struct Job {}
-    async fn first_handler(_job: Job, _deps: QueueDeps) -> std::result::Result<(), Retry> {
+    async fn first_handler(_ctx: context::Queue, _job: Job) -> std::result::Result<(), Retry> {
         Ok(())
     }
-    async fn second_handler(_job: Job, _deps: QueueDeps) -> std::result::Result<(), Retry> {
+    async fn second_handler(_ctx: context::Queue, _job: Job) -> std::result::Result<(), Retry> {
         Ok(())
     }
     const NOTIFY: crate::Consumer = crate::Consumer::of("NOTIFY", "site-jobs");
     const GIVEN_UP: crate::Consumer = crate::Consumer::of("GIVEN_UP", "site-dead");
-    fn handler_of<T: 'static, Fut: 'static>(handle: fn(T, QueueDeps) -> Fut) -> (std::any::TypeId, usize) {
-        (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize)
+    fn handler_of<T: 'static, Fut: 'static>(handle: fn(context::Queue, T) -> Fut) -> (std::any::TypeId, usize) {
+        (std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(), handle as usize)
     }
     fn registry_sizes() -> (usize, usize) {
         CONSUMERS.with(|all| (all.borrow().entries.len(), all.borrow().sets.len()))
@@ -9411,6 +9233,36 @@ mod tests {
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn a_consumer_registered_twice_in_one_app_stops_it() {
         let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, second_handler);
+    }
+
+    /// The same for a handler registered with `consumer_concurrent`, and a consumer's handler is told apart by its
+    /// type and its concurrency also when it is written the same way: `(ctx, job)` with another job.
+    #[test]
+    fn a_handler_is_one_entry_per_way_it_is_registered() {
+        #[derive(serde::Deserialize)]
+        struct Other {}
+        async fn other_job(_ctx: context::Queue, _job: Other) -> std::result::Result<(), Retry> {
+            Ok(())
+        }
+        let serial = || App::new(&GENERATED).consumer(NOTIFY, first_handler);
+        let concurrent = || App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
+        let other = || App::new(&GENERATED).consumer(NOTIFY, other_job);
+        let first = (serial().core.consumers, concurrent().core.consumers, other().core.consumers);
+        assert!(first.0 != first.1 && first.0 != first.2 && first.1 != first.2, "{first:?}");
+        assert_eq!(registry_sizes(), (3, 3));
+        for _ in 0..100 {
+            assert_eq!((serial().core.consumers, concurrent().core.consumers, other().core.consumers), first);
+        }
+        assert_eq!(registry_sizes(), (3, 3));
+        assert_eq!(other().consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(other_job)));
+        assert_eq!(serial().consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
+        assert_eq!(concurrent().consumer_of("site-jobs").map(|(_, handler, concurrency, _)| (handler, concurrency)), Some((handler_of(first_handler), 6)));
+    }
+
+    #[test]
+    #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
+    fn a_consumer_registered_twice_with_consumer_concurrent_stops_it() {
+        let _ = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler).consumer_concurrent(NOTIFY, 6, first_handler);
     }
 
     /// The same handler twice is the same mistake: the second line of the manifest does nothing

@@ -17,6 +17,10 @@
 //! | [`ApiPost`] | the handler of a POST API (`Api::post`), beside the body | `session()`, `shared()`, and the methods of `Deps` |
 //! | [`Download`] | the handler of a file per user (`Download::private`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`WebSocket`] | the function of a WebSocket route that chooses the room (`websocket_route!`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
+//! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `revoke_user(…)` |
+//! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
+//! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `room(…)` |
+//! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room_name()`, `send_to_room(…)`, `storage()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
@@ -35,16 +39,20 @@
 //! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
 //! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
 //!
-//! Each context type has a type argument for the site's languages (Issue #302), with a default for a site that declares
-//! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::ServerIsland` is
-//! `context::ServerIsland<NoLocale>`. A site without languages writes the types without it, as above.
+//! The contexts of a page ([`Page`], [`BundledPage`], [`MemberPage`], [`BundledMemberPage`]), of a Server Island
+//! ([`ServerIsland`], [`ServerIslandWithQuery`]), of a form ([`Form`]) and of a login ([`Login`]) have a type argument for
+//! the site's languages (Issue #302), with a default for a site that declares none ([`NoLocale`]): `context::Page` is
+//! `context::Page<NoLocale>`, and `context::ServerIsland` is `context::ServerIsland<NoLocale>`. A site without languages
+//! writes the types without it, as above. The other contexts have none. ([`Room`]'s type argument is
+//! what the route sends to browsers.)
 //!
-//! A context holds what Hermet gives the handler. What the visitor sent in the body of a request is apart from it, as the
-//! argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`.
+//! A context holds what Hermet gives the handler. What was sent (the body of a request, the message of a queue) is apart
+//! from it, as the argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`,
+//! `async fn notify(ctx: context::Queue, job: Notify)`.
 //!
 //! A page and a Server Island also accept the functions of before (`load(shared, params)`, an Island with
-//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. A form, an API, a
-//! private download and a WebSocket route take their context only.
+//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. A form, an
+//! API, a private download, a webhook, a queue's consumer, the scheduled job and a WebSocket route take their context only.
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
@@ -216,6 +224,102 @@
 //! let _ = hermet::websocket_route!(CHAT, "/ws", room);
 //! ```
 //!
+//! ```compile_fail,E0599
+//! // The sender of a webhook is not a user: there is no session, and no control of one
+//! fn call(ctx: hermet::context::Webhook) { let _ = ctx.session(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::Webhook) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor a cookie
+//! fn call(ctx: hermet::context::Webhook) { let _ = ctx.cookie("cart"); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A webhook purges now (`ctx.purge`); only the scheduled job records what to purge
+//! fn call(ctx: hermet::context::Webhook) { let _ = ctx.purge_later(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! // There is no way from it to what a form or a POST API has
+//! fn deps(ctx: &hermet::context::Webhook) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nobody is signed in where a message of a queue is handled
+//! fn call(ctx: hermet::context::Queue) { let _ = ctx.session(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::Queue) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::Queue) { let _ = ctx.cookie("cart"); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // As a webhook, a consumer purges now
+//! fn call(ctx: hermet::context::Queue) { let _ = ctx.purge_later(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! fn deps(ctx: &hermet::context::Queue) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // The scheduled job records what to purge (`ctx.purge_later`), and the same run purges it after the job
+//! fn call(ctx: hermet::context::Cron) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // The scheduled job ends no session
+//! fn call(ctx: hermet::context::Cron) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::Cron, user: hermet::User) { let _ = ctx.revoke_user(&user); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! fn deps(ctx: &hermet::context::Cron) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A room's callback runs in the room's object: it has no bindings, and cannot purge
+//! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.bindings(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // `ctx.room(route, name)` is a room a handler sends to. In a room's callback, the room's own name is `ctx.room_name()`
+//! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.room(); }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! // A room sends the type its route declares, and no other
+//! async fn call(ctx: hermet::context::Room<String>) { let _ = ctx.send_to_room(&1u32).await; }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! // A consumer takes its context first, then the message
+//! async fn run(_job: u32, _ctx: hermet::context::Queue) -> Result<(), hermet::Retry> { Ok(()) }
+//! const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
+//! fn add(app: hermet::App) -> hermet::App { app.consumer(RUN, run) }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! async fn run(_job: u32, _ctx: hermet::context::Queue) -> Result<(), hermet::Retry> { Ok(()) }
+//! const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
+//! fn add(app: hermet::App) -> hermet::App { app.consumer_concurrent(RUN, 6, run) }
+//! ```
+//!
 //! ```compile_fail,E0451
 //! // A context is made by Hermet, not by the site
 //! fn make(params: hermet::RouteParams) -> hermet::context::BundledPage { hermet::context::BundledPage { params } }
@@ -268,9 +372,33 @@
 //!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>) = (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"));
 //! }
 //!
+//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+//! const DB: hermet::D1 = hermet::D1::binding("DB");
+//! const NOTICES: hermet::Kv = hermet::Kv::binding("NOTICES");
+//! const CHAT: hermet::WebSocketRoute<String, String, String> = hermet::WebSocketRoute::new("chat");
+//! async fn webhook(ctx: context::Webhook, user: hermet::User) {
+//!     let _: &Shared = ctx.shared();
+//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"));
+//!     let _ = (ctx.purge(&[]).await, ctx.revoke_user(&user).await, ctx.revoke_user_with_disconnect(&user, None).await);
+//! }
+//! async fn queue(ctx: context::Queue, user: hermet::User) {
+//!     let _: &Shared = ctx.shared();
+//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"));
+//!     let _ = (ctx.purge(&[]).await, ctx.revoke_user(&user).await, ctx.revoke_user_with_disconnect(&user, None).await);
+//! }
+//! async fn cron(ctx: context::Cron) {
+//!     let _ = (ctx.shared_d1(DB), ctx.shared_kv(NOTICES), ctx.bindings());
+//!     let _ = (ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"), ctx.purge_later(&[]).await);
+//! }
+//! async fn room(ctx: context::Room<String>) {
+//!     let _: (&str, &str) = (ctx.route_id(), ctx.room_name());
+//!     let _ = (ctx.storage(), ctx.send_to_room(&"hello".to_string()).await);
+//! }
+//!
 //! // A method of the same name is written the same way on every context
 //! fn find(_shared: &Shared, _id: &str) {}
-//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost, form: context::Form, download: context::Download, websocket: context::WebSocket) {
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost, form: context::Form, download: context::Download, websocket: context::WebSocket, webhook: context::Webhook, queue: context::Queue) {
 //!     find(page.shared(), "1");
 //!     find(member.shared(), "1");
 //!     find(island.shared(), "1");
@@ -279,6 +407,8 @@
 //!     find(form.shared(), "1");
 //!     find(download.shared(), "1");
 //!     find(websocket.shared(), "1");
+//!     find(webhook.shared(), "1");
+//!     find(queue.shared(), "1");
 //! }
 //! ```
 
@@ -761,6 +891,253 @@ impl WebSocket {
     /// A cookie of the request. Who the visitor is comes from [`WebSocket::session`].
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.deps.cookie(name)
+    }
+}
+
+/// What the handler of a webhook receives ([`crate::Webhook::at`]), beside the verified body ([`crate::WebhookBody`]).
+///
+/// The sender is another service and not a user, so there is no session, no control of one and no cookie. `bindings()`
+/// reads and writes the site's D1 and KV, including the ones the pages' `load`s read, with the refusals documented on
+/// [`Bindings`]. What a notification writes may end up on pages everyone sees: check its values as for any input, even
+/// after its signature passed.
+pub struct Webhook {
+    deps: crate::Deps,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl Webhook {
+    pub(crate) fn new(deps: crate::Deps) -> Self {
+        Webhook { deps, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
+    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+        self.deps.purge(items).await
+    }
+
+    /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a receipt after a payment, say.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+        self.deps.email(name)
+    }
+
+    /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): answer the sender at once and do
+    /// the work in a consumer.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+        self.deps.queue(name)
+    }
+
+    /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.deps.room(route, room)
+    }
+
+    /// Revokes all of a user's sessions (cancellation, revoked permissions; same as `SessionCtl::revoke_user`).
+    pub async fn revoke_user(&self, user: &crate::User) -> Result<(), crate::Reject> {
+        self.deps.sessions().revoke_user(user).await
+    }
+
+    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
+    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    }
+
+    /// Goes on with the closing of an ended session's WebSocket connections (same as
+    /// `SessionCtl::retry_session_disconnect`).
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+        self.deps.sessions().retry_session_disconnect(value).await
+    }
+}
+
+/// What a queue's consumer receives ([`crate::App::consumer`], [`crate::App::consumer_concurrent`]), beside the message.
+///
+/// Nobody is signed in where a message is handled, so there is no session, no control of one and no cookie. It has what
+/// [`Webhook`] has.
+pub struct Queue {
+    deps: crate::Deps,
+    /// As [`ServerIsland::shared`]: made on the first call, for this message alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl Queue {
+    pub(crate) fn new(deps: crate::Deps) -> Self {
+        Queue { deps, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
+    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+        self.deps.purge(items).await
+    }
+
+    /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)).
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+        self.deps.email(name)
+    }
+
+    /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): a consumer passes the next step on.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+        self.deps.queue(name)
+    }
+
+    /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.deps.room(route, room)
+    }
+
+    /// Revokes all of a user's sessions (same as `SessionCtl::revoke_user`).
+    pub async fn revoke_user(&self, user: &crate::User) -> Result<(), crate::Reject> {
+        self.deps.sessions().revoke_user(user).await
+    }
+
+    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
+    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    }
+
+    /// Goes on with the closing of an ended session's WebSocket connections, from the value a handler saved in the
+    /// message (same as `SessionCtl::retry_session_disconnect`).
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+        self.deps.sessions().retry_session_disconnect(value).await
+    }
+}
+
+/// What the site's scheduled job receives ([`crate::App::cron`]).
+///
+/// It writes the shared data (`shared_d1`, `shared_kv`), and it does not purge by itself: [`Cron::purge_later`] records
+/// what to purge, and the same scheduled run purges it after the job.
+///
+/// Trust in the data a job writes is a separate matter from being able to write it: Hermet always checks trusted HTML
+/// when it is read.
+pub struct Cron {
+    bindings: Bindings,
+    /// The purge queue D1 (`App::purge_queue`)
+    queue: Option<&'static str>,
+}
+
+impl Cron {
+    pub(crate) fn new(bindings: Bindings, queue: Option<&'static str>) -> Self {
+        Cron { bindings, queue }
+    }
+
+    /// A D1 the Shared Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)`
+    /// gives; this one also checks the declaration.
+    pub fn shared_d1(&self, name: impl crate::BindingName<crate::D1>) -> crate::Result<worker::D1Database> {
+        let name = name.binding_name();
+        if !crate::is_shared(name, &self.bindings.shared.d1) {
+            return Err(worker::Error::RustError(format!("{name} is not a shared-data D1 declared with App::shared_d1")));
+        }
+        self.bindings.env.d1(name)
+    }
+
+    /// A KV the Shared Renderer reads (declared with `App::shared_kv`), readable and writable. The same store
+    /// `bindings().kv(name)` gives. In production a value written here may take a while to be read everywhere (KV is
+    /// eventually consistent): see `Shared::kv_text`.
+    pub fn shared_kv(&self, name: impl crate::BindingName<crate::Kv>) -> crate::Result<worker::kv::KvStore> {
+        let name = name.binding_name();
+        if !crate::is_shared(name, &self.bindings.shared.kv) {
+            return Err(worker::Error::RustError(format!("{name} is not a shared-data KV declared with App::shared_kv")));
+        }
+        self.bindings.env.kv(name)
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// Records what to purge in the purge queue (`App::purge_queue`). After the job, the same scheduled run processes the
+    /// queue.
+    pub async fn purge_later(&self, items: &[crate::Purge]) -> crate::Result<()> {
+        let db = self.queue.ok_or_else(|| worker::Error::RustError("App::purge_queue is not declared".into()))?;
+        crate::runtime::enqueue(&self.bindings.env, db, items).await.map_err(|e| worker::Error::RustError(format!("{e:?}")))
+    }
+
+    /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a scheduled job sends a report or a
+    /// reminder with it.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+        self.bindings.email(name.binding_name())
+    }
+
+    /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): a scheduled job hands each piece
+    /// of its work to a consumer.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+        self.bindings.queue(name.binding_name())
+    }
+
+    /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
+    }
+}
+
+/// What a callback of a room receives (`.opened(…)`, `.message(…)`, `.closed(…)` and `.from_handler(…)` of a WebSocket
+/// route): the room it runs in, the send to the whole room, and the room's storage. `ToBrowser` is the third type of the
+/// route's constant ([`crate::WebSocketRoute`]), what the route sends to browsers.
+///
+/// It gives neither a socket nor the object's state: a message leaves a room only through Hermet's send. It has no
+/// bindings either, and nothing of a request: a callback runs in the room's object, not in the Gate.
+pub struct Room<ToBrowser> {
+    inner: crate::websocket::RoomInner,
+    types: std::marker::PhantomData<fn(ToBrowser)>,
+}
+
+impl<ToBrowser> Room<ToBrowser> {
+    pub(crate) fn new(inner: crate::websocket::RoomInner) -> Self {
+        Room { inner, types: std::marker::PhantomData }
+    }
+}
+
+impl<S: serde::Serialize> Room<S> {
+    /// The ID of the route this room belongs to.
+    pub fn route_id(&self) -> &'static str {
+        self.inner.route_id
+    }
+
+    /// The room's name, as the route's function gave it.
+    pub fn room_name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// Sends a message to every connection of the room, the sender's included. A message over
+    /// [`WEBSOCKET_MESSAGE_MAX`](crate::WEBSOCKET_MESSAGE_MAX) is sent to no one, and the connections stay open.
+    ///
+    /// A member's connection whose session has expired receives nothing, also before the room has closed it.
+    ///
+    /// **The send waits where the room first checks its members.** A member's connection whose session was last
+    /// confirmed a minute ago or more is checked against the session store before the message goes out: a session
+    /// that has ended is closed and receives nothing, and one that could not be checked (KV did not answer)
+    /// receives nothing until a later check succeeds, while the other connections receive the message as usual.
+    /// A message not sent for that reason is not sent later. No other event of the room is delivered during the
+    /// check, so messages leave the room in the order of the sends. Most sends read nothing and do not wait.
+    pub async fn send_to_room(&self, message: &S) -> Result<(), crate::RoomSendError> {
+        self.inner.send(message).await
+    }
+
+    /// The room's storage: what this room keeps, apart from every other room.
+    pub fn storage(&self) -> crate::RoomStorage {
+        self.inner.storage()
     }
 }
 

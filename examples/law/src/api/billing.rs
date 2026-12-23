@@ -10,7 +10,7 @@
 //!  4. Commit the event record, the update of the **per-subscription state**, and the lock removal in the same D1 batch. Each is conditional on "the token is still ours"
 //!  5. **Entitlements are decided at read time from the user's active subscriptions** (`plan`). With one row per user, when a resubscription
 //!     changes the subscription ID, a late cancellation of the old subscription removes the new subscription's entitlement (fixed on 2026-11-20 after review feedback)
-use hermet::{context, Reject, WebhookBody, WebhookDeps};
+use hermet::{context, Reject, WebhookBody};
 use serde::{Deserialize, Serialize};
 use worker::{D1Database, Delay};
 
@@ -107,12 +107,12 @@ async fn unlock(db: &D1Database, key: &str, mine: &str) -> Result<(), Reject> {
 const HELD: &str = "EXISTS (SELECT 1 FROM webhook_locks WHERE key = ?1 AND token = ?2)";
 
 /// `POST /webhooks/demo`: a signal that this subscription changed. One at a time per subscription; state is written per subscription.
-pub async fn subscription_changed(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+pub async fn subscription_changed(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let e: Event = body.json()?;
     if !valid(&e) {
         return Err(Reject::BadRequest);
     }
-    let db = deps.bindings().d1(DB)?;
+    let db = ctx.bindings().d1(DB)?;
     if seen(&db, &e.id).await? {
         return Ok(()); // Already processed. With 200, the sender stops retrying
     }
@@ -161,12 +161,12 @@ pub async fn subscription_changed(deps: WebhookDeps, body: WebhookBody) -> Resul
 
 /// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-unlocked`. A version that does not process one at a time.
 /// It exists to reproduce stale state left behind when another run interleaves between re-fetching and writing. Do not copy it.
-pub async fn subscription_changed_unlocked(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+pub async fn subscription_changed_unlocked(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let e: Event = body.json()?;
     if !valid(&e) {
         return Err(Reject::BadRequest);
     }
-    let db = deps.bindings().d1(DB)?;
+    let db = ctx.bindings().d1(DB)?;
     if seen(&db, &e.id).await? {
         return Ok(());
     }
@@ -190,12 +190,12 @@ pub async fn subscription_changed_unlocked(deps: WebhookDeps, body: WebhookBody)
 /// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-per-user`. Processes one at a time, but writes the state
 /// as one row per user (the pattern of the earlier README). It exists to reproduce how, when a resubscription changes the subscription ID,
 /// a late cancellation of the old subscription removes the new subscription's entitlement. Do not copy it. Read the result with `GET /api/plan?view=per-user`.
-pub async fn subscription_changed_per_user(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+pub async fn subscription_changed_per_user(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let e: Event = body.json()?;
     if !valid(&e) {
         return Err(Reject::BadRequest);
     }
-    let db = deps.bindings().d1(DB)?;
+    let db = ctx.bindings().d1(DB)?;
     if seen(&db, &e.id).await? {
         return Ok(());
     }
@@ -226,12 +226,12 @@ struct ProviderUpdate {
 }
 
 /// `POST /webhooks/provider`: sets the current state of a subscription at the fake payment provider (tests use it to subscribe, cancel and resubscribe; signed).
-pub async fn provider_set(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+pub async fn provider_set(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let u: ProviderUpdate = body.json()?;
     if !short(&u.subscription, 100) || !short(&u.user, 64) || !matches!(u.status.as_str(), "active" | "canceled") {
         return Err(Reject::BadRequest);
     }
-    deps.bindings()
+    ctx.bindings()
         .d1(DB)?
         .prepare("INSERT INTO provider_subscriptions (subscription_id, user_id, status) VALUES (?1, ?2, ?3) ON CONFLICT(subscription_id) DO UPDATE SET status = excluded.status")
         .bind(&[u.subscription.as_str().into(), u.user.as_str().into(), u.status.as_str().into()])?
@@ -267,7 +267,7 @@ pub async fn webhook_secret_check(ctx: context::ApiGet) -> Result<SecretCheck, R
 /// `POST /webhooks/or-only`: for checks. Returns 200 doing nothing once the signature passes. A signature passing with the secret registered only in `.or()`
 /// confirms that the test Worker really has that value (tests/webhook-or-only.cjs).
 #[cfg(feature = "local-checks")]
-pub async fn noop(_deps: WebhookDeps, _body: WebhookBody) -> Result<(), Reject> {
+pub async fn noop(_ctx: context::Webhook, _body: WebhookBody) -> Result<(), Reject> {
     Ok(())
 }
 

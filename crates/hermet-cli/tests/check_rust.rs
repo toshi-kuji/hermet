@@ -569,8 +569,8 @@ pub async fn notices(shared: &hermet::Shared, name: &str) -> hermet::Result<(Opt
     let _plain: Option<String> = shared.kv_text(name, "k").await?;
     Ok((shared.kv_text(bindings::my_cache, "k").await?, shared.kv_json::<Vec<String>>(bindings::my_cache, "k").await?, shared.kv_bytes(bindings::my_cache, "k").await?, shared.kv_html(bindings::my_cache, "k").await?))
 }
-pub async fn job(deps: hermet::CronDeps) -> hermet::Result<()> {
-    let _store: worker::kv::KvStore = deps.shared_kv(bindings::my_cache)?;
+pub async fn job(ctx: hermet::context::Cron) -> hermet::Result<()> {
+    let _store: worker::kv::KvStore = ctx.shared_kv(bindings::my_cache)?;
     Ok(())
 }
 WRONG_KIND
@@ -625,7 +625,7 @@ WRONG_KIND
         ("pub fn wrong() -> hermet::File { hermet::File::r2(hermet::FileKind::Mpeg, bindings::CATALOG, \"a.mp3\") }", "R2"),
         ("pub fn wrong(b: &hermet::Bindings) -> hermet::Result<()> { b.kv(bindings::FILES).map(|_| ()) }", "Kv"),
         ("pub async fn wrong(shared: &hermet::Shared) -> hermet::Result<Option<String>> { shared.kv_text(bindings::CATALOG, \"k\").await }", "Kv"),
-        ("pub fn wrong(deps: &hermet::CronDeps) -> hermet::Result<()> { deps.shared_kv(bindings::CATALOG).map(|_| ()) }", "Kv"),
+        ("pub fn wrong(ctx: &hermet::context::Cron) -> hermet::Result<()> { ctx.shared_kv(bindings::CATALOG).map(|_| ()) }", "Kv"),
     ] {
         write_lib(wrong);
         let (json, stderr) = check("default");
