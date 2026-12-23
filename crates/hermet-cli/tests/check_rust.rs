@@ -753,10 +753,10 @@ pub fn framed_page() -> hermet::BundledPageBody { hermet::PageBody::bundled(frag
 pub async fn form(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> std::result::Result<hermet::Redirect, hermet::Reject> {
     Err(hermet::Reject::Forbidden)
 }
-pub async fn api_post(_deps: hermet::Deps, _session: Option<hermet::Session>, _body: hermet::ApiBody) -> std::result::Result<hermet::Json<u8>, hermet::Reject> {
+pub async fn api_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) -> std::result::Result<hermet::Json<u8>, hermet::Reject> {
     Ok(hermet::Json::new(1))
 }
-pub async fn api_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _query: hermet::Query) -> std::result::Result<u8, hermet::Reject> {
+pub async fn api_get(_ctx: hermet::context::ApiGet) -> std::result::Result<u8, hermet::Reject> {
     Ok(1)
 }
 "#,

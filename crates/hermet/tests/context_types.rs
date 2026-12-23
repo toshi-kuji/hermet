@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, App, Cache, GetDeps, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
+use hermet::{context, Api, ApiBody, App, Cache, Deps, GetDeps, Json, Reject, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -113,6 +113,28 @@ async fn island_with_context_and_query(ctx: context::ServerIslandWithQuery) -> R
     Ok(ctx.query().get("page").map(|page| Fragment { text: page.to_string() }))
 }
 
+// An API takes its context, and what was sent beside it
+
+async fn api_get(ctx: context::ApiGet) -> std::result::Result<String, Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.cookie("cart"));
+    let session = ctx.session().ok_or(Reject::Login)?;
+    Ok(format!("{} {}", session.user.id, ctx.query().get("q").unwrap_or_default()))
+}
+
+/// A function of the site's that takes `&Deps` is called with a POST API's context
+async fn count(_deps: &Deps, _user: &str) -> std::result::Result<u32, Reject> {
+    Ok(1)
+}
+
+async fn api_post(ctx: context::ApiPost, body: ApiBody) -> std::result::Result<Json<u32>, Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.sessions(), ctx.cookie("cart"));
+    let session = ctx.session().ok_or(Reject::Login)?;
+    let more: u32 = body.json()?;
+    Ok(Json::new(count(&ctx, &session.user.id).await? + more))
+}
+
 /// Every form in one manifest, as a site writes it.
 fn manifest() -> App {
     App::new(&GENERATED)
@@ -130,6 +152,11 @@ fn manifest() -> App {
         .page(Page::at("/laid-out/members-after", member_page_in_layout).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60)))
         // A closure names its context's type, as it names its arguments' types
         .page(Page::at("/closure", |ctx: context::BundledPage| async move { Ok(PageView { text: format!("closure {}", ctx.params().get("x").is_none()) }) }).until_deploy())
+        .api(Api::get("/api/get", api_get))
+        .api(Api::post("/api/post", api_post))
+        // An API has one form of handler, so a closure's arguments need no types
+        .api(Api::get("/api/closure", |ctx| async move { Ok(ctx.query().get("q").map(str::to_string)) }))
+        .api(Api::post("/api/closure", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
 }
 
 #[test]

@@ -2479,7 +2479,7 @@ mod tests {
         fn route(pattern: &str) -> WebSocketAt<String, String, String> {
             crate::websocket_route!(SAME, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
         }
-        async fn api(_deps: GetDeps, _session: Option<Session>, _query: crate::Query) -> std::result::Result<u8, Reject> {
+        async fn api(_ctx: crate::context::ApiGet) -> std::result::Result<u8, Reject> {
             Ok(0)
         }
         async fn text(_shared: crate::Shared, _params: RouteParams) -> crate::Result<Option<crate::Text>> {

@@ -1828,11 +1828,11 @@ The three arguments the context holds are accepted too, as before: `render(deps:
 
 Wire it in the declaration of the template that holds its placeholder (`data-island="cart"`), on the page or in the layout: `hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });`. The manifest does not mention it.
 
-**GET entry points (Server Islands, `Api::get`, `Download::private`) cannot change sessions or purge.** A Server Island's context and `GetDeps` (what `Api::get` and `Download::private` receive, and the first argument of an Island written with arguments) offer only `bindings()`, `shared()`, `cookie()`, and `login_url()` of what forms get. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms and `Api::post` get through `Deps`, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
+**GET entry points (Server Islands, `Api::get`, `Download::private`) cannot change sessions or purge.** A Server Island's context, `context::ApiGet` and `GetDeps` (what `Download::private` receives, and the first argument of an Island written with arguments) offer only `bindings()`, `shared()` and `cookie()` of what forms get. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms (`Deps`) and `Api::post` (`context::ApiPost`) have, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
 
-- Read the signed-in user from `ctx.session()` in a Server Island, and from the argument elsewhere (`Option<Session>` for `Api::get`, `Session` for `Download::private`).
+- Read the signed-in user from `ctx.session()` in a Server Island and an API, and from the `Session` argument in `Download::private`.
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
-- A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `deps.bindings()`), not `&Deps`.
+- A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `ctx.bindings()` or `deps.bindings()`), not `&Deps`.
 
 Islands do not wait for the Shared Renderer entrypoint, so a cache miss does not delay them: they start as soon as the session has been read, which the Gate does before it requests the page (a page with `only_for`, `redirect_with` or HTML per member type) or while it requests it (any other page). As a result they can also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists. (On a page that reads the session while it requests the page, a response other than 200 that arrives before the session has been read starts no Island.)
 
@@ -2171,7 +2171,7 @@ hermet::websocket_classes!(manifest::app());
 - **Adding WebSocket routes to a site that has the record alone**: after that deploy a user's record can still run the version without the rooms for a while ("During a deploy" above; it concerns a user whose record was active at the deploy, one revoked in the seconds before it). That version has no room to tell when a session ends, so it takes no registration of a connection: the member's WebSocket handshake answers 503 until the record runs the new version, and the browser connects again. No connection opens that a revocation could then miss.
 - **On `hermet dev`** the record runs in the local Worker, and its data is kept with the other local storage. The local KV has no limit on writes to a key, so the 429 is seen on Cloudflare only.
 
-A login link can be built in a Server Island with `ctx.login_url()` (an Island written with arguments calls `deps.login_url()` on its `GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
+A login link can be built in a Server Island with `ctx.login_url()` (an Island written with arguments calls `deps.login_url()` on its `GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Download::private`, and on the login page itself; what forms and APIs receive does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
 
 ```rust
 let login = ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
@@ -2739,14 +2739,15 @@ pub struct AddRequest { product_id: String, qty: Option<u32> }
 pub struct AddResponse { count: u32 }
 
 // POST /api/cart {"product_id":"1","qty":2} → {"count":3}
-pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
-    let s = session.ok_or(Reject::Login)?;       // guests get 401
+pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
+    let s = ctx.session().ok_or(Reject::Login)?; // guests get 401
     let req: AddRequest = body.json()?;          // 400 if the body is not valid JSON for this type
-    let count = add_item(&deps, &s.user.id, &req.product_id, req.qty.unwrap_or(1)).await?;
+    let count = add_item(&ctx, &s.user.id, &req.product_id, req.qty.unwrap_or(1)).await?;
     Ok(Json::new(AddResponse { count }))         // 200, application/json
 }
 ```
 
+- `ctx: context::ApiPost` (`use hermet::context;`) is what the handler may do: `session()` (`None` for a guest), `bindings()`, `shared()`, `cookie(name)`, `sessions()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `limit(…)` and `limit_exact(…)`. What was sent is the argument after it.
 - The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
 - Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
 - To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit whose end is known: `deps.limit_exact` returns it), `Internal(e)` 500 (the reason goes only to the log), `Unavailable` 503 (something the request needs does not answer now: `deps.limit_exact` returns it when D1 cannot count). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
@@ -2875,25 +2876,28 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 - A Client Island that submits without reloading can fall back to submitting the form when the API rejects it (guests then go to the login page), which gives the same flow as without JS (see `buy.html` in `examples/shop`).
 - As with forms, the Gate checks Origin and more first (see above). This entry point may change state.
 
-**Read-only GET API (`Api::get`)**
+**GET API (`Api::get`), for reading**
 
 ```rust
 // Manifest
 .api(Api::get("/api/favorites", api::favorites::list))
 
 // GET /api/favorites?slug=kenpo → {"slug":"kenpo","nums":["7"]}
-pub async fn list(deps: GetDeps, session: Option<Session>, query: Query) -> Result<Favorites, Reject> {
-    let slug = query.get("slug").ok_or(Reject::BadRequest)?;
-    let s = session.ok_or(Reject::Login)?;  // guests get 401
-    Ok(Favorites { slug: slug.to_string(), nums: nums(deps.bindings(), &s.user.id, slug).await? })
+pub async fn list(ctx: context::ApiGet) -> Result<Favorites, Reject> {
+    let slug = ctx.query().get("slug").ok_or(Reject::BadRequest)?;
+    let s = ctx.session().ok_or(Reject::Login)?;  // guests get 401
+    Ok(Favorites { slug: slug.to_string(), nums: nums(ctx.bindings(), &s.user.id, slug).await? })
 }
 ```
+
+- `ctx: context::ApiGet` (`use hermet::context;`) has `session()` (`None` for a guest), `query()`, `bindings()`, `shared()` and `cookie(name)`.
+- **What the type rules out**: starting or ending a session, purging the cache, and sending an email or a message to a queue. **What it does not rule out**: writing to the site's data through `bindings()` (D1, KV and the rest). A GET API is meant for reading, and keeping it so is up to the site (see the note on GET below).
 
 - The returned value is serialized to JSON. The response always carries `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json` (rejections are also `private, no-store`).
 - It runs only in the Gate and never goes through the Shared Renderer entrypoint, so it is not cached. A read right after a change returns the new value.
 - Like POST, it can be called only from the same origin. Requests with `Sec-Fetch-Site` of `same-origin` or `none` (opened from the address bar) pass; everything else (including `same-site`) gets 403. No CORS headers are sent.
-- The path must be fixed. Values arrive in the query (`Query`). A malformed query gets 400.
-- A GET can be triggered by a link, a prefetch, or a browser retry. **Recording a view is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.** The handler returns only a value, so it cannot set cookies. It receives the same `GetDeps` as a Server Island and cannot call session operations or purge (Server Islands also run on every GET, so the same rule applies).
+- The path must be fixed. Values arrive in the query (`ctx.query()`). A malformed query gets 400.
+- A GET can be triggered by a link, a prefetch, or a browser retry. **Recording a view is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.** The handler returns only a value, so it cannot set cookies. Its context has no session operations and no purge, as a Server Island's has none (Server Islands also run on every GET, so the same rule applies).
 - One path can have one GET API and one POST API. A POST to a path with only a GET API gets 405 (`Allow: GET, HEAD`). HEAD is answered with the same checks and headers and no body.
 
 **Public text (`robots.txt`, `sitemap.xml`, RSS, public JSON)**
@@ -2988,7 +2992,7 @@ pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> R
 ```
 
 - **`deps.email(MAIL)?` returns the workers-rs `SendEmail`.** The message is built and sent with the workers-rs types as they are (`SendEmailBuilder::builder(from, to, subject)`, then `.text(…)`, `.html(…)`, `.reply_to(…)`, `.cc(…)`, `.bcc(…)`, attachments and custom headers); Hermet adds no message type of its own. `send_with_builder` answers the message ID.
-- **Where a site can send: forms, `Api::post`, webhooks and scheduled jobs** (`Deps::email`, `WebhookDeps::email`, `CronDeps::email`). Pages, Server Islands and `Api::get` cannot: `GetDeps` has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks and scheduled jobs** (`Deps::email`, `ctx.email` in an `Api::post`, `WebhookDeps::email`, `CronDeps::email`). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **The restrictions of the binding are the firm line.** `destination_address` (one recipient) or `allowed_destination_addresses` (a list; a binding has one or the other, and setting both stops the build), and `allowed_sender_addresses`, are enforced by Cloudflare, whatever the site's code does. A form that notifies one inbox should be restricted to that inbox. Each address is checked when the configuration is evaluated: one bare address (`name@example.com`), not empty and not a placeholder.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
 - **A refused message is an error with Cloudflare's `code`**, read with `worker::js_sys::Reflect::get(&error, &"code".into())`. The ones a site is likely to meet: `E_VALIDATION_ERROR` (an address that is not one, neither text nor html), `E_RECIPIENT_NOT_ALLOWED` (outside the binding's restrictions, or not a verified address while no sending domain is onboarded), `E_RECIPIENT_PLAN_RESTRICTED` (not a verified destination address, on a plan that sends to those only), `E_SENDER_NOT_VERIFIED` (outside `allowed_sender_addresses`), `E_SENDER_DOMAIN_NOT_AVAILABLE` (the sender's domain is not the account's, or not onboarded), `E_RATE_LIMIT_EXCEEDED` and `E_DAILY_LIMIT_EXCEEDED`. A message with no recipient at all is a `TypeError` without a code.
@@ -3049,7 +3053,7 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 - **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!()`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
 - **`deps.queue(JOBS)?` returns the workers-rs `Queue`.** `send(&message)` sends a value that is `serde::Serialize` as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Hermet adds no message type of its own. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
   - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. The `Queue` also has `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
-- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`Deps::queue`, `WebhookDeps::queue`, `CronDeps::queue`, `QueueDeps::queue`). Pages, Server Islands and `Api::get` cannot: what they receive (`Shared`, `GetDeps`) has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`Deps::queue`, `ctx.queue` in an `Api::post`, `WebhookDeps::queue`, `CronDeps::queue`, `QueueDeps::queue`). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **A consumer is a function, called once per message**, with the message read as the type of its first argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from `QueueDeps`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
 - **A message that cannot be read as the consumer's type is retried too**, and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
 - **`QueueDeps`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`) and `queue()`, to pass the next step on. Nobody is signed in where a message is handled: there is no `Session` and no session control.
@@ -3348,7 +3352,7 @@ pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Res
   - `per_client()`: the user's ID when signed in, otherwise the connecting IP. The IP is read from `cf-connecting-ip`, which Cloudflare sets, and from no other header. Many people can share one IP, which is why this suits a loose brake and not a small number.
   - `per_route()`: one count for the route, whoever sends. It protects what the route feeds; one sender who uses it up stops everyone until the period ends.
   - The key carries the method and the route's path, so two routes that use one binding do not share a count.
-- **A call in the handler: `deps.limit(BINDING, key).await?`**, for a key that is known only once the body is read, such as the account typed into a login form. It answers `Reject::TooManyRequests` (429) when the binding refuses. The key is used as written: two routes that call one binding with the same key share a count. On `Deps` (forms and `Api::post`).
+- **A call in the handler: `deps.limit(BINDING, key).await?`**, for a key that is known only once the body is read, such as the account typed into a login form. It answers `Reject::TooManyRequests` (429) when the binding refuses. The key is used as written: two routes that call one binding with the same key share a count. On `Deps` in a form, and on `ctx` in an `Api::post`.
 - **When the binding fails to answer, the request passes** and the error is logged. A brake is best effort; it does not close the form. A name that is not a Rate Limiting binding of the Worker is different: it is a mistake in the site (a misspelled plain name, say), and it answers 500 with the reason in the log, on a declared limit and in `deps.limit` alike, so that a limit that was written is never silently off. The generated constants (`hermet::bindings!()`) cannot be misspelled.
 - **Two bindings with the same namespace share their counts**, across Workers too. Give each binding its own namespace unless that is wanted. (`hermet dev` shares the counts of bindings with the same namespace and the same period.) The namespace, the limit and the period are checked when the configuration is evaluated.
 - **Locally the count is exact**: `hermet dev` counts in memory (see [`hermet dev`](#development-workflow-with-or-without-wrangler)). A test of the site's own flow can rely on it; what Cloudflare lets pass is seen after deploying.
@@ -3640,7 +3644,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps or context::ApiGet; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -3937,6 +3941,21 @@ Cloudflare keeps a separate cache for each entry point, so the rename also start
 - What was cached under `Renderer` cannot be purged from `SharedRenderer`. The new version never serves it, so there is normally nothing to do: it expires.
 - To remove it all the same, run `Purge::Everything` in the older version before you upgrade. A page that is requested between the purge and the switch to the new version is cached under the old name again, so mind the traffic at that moment.
 - If you roll back to the older version, it can serve an entry from before the upgrade that has not expired. If that matters, purge again in the older version.
+
+The handler of an API takes one context in place of the arguments of before. `hermet update` does not make this edit, and `hermet check --full` names each handler that still has the old arguments:
+
+| Registered with | Before | Now |
+|---|---|---|
+| `Api::get` | `(deps: GetDeps, session: Option<Session>, query: Query)` | `(ctx: context::ApiGet)` |
+| `Api::post` | `(deps: Deps, session: Option<Session>, body: ApiBody)` | `(ctx: context::ApiPost, body: ApiBody)` |
+
+In the handler, with `use hermet::context;`:
+
+- `deps.` is `ctx.`, and `query.get(…)` is `ctx.query().get(…)`.
+- `session` is `ctx.session()`, an `Option<&Session>`: `ctx.session().ok_or(Reject::Login)?` for a user who must be signed in.
+- `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was.
+- A function of your own that takes `&Deps` accepts `&ctx` in an `Api::post`. One that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
+- A closure still needs no types. For `Api::get` it takes the context, `|ctx| async move { … }`, and for `Api::post` the context and the body, `|ctx, body| async move { … }`.
 
 **Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
 

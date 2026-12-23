@@ -1,6 +1,6 @@
 //! What runs outside the Shared Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
 
-use hermet::{ApiBody, Bindings, CronDeps, Deps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
+use hermet::{context, ApiBody, Bindings, CronDeps, Deps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
 use serde::Serialize;
 
 use crate::bindings::{NOTICES, OTHER};
@@ -28,8 +28,8 @@ pub async fn probe(bindings: &Bindings, shared: &Shared) -> Probe {
 }
 
 /// `POST /api/probe` → the probe as JSON.
-pub async fn api(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<Probe>, Reject> {
-    Ok(Json::new(probe(deps.bindings(), &deps.shared()).await))
+pub async fn api(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Probe>, Reject> {
+    Ok(Json::new(probe(ctx.bindings(), ctx.shared()).await))
 }
 
 /// `POST /form/probe` → redirects to /form-done with the probe in the query (letters, digits and `-` only).
@@ -56,9 +56,9 @@ pub struct Purged {
 }
 
 /// `POST /api/purge` → purges the page of the key `text` and returns the outcome (Done on hermet dev, whose stand-in removes the page; Skipped in local wrangler dev).
-pub async fn purge(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<Purged>, Reject> {
+pub async fn purge(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Purged>, Reject> {
     let page = Url::local("/kv/text/text").ok_or(Reject::BadRequest)?;
-    let outcome = deps.purge(&[Purge::Page(page)]).await?;
+    let outcome = ctx.purge(&[Purge::Page(page)]).await?;
     Ok(Json::new(Purged { outcome: format!("{outcome:?}") }))
 }
 

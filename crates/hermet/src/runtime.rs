@@ -1324,7 +1324,8 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 }
 
 
-/// The type Hermet passes to GET entry points (`Api::get`, `Download::private`, Server Islands) (split out 2026-11-21 after review).
+/// The type Hermet passes to GET entry points: `Download::private`, a WebSocket route's function, and a Server Island written
+/// with arguments (split out 2026-11-21 after review). `Api::get` receives [`context::ApiGet`], with the same limits.
 ///
 /// Only `bindings()`, `shared()`, `cookie()`, and `login_url()` are public (no `Deref` to `Deps`).
 /// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a signed-in user just follows
@@ -1333,7 +1334,7 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 ///
 /// Writes to D1 and KV are not blocked by type. Recording the fact that a page was opened (browsing history etc.) can go in a GET.
 /// Operations that need the user's intent, such as purchases, contract changes, or granting permissions, go in a form or `Api::post`.
-/// The signed-in user is read from the `Session` argument (`Option<Session>` for `Api::get` and Islands).
+/// The signed-in user is read from the `Session` argument (`Option<Session>` for Islands).
 #[derive(Clone)]
 pub struct GetDeps {
     bindings: Bindings,
@@ -1348,7 +1349,7 @@ impl GetDeps {
     }
 
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
-    /// Has a value only inside a page's Server Island. `None` when `App::guest_redirect` is not set, in `Api::get`, in `Download::private`,
+    /// Has a value only inside a page's Server Island. `None` when `App::guest_redirect` is not set, in `Download::private`,
     /// and on the login page itself (2026-11-21. Before, `Deps` had it too, but only Islands have a value, so it is only here now).
     pub fn login_url(&self) -> Option<&Url> {
         self.login_url.as_ref()
@@ -1370,7 +1371,8 @@ impl GetDeps {
     }
 }
 
-/// The entry point to application data. Received by forms and `Api::post` (runs only in the Gate). The GET entry point is `GetDeps`.
+/// The entry point to application data. Received by forms, and by `Api::post` as part of [`context::ApiPost`] (runs only in the Gate).
+/// The GET entry point is `GetDeps`.
 #[derive(Clone)]
 pub struct Deps {
     bindings: Bindings,
@@ -1410,7 +1412,7 @@ impl Deps {
     /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
     /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
     ///
-    /// Here, on `WebhookDeps` and on `CronDeps` only. `GetDeps` (pages, Server Islands, `Api::get`) has no `email`: a cached page is rendered
+    /// Here, on `WebhookDeps` and on `CronDeps` only. What pages, Server Islands and `Api::get` receive has no `email`: a cached page is rendered
     /// once and served many times, and a GET arrives when someone merely follows a link.
     pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
         self.bindings.email(name.binding_name())
@@ -1429,7 +1431,7 @@ impl Deps {
     /// `Set` as `{}`, a `BigInt` is not read at all (the message is retried), and `hermet dev` refuses a v8 message
     /// when it is sent.
     ///
-    /// Here, on `WebhookDeps`, on `CronDeps` and on `QueueDeps` only. `GetDeps` (pages, Server Islands, `Api::get`) has
+    /// Here, on `WebhookDeps`, on `CronDeps` and on `QueueDeps` only. What pages, Server Islands and `Api::get` receive has
     /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
     /// arrives when someone merely follows a link.
     pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
@@ -3098,7 +3100,7 @@ enum ApiHandle {
 
 /// A JSON API endpoint. Callable only from the same site.
 /// - `Api::post`: POST, body is application/json. May change state
-/// - `Api::get`: GET, values come in the query. Read-only (plan 12.1, stage 1 of D32)
+/// - `Api::get`: GET, values come in the query. Meant for reading (plan 12.1, stage 1 of D32)
 pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
@@ -3118,14 +3120,17 @@ impl Query {
 }
 
 impl Api {
+    /// A JSON API that may change state (POST, `application/json`):
+    /// `async fn add(ctx: context::ApiPost, body: ApiBody) -> Result<Json<T>, Reject>`. The handler receives what it may
+    /// do ([`context::ApiPost`]) and, apart from it, what was sent ([`ApiBody`]).
     pub fn post<F, Fut, T>(pattern: &str, handle: F) -> Self
     where
-        F: Fn(Deps, Option<Session>, ApiBody) -> Fut + 'static,
+        F: Fn(context::ApiPost, ApiBody) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<Json<T>, Reject>> + 'static,
         T: serde::Serialize + 'static,
     {
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            let fut = handle(deps, session, ApiBody(body));
+            let fut = handle(context::ApiPost::new(deps, session), ApiBody(body));
             Box::pin(async move {
                 let json = fut.await?;
                 json_reply(false, serde_json::to_string(&json.value), &json.cookies)
@@ -3134,24 +3139,25 @@ impl Api {
         Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None, limits: Vec::new() }
     }
 
-    /// A read-only JSON API (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
+    /// A JSON API for reading (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
     ///
     /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache
     /// - Responses always have `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json`
     /// - Same origin only (`Sec-Fetch-Site`, or `Origin` if absent). Everything else gets 403. No CORS headers
-    /// - Only fixed paths. Values come in the query (`Query`)
+    /// - Only fixed paths. Values come in the query (`ctx.query()`)
     /// - GETs also arrive from links, prefetching, and browser retries. **Recording views can go in a GET. Operations that need the user's intent,
-    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `GetDeps` (no `sessions()` or `purge()`).
+    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `context::ApiGet` (no `sessions()` or `purge()`; it can write
+    ///   through `bindings()`, which the type does not stop).
     ///   The handler returns only a value, so it cannot set cookies
     /// - HEAD gets the same checks and the same headers (without a body)
     pub fn get<F, Fut, T>(pattern: &str, handle: F) -> Self
     where
-        F: Fn(GetDeps, Option<Session>, Query) -> Fut + 'static,
+        F: Fn(context::ApiGet) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<T, Reject>> + 'static,
         T: serde::Serialize + 'static,
     {
         let handle: ReadFn = Box::new(move |deps, session, query| {
-            let fut = handle(deps, session, query);
+            let fut = handle(context::ApiGet::new(deps, session, query));
             Box::pin(async move {
                 json_reply(true, serde_json::to_string(&fut.await?), &[])
             })

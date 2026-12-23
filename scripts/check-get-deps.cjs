@@ -3,6 +3,7 @@
 //
 //  - Compiles: GetDeps's bindings(), shared(), cookie(), login_url(). Deps's sessions() and purge() (control: they do exist)
 //  - Fails: GetDeps's sessions() and purge() (each separately), and dereferencing to Deps (it has no Deref)
+//  - The contexts of an API: context::ApiPost has sessions(), purge() and queue(), and context::ApiGet has none of them
 //  - Queues: queue() compiles on Deps, WebhookDeps, CronDeps and QueueDeps, and fails on GetDeps, Shared and Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
 //  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (GetDeps too: a GET may read),
@@ -56,6 +57,17 @@ pub async fn f(d: hermet::GetDeps) {
 pub async fn f(d: hermet::GetDeps) {
     let _ = d.purge(&[]).await;
 }` },
+  { name: "control: sessions(), purge() and queue() can be called on context::ApiPost", ok: true, code: `
+pub async fn f(ctx: hermet::context::ApiPost) {
+    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    let _ = ctx.sessions().end().await;
+    let _ = ctx.purge(&[]).await;
+    let _ = ctx.queue(JOBS);
+}` },
+  ...["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::ApiGet`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+pub fn f(ctx: hermet::context::ApiGet) {
+    let _ = ctx.${call};
+}` })),
   { name: "control: queue() can be called on Deps, WebhookDeps, CronDeps and QueueDeps", ok: true, code: `
 pub fn f(d: hermet::Deps, w: hermet::WebhookDeps, c: hermet::CronDeps, q: hermet::QueueDeps) {
     const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");

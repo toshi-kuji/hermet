@@ -1729,10 +1729,10 @@ pub async fn never_load(_ctx: hermet::context::BundledPage) -> hermet::Result<Op
 pub async fn never_form(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     panic!("a form's handler was called")
 }
-pub async fn never_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _query: hermet::Query) -> Result<u8, hermet::Reject> {
+pub async fn never_get(_ctx: hermet::context::ApiGet) -> Result<u8, hermet::Reject> {
     panic!("an API was called")
 }
-pub async fn never_post(_deps: hermet::Deps, _session: Option<hermet::Session>, _body: hermet::ApiBody) -> Result<hermet::Json<u8>, hermet::Reject> {
+pub async fn never_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) -> Result<hermet::Json<u8>, hermet::Reject> {
     panic!("an API was called")
 }
 "#;

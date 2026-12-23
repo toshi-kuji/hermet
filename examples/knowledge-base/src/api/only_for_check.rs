@@ -6,7 +6,7 @@
 //! The counts are in the Worker's memory: enough for a check against one local Worker, and nothing a site should do.
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use hermet::{ApiBody, Deps, GetDeps, InvalidPage, Json, Query, Reject, Session};
+use hermet::{context, ApiBody, InvalidPage, Json, Reject};
 use serde::Serialize;
 
 static POST_CALLS: AtomicU32 = AtomicU32::new(0);
@@ -23,26 +23,26 @@ fn calls() -> Calls {
 }
 
 /// `POST /checks/only-for/post` (editor only)
-pub async fn post(_deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<Calls>, Reject> {
+pub async fn post(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
     POST_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(Json::new(calls()))
 }
 
 /// `GET /checks/only-for/get` (editor only)
-pub async fn get(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<Calls, Reject> {
+pub async fn get(_ctx: context::ApiGet) -> Result<Calls, Reject> {
     GET_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(calls())
 }
 
 /// `GET /checks/only-for/calls` (anyone, same origin): the counts, without changing them
-pub async fn count(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<Calls, Reject> {
+pub async fn count(_ctx: context::ApiGet) -> Result<Calls, Reject> {
     Ok(calls())
 }
 
 /// `POST /checks/invalid-from-api` (anyone, same origin): an API whose handler returns `Reject::Invalid` with a page, as
 /// a form's handler may. An API answers data, not pages: the answer must be a bare 422 with none of the page's HTML
 /// (`tests/only-for.py`).
-pub async fn invalid(_deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<Calls>, Reject> {
+pub async fn invalid(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
     let mut state = <crate::post::PostInput as hermet::FormInput>::blank();
     state.refuse("form", "A reason that must not come back");
     let page = crate::pages::post_new::PostNewView::of(&state);

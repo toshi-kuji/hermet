@@ -1,7 +1,7 @@
 //! `GET /api/search?q=…`: the keyword search (plan 12.1, D32 stage 1). A read-only GET API: it receives the query, reads
 //! the site's database, and is never cached (`Cache-Control: private, no-store`). Same origin only (Hermet answers 403
 //! otherwise). The words go into the SQL as bound values (`src/search.rs`).
-use hermet::{GetDeps, Query, Reject, Session};
+use hermet::{context, Reject};
 use serde::{Deserialize, Serialize};
 use worker::wasm_bindgen::JsValue;
 
@@ -23,13 +23,13 @@ pub struct Results {
 }
 
 /// Without `q` the request is malformed (400). An empty or all-space `q` has no words, and no results.
-pub async fn search(deps: GetDeps, _session: Option<Session>, query: Query) -> Result<Results, Reject> {
-    let q = query.get("q").ok_or(Reject::BadRequest)?;
+pub async fn search(ctx: context::ApiGet) -> Result<Results, Reject> {
+    let q = ctx.query().get("q").ok_or(Reject::BadRequest)?;
     let words = search::words(q);
     if words.is_empty() {
         return Ok(Results { words, results: Vec::new() });
     }
     let params: Vec<JsValue> = words.iter().map(|w| JsValue::from(search::like_pattern(w))).collect();
-    let results: Vec<Hit> = deps.shared().all(articles::DB, &search::sql(words.len()), &params).await?;
+    let results: Vec<Hit> = ctx.shared().all(articles::DB, &search::sql(words.len()), &params).await?;
     Ok(Results { words, results })
 }
