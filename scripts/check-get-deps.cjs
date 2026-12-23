@@ -12,6 +12,8 @@
 //    has not fails for that method, not for a type the compiler could not infer
 //  - The same for a GET API whose path says who gets the answer (shared(…), bundled(…), signed_in(…), only_for(…)): what is
 //    cached for everyone reaches no session, cookie, query or bindings, and what is per user has no cache to choose
+//  - A POST API says who may call it in the same way. What 0.13.0 had (`.only_for(…)` after an API, `Download`) does not compile,
+//    and the compiler says how it is written now
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
 //    fails for the method it is about, and not because the type is private
 //  - What nobody is signed in for: context::Webhook and context::Queue purge now (purge()), context::Cron records what to purge
@@ -62,7 +64,7 @@ pub fn app(generated: &'static hermet::Generated) -> hermet::App {${body}
 // A site's crate for the cases of a GET API. `body` adds to the App
 const getApi = (body) => `
 #![allow(unused_imports)]
-use hermet::{bundled, only_for, shared, signed_in, Api, App, Cache, File, FileKind, Limit, Member, Text};
+use hermet::{bundled, only_for, shared, signed_in, Api, App, Cache, File, FileKind, Json, Limit, Member, Text};
 const EDITOR: Member = Member::new("editor");
 pub fn add(app: App) -> App {${body}
 }`;
@@ -161,12 +163,12 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
     hermet::App::new(generated)`) },
   // The same for a GET API: who gets the answer is on the path
   { name: "control: closures of the GET APIs call what their context has, with no type written", ok: true, code: getApi(`
-    app.api(Api::get("/a", |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c")); Ok((ctx.session().is_some(), ctx.query().get("q").map(str::to_string))) }).only_for([EDITOR]))
+    app.api(Api::get("/a", |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c")); Ok((ctx.session().is_some(), ctx.query().get("q").map(str::to_string))) }))
         .api(Api::get(shared("/b/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Text::plain(ctx.params().require("id")?)) }).cache(Cache::Ttl(60)))
         .api(Api::get(shared("/c"), |ctx| async move { let _ = ctx.shared(); Ok(Some(File::r2(FileKind::Mpeg, "AUDIO", "c.mp3"))) }).cache(Cache::None))
         .api(Api::get(bundled("/d"), |ctx| async move { let _ = ctx.params(); Ok(Text::plain("d")) }).until_deploy())
         .api(Api::get(signed_in("/e"), |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c"), ctx.params()); Ok(Text::json(&(&ctx.session().user.id, ctx.query().get("q")))?) }))
-        .api(Api::get(only_for("/f", [EDITOR]), |ctx| async move { let _ = ctx.session().member; Ok(None::<File>) }).limit(Limit::brake("BRAKE").per_client()))`) },
+        .api(Api::get(only_for([EDITOR], "/f"), |ctx| async move { let _ = ctx.session().member; Ok(None::<File>) }).limit(Limit::brake("BRAKE").per_client()))`) },
   ...[["shared", "SharedApiGet", ["bindings()", "session()", 'cookie("cart")', "query()"]], ["bundled", "BundledApiGet", ["shared()", "bindings()", "session()", 'cookie("cart")', "query()"]], ["signed_in", "SignedInApiGet", []]].map(([kind, type, more]) => {
     const calls = ["sessions()", "purge(&[])", 'queue("JOBS")', ...more];
     return { name: `${calls.join(", ")} cannot be called in a closure at Api::get(${kind}(…), …)`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct \`${type}\``), code: getApi(`
@@ -177,15 +179,28 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
     app`) };
   }),
   { name: "a GET API per user has no cache, one for everyone no member types, and a file is not until_deploy()", ok: false, want: [
-    ...["cache", "until_deploy", "only_for"].map((method) => `no method named \`${method}\` found for struct \`SignedInApi\``),
-    "no method named `only_for` found for struct `CachedApiAt", "no method named `until_deploy` found for struct `CachedApiAt",
+    ...["cache", "until_deploy"].map((method) => `no method named \`${method}\` found for struct \`SignedInApi\``),
+    "`Api::only_for` has moved to the route", "no method named `only_for` found for struct `CachedApiAt", "no method named `until_deploy` found for struct `CachedApiAt",
   ], code: getApi(`
     let _ = Api::get(signed_in("/x"), |_ctx| async { Ok(Text::plain("")) }).cache(Cache::None);
     let _ = Api::get(signed_in("/x"), |_ctx| async { Ok(Text::plain("")) }).until_deploy();
-    let _ = Api::get(only_for("/x", [EDITOR]), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+    let _ = Api::get(only_for([EDITOR], "/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
     let _ = Api::get(shared("/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
     let _ = Api::get(shared("/x"), |_ctx| async { Ok(File::r2(FileKind::Mpeg, "AUDIO", "x")) }).until_deploy();
     app`) },
+  // A POST API says who may call it on its path too
+  { name: "control: closures of the POST APIs call what their context has, with no type written", ok: true, code: getApi(`
+    app.api(Api::post("/a", |ctx, body| async move { let _ = (ctx.bindings(), ctx.sessions()); Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
+        .api(Api::post(signed_in("/b"), |ctx, body| async move { let _ = (ctx.bindings(), ctx.sessions()); Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
+        .api(Api::post(only_for([EDITOR], "/c"), |ctx, _body| async move { ctx.purge(&[]).await?; Ok(Json::new(ctx.session().member.name())) }).limit(Limit::brake("BRAKE").per_client()))`) },
+  { name: "a POST API is not cached, so it does not go at shared(…)", ok: false, want: ["`Api::post` cannot take this route with this handler", "`shared(…)` and `bundled(…)` are for an answer that is cached, and a POST is never cached"], code: getApi(`
+    app.api(Api::post(shared("/x"), |_ctx, _body| async { Ok(Json::new(1)) }))`) },
+  // What 0.13.0 had is told what it is now
+  { name: "the member types written after an API are told to go on its route", ok: false, want: ["`Api::only_for` has moved to the route", "before: `Api::get(\"/x\", handler).only_for([EDITOR])`", "after:  `Api::get(only_for([EDITOR], \"/x\"), handler)`"], code: getApi(`
+    app.api(Api::get("/x", |_ctx| async { Ok(1) }).only_for([EDITOR])).api(Api::post("/x", |_ctx, _body| async { Ok(Json::new(1)) }).only_for([EDITOR]))`) },
+  { name: "Download is told that it is part of Api::get", ok: false, want: ["`Download` is now part of `Api::get`, with who gets the answer on the path", "is `.api(Api::get(signed_in(\"/x\"), handler))`, and with `.only_for([EDITOR])` it is `.api(Api::get(only_for([EDITOR], \"/x\"), handler))`", "`Api::only_for` has moved to the route"], code: getApi(`
+    async fn report() {}
+    app.download(hermet::Download::private("/x", report).only_for([EDITOR])).download(hermet::Download::public("/y", report).cache(Cache::Ttl(60)))`) },
   { name: "a GET API for everyone does not go in the App before its cache is chosen", ok: false, want: "`App::api` cannot take `CachedApiAt`", code: getApi(`
     app.api(Api::get(shared("/x"), |_ctx| async { Ok(Text::plain("")) }))`) },
   { name: "a named load of another kind does not go at shared(…)", ok: false, want: ["expected function signature `fn(hermet::context::Page) -> _`", "found function signature `fn(BundledPage) -> _`"], code: closurePage(`

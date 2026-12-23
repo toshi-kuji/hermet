@@ -163,13 +163,14 @@ local value in `.dev.vars` (the script writes it; it is not committed):
 sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.py, tests/publishing.py, tests/posting-browser.cjs
 ```
 
-The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone and a count
-of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at `signed_in(…)` and `only_for(…)`;
+The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone, a POST API for
+any signed-in user and a count of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at
+`signed_in(…)` and `only_for(…)`;
 `tests/only-for.py` checks who may call an API with them:
 
 ```sh
 hermet build --mode local-checks
-KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py   # 105 checks
+KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py   # 114 checks
 hermet build                                                       # back to the default build
 ```
 
@@ -182,7 +183,7 @@ hermet build                                                       # back to the
 - The text and the file whose path says who gets them answer the same statuses, for a Range request and for HEAD too,
   and are never cached.
 - A handler that returns `None` answers 200 with `null` for JSON, and 404 for a text and a file.
-- Checked locally 2026-12-23 (105 checks passed).
+- Checked locally 2026-12-23 (114 checks passed).
 
 CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 

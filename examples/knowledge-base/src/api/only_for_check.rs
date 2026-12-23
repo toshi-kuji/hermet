@@ -1,6 +1,6 @@
 //! For checks, only in the build of mode local-checks (not in production): a POST API and a GET API that only the editor
-//! may call (`.only_for([EDITOR])`), a text and a file at a path that says who gets them (`signed_in(…)`,
-//! `only_for(…, [EDITOR])`), and a GET API anyone may call that says how many times the handlers ran.
+//! may call (`only_for([EDITOR], …)`), a POST API for any signed-in user (`signed_in(…)`), a text and a file at a path that
+//! says who gets them (the same two), and a GET API anyone may call that says how many times the handlers ran.
 //! `tests/only-for.py` sends requests as a guest, a writer and the editor and reads the counts: a refused request must
 //! leave them as they were, which shows the Gate answered without calling the handler.
 //!
@@ -26,15 +26,24 @@ fn calls() -> Calls {
 }
 
 /// `POST /checks/only-for/post` (editor only)
-pub async fn post(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
+pub async fn post(_ctx: context::SignedInApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
     POST_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(Json::new(calls()))
 }
 
-/// `GET /checks/only-for/get` (editor only)
-pub async fn get(_ctx: context::ApiGet) -> Result<Calls, Reject> {
+/// `POST /checks/signed-in/post` (any signed-in user): the user's own ID
+pub async fn mine(ctx: context::SignedInApiPost, _body: ApiBody) -> Result<Json<String>, Reject> {
+    SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+    Ok(Json::new(ctx.session().user.id.clone()))
+}
+
+/// `GET /checks/only-for/get` (editor only). `?none=1`: JSON whose value is `None`, `null` with 200
+pub async fn get(ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+    if ctx.query().get("none").is_some() {
+        return Ok(Text::json(&None::<Calls>)?);
+    }
     GET_CALLS.fetch_add(1, Ordering::Relaxed);
-    Ok(calls())
+    Ok(Text::json(&calls())?)
 }
 
 /// `GET /checks/signed-in/{name}/text` (any signed-in user), `GET /checks/editor/{name}/text` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.

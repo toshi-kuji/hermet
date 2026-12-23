@@ -58,8 +58,8 @@ fn posting(app: App) -> App {
 /// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.
 /// - A page whose load requires a name its route does not have, so it always answers 500 (`RouteParams::require`;
 ///   tests/reading.py with KB_CHECKS=1)
-/// - A POST API and a GET API for the editor alone, and the count of their handlers' calls (`.only_for` on APIs;
-///   tests/only-for.py)
+/// - A POST API and a GET API for the editor alone (`only_for(…)`), a POST API for any signed-in user (`signed_in(…)`), and
+///   the count of their handlers' calls (tests/only-for.py)
 /// - GET APIs whose path says who gets the answer (`signed_in(…)`, `only_for(…)`), with a text and a file; and
 ///   what a handler that returns `None` answers, for JSON, a text and a file (tests/only-for.py)
 /// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page
@@ -68,13 +68,14 @@ fn local_checks(app: App) -> App {
     use crate::{api::only_for_check, members::EDITOR};
     use hermet::{only_for, shared};
     app.page(Page::at("/checks/route-param/{id}", pages::route_check::page()).until_deploy())
-        .api(Api::post("/checks/only-for/post", only_for_check::post).only_for([EDITOR]))
-        .api(Api::get("/checks/only-for/get", only_for_check::get).only_for([EDITOR]))
+        .api(Api::post(only_for([EDITOR], "/checks/only-for/post"), only_for_check::post))
+        .api(Api::get(only_for([EDITOR], "/checks/only-for/get"), only_for_check::get))
+        .api(Api::post(signed_in("/checks/signed-in/post"), only_for_check::mine))
         .api(Api::get("/checks/only-for/calls", only_for_check::count))
         .api(Api::get(signed_in("/checks/signed-in/{name}/text"), only_for_check::text))
         .api(Api::get(signed_in("/checks/signed-in/{name}/file"), only_for_check::file))
-        .api(Api::get(only_for("/checks/editor/{name}/text", [EDITOR]), only_for_check::text))
-        .api(Api::get(only_for("/checks/editor/{name}/file", [EDITOR]), only_for_check::file))
+        .api(Api::get(only_for([EDITOR], "/checks/editor/{name}/text"), only_for_check::text))
+        .api(Api::get(only_for([EDITOR], "/checks/editor/{name}/file"), only_for_check::file))
         .api(Api::get("/checks/none/json", |_ctx| async { Ok(None::<u32>) }))
         .api(Api::get(shared("/checks/none/text"), |_ctx| async { Ok(None::<hermet::Text>) }).cache(Cache::None))
         .api(Api::get(shared("/checks/none/file"), |_ctx| async { Ok(None::<hermet::File>) }).cache(Cache::None))

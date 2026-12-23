@@ -376,17 +376,24 @@ with Dev("default") as dev:
         body, _, status = curl(*args, *(["-H", f"Cookie: {cookie}"] if cookie else [])).rpartition("\n")
         return int(status), body
     paid, free = login("limit-paid"), login("limit-free", member="free")
-    for path in ("/limited/on-the-path", "/limited/after-it"):
+    # One for a member type (only_for), and one for whoever asks (a path alone)
+    for path, members in (("/limited/on-the-path", True), ("/limited/whoever", False)):
         # The count starts again with each minute of the clock: these requests do not start near the end of one
         if time.time() % 60 > 45:
             time.sleep(61 - time.time() % 60)
-        refused = [asked(path)[0] for _ in range(4)] + [asked(path, free)[0] for _ in range(4)] + [asked(path + "?q=%zz", paid)[0] for _ in range(4)]
-        check(f"{path}: a guest gets 401, another member type 403 and a broken query 400, also more often than the limit", refused == [401] * 4 + [403] * 4 + [400] * 4, refused)
+        if members:
+            refused = [asked(path)[0] for _ in range(4)] + [asked(path, free)[0] for _ in range(4)]
+            check(f"{path}: a guest gets 401 and another member type 403, also more often than the limit", refused == [401] * 4 + [403] * 4, refused)
+        broken = [asked(path + "?q=%zz", paid)[0] for _ in range(4)]
+        check(f"{path}: a broken query is a 400, also more often than the limit", broken == [400] * 4, broken)
         got = [asked(path, paid), asked(path, paid, "-I"), asked(path, paid, "-H", "range: bytes=0-0"), asked(path, paid), asked(path, paid, "-I")]
         check(f"{path}: what was refused is not counted, a HEAD and a Range are, and the fourth is a 429", [status for status, _ in got] == [200, 200, 200, 429, 429], got)
         check(f"{path}: the handler ran for the three requests that were let in, and for no other", (got[0][1], got[2][1]) == ("1", "3"), got)
         after = [asked(path)[0], asked(path, free)[0]]
-        check(f"{path}, over the limit: a guest still gets 401 and another member type 403", after == [401, 403], after)
+        if members:
+            check(f"{path}, over the limit: a guest still gets 401 and another member type 403", after == [401, 403], after)
+        else:
+            check(f"{path}, over the limit for one user: a guest and another user have counts of their own", after == [200, 200], after)
     # A route with a value in its path has one count, not one for each value. The two routes use the same binding, and
     # what is counted at one is not counted at the other
     paid2 = login("limit-paid2")

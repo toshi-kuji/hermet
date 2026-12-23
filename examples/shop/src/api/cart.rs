@@ -133,8 +133,8 @@ pub struct AddResponse {
 }
 
 /// JSON API: `POST /api/cart` (`{"product_id":"1","qty":2}`; qty is optional) → `{"count":n}`. 401 for guests, 400 for a product that is sold out.
-pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
-    let s = ctx.session().ok_or(Reject::Login)?;
+pub async fn add_json(ctx: context::SignedInApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
+    let s = ctx.session();
     let req: AddRequest = body.json()?;
     let qty = quantity(req.qty.map(|n| n.to_string()).as_deref())?;
     // Sold out: 400. The buy form's script then sends the form itself (components/buy.html), and the form's handler

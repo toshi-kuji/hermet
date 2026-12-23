@@ -755,15 +755,15 @@ fn in_layout(f: Fragment) -> Doc { Doc { text: f.text } }
 // .map(layout) closes the body (2026-11-26: the layout returns a whole document)
 pub fn framed_page() -> hermet::BundledPageBody { hermet::PageBody::bundled(fragment_body).map(in_layout) }
 
-// A form and the two kinds of API, for .only_for(…) on each (2026-11-28)
+// A form and the two kinds of API, each for one member type (2026-11-28)
 pub async fn form(_ctx: hermet::context::Form, _form: hermet::FormData) -> std::result::Result<hermet::Redirect, hermet::Reject> {
     Err(hermet::Reject::Forbidden)
 }
-pub async fn api_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) -> std::result::Result<hermet::Json<u8>, hermet::Reject> {
+pub async fn api_post(_ctx: hermet::context::SignedInApiPost, _body: hermet::ApiBody) -> std::result::Result<hermet::Json<u8>, hermet::Reject> {
     Ok(hermet::Json::new(1))
 }
-pub async fn api_get(_ctx: hermet::context::ApiGet) -> std::result::Result<u8, hermet::Reject> {
-    Ok(1)
+pub async fn api_get(_ctx: hermet::context::SignedInApiGet) -> std::result::Result<hermet::Text, hermet::Reject> {
+    Ok(hermet::Text::json(&1)?)
 }
 "#,
     )
@@ -798,8 +798,8 @@ pub async fn api_get(_ctx: hermet::context::ApiGet) -> std::result::Result<u8, h
         .page(Page::at("/member-body", shapes::member_page()).only_for([REGULAR]).cache(Cache::Ttl(60)))
         .page(Page::at("/framed", shapes::framed_page()).until_deploy())
         .form(hermet::Form::at("/f", shapes::form).only_for([REGULAR]))
-        .api(hermet::Api::post("/api/p", shapes::api_post).only_for([REGULAR]))
-        .api(hermet::Api::get("/api/g", shapes::api_get).only_for([REGULAR]))"#,
+        .api(hermet::Api::post(hermet::only_for([REGULAR], "/api/p"), shapes::api_post))
+        .api(hermet::Api::get(hermet::only_for([REGULAR], "/api/g"), shapes::api_get))"#,
     );
     let (json, stderr) = check();
     assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true"), "{json}\n{stderr}");

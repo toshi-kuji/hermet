@@ -14,7 +14,8 @@
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
 //! | [`Form`] | the handler of a form (`Form::at`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
 //! | [`ApiGet`] | the handler of a GET API at a path alone (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
-//! | [`ApiPost`] | the handler of a POST API (`Api::post`), beside the body | `session()`, `shared()`, and the methods of `Deps` |
+//! | [`ApiPost`] | the handler of a POST API (`Api::post`) at a path alone, beside the body | `session()`, `shared()`, and the methods of `Deps` |
+//! | [`SignedInApiPost`] | the handler of a POST API for a signed-in user (`Api::post` at [`signed_in(…)`](crate::signed_in) or [`only_for(…)`](crate::only_for)), beside the body | the same; `session()` is a `&Session` |
 //! | [`SignedInApiGet`] | the handler of a GET API for a signed-in user (`Api::get` at [`signed_in(…)`](crate::signed_in) or [`only_for(…)`](crate::only_for)) | `session()`, `params()`, `query()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`SharedApiGet`] | the handler of a GET API that is the same for everyone (`Api::get` at [`shared(…)`](crate::shared)) | `params()`, `shared()` |
 //! | [`BundledApiGet`] | the same, from what is in the Worker alone (`Api::get` at [`bundled(…)`](crate::bundled)) | `params()` |
@@ -59,11 +60,13 @@
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
-//! `ctx.session()` is an `Option<&Session>`, and on [`SignedInApiGet`] a `&Session`, since a guest never reaches that handler.
+//! `ctx.session()` is an `Option<&Session>`, and on [`SignedInApiGet`] and [`SignedInApiPost`] a `&Session`, since a guest never
+//! reaches those handlers.
 //!
-//! A closure names no type for its context. An entry point with one kind of handler gives it (`Api::post(path, |ctx, body| …)`),
-//! and for a page or a GET API the kind is written on the path. `Api::get(signed_in("/receipt.pdf"), |ctx| …)` has a [`SignedInApiGet`], and
-//! `Api::get` at a path alone an [`ApiGet`]. For a page ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
+//! A closure names no type for its context. An entry point with one kind of handler gives it (`Webhook::at(path, verify, |ctx, body| …)`),
+//! and for a page or an API the kind is written on the path. `Api::get(signed_in("/receipt.pdf"), |ctx| …)` has a [`SignedInApiGet`],
+//! `Api::post(signed_in("/api/cart"), |ctx, body| …)` a [`SignedInApiPost`], and at a path alone they have an [`ApiGet`] and an
+//! [`ApiPost`]. For a page ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
 //! [`Page`], [`bundled`](crate::bundled) a [`BundledPage`], [`per_member`](crate::per_member) a [`MemberPage`], and
 //! [`per_member_bundled`](crate::per_member_bundled) a [`BundledMemberPage`], each in the site's language type when the path
 //! is from [`App::routes`](crate::App::routes). `Form::at(path, |ctx, form| …)` has a [`Form`]. On a site with languages, a form's
@@ -422,6 +425,10 @@
 //! async fn form(ctx: context::Form) {
 //!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
 //!     let _: (Option<&Session>, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
+//! }
+//! async fn signed_in_post(ctx: context::SignedInApiPost) {
+//!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
+//!     let _: (&Session, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
 //! }
 //! fn signed_in(ctx: context::SignedInApiGet) {
 //!     let _ = (ctx.bindings(), ctx.query().get("month"));
@@ -893,6 +900,40 @@ impl ApiPost {
 
 /// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`, and the others.
 impl std::ops::Deref for ApiPost {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
+    }
+}
+
+/// What the handler of a POST API at [`crate::signed_in`] or [`crate::only_for`] receives, beside the body
+/// ([`crate::ApiBody`]). As [`ApiPost`], with a session that is always there: a guest never reaches the handler.
+pub struct SignedInApiPost {
+    deps: crate::Deps,
+    session: Session,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl SignedInApiPost {
+    pub(crate) fn new(deps: crate::Deps, session: Session) -> Self {
+        SignedInApiPost { deps, session, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session, as it was when the request arrived. A `&Session`, and not an `Option`: the Gate answers a guest
+    /// 401 without calling the handler.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`, and the others.
+impl std::ops::Deref for SignedInApiPost {
     type Target = crate::Deps;
     fn deref(&self) -> &crate::Deps {
         &self.deps

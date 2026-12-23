@@ -3038,8 +3038,16 @@ fn login_d1_error(e: &Error) -> Reject {
 type ReadFn = Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
 
 enum ApiHandle {
-    Post(WriteFn),
+    Post(WriteFn, Caller),
     Get(ReadFn),
+}
+
+/// Who may call a POST API: what its path says.
+enum Caller {
+    /// Whoever asks (a path alone)
+    Anyone,
+    /// A signed-in user, and with a list one of these member types ([`signed_in`], [`only_for`])
+    SignedIn(Option<Vec<Member>>),
 }
 
 /// An API endpoint: [`Api::post`] (POST, JSON in and out) or [`Api::get`] at a path alone (GET, JSON). Callable only from
@@ -3047,7 +3055,6 @@ enum ApiHandle {
 pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
-    only_for: Option<Vec<Member>>,
     limits: Vec<crate::Limit>,
 }
 
@@ -3062,24 +3069,108 @@ impl Query {
     }
 }
 
-impl Api {
-    /// A JSON API that may change state (POST, `application/json`):
-    /// `async fn add(ctx: context::ApiPost, body: ApiBody) -> Result<Json<T>, Reject>`. The handler receives what it may
-    /// do ([`context::ApiPost`]) and, apart from it, what was sent ([`ApiBody`]).
-    pub fn post<F, Fut, T>(pattern: &str, handle: F) -> Self
-    where
-        F: Fn(context::ApiPost, ApiBody) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Json<T>, Reject>> + 'static,
-        T: serde::Serialize + 'static,
-    {
-        let handle: WriteFn = Box::new(move |deps, session, body| {
-            let fut = handle(context::ApiPost::new(deps, session), ApiBody(body));
-            Box::pin(async move {
-                let json = fut.await?;
-                json_reply(false, serde_json::to_string(&json.value), &json.cookies)
-            })
+/// What [`Api::post`] takes first: the path alone (whoever asks), or the path with who may call it: [`signed_in`] and
+/// [`only_for`].
+///
+/// `M` is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`Api::post` cannot take this route with this handler",
+    label = "not a route `Api::post` takes",
+    note = "write the path (`\"/api/cart\"`: whoever asks, a guest too), `signed_in(\"/api/cart\")` or `only_for([EDITOR], \"/api/approve\")`",
+    note = "`shared(…)` and `bundled(…)` are for an answer that is cached, and a POST is never cached"
+)]
+pub trait PostRoute<F, M = ()> {
+    #[doc(hidden)]
+    fn post_at(self, handle: F) -> Api;
+}
+
+impl<T: AsRef<str> + ?Sized, F, Fut, V> PostRoute<F, (Fut, V)> for &T
+where
+    F: Fn(context::ApiPost, ApiBody) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<Json<V>, Reject>> + 'static,
+    V: serde::Serialize + 'static,
+{
+    fn post_at(self, handle: F) -> Api {
+        let handle: WriteFn = Box::new(move |deps, session, body| json_answer(handle(context::ApiPost::new(deps, session), ApiBody(body))));
+        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Post(handle, Caller::Anyone), limits: Vec::new() }
+    }
+}
+
+impl<F, Fut, V> PostRoute<F, (Fut, V)> for SignedInRoute<'_>
+where
+    F: Fn(context::SignedInApiPost, ApiBody) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<Json<V>, Reject>> + 'static,
+    V: serde::Serialize + 'static,
+{
+    fn post_at(self, handle: F) -> Api {
+        let handle: WriteFn = Box::new(move |deps, session, body| match session {
+            Some(session) => json_answer(handle(context::SignedInApiPost::new(deps, session), ApiBody(body))),
+            // The Gate has answered a guest before the body was read (`write`): this is not reached
+            None => Box::pin(async { Err(Reject::Login) }),
         });
-        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None, limits: Vec::new() }
+        Api { pattern: fixed_write_path(self.path), handle: ApiHandle::Post(handle, Caller::SignedIn(self.only_for)), limits: Vec::new() }
+    }
+}
+
+/// The answer of a POST API from what its handler returns.
+fn json_answer<V: serde::Serialize + 'static>(answer: impl Future<Output = std::result::Result<Json<V>, Reject>> + 'static) -> Boxed<std::result::Result<Response, Reject>> {
+    Box::pin(async move {
+        let json = answer.await?;
+        json_reply(false, serde_json::to_string(&json.value), &json.cookies)
+    })
+}
+
+/// Never met: `Api::get("/x", f).only_for([EDITOR])`, as 0.13.0 had it, says at compile time how it is written now.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`Api::only_for` has moved to the route",
+    label = "the member types are written with the path",
+    note = "before: `Api::get(\"/x\", handler).only_for([EDITOR])`",
+    note = "after:  `Api::get(only_for([EDITOR], \"/x\"), handler)`, with `use hermet::only_for;` (`Api::post` in the same way)",
+    note = "the handler takes `context::SignedInApiGet` or `context::SignedInApiPost`, whose `session()` is a `&Session`. A GET returns `Text::json(&value)?` for JSON"
+)]
+pub trait OnlyForIsOnTheRoute {}
+
+impl Api {
+    /// A JSON API that may change state (POST, `application/json`). The route says who may call it, and with it what the
+    /// handler receives:
+    ///
+    /// | Written | Who | `ctx` |
+    /// |---|---|---|
+    /// | `"/api/vote"` | who asks, a guest too | [`context::ApiPost`]: the session is an `Option<&Session>` |
+    /// | [`signed_in`]`("/api/cart")` | a signed-in user; a guest gets 401 | [`context::SignedInApiPost`]: the session is a `&Session` |
+    /// | [`only_for`]`([EDITOR], "/api/approve")` | these member types; a guest gets 401, another member type 403 | the same |
+    ///
+    /// The handler receives what it may do and, apart from it, what was sent ([`ApiBody`]):
+    /// `async fn add(ctx: context::SignedInApiPost, body: ApiBody) -> Result<Json<T>, Reject>`.
+    ///
+    /// ```
+    /// use hermet::{only_for, signed_in, Api, Json, Member};
+    /// const EDITOR: Member = Member::new("editor");
+    /// # fn app(app: hermet::App) -> hermet::App {
+    /// app.api(Api::post("/api/vote", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
+    ///     .api(Api::post(signed_in("/api/cart"), |ctx, body| async move { Ok(Json::new((ctx.session().user.id.clone(), body.json::<u32>()?))) }))
+    ///     .api(Api::post(only_for([EDITOR], "/api/approve"), |ctx, _body| async move { Ok(Json::new(ctx.session().member.name())) }))
+    /// # }
+    /// ```
+    ///
+    /// Who may call it is decided right after the Origin check, before anything about the body is looked at, and the
+    /// handler is not called for anyone else. The path is fixed, at `signed_in(…)` and `only_for(…)` too: what the call is
+    /// about goes in the body.
+    pub fn post<M, F, R: PostRoute<F, M>>(route: R, handle: F) -> Api {
+        route.post_at(handle)
+    }
+
+    /// Not a way to write it: says where the member types go ([`only_for`]).
+    ///
+    /// ```compile_fail,E0277
+    /// use hermet::{Api, Member};
+    /// const EDITOR: Member = Member::new("editor");
+    /// let _ = Api::get("/report", |_ctx| async { Ok(1) }).only_for([EDITOR]);
+    /// ```
+    #[doc(hidden)]
+    pub fn only_for<M: OnlyForIsOnTheRoute>(self, _members: M) -> Self {
+        unreachable!("no type is OnlyForIsOnTheRoute")
     }
 
     /// An API for reading (GET). The route says who gets the answer, and with it what the handler receives:
@@ -3088,7 +3179,7 @@ impl Api {
     /// |---|---|---|---|
     /// | `"/api/favorites"` | who asks, a guest too | [`context::ApiGet`]: the session is an `Option<&Session>` | a value, sent as JSON |
     /// | [`signed_in`]`("/receipt.pdf")` | a signed-in user | [`context::SignedInApiGet`]: the session is a `&Session` | [`Text`] or [`File`] |
-    /// | [`only_for`]`("/report.csv", [EDITOR])` | these member types | the same | the same |
+    /// | [`only_for`]`([EDITOR], "/report.csv")` | these member types | the same | the same |
     /// | [`shared`]`("/feed.xml")` | everyone, the same answer | [`context::SharedApiGet`]: no session, cookie or query | [`Text`] or [`File`] |
     /// | [`bundled`]`("/robots.txt")` | everyone, from what is in the Worker alone | [`context::BundledApiGet`] | [`Text`] |
     ///
@@ -3098,7 +3189,7 @@ impl Api {
     /// # fn app(app: hermet::App) -> hermet::App {
     /// app.api(Api::get("/api/hello", |ctx| async move { Ok(ctx.query().get("name").map(str::to_string)) }))
     ///     .api(Api::get(signed_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }))
-    ///     .api(Api::get(only_for("/report.csv", [EDITOR]), |_ctx| async { Ok(File::bytes(FileKind::Csv, b"id\n".to_vec())) }))
+    ///     .api(Api::get(only_for([EDITOR], "/report.csv"), |_ctx| async { Ok(File::bytes(FileKind::Csv, b"id\n".to_vec())) }))
     ///     .api(Api::get(shared("/audio/{name}"), |ctx| async move {
     ///         Ok(File::r2(FileKind::Mpeg, "AUDIO", &format!("shared/{}.mp3", ctx.params().require("name")?)))
     ///     }).cache(Cache::Ttl(300)))
@@ -3126,17 +3217,6 @@ impl Api {
     /// At `shared(…)` and `bundled(…)`, see [`CachedApi`]: any site may ask, and the cache is chosen in the manifest.
     pub fn get<M, F, R: ApiRoute<F, M>>(route: R, handle: F) -> R::At {
         route.get_at(handle)
-    }
-
-    /// Only these member types can call it (`Api::post`, and `Api::get` at a path alone; the same list as a page's
-    /// `only_for`). The Gate decides before the handler is called: a guest gets 401 and another member type 403. Without it,
-    /// the handler is called for everyone, guests included, and decides itself.
-    ///
-    /// The handler's context stays the same, so its session is still an `Option<&Session>`. `Api::get(only_for(path, members), …)`
-    /// makes the same decision, and gives the handler a `&Session` ([`only_for`]).
-    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
-        self.only_for = Some(members.into_iter().collect());
-        self
     }
 
     /// A limit at the API's entrance (`Api::post` and `Api::get`): `Limit::brake(BRAKE).per_client()` or `.per_route()`.
@@ -4757,7 +4837,7 @@ type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>
 #[diagnostic::on_unimplemented(
     message = "`Api::get` cannot take this route with this handler",
     label = "not a route `Api::get` takes",
-    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `signed_in(\"/receipt.pdf\")` or `only_for(\"/report.csv\", [EDITOR])` (per user, never cached)",
+    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `signed_in(\"/receipt.pdf\")` or `only_for([EDITOR], \"/report.csv\")` (per user, never cached)",
     note = "`per_member(…)` and `per_member_bundled(…)` are for pages, and so are the kinds of `App::routes()`: a feed or a file has no language"
 )]
 pub trait ApiRoute<F, M = ()> {
@@ -4778,7 +4858,7 @@ where
             let fut = handle(context::ApiGet::new(deps, session, query));
             Box::pin(async move { json_reply(true, serde_json::to_string(&fut.await?), &[]) })
         });
-        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Get(handle), only_for: None, limits: Vec::new() }
+        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Get(handle), limits: Vec::new() }
     }
 }
 
@@ -4928,15 +5008,16 @@ impl CachedApiAt<Bundled> {
     }
 }
 
-/// The path of a GET API that answers only a signed-in user ([`signed_in`], [`only_for`]).
+/// The path of an API that answers only a signed-in user ([`signed_in`], [`only_for`]).
 #[must_use]
 pub struct SignedInRoute<'a> {
     path: &'a str,
     only_for: Option<Vec<Member>>,
 }
 
-/// The path of a GET API for a signed-in user, for [`Api::get`]: a guest gets 401, and the handler receives
-/// [`context::SignedInApiGet`], whose session is a `&Session`. Never cached. See [`SignedInApi`].
+/// The path of an API for a signed-in user, for [`Api::get`] and [`Api::post`]: a guest gets 401, and the handler receives
+/// [`context::SignedInApiGet`] or [`context::SignedInApiPost`], whose session is a `&Session`. Never cached. See
+/// [`SignedInApi`] for a GET.
 ///
 /// Such an answer has no cache to choose:
 ///
@@ -4950,16 +5031,16 @@ pub fn signed_in(path: &str) -> SignedInRoute<'_> {
 
 /// As [`signed_in`], for these member types only: a guest gets 401 and another member type 403, without the handler.
 ///
-/// It is `.only_for(…)` of an API with a path alone ([`Api::only_for`]) with the same decision and the same statuses. There
-/// the handler is one that a guest could reach without that line, so its session is an `Option<&Session>`; here the route
-/// itself lets no guest in, and the session is a `&Session`. The member types are written once:
+/// `Api::get(only_for([EDITOR], "/report"), report)`, `Api::post(only_for([EDITOR], "/approve"), approve)`. This is the one
+/// place an API says its member types; a page and a form say them with `.only_for(…)`. Written after the API, the member
+/// types come too late to give its handler a `&Session`, so that does not compile:
 ///
-/// ```compile_fail,E0599
-/// use hermet::{only_for, Api, Member, Text};
+/// ```compile_fail,E0277
+/// use hermet::{signed_in, Api, Member, Text};
 /// const EDITOR: Member = Member::new("editor");
-/// let _ = Api::get(only_for("/report", [EDITOR]), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+/// let _ = Api::get(signed_in("/report"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
 /// ```
-pub fn only_for(path: &str, members: impl IntoIterator<Item = Member>) -> SignedInRoute<'_> {
+pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> SignedInRoute<'_> {
     SignedInRoute { path, only_for: Some(members.into_iter().collect()) }
 }
 
@@ -5083,12 +5164,52 @@ pub struct SignedInApi {
 }
 
 impl SignedInApi {
+    /// As [`Api::only_for`]: says where the member types go.
+    #[doc(hidden)]
+    pub fn only_for<M: OnlyForIsOnTheRoute>(self, _members: M) -> Self {
+        unreachable!("no type is OnlyForIsOnTheRoute")
+    }
+
     /// A limit at the entrance, as [`Api::limit`]: applied after who may call it (401 and 403) and the query (400), before
     /// the handler. A request for a part of a file (Range) is a request like any other, and is counted. On a route with a
     /// `{name}` in its path, the count is the route's: `/audio/1` and `/audio/2` are counted together at `/audio/{id}`.
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
+    }
+}
+
+/// Never met: `Download`, as 0.13.0 had it, says at compile time what it is now.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`Download` is now part of `Api::get`, with who gets the answer on the path",
+    label = "written as `.api(Api::get(…))`",
+    note = "`.download(Download::private(\"/x\", handler))` is `.api(Api::get(signed_in(\"/x\"), handler))`, and with `.only_for([EDITOR])` it is `.api(Api::get(only_for([EDITOR], \"/x\"), handler))`",
+    note = "`Download::public` and `Download::public_file` are `Api::get(shared(\"/x\"), handler)`, and `Download::bundled` is `Api::get(bundled(\"/x\"), handler)`"
+)]
+pub trait DownloadIsApiGet {}
+
+/// Not a way to write it: says what each of its functions is now ([`Api::get`]).
+///
+/// ```compile_fail,E0277
+/// use hermet::{Download, Member};
+/// async fn report() {}
+/// let _ = Download::private("/report", report);
+/// ```
+#[doc(hidden)]
+pub struct Download;
+impl Download {
+    pub fn private<F: DownloadIsApiGet>(_path: &str, _handle: F) -> SignedInApi {
+        unreachable!("no type is DownloadIsApiGet")
+    }
+    pub fn public<F: DownloadIsApiGet>(_path: &str, _load: F) -> CachedApiAt<Live> {
+        unreachable!("no type is DownloadIsApiGet")
+    }
+    pub fn public_file<F: DownloadIsApiGet>(_path: &str, _load: F) -> CachedApiAt<Live> {
+        unreachable!("no type is DownloadIsApiGet")
+    }
+    pub fn bundled<F: DownloadIsApiGet>(_path: &str, _load: F) -> CachedApiAt<Bundled> {
+        unreachable!("no type is DownloadIsApiGet")
     }
 }
 
@@ -6648,6 +6769,12 @@ impl<L: SiteLocale> App<L> {
         api.add_to(self)
     }
 
+    /// Not a way to write it: [`App::api`] takes a text or a file too ([`Download`]).
+    #[doc(hidden)]
+    pub fn download<D: DownloadIsApiGet>(self, _download: D) -> Self {
+        unreachable!("no type is DownloadIsApiGet")
+    }
+
     fn add_api(mut self, api: Api) -> Self {
         if api.is_get() {
             self.check_get("GET API", &api.pattern);
@@ -7702,11 +7829,11 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         }
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
-    if let Some((handle, only_for, limits)) = app.core.apis.iter().find_map(|a| match &a.handle {
-        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref(), a.limits.as_slice())),
+    if let Some((handle, limits)) = app.core.apis.iter().find_map(|a| match &a.handle {
+        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.limits.as_slice())),
         _ => None,
     }) {
-        return read(app, req, env, &url, &path, handle, only_for, limits).await;
+        return read(app, req, env, &url, &path, handle, limits).await;
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
     // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
@@ -8028,11 +8155,11 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     }
     enum Kind<'a> {
         Form(&'a FormRoute),
-        Api(&'a WriteFn, Option<&'a [Member]>, &'a [crate::Limit]),
+        Api(&'a WriteFn, &'a Caller, &'a [crate::Limit]),
     }
     let route = app.core.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
         app.core.apis.iter().find_map(|a| match &a.handle {
-            ApiHandle::Post(h) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, a.only_for.as_deref(), &a.limits)),
+            ApiHandle::Post(h, caller) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, caller, &a.limits)),
             _ => None,
         })
     });
@@ -8068,9 +8195,11 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // Where the form was sent from: for the guest sent to log in, and for the login link of the page shown again for
     // input that is not accepted. Read here, before the body is (the headers borrow the request)
     let referer = headers.get("referer")?;
-    let only_for = match &route {
-        Kind::Form(f) => f.only_for.as_deref(),
-        Kind::Api(_, only_for, _) => *only_for,
+    // Who may send it: what is declared on the form, and what the path of the API says
+    let (signed_in, only_for) = match &route {
+        Kind::Form(f) => (false, f.only_for.as_deref()),
+        Kind::Api(_, Caller::Anyone, _) => (false, None),
+        Kind::Api(_, Caller::SignedIn(only_for), _) => (true, only_for.as_deref()),
     };
     let limits: &[crate::Limit] = match &route {
         Kind::Form(f) => &f.limits,
@@ -8079,7 +8208,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
     let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
     let mut loaded = None;
-    if only_for.is_some() {
+    if signed_in || only_for.is_some() {
         let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
         let guest_to = match &route {
@@ -8095,6 +8224,9 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         };
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), guest_to)? {
             return Ok(refused);
+        }
+        if signed_in && session.is_none() {
+            return plain(401, "Unauthorized");
         }
         loaded = Some((id, session));
     }
@@ -8999,9 +9131,9 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
 /// A GET API at a path alone (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Shared Renderer (never enters the cache).
 /// Same origin is always checked before the handler is called. Site code cannot turn this off.
 #[allow(clippy::too_many_arguments)]
-async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
+async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, limits: &[crate::Limit]) -> Result<Response> {
     let head = req.method() == Method::Head;
-    let mut res = read_inner(app, &req, env, url, path, handle, only_for, limits).await?;
+    let mut res = read_inner(app, &req, env, url, path, handle, limits).await?;
     // Refusal responses get the same Cache-Control as success
     res.headers_mut().set("cache-control", "private, no-store")?;
     // HEAD gets the same checks and the same headers, just without a body
@@ -9012,9 +9144,9 @@ async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, 
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
+async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, limits: &[crate::Limit]) -> Result<Response> {
     // A path alone has no {name}: the route is the path
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, false, only_for, limits).await? {
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, false, None, limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
