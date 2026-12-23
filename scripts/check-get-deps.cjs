@@ -214,7 +214,8 @@ for (const c of cases) {
   fs.writeFileSync(path.join(dir, "src/lib.rs"), c.code.trim() + "\n");
   const r = spawnSync("cargo", ["check", "--quiet", "--target", "wasm32-unknown-unknown", "--manifest-path", path.join(dir, "Cargo.toml")], {
     encoding: "utf8",
-    env: { ...process.env, CARGO_TARGET_DIR: target },
+    // Without colours: the compiler's lines are compared as text (CI sets CARGO_TERM_COLOR=always)
+    env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: "never" },
   });
   const out = (r.stdout || "") + (r.stderr || "");
   // A failing case passes only when it fails for the expected reason (failing for another reason proves nothing about the type guard)

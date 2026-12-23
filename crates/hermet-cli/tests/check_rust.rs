@@ -1139,6 +1139,8 @@ pub async fn with_q(ctx: context::ServerIslandWithQuery) -> Result<Option<Part>>
             .args(["check", "--format", "json", "--full"])
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", repo.join("target"))
+            // Without colours: the compiler's lines are compared as text (CI sets CARGO_TERM_COLOR=always)
+            .env("CARGO_TERM_COLOR", "never")
             .env("PATH", path_with_worker_build())
             .env_remove("HERMET_MODE")
             .output()
