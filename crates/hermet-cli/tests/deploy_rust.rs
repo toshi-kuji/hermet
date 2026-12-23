@@ -135,7 +135,7 @@ fn tools() -> PathBuf {
 /// anything else is "the build", which records the mode it was started with, writes the Worker's main file and its Wasm
 /// file and copies `static/` to the public directory (as the site's build script does in a real build); it fails if
 /// `fail-build` exists. The Wasm file says it answers the check of the manifest, unless `old-hermet` exists (a Worker
-/// built with a Hermet older than the check).
+/// built with a Hermet older than the check). It names the public files that `names-public-files` holds, if that exists.
 fn path_with_worker_build() -> std::ffi::OsString {
     write_tools();
     let mut paths = vec![tools()];
@@ -160,6 +160,10 @@ if [ -e fail-build ]; then exit 3; fi
 mkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {}; // %s\\n' \"$HERMET_MODE\" > build/index.js
 if [ -e old-hermet ]; then printf '\\000asm\\001\\000\\000\\000' > build/index_bg.wasm
 else printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' > build/index_bg.wasm; fi
+if [ -e names-public-files ]; then
+  length=$(printf '%03o' $((20 + $(wc -c < names-public-files))))
+  { printf \"\\\\000\\\\$length\\\\023hermet_public_files\"; cat names-public-files; } >> build/index_bg.wasm
+fi
 if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
 ";
 
@@ -590,6 +594,54 @@ fn a_build_is_recorded_only_when_its_worker_completes_its_manifest() {
     let mock = Mock::start();
     let (code, out) = site.hermet(&dev, &mock, "");
     assert_eq!(code, Some(0), "{out}");
+}
+
+/// The Worker names a JS file that is not in the public directory (Issue #495: the folder holds the files of a build of
+/// another kind). `build`, `deploy` and `dev` stop after their build, name the file, write no build record and upload
+/// nothing; the next build is told to write the public files again. `--no-build` stops too, and writes nothing.
+#[test]
+fn a_worker_whose_public_files_are_not_there_is_not_recorded_or_sent() {
+    let site = Site::new("public-files", "");
+    let (record, stamp) = (site.0.join(".hermet/build-record.json"), site.0.join(".hermet/rebuild-stamp"));
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/logo.png"), "logo").unwrap();
+    let names = |files: &str| fs::write(site.0.join("names-public-files"), files).unwrap();
+    let stops = |args: &[&str], token: bool, missing: &[&str]| {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert_eq!(code, Some(1), "{args:?}: {out}");
+        for url in missing {
+            assert!(out.contains(&format!("error [build.public_file] the built Worker names {url}, and the file is not in .hermet/public")), "{args:?}: {out}");
+        }
+        assert!(out.contains(&format!("({} missing)", missing.len())) && !out.contains("names /logo.png"), "{args:?}: {out}");
+        assert!(mock.writes().is_empty(), "{args:?}: {out}");
+        out
+    };
+
+    // Every file the Worker names is there: it is recorded, and nothing asks for the files again
+    names("/logo.png\n");
+    site.build("dev");
+    assert!(record.exists() && !stamp.exists());
+
+    // Two are not
+    names("/assets/cart.0123456789abcdef.js\n/logo.png\n/static/fonts.0123456789abcdef.css\n");
+    for (args, token) in [(&["build", "--mode", "dev"][..], false), (&["deploy", "--mode", "dev"][..], true), (&["dev", "--mode", "dev", "--no-watch"][..], false)] {
+        let out = stops(args, token, &["/assets/cart.0123456789abcdef.js", "/static/fonts.0123456789abcdef.css"]);
+        assert!(!record.exists() && out.contains("run the command again"), "{args:?}: {out}");
+        assert!(stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap() < std::time::Duration::from_secs(60), "{args:?}");
+        fs::remove_file(&stamp).unwrap();
+    }
+
+    // Without a build: the same check, before the record is looked at and before any request
+    names("/logo.png\n");
+    site.build("dev");
+    fs::remove_file(site.0.join(".hermet/public/logo.png")).unwrap();
+    for (args, token) in [(&["deploy", "--no-build", "--mode", "dev"][..], true), (&["dev", "--no-build", "--mode", "dev"][..], false)] {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert!(code == Some(1) && out.contains("names /logo.png, and the file is not in .hermet/public") && out.contains("build again with hermet build"), "{args:?}: {out}");
+        assert!(mock.requests().is_empty() && record.exists() && !stamp.exists(), "{args:?}: {out}");
+    }
 }
 
 /// The site is configured in cloudflare.rs and only there. With a Wrangler configuration file next to it, or without
@@ -1105,6 +1157,113 @@ fn a_new_site_checks_and_builds_as_it_is_made() {
     assert!(page.contains("<style>") && !page.contains("<script") && !page.contains("<link"), "{page}");
     // No JS is made for a site without a Client Island, and the Worker's folder has no file of one
     assert!(!site.join(".hermet/public/assets").exists() && site.join("build/index_bg.wasm").is_file());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The public directory is one folder for every kind of build, and Cargo keeps the result of the build script for each
+/// kind (Issue #495). A build of another kind in between (other features, another mode, another `HERMET_FONT_CSS`, cargo
+/// started directly) leaves its own files there: `hermet build` writes its files again, so the Worker and the folder
+/// always agree. With the same files as the last build, whatever its kind, nothing is compiled again. A file that is
+/// lost in another way stops the build with its name, and the build after it writes it again.
+#[test]
+fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
+    if !real_tools() {
+        return;
+    }
+    let (_, base, repo) = new_site("kinds");
+    let site = base.join("kinds");
+    let change = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(site.join(file)).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
+        fs::write(site.join(file), text.replace(from, to)).unwrap();
+    };
+    // A page rendered on request, a Client Island and a font. The mode default puts the Client Island JS in one file,
+    // with a feature; the mode plain, and a build without the feature, leave it in a file of its own
+    change("src/manifest.rs", ".layout(layout(\"kinds\")).prerender()", ".layout(layout(\"kinds\")).until_deploy()");
+    change("Cargo.toml", "[build-dependencies]", "[features]\nisland-bundle = [\"hermet-build/experimental-island-bundle\"]\n\n[build-dependencies]");
+    change("cloudflare.rs", "Site::new(default)\n", "Site::new(default).mode(\"plain\", plain)\n");
+    change("cloudflare.rs", "Build::prerender())", "Build::worker_build().release().features([\"island-bundle\"]))");
+    let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
+    fs::write(site.join("cloudflare.rs"), config + "\nfn plain(_: &Ctx) -> Result<Config, ConfigError> {\n    Ok(Config::new().build(Build::worker_build().release()).worker(Worker::new(\"kinds-plain\").compatibility_date(\"2026-11-13\")))\n}\n").unwrap();
+    fs::write(site.join("src/components/note.html"), "<x-note></x-note>\n<script type=\"module\">\ncustomElements.define(\"x-note\", class extends HTMLElement {});\n</script>\n").unwrap();
+    fs::create_dir_all(site.join("static/fonts")).unwrap();
+    fs::write(site.join("static/fonts/body.woff2"), "wOF2-the-font").unwrap();
+    let css = fs::read_to_string(site.join("src/global.css")).unwrap();
+    fs::write(site.join("src/global.css"), format!("@font-face {{ font-family: \"Body\"; src: url(\"fonts/body.woff2\") format(\"woff2\"); font-display: swap; }}\n{css}")).unwrap();
+
+    let log = base.join("run.log");
+    // Runs a command that must succeed; whether it compiled the site
+    let run = |script: &str| {
+        let _ = fs::remove_file(&log);
+        let status = shell(&format!("unset HERMET_FONT_CSS; export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        let output = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(status.code(), Some(0), "{script}: {output}");
+        output.contains("Compiling kinds v")
+    };
+    // The JS and CSS files in the public directory, without their hashes
+    let files = || {
+        let public = site.join(".hermet/public");
+        let mut files = Vec::new();
+        list_files(&public, &public, &mut files);
+        files.retain(|f| f.ends_with(".js") || f.ends_with(".css"));
+        files.sort();
+        files
+    };
+    let kinds = |files: &[String]| files.iter().map(|f| f.split('.').next().unwrap().to_string()).collect::<Vec<_>>();
+    // After `hermet build`: the kinds of files expected, each named by the Worker, and a build record
+    let built = |script: &str, expected: &[&str]| {
+        let compiled = run(script);
+        let files = files();
+        assert_eq!(kinds(&files), expected, "{script}");
+        let wasm = fs::read(site.join("build/index_bg.wasm")).unwrap();
+        for file in &files {
+            assert!(wasm.windows(file.len()).any(|w| w == file.as_bytes()), "{script}: the Worker does not name {file}");
+        }
+        assert!(site.join(".hermet/build-record.json").is_file(), "{script}");
+        compiled
+    };
+    let (one, own) = (&["assets/islands"][..], &["assets/note"][..]);
+
+    // The same build twice compiles once; the check without the feature writes other files, and is not run again either
+    assert!(built("hermet build", one));
+    assert!(!built("hermet build", one));
+    assert!(run("hermet check --full"));
+    assert_eq!(kinds(&files()), own);
+    assert!(!run("hermet check --full"));
+    // Features: the build writes its own file again
+    built("hermet build", one);
+    assert!(!built("hermet build", one));
+    // Modes, there and back
+    built("hermet build --mode plain", own);
+    built("hermet build", one);
+    // A build of another kind that writes the same files leaves nothing to do
+    built("hermet build --mode plain", own);
+    run("hermet check --full");
+    assert!(!built("hermet build --mode plain", own));
+    assert!(!run("hermet check --full"));
+    // cargo started directly
+    built("hermet build", one);
+    run("cargo build --target wasm32-unknown-unknown");
+    assert_eq!(kinds(&files()), own);
+    built("hermet build", one);
+    // HERMET_FONT_CSS, set for the build and not for the check
+    let font = &["assets/islands", "static/fonts"][..];
+    built("HERMET_FONT_CSS=external hermet build", font);
+    run("hermet check --full");
+    assert_eq!(kinds(&files()), own);
+    built("HERMET_FONT_CSS=external hermet build", font);
+    assert!(!built("HERMET_FONT_CSS=external hermet build", font));
+    built("hermet build", one);
+
+    // A file lost in a way no build script sees: the build names it and writes no record, and the next one repairs it
+    let lost = files().remove(0);
+    fs::remove_file(site.join(".hermet/public").join(&lost)).unwrap();
+    let _ = fs::remove_file(&log);
+    let status = shell("hermet build", &site, &repo, &log).wait().unwrap();
+    let output = fs::read_to_string(&log).unwrap();
+    assert!(status.code() == Some(1) && output.contains(&format!("error [build.public_file] the built Worker names /{lost}, and the file is not in .hermet/public")), "{output}");
+    assert!(!site.join(".hermet/build-record.json").exists(), "{output}");
+    built("hermet build", one);
     let _ = fs::remove_dir_all(&base);
 }
 

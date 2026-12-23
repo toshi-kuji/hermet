@@ -273,7 +273,9 @@ impl Artifacts {
 }
 
 /// Checks the public directory and reads what is to be sent. `None` if something is wrong or missing (the reason is printed,
-/// ending with `stopped`). Nothing is written anywhere.
+/// ending with `stopped`). Every command that builds, runs or sends a Worker comes through here, before a build record is
+/// written and before anything is uploaded. Nothing is written, except that after a build whose Worker names a file that
+/// is not there, the next build is told to write the public files again.
 fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result<Option<Artifacts>, String> {
     // Public files: with [assets], check the whole public directory and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
@@ -327,6 +329,31 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
         }
     };
     let main_module = main.file_name().and_then(|n| n.to_str()).ok_or("cannot read the name of main")?.to_string();
+    // The JS and CSS files the Worker was built with, read from its Wasm, against the public directory: a page would name
+    // a file that is not there, and the browser would get a 404 (Issue #495)
+    let mut missing = Vec::new();
+    for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
+        match target::public_files_in_wasm(&module.bytes) {
+            Ok(files) => missing.extend(files.into_iter().filter(|url| !public.iter().any(|(entries, _, _)| entries.iter().any(|e| e.path == *url)))),
+            Err(why) => {
+                println!("Failed: {why} ({name}). {stopped}");
+                return Ok(None);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        for url in &missing {
+            println!("error [build.public_file] the built Worker names {url}, and the file is not in {PUBLIC_DIR}");
+        }
+        println!("Failed: the built Worker and the public files are not of the same build ({} missing). {stopped}", missing.len());
+        if no_build {
+            println!("  build again with hermet build");
+        } else {
+            hermet_build::request_rebuild(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
+            println!("  run the command again: the next build writes the public files again");
+        }
+        return Ok(None);
+    }
     // The Durable Object classes the mode declares against what the built Worker exports: Cloudflare refuses the upload
     // when they disagree, and a class declared deleted loses its data. Read only when the mode declares a class
     if !me.durable_object_classes().is_empty() {
