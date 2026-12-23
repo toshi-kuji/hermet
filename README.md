@@ -688,7 +688,7 @@ pub fn app() -> App {
         .page(Page::at("/offers", offers::page()).only_for([REGULAR, VIP]).cache(Cache::Ttl(600)))
         // State-changing entry points (the Gate checks Origin and more before calling them)
         .form(Form::at("/cart/add", cart::add))
-        .api(Api::post("/api/cart", cart::add_json))
+        .api(Api::post(signed_in("/api/cart"), cart::add_json))
 }
 ```
 
@@ -1858,9 +1858,9 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
 
 Wire it in the declaration of the template that holds its placeholder (`data-island="cart"`), on the page or in the layout: `hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });`. The manifest does not mention it.
 
-**GET entry points (Server Islands, `Api::get`, a WebSocket route's function) cannot change sessions or purge.** Their contexts (`context::ServerIsland`, `context::ApiGet`, `context::SignedInApiGet`, `context::WebSocket`) offer only `bindings()`, `shared()` and `cookie()` of what forms get, and those of `Api::get` at `shared(…)` and `bundled(…)` less. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms (`context::Form`) and `Api::post` (`context::ApiPost`) have, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
+**GET entry points (Server Islands, `Api::get`, a WebSocket route's function) cannot change sessions or purge.** Their contexts (`context::ServerIsland`, `context::ApiGet`, `context::SignedInApiGet`, `context::WebSocket`) offer only `bindings()`, `shared()` and `cookie()` of what forms get, and those of `Api::get` at `shared(…)` and `bundled(…)` less. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms (`context::Form`) and `Api::post` (`context::ApiPost`, `context::SignedInApiPost`) have, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
 
-- Read the signed-in user from `ctx.session()`. It is an `Option<&Session>`, and in `Api::get` at `signed_in(…)` or `only_for(…)` a `&Session`: a guest is answered 401 before that handler.
+- Read the signed-in user from `ctx.session()`. It is an `Option<&Session>`, and in an API at `signed_in(…)` or `only_for(…)` a `&Session`: a guest is answered 401 before that handler.
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
 - A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `ctx.bindings()`), not `&Deps`.
 
@@ -2793,8 +2793,8 @@ pub async fn add(ctx: context::Form, form: FormData) -> Result<Redirect, Reject>
 **JSON API (`Api::post`)**
 
 ```rust
-// Manifest
-.api(Api::post("/api/cart", api::cart::add_json))
+// Manifest. signed_in: a guest gets 401, and the handler is not called
+.api(Api::post(signed_in("/api/cart"), api::cart::add_json))
 
 #[derive(serde::Deserialize)]
 pub struct AddRequest { product_id: String, qty: Option<u32> }
@@ -2803,15 +2803,23 @@ pub struct AddRequest { product_id: String, qty: Option<u32> }
 pub struct AddResponse { count: u32 }
 
 // POST /api/cart {"product_id":"1","qty":2} → {"count":3}
-pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
-    let s = ctx.session().ok_or(Reject::Login)?; // guests get 401
+pub async fn add_json(ctx: context::SignedInApiPost, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
     let req: AddRequest = body.json()?;          // 400 if the body is not valid JSON for this type
-    let count = add_item(&ctx, &s.user.id, &req.product_id, req.qty.unwrap_or(1)).await?;
+    let count = add_item(&ctx, &ctx.session().user.id, &req.product_id, req.qty.unwrap_or(1)).await?;
     Ok(Json::new(AddResponse { count }))         // 200, application/json
 }
 ```
 
-- `ctx: context::ApiPost` (`use hermet::context;`) is what the handler may do: `session()` (`None` for a guest), `bindings()`, `shared()`, `cookie(name)`, `sessions()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `limit(…)` and `limit_exact(…)`. What was sent is the argument after it.
+- **Who may call it is written on its path**, and with it what the handler receives:
+
+  | Path | Who may call it | The handler's `ctx` |
+  |---|---|---|
+  | `"/api/vote"` | Whoever asks, a guest included | `context::ApiPost`: `session()` is an `Option<&Session>` |
+  | `signed_in("/api/cart")` | A signed-in user; a guest gets 401 | `context::SignedInApiPost`: `session()` is a `&Session` |
+  | `only_for([EDITOR], "/api/approve")` | These member types; a guest gets 401, another member type 403 | The same |
+
+  The Gate decides right after the Origin check, before it looks at the body's size or type. A closure needs no types: `Api::post(signed_in("/api/cart"), |ctx, body| async move { … })`. The functions are in `hermet` (`use hermet::{only_for, signed_in};`), and a [GET API](#api-get-kinds) takes the same two.
+- `ctx` (`use hermet::context;`) is what the handler may do: `session()`, `bindings()`, `shared()`, `cookie(name)`, `sessions()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `limit(…)` and `limit_exact(…)`. What was sent is the argument after it.
 - The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
 - Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
 - To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit whose end is known: `ctx.limit_exact` returns it), `Internal(e)` 500 (the reason goes only to the log), `Unavailable` 503 (something the request needs does not answer now: `ctx.limit_exact` returns it when D1 cannot count). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
@@ -2932,7 +2940,7 @@ pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddRe
   - **The wording** is Hermet's, in English (`Reason::text()`: "This field is required.", "Too long: at most 100 characters."), unless the site gives its own: `state.worded(|field, reason| …)` takes one function for the whole site, which returns the text for a field and a `Reason` (`Reason::Missing`, `Reason::TooLong { max }`, …) or `None` to keep Hermet's. `Reason` is `#[non_exhaustive]`: the function needs a `_ =>` arm.
   - The `maxlength` and `required` of the HTML are written by the site, beside the rules: nothing compares the two (`examples/min-form` has a test that does). The JSON body of `Api::post` is not read this way: it is `serde`'s.
   - No crate is added to the site's Wasm for this. `examples/min-form` (a hint and a reason under each field), `examples/contact` (a named form) and the knowledge base's posting form (the site's own check of the tags, and a reason about the whole form) use it.
-- **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. (A GET API can also have them on its path, `Api::get(only_for(path, […]), …)`: see [the two ways](#member-types-of-a-get-api) below.) Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::guest_redirect`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form or an API alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
+- **Only some member types.** `Form::at(…)` takes the same `.only_for([…])` as a page, and an API has the member types on its path (`Api::post(only_for([EDITOR], "/api/approve"), …)`, and `Api::get` in the same way), as they also decide what its handler receives. The Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::guest_redirect`, and for an API, a guest gets 401. Without `only_for` (and, for an API, `signed_in`), the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form or an API alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
   ```rust
   .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
   .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
@@ -2965,7 +2973,7 @@ pub async fn list(ctx: context::ApiGet) -> Result<Favorites, Reject> {
 - A GET can be triggered by a link, a prefetch, or a browser retry. **Recording a view is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.** The handler returns only a value, so it cannot set cookies. Its context has no session operations and no purge, as a Server Island's has none (Server Islands also run on every GET, so the same rule applies).
 - One path can have one GET API and one POST API. A POST to a path with only a GET API gets 405 (`Allow: GET, HEAD`). HEAD is answered with the same checks and headers and no body.
 
-**GET API: who gets the answer (`shared`, `bundled`, `signed_in`, `only_for`)**
+<a id="api-get-kinds"></a>**GET API: who gets the answer (`shared`, `bundled`, `signed_in`, `only_for`)**
 
 With a path alone, `Api::get` answers JSON to whoever asks and never caches it. A text or a file is a GET API too, with who gets it written on its path:
 
@@ -2973,7 +2981,7 @@ With a path alone, `Api::get` answers JSON to whoever asks and never caches it. 
 |---|---|---|---|---|
 | `"/api/favorites"` | Whoever asks, a guest included | Never | `context::ApiGet`: `session()` is an `Option<&Session>` | A value, sent as JSON |
 | `signed_in("/my/posts.csv")` | A signed-in user; a guest gets 401 | Never | `context::SignedInApiGet`: `session()` is a `&Session` | `Text` or `File` |
-| `only_for("/audio/{id}", [READER])` | These member types; a guest gets 401, another member type 403 | Never | The same | `Text` or `File` |
+| `only_for([READER], "/audio/{id}")` | These member types; a guest gets 401, another member type 403 | Never | The same | `Text` or `File` |
 | `shared("/sitemap.xml")` | Everyone, the same answer | `.cache(…)`, required | `context::SharedApiGet`: `params()` and `shared()` | `Text` or `File` |
 | `bundled("/robots.txt")` | Everyone, from what is in the Worker alone | `.cache(…)` or `.until_deploy()`, required | `context::BundledApiGet`: `params()` | `Text` |
 
@@ -2989,16 +2997,6 @@ With a path alone, `Api::get` answers JSON to whoever asks and never caches it. 
   | `Ok(None)` of an `Option<File>` | (does not compile) | 404 |
 
   "There is no value" is an answer for an API that its own page reads; a text or a file that is not there has no body to send. A closure whose every answer is `Ok(None)` has to say which it would have been, `Ok(None::<Text>)` or `Ok(None::<File>)`. Without it the compiler stops with `type annotations needed` and proposes arguments for `Api::get::<…>`: write the type at the `None` in place of them. (At `bundled(…)` there is only `Text`, and `Ok(None)` is enough.)
-
-<a id="member-types-of-a-get-api"></a>**Member types of a GET API: `.only_for([…])` after it, or `only_for(path, […])` on its path.** The Gate decides the same way, with the same statuses. They differ in what the handler is:
-
-| | `Api::get("/api/reports", f).only_for([EDITOR])` | `Api::get(only_for("/reports.csv", [EDITOR]), f)` |
-|---|---|---|
-| Answers | JSON | A text or a file, with Range for a file |
-| `ctx.session()` | `Option<&Session>`: without the `.only_for(…)` line, a guest reaches the same handler | `&Session`: the route lets no guest in |
-| Path | Fixed | May have `{name}` parts |
-
-Use the first for the JSON a page's own component reads, and the second for what a user opens, plays or saves. For JSON with a `&Session`, return `Text::json(&value)?` from the second. The member types are written in one of the two places: the second has no `.only_for(…)` method.
 
 **Public text (`robots.txt`, `sitemap.xml`, RSS, public JSON)**
 
@@ -3047,7 +3045,7 @@ pub async fn shared(ctx: context::SharedApiGet) -> Result<Option<File>> {
 
 ```rust
 // Manifest
-.api(Api::get(only_for("/audio/{slug}/{num}", [READER]), api::audio::article))
+.api(Api::get(only_for([READER], "/audio/{slug}/{num}"), api::audio::article))
 .api(Api::get(signed_in("/my/posts.csv"), api::posts::csv).limit(Limit::brake(BRAKE).per_client()))
 
 pub async fn article(ctx: context::SignedInApiGet) -> Result<Option<File>, Reject> {
@@ -3059,7 +3057,7 @@ pub async fn article(ctx: context::SignedInApiGet) -> Result<Option<File>, Rejec
 
 - `ctx: context::SignedInApiGet` has `session()` (a `&Session`), `params()`, `query()`, `bindings()`, `shared()` and `cookie(name)`, and as `context::ApiGet` no session operations, purge, email or queue.
 - It runs only in the Gate and is never cached. Responses, including rejections, carry `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`.
-- **Login is required.** Without a session, Hermet returns 401 without calling the handler. `only_for(path, […])` narrows access further to certain member types; at `signed_in(path)` any signed-in user is allowed.
+- **Login is required.** Without a session, Hermet returns 401 without calling the handler. `only_for([…], path)` narrows access further to certain member types; at `signed_in(path)` any signed-in user is allowed.
 - **The session and the member type are checked on every Range request.** The playback URL does not change. A logout or a revoked permission takes effect from the next Range request (what the browser has already fetched keeps playing locally). Guests get 401 and disallowed member types get 403; there is no redirect to the login page (an `<audio>` element could not come back from it).
 - **The order of the checks** is that of a GET API with a path alone: the same origin (403), who may ask (401, 403), the query (a malformed one is a 400), the limits of `.limit(…)` (429), then the handler. A HEAD and a Range request each count as a request.
 - For a file, Range requests are honored (206 with `Content-Range`; 416 when out of range). Without Range, the response is 200 with the whole file. HEAD ignores Range and returns 200 with the full `Content-Length` (HTTP defines Range handling only for GET). A Range with `If-Range` is not honored; the whole file is returned with 200 (no ETag is issued yet). R2 files are streamed without being loaded into Wasm memory, with `Content-Length` set. R2 is read once per Range request (the range and the size come from the same read, so replacing the file mid-stream cannot mix a range with content from a different version). Only when the range falls outside the file is there a second read, to learn the size. A `Text` is always sent whole.
@@ -3347,7 +3345,7 @@ socket.send(JSON.stringify({ text: "hello" }));
 
   A refusal that comes after the value was read (an empty post, a member who may not do this) is the site's, in its callback.
 - **A message from the room that is over the largest size is sent to no one**: `send_to_room` and `reply` answer `RoomSendError::TooLarge` with both sizes, and the connections stay open.
-- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::ApiPost`, `context::Webhook`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
+- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::ApiPost`, `context::SignedInApiPost`, `context::Webhook`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
 
 **Members**
 
@@ -3462,7 +3460,7 @@ pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
 - **What the count is kept for is always written**; a `Limit::brake(…)` without it does not compile as a limit.
   - `per_client()`: the user's ID when signed in, otherwise the connecting IP. The IP is read from `cf-connecting-ip`, which Cloudflare sets, and from no other header. Many people can share one IP, which is why this suits a loose brake and not a small number.
   - `per_route()`: one count for the route, whoever sends. It protects what the route feeds; one sender who uses it up stops everyone until the period ends.
-  - At a route with a `{name}` in its path, a GET API (`Api::get(only_for("/audio/{id}", […]), …)`) or a WebSocket route (`"/rooms/{room}/ws"`), both count for the route as the manifest writes it: `/audio/1` and `/audio/2` are counted together, and so are the handshakes into every room.
+  - At a route with a `{name}` in its path, a GET API (`Api::get(only_for([…], "/audio/{id}"), …)`) or a WebSocket route (`"/rooms/{room}/ws"`), both count for the route as the manifest writes it: `/audio/1` and `/audio/2` are counted together, and so are the handshakes into every room.
   - The key carries the method and the route, so two routes that use one binding do not share a count.
 - **A call in the handler: `ctx.limit(BINDING, key).await?`**, for a key that is known only once the body is read, such as the account typed into a login form. It answers `Reject::TooManyRequests` (429) when the binding refuses. The key is used as written: two routes that call one binding with the same key share a count. It is on the context of a form and of an `Api::post`.
 - **When the binding fails to answer, the request passes** and the error is logged. A brake is best effort; it does not close the form. A name that is not a Rate Limiting binding of the Worker is different: it is a mistake in the site (a misspelled plain name, say), and it answers 500 with the reason in the log, on a declared limit and in `ctx.limit` alike, so that a limit that was written is never silently off. The generated constants (`hermet::bindings!()`) cannot be misspelled.
@@ -3756,7 +3754,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::SignedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::SignedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only; what 0.13.0 had (.only_for(…) after an API, Download) does not compile and is told how it is written now (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -3939,7 +3937,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | A tag's pages (`/tags/{tag}`): the default view cached by the Shared Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/reading.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
 | Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
 | Posting, review and publishing: a writer's form (an input that fails comes back with its text and reasons), the editor's approval that writes the article and purges the cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage (2026-11-29; the cached page and the purge on its stand-in): CI (the first two), local. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
-| `.only_for` on a POST API and a GET API: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-11-29) |
+| A POST API at `signed_in(…)`, and a POST API and a GET API at `only_for(…)`: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-12-23) |
 | A text and a file at `signed_in(…)` and `only_for(…)`: 401 for a guest, 403 for another member type, 200 for the right one, for a GET, a HEAD and a Range request; the handler not called for what is refused; never cached. `None`: 200 with `null` for JSON, 404 for a text and a file | the same | the same | `hermet dev` with local storage: CI, local (2026-12-23) |
 | Its tables and sample data, with `hermet d1 migrate` | `db/migrations/DB/` | `--plan` before and after applying | Production, by hand (2026-11-28) |
 
@@ -3956,7 +3954,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/shared-kv-checks` | A KV the Shared Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 | `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`), without and with Server Islands: which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the placeholders of the kept page with Server Islands and their fragments, the purge); `tests/deploys.cjs` (deploys the site seven times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template, the layout of the page with Server Islands) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
 | `examples/languages-checks` | The cache and the purges of a page in languages: one entry per language, `Purge::Page` of one language's URL and `Lang::purges` for every language, a cached 404 before a translation, a page kept across deploys, a page at its path only (`.unlocalized()`), from a form and from a queue's consumer. A form in the language of its page (`context::Form<Lang>`, `{hermet:lang-field}`): the field in the form, in a part of the `load` and in a Server Island, the redirect and the page shown again (422) in the form's language with the reasons in it (`FormState::worded` with `ctx.locale()`), the 400s of the field, an Island of another language type on the page shown again (500, no Island run), and the field where no language is known. Logging in by email in the visitor's language (`EmailLogin::with_locale`): the guest redirect per language, the pages shown again, the email and the code page in the form's language, `next` kept as it was sent, the 400s of the field before an email or a count, and a flow without `with_locale` | `src/lib.rs` | `tests/local.py` (on `hermet dev`: what the Shared Renderer's cache answers, MISS or HIT, and the text each copy was rendered with; `hermet dev queue`; the emails `hermet dev` keeps as files) | CI, manual and PR |
-| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered, and that the Gate tells the room of a connection in a header of its own (one the browser sends is not used); who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), which a route with a room's name in its path counts for all its rooms together, with `Limit::brake` and with `Limit::exact`; what a callback reads of the member; the same limit on a GET API, with its member types on the path (`only_for(…)`) and after it (`.only_for(…)`): it is applied after who may ask and after the query, before the handler, and at a route with a `{name}` in its path the values share one count; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; an expiry that comes while the next connection is being accepted, which leaves that connection its own; a login that fails (values that are refused, an earlier session that cannot be ended), which leaves the earlier session and its connection as they were and stores no new session, and the state of the closing a login answers (`start_with_disconnect`); a logout sent with another user's tag in the cookie, which closes the connections of the session's owner and no one else's; a connection the room has closed and whose browser has not answered yet, from which no message is passed on; a connection that ends with an error and then closes, whose departure `closed` reports once; a room of before the header (pre-release `main`), whose refusal the Gate answers 503 with nothing put into the URL; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices, with the times at which the record's alarm tells the room again; a record that does not answer: the three tries within a call, `Unrecorded` and the errors, and an answer that is lost after the record saved; the room's own check of the session store: a session whose end never reached the record is closed at the next send a minute after it was last confirmed (and its message reaches no callback), a marker that cannot be read holds back the one connection and closes none, how many keys a check reads (also more than the 100 of one operation), who is held back in the 10 seconds a room waits after a failed read (at the real interval), and what waits for a room while a read does not answer; a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent again does; a logout with an ID the session KV does not show: a handshake of that session after it, or overlapping it, opens no connection, a session made by logging in again connects, and the 64 such ends a user's record keeps; a logout form that sends the visitor to a page of the site when the logout could not be confirmed, with no cookie deleted, and in Chromium (`tests/logout.cjs`) that page as the visitor sees it and the logout sent again from it (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). A mode whose routes are stopped, started on the storage the mode with the routes left, and a build whose manifest registers no route any more: the end of a session still reaches the record and the rooms. And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/logout.cjs` (Chromium, against `hermet dev`); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
+| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered, and that the Gate tells the room of a connection in a header of its own (one the browser sends is not used); who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), which a route with a room's name in its path counts for all its rooms together, with `Limit::brake` and with `Limit::exact`; what a callback reads of the member; the same limit on a GET API, for a member type (`only_for(…)`) and for whoever asks (a path alone): it is applied after who may ask and after the query, before the handler, and at a route with a `{name}` in its path the values share one count; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; an expiry that comes while the next connection is being accepted, which leaves that connection its own; a login that fails (values that are refused, an earlier session that cannot be ended), which leaves the earlier session and its connection as they were and stores no new session, and the state of the closing a login answers (`start_with_disconnect`); a logout sent with another user's tag in the cookie, which closes the connections of the session's owner and no one else's; a connection the room has closed and whose browser has not answered yet, from which no message is passed on; a connection that ends with an error and then closes, whose departure `closed` reports once; a room of before the header (pre-release `main`), whose refusal the Gate answers 503 with nothing put into the URL; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices, with the times at which the record's alarm tells the room again; a record that does not answer: the three tries within a call, `Unrecorded` and the errors, and an answer that is lost after the record saved; the room's own check of the session store: a session whose end never reached the record is closed at the next send a minute after it was last confirmed (and its message reaches no callback), a marker that cannot be read holds back the one connection and closes none, how many keys a check reads (also more than the 100 of one operation), who is held back in the 10 seconds a room waits after a failed read (at the real interval), and what waits for a room while a read does not answer; a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent again does; a logout with an ID the session KV does not show: a handshake of that session after it, or overlapping it, opens no connection, a session made by logging in again connects, and the 64 such ends a user's record keeps; a logout form that sends the visitor to a page of the site when the logout could not be confirmed, with no cookie deleted, and in Chromium (`tests/logout.cjs`) that page as the visitor sees it and the logout sent again from it (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). A mode whose routes are stopped, started on the storage the mode with the routes left, and a build whose manifest registers no route any more: the end of a session still reaches the record and the rooms. And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/logout.cjs` (Chromium, against `hermet dev`); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
 
 ### Local vs. production
 
@@ -4065,10 +4063,10 @@ The `load` of a page, a Server Island, the handlers of forms, APIs, webhooks, qu
 | `Page::at`, `PageBody::per_member_bundled` | `(member: Member)`, `(params: RouteParams, member: Member)` | `(ctx: context::BundledMemberPage)` |
 | A template's `islands { … }` | `(deps: GetDeps, session: Option<Session>, params: RouteParams)` | `(ctx: context::ServerIsland)` |
 | The same, `with query(…)` | `(deps: GetDeps, session: Option<Session>, params: RouteParams, query: Query)` | `(ctx: context::ServerIslandWithQuery)` |
-| `Api::get` | `(deps: GetDeps, session: Option<Session>, query: Query)` | `(ctx: context::ApiGet)` |
-| `Api::post` | `(deps: Deps, session: Option<Session>, body: ApiBody)` | `(ctx: context::ApiPost, body: ApiBody)` |
+| `Api::get` | `(deps: GetDeps, session: Option<Session>, query: Query)` | `(ctx: context::ApiGet)`, and `(ctx: context::SignedInApiGet)` at `only_for(…)` |
+| `Api::post` | `(deps: Deps, session: Option<Session>, body: ApiBody)` | `(ctx: context::ApiPost, body: ApiBody)`, and `(ctx: context::SignedInApiPost, body: ApiBody)` at `only_for(…)` |
 | `Form::at` | `(deps: Deps, session: Option<Session>, form: FormData)` | `(ctx: context::Form, form: FormData)` |
-| `Download::private`, now `Api::get(signed_in(…), …)` | `(deps: GetDeps, session: Session, params: RouteParams)` | `(ctx: context::SignedInApiGet)` |
+| `Download::private`, now `Api::get(signed_in(…), …)` or `Api::get(only_for(…), …)` | `(deps: GetDeps, session: Session, params: RouteParams)` | `(ctx: context::SignedInApiGet)` |
 | `Download::public`, `Download::public_file`, now `Api::get(shared(…), …)` | `(shared: Shared, params: RouteParams)` | `(ctx: context::SharedApiGet)` |
 | `Download::bundled`, now `Api::get(bundled(…), …)` | `(params: RouteParams)` | `(ctx: context::BundledApiGet)` |
 | `hermet::websocket_route!` | `(deps: GetDeps, session: Option<Session>, params: RouteParams)` | `(ctx: context::WebSocket)` |
@@ -4093,19 +4091,48 @@ In the function, with `use hermet::context;`:
 - A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. For a page, write its kind on the path: `Page::at("/products", |shared: Shared| …)` is `Page::at(shared("/products"), |ctx| …)`, and in the same way `bundled(…)`, `per_member(…)` or `per_member_bundled(…)`, with `use hermet::shared;`. A page that reads the site's language takes them from `site.routes()`. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` needs no types on a site without languages, `|ctx, form| async move { … }`. On a site with languages it says whether it reads the language ([Languages of a site](#languages-of-a-site)): `Form::at(routes.form("/contact"), |ctx, form| …)` reads it, and `Form::at("/newsletter", |ctx: context::Form, form| …)` does not.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
-`App::download` and `Download` are gone: a text or a file is a GET API whose path says who gets the answer ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). In the manifest:
+<a id="upgrading-api-routes"></a>Who may call an API, and who gets its answer, is now written on its path ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). `.only_for(…)` after an API, `App::download` and `Download` are gone, with no version in between that takes both forms. In the manifest:
 
-| Before | Now |
+| In 0.13.0 | In 0.14.0 |
 |---|---|
-| `.download(Download::public("/sitemap.xml", f).cache(…))` | `.api(Api::get(shared("/sitemap.xml"), f).cache(…))` |
-| `.download(Download::public_file("/audio/{id}", f).cache(…))` | `.api(Api::get(shared("/audio/{id}"), f).cache(…))` |
-| `.download(Download::bundled("/robots.txt", f).until_deploy())` | `.api(Api::get(bundled("/robots.txt"), f).until_deploy())` |
-| `.download(Download::private("/my/posts.csv", f))` | `.api(Api::get(signed_in("/my/posts.csv"), f))` |
-| `.download(Download::private("/audio/{id}", f).only_for([READER]))` | `.api(Api::get(only_for("/audio/{id}", [READER]), f))` |
+| `.api(Api::get("/x", f).only_for([EDITOR]))` | `.api(Api::get(only_for([EDITOR], "/x"), f))` |
+| `.api(Api::post("/x", f).only_for([EDITOR]))` | `.api(Api::post(only_for([EDITOR], "/x"), f))` |
+| `.download(Download::private("/x", f))` | `.api(Api::get(signed_in("/x"), f))` |
+| `.download(Download::private("/x", f).only_for([EDITOR]))` | `.api(Api::get(only_for([EDITOR], "/x"), f))` |
+| `.download(Download::public("/x", f).cache(…))` | `.api(Api::get(shared("/x"), f).cache(…))` |
+| `.download(Download::public_file("/x", f).cache(…))` | `.api(Api::get(shared("/x"), f).cache(…))` |
+| `.download(Download::bundled("/x", f).until_deploy())` | `.api(Api::get(bundled("/x"), f).until_deploy())` |
 
-- `use hermet::{bundled, only_for, shared, signed_in};` are the four functions. `.tags(…)` and `.not_found_ttl(…)` stay where they were.
-- What the handler returns does not change (`Option<Text>`, `Option<File>`), and it may now also be a `Text` or a `File` without the `Option`. URLs, headers and what is cached do not change either, and neither do the statuses, with one exception: a query that cannot be decoded (`?q=%zz`), ignored before, is a 400 at `signed_in(…)` and `only_for(…)`, after the 401 and the 403. A handler there may also return a `Text`, and has `ctx.query()`.
-- `Api::get("/api/…", …)` with a path alone does not change.
+- `use hermet::{bundled, only_for, shared, signed_in};` are the four functions. `.limit(…)`, `.tags(…)` and `.not_found_ttl(…)` stay where they were.
+- **The compiler names the new form.** For `.only_for(…)` after an API and for each function of `Download`, the message shows how the line is written now. A handler that still takes the old arguments is an error of its own beside it.
+- **Pages and forms do not change**: `Page::at(…).only_for([…])` and `Form::at(…).only_for([…])` stay as they are. So does an API with a path alone and no `.only_for(…)`.
+
+What changes in the handler and in its answer:
+
+- **`ctx.session()` is a `&Session`** in an API at `only_for(…)` or `signed_in(…)`, where the session was an `Option<Session>` after `.only_for(…)`. Remove the `.ok_or(Reject::Login)?`: Hermet answers a guest before the handler.
+- **A GET API for some member types returns its JSON as `Text::json(&value)?`**, and its handler a `Result<Text, Reject>`. Returning the value itself is for a path alone.
+
+  ```rust
+  // 0.13.0, with .only_for([EDITOR]) after the API
+  pub async fn reports(deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<Vec<Report>, Reject> {
+      Ok(all_reports(deps.bindings()).await?)
+  }
+  // 0.14.0, at only_for([EDITOR], "/x")
+  pub async fn reports(ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+      Ok(Text::json(&all_reports(ctx.bindings()).await?)?)
+  }
+  ```
+
+- **`None` of an `Option<Text>` or an `Option<File>` is a 404.** A handler that returned an `Option<Report>` answered `null` with 200 when it was `None`. To keep that, give the `Option` itself to `Text::json`:
+
+  | The handler returns, with `report: Option<Report>` | When it is `None` |
+  |---|---|
+  | `Ok(Text::json(&report)?)`, as in 0.13.0 | 200, `null` |
+  | `Ok(match report { Some(report) => Some(Text::json(&report)?), None => None })` | 404 |
+
+- The body, the statuses and `Content-Type: application/json` of such a JSON answer stay as they were. It also carries `Content-Security-Policy: default-src 'none'; sandbox` now, as every answer at `signed_in(…)` and `only_for(…)` does.
+- An `Api::post` returns `Json<T>` as before. One whose handler begins by refusing a guest can go to `signed_in("/x")` and take `context::SignedInApiPost`: a guest is then answered 401 before the body is looked at.
+- What was a `Download` returns what it returned (`Option<Text>`, `Option<File>`), and may now also return a `Text` or a `File` without the `Option`. Its URL, headers and cache do not change, and neither do its statuses, with one exception: a query that cannot be decoded (`?q=%zz`), ignored before, is a 400 at `signed_in(…)` and `only_for(…)`, after the 401 and the 403. A handler there also has `ctx.query()`.
 
 A limit on a WebSocket route with a `{name}` in its path now counts for the route. This changes no code and stops no build, so check the numbers of such a route before you deploy:
 
@@ -4166,7 +4193,11 @@ hermet agents >> CLAUDE.md           # into a file the site keeps for another ag
 - **A first line counts only as a line of its own**, at the start of the line and outside a fenced code block: a file that shows the line as an example is not changed.
 - The notes name the version of the `hermet` that wrote them and nothing about the site: a site that builds with another version of Hermet than the command is told so by the warning `site.hermet_version`.
 
-**What a version number promises.** Hermet is at 0.x: a new version can change something a site uses. What a site has to change for a version is listed in the release notes of that version.
+**What a version number promises.** Hermet is at 0.x: a new version can change something a site uses. Until 1.0:
+
+- **A breaking change comes in a minor version** (0.13 to 0.14), and not in a patch version (0.14.0 to 0.14.1).
+- **It comes with how to change a site.** The release notes list what a site has to change, and "Upgrading from …" above has the steps.
+- **An API that no longer fits is not kept for compatibility alone.** It is replaced, so that there is one natural way to write each thing.
 
 ### hermet deploy
 
