@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, Api, ApiBody, App, Cache, Deps, Download, File, FileKind, Form, FormData, GetDeps, Json, LocalUrl, Redirect, Reject, Room, WebSocketRoute, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
+use hermet::{context, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, Download, File, FileKind, Form, FormData, GetDeps, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -162,6 +162,47 @@ async fn room(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
     Ok(Room::named(ctx.params().require("room")?))
 }
 
+// What nobody is signed in for: a webhook, a queue's consumer, the scheduled job and the callbacks of a room
+
+async fn webhook(ctx: context::Webhook, body: WebhookBody) -> std::result::Result<(), Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.purge(&[]).await?);
+    body.json::<u32>().map(|_| ())
+}
+
+const NOTIFY: Consumer = Consumer::of("NOTIFY", "context-types-jobs");
+const RESIZE: Consumer = Consumer::of("RESIZE", "context-types-images");
+const SHORT: Consumer = Consumer::of("SHORT", "context-types-short");
+
+/// One handler serves both ways to register a consumer
+async fn consumer(ctx: context::Queue, job: String) -> std::result::Result<(), Retry> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.purge(&[]).await?);
+    if job.is_empty() { Err(Retry::because("an empty job")) } else { Ok(()) }
+}
+
+async fn cron(ctx: context::Cron) -> Result<()> {
+    let _ = (ctx.bindings(), ctx.shared_d1("DB")?, ctx.shared_kv("NOTICES")?);
+    ctx.purge_later(&[]).await
+}
+
+async fn opened(ctx: context::Room<String>, connection: Connection<String>) -> Result<()> {
+    Ok(connection.reply(&format!("{} {}", ctx.route_id(), ctx.room())).await?)
+}
+
+async fn message(ctx: context::Room<String>, _from: Connection<String>, text: String) -> Result<()> {
+    ctx.storage().put("last", &text).await?;
+    Ok(ctx.send_to_room(&text).await?)
+}
+
+async fn closed(ctx: context::Room<String>, connection: ClosedConnection) -> Result<()> {
+    Ok(ctx.send_to_room(&connection.id().to_string()).await?)
+}
+
+async fn from_handler(ctx: context::Room<String>, text: String) -> Result<()> {
+    Ok(ctx.send_to_room(&text).await?)
+}
+
 /// Every form in one manifest, as a site writes it.
 fn manifest() -> App {
     App::new(&GENERATED)
@@ -187,14 +228,29 @@ fn manifest() -> App {
         .form(Form::at("/form-closure", |ctx: context::Form, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
         .download(Download::private("/files/{name}", download))
         .download(Download::private("/files-closure", |ctx| async move { Ok(Some(File::bytes(FileKind::Csv, ctx.session().user.id.clone().into_bytes()))) }).only_for([REGULAR]))
-        .websocket(hermet::websocket_route!(CHAT, "/rooms/{room}/ws", room))
-        .websocket(hermet::websocket_route!(LOBBY, "/lobby/ws", |ctx| async move { Ok(Room::named(ctx.session().map_or("guests", |_| "members"))) }))
+        .websocket(hermet::websocket_route!(CHAT, "/rooms/{room}/ws", room).opened(opened).message(message).closed(closed).from_handler(from_handler))
+        // The callbacks of a room have one form each, so a closure's arguments need no types
+        .websocket(
+            hermet::websocket_route!(LOBBY, "/lobby/ws", |ctx| async move { Ok(Room::named(ctx.session().map_or("guests", |_| "members"))) })
+                .opened(|ctx, connection| async move { Ok(connection.reply(&ctx.room().to_string()).await?) })
+                .message(|ctx, _from, text| async move { Ok(ctx.send_to_room(&text).await?) })
+                .closed(|ctx, connection| async move { Ok(ctx.send_to_room(&connection.id().to_string()).await?) })
+                .from_handler(|ctx, text| async move { Ok(ctx.send_to_room(&text).await?) }),
+        )
+        .webhook(Webhook::at("/webhooks/one", Verify::stripe("SECRET"), webhook))
+        .webhook(Webhook::at("/webhooks/closure", Verify::stripe("SECRET"), |ctx, body| async move { let _ = ctx.purge(&[]).await?; body.json::<u32>().map(|_| ()) }))
+        .consumer(NOTIFY, consumer)
+        .consumer_concurrent(RESIZE, 6, consumer)
+        // The type of the message is the site's: a closure names it
+        .consumer(SHORT, |ctx, job: u32| async move { let _ = (ctx.bindings(), job); Ok(()) })
+        .cron(cron)
         .api(Api::post("/api/closure", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
 }
 
 #[test]
 fn every_form_goes_in_one_manifest() {
     let _ = manifest();
+    let _ = App::new(&GENERATED).purge_queue("DB").cron(|ctx| async move { ctx.purge_later(&[]).await });
 }
 
 /// A view without Server Islands: a page generated at build time has none.

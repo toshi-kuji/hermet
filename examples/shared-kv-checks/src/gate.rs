@@ -1,6 +1,6 @@
 //! What runs outside the Shared Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
 
-use hermet::{context, ApiBody, Bindings, CronDeps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Shared, Url};
+use hermet::{context, ApiBody, Bindings, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Shared, Url};
 use serde::Serialize;
 
 use crate::bindings::{NOTICES, OTHER};
@@ -63,14 +63,14 @@ pub async fn purge(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Purged>
 }
 
 /// The scheduled job: writes the key `text`, and a report of what it could reach (the key `cron-report`).
-pub async fn cron(deps: CronDeps) -> hermet::Result<()> {
-    let kv = deps.shared_kv(NOTICES)?;
+pub async fn cron(ctx: context::Cron) -> hermet::Result<()> {
+    let kv = ctx.shared_kv(NOTICES)?;
     let err = |e: worker::kv::KvError| worker::Error::RustError(e.to_string());
     kv.put("text", "written by the scheduled job").map_err(err)?.execute().await.map_err(err)?;
     // A KV that is not declared as shared data is not handed out as one; the shared one is also an ordinary binding
-    let undeclared = if deps.shared_kv(OTHER).is_err() { "refused" } else { "allowed" };
-    let direct = if deps.bindings().kv(NOTICES).is_err() { "refused" } else { "allowed" };
-    let other = if deps.bindings().kv(OTHER).is_ok() { "allowed" } else { "refused" };
+    let undeclared = if ctx.shared_kv(OTHER).is_err() { "refused" } else { "allowed" };
+    let direct = if ctx.bindings().kv(NOTICES).is_err() { "refused" } else { "allowed" };
+    let other = if ctx.bindings().kv(OTHER).is_ok() { "allowed" } else { "refused" };
     kv.put("cron-report", format!("shared_kv(OTHER)={undeclared} bindings.kv(NOTICES)={direct} bindings.kv(OTHER)={other}")).map_err(err)?.execute().await.map_err(err)?;
     Ok(())
 }

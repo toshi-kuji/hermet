@@ -6,7 +6,7 @@
 //! can answer the sender, send to the whole room, and read and write the room's own storage; none of them is given a
 //! socket.
 
-use hermet::{context, ClosedConnection, Connection, Reject, Result, Room, RoomDeps, WebSocketRoute};
+use hermet::{context, ClosedConnection, Connection, Reject, Result, Room, WebSocketRoute};
 use serde::{Deserialize, Serialize};
 
 /// The route: its ID, and the types of what it receives from a browser, receives from a handler, and sends to
@@ -90,37 +90,37 @@ pub async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject
 }
 
 /// In the room: a connection opened. It is told what was said before it came, and the room is told that it came.
-pub async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {
-    let storage = room.storage();
+pub async fn opened(ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
+    let storage = ctx.storage();
     let said = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     let bells = storage.get::<u32>("bells").await?.unwrap_or(0);
     connection.reply(&Line::Before { said, bells }).await?;
-    room.send_to_room(&Line::Joined { who: who(connection.id()) }).await?;
+    ctx.send_to_room(&Line::Joined { who: who(connection.id()) }).await?;
     Ok(())
 }
 
 /// In the room: a message from a browser, already read as a `Post`. The word is kept, then sent to the room.
-pub async fn message(room: RoomDeps<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
+pub async fn message(ctx: context::Room<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
     let said = Said { who: who(connection.id()), word: post.word };
-    let storage = room.storage();
+    let storage = ctx.storage();
     let kept = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     storage.put("said", &kept_with(kept, said.clone())).await?;
-    room.send_to_room(&Line::Said(said)).await?;
+    ctx.send_to_room(&Line::Said(said)).await?;
     Ok(())
 }
 
 /// In the room: a connection closed.
-pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-    room.send_to_room(&Line::Left { who: who(connection.id()) }).await?;
+pub async fn closed(ctx: context::Room<Line>, connection: ClosedConnection) -> Result<()> {
+    ctx.send_to_room(&Line::Left { who: who(connection.id()) }).await?;
     Ok(())
 }
 
 /// In the room: a message from a handler (the form below). The count is saved first, then the room is told.
-pub async fn from_handler(room: RoomDeps<Line>, _bell: Bell) -> Result<()> {
-    let storage = room.storage();
+pub async fn from_handler(ctx: context::Room<Line>, _bell: Bell) -> Result<()> {
+    let storage = ctx.storage();
     let bells = storage.get::<u32>("bells").await?.unwrap_or(0).saturating_add(1);
     storage.put("bells", &bells).await?;
-    room.send_to_room(&Line::Bell { bells }).await?;
+    ctx.send_to_room(&Line::Bell { bells }).await?;
     Ok(())
 }
 

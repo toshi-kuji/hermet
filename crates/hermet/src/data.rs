@@ -76,7 +76,7 @@ pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &
 }
 
 /// If the session KV is also declared as a shared-data KV (`App::shared_kv`), returns why that is refused (2026-11-27).
-/// `Shared` would then read session records from the Shared Renderer (served to everyone, cached), and `CronDeps::shared_kv` could write
+/// `Shared` would then read session records from the Shared Renderer (served to everyone, cached), and `context::Cron::shared_kv` could write
 /// them (forged sessions). `App::sessions` and `App::shared_kv` both call this, so the declaration stops in either order.
 /// Another name for the same namespace ID is stopped by the build check `config.binding_same_target`.
 pub fn shared_kv_conflict(sessions_kv: Option<&str>, shared_kv: &[&str]) -> Option<String> {

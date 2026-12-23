@@ -8,7 +8,7 @@
 //   5. Declaring the session KV as shared data stops the manifest when the Worker starts, in both orders, so hermet build
 //      stops (it starts the built Worker once)
 //      (.shared_kv(SESSIONS).sessions(…) and .sessions(…).shared_kv(SESSIONS))
-//   6. The scheduled job (run by hand with hermet dev cron) writes with CronDeps::shared_kv. The page was cached with the
+//   6. The scheduled job (run by hand with hermet dev cron) writes with context::Cron::shared_kv. The page was cached with the
 //      old value (hermet dev has a stand-in for the Shared Renderer's cache); after a purge it shows the new one. (The stand-in's
 //      KV is immediate. In production KV is eventually consistent: a render right after the purge may still read the old
 //      value and cache it again, which this test cannot show)
@@ -157,7 +157,7 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     const purge = await post("/api/purge", "{}", "application/json");
     const after = value((await get("/kv/text/text")).text);
     const report = value((await get("/kv/text/cron-report")).text);
-    check("the scheduled job wrote with CronDeps::shared_kv, and after the purge the page shows the new value", cron.status === 0 && before === seed.text && stale === seed.text && after === "written by the scheduled job", { cron: cron.status, out: (cron.stdout || "").trim(), before, stale, after });
+    check("the scheduled job wrote with context::Cron::shared_kv, and after the purge the page shows the new value", cron.status === 0 && before === seed.text && stale === seed.text && after === "written by the scheduled job", { cron: cron.status, out: (cron.stdout || "").trim(), before, stale, after });
     check("the purge was done (hermet dev's stand-in removes what it names)", purge.status === 200 && JSON.parse(purge.text || "{}").outcome === "Done", { status: purge.status, text: purge.text });
     check("the scheduled job: shared_kv gives only a declared KV, and Bindings::kv gives both", report === "shared_kv(OTHER)=refused bindings.kv(NOTICES)=allowed bindings.kv(OTHER)=allowed", report);
     const gateAfter = await post("/api/probe", "{}", "application/json");

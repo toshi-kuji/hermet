@@ -3,7 +3,7 @@
 //! - `App::shared_kv(NOTICES)`: the Shared Renderer's loads read it through `Shared::kv_text`, `kv_json`, `kv_bytes`, `kv_html`
 //! - The Gate (a form, an API, a Server Island) gets the same KV from `Bindings::kv(NOTICES)` (since 2026-11-28; refused
 //!   before) and can read it through `Deps::shared()` too
-//! - The scheduled job writes it with `CronDeps::shared_kv`
+//! - The scheduled job writes it with `context::Cron::shared_kv`
 //! - SHARED_KV_ORDER (shared_first or sessions_first), at build time, declares the session KV as shared data too, in that
 //!   order: the manifest must stop at startup in both
 //!

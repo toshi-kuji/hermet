@@ -509,7 +509,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **D1**: each binding is a database in workerd's own SQLite, kept in `.hermet/dev/<mode>/state`. For each binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied at start, in the same order and with the same history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file changed after it was applied stops the start; `--fresh` begins again. What a Worker gets back from the binding (`exec`, `all`, `run`, `first`, `raw`, `batch`; the value types; the errors and their words; a failed batch leaves nothing) is as Wrangler's local D1 gives it: `crates/hermet-cli/tests/d1/run.sh` compares 55 answers with the ones that Wrangler gave.
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
-  - **The Shared Renderer's cache and purge**: kept in memory between the Gate and the Shared Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-shared-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Shared Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
+  - **The Shared Renderer's cache and purge**: kept in memory between the Gate and the Shared Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-shared-renderer-cache`), per member type where the page is, and `ctx.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Shared Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
 - Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding stops the start. The session key is not a line of this file: `hermet dev` makes a local one itself ([the session cookie and the session keys](#the-session-cookie-and-the-session-keys)), and a name that starts with `HERMET_SESSION_KEY_` stops the start too.
 - **Only requests for `localhost`, `127.0.0.1` and `[::1]` are answered.** A request for another host name gets 403, before the site or a public file is reached, and the answer names the host. `hermet dev` listens on 127.0.0.1, which limits who can connect and not the name a request is for: a page on another site whose host name is made to resolve to 127.0.0.1 would otherwise reach the local site under its own name, and the browser would treat its requests as same-origin. To open the local site under another name (a name in the hosts file, a tunnel, a proxy for a phone on the same network), allow it: `hermet dev --allow-host dev.example.test` (may be repeated; a host name only, without a port). Run by `crates/hermet-cli/tests/front/run.sh`.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
@@ -1185,7 +1185,7 @@ images = ["self"]
 
 ### Shared data
 
-A page's Load reads data through `Shared`, from a D1 database declared in the manifest. A site normally has one database, with a table for each kind of data (`articles`, `posts`, `carts`), and declares it here: the Shared Renderer reads it, and forms, APIs, Server Islands and the scheduled job read and write the same database through `deps.bindings()`.
+A page's Load reads data through `Shared`, from a D1 database declared in the manifest. A site normally has one database, with a table for each kind of data (`articles`, `posts`, `carts`), and declares it here: the Shared Renderer reads it, and forms, APIs, Server Islands and the scheduled job read and write the same database through `ctx.bindings()`.
 
 ```rust
 App::new(hermet::generated!()).shared_d1("DB")   // the D1 database the Shared Renderer may read
@@ -2489,7 +2489,7 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
 
   The page a form's handler shows again (`InvalidPage`) writes the form's language when the handler takes it (`context::Form<Lang>`, below), and the site's default language otherwise.
 
-- **Cache and purges**: the cache policy is the route's, the same in every language: one TTL, and one `.keep_across_deploys(version)`, for all of them; there is no setting per language. Each language's copy is its own entry in the cache, under its own URL, and is purged by its URL. A page marked `.unlocalized()` is one entry, at its path. A purge is `ctx.purge` as on any site (`deps.purge` in a webhook or a consumer), from a form, an API, a webhook, a queue's consumer or a scheduled job, with the purge queue (`App::purge_queue`) for one that was refused:
+- **Cache and purges**: the cache policy is the route's, the same in every language: one TTL, and one `.keep_across_deploys(version)`, for all of them; there is no setting per language. Each language's copy is its own entry in the cache, under its own URL, and is purged by its URL. A page marked `.unlocalized()` is one entry, at its path. A purge is `ctx.purge` as on any site, from a form, an API, a webhook or a queue's consumer, and `ctx.purge_later` from a scheduled job, with the purge queue (`App::purge_queue`) for one that was refused:
 
   ```rust
   let article = Lang::path("/articles/1")?;
@@ -2750,7 +2750,7 @@ pub async fn add_json(ctx: context::ApiPost, body: ApiBody) -> Result<Json<AddRe
 - `ctx: context::ApiPost` (`use hermet::context;`) is what the handler may do: `session()` (`None` for a guest), `bindings()`, `shared()`, `cookie(name)`, `sessions()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `limit(…)` and `limit_exact(…)`. What was sent is the argument after it.
 - The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
 - Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
-- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit whose end is known: `ctx.limit_exact` returns it), `Internal(e)` 500 (the reason goes only to the log), `Unavailable` 503 (something the request needs does not answer now: `deps.limit_exact` returns it when D1 cannot count). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
+- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit whose end is known: `ctx.limit_exact` returns it), `Internal(e)` 500 (the reason goes only to the log), `Unavailable` 503 (something the request needs does not answer now: `ctx.limit_exact` returns it when D1 cannot count). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
 - **An input the form does not accept: `Reject::Invalid`, the page again, 422.** A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such reason, and a redirect would lose what was typed. Its handler may answer with the page itself, the form holding the input and the reasons:
 
   ```rust
@@ -2967,7 +2967,7 @@ pub async fn article(ctx: context::Download) -> Result<Option<File>, Reject> {
 
 **Cache purge (`ctx.purge`)**
 
-Forms and `Api::post` purge with `ctx.purge`, and webhooks and queue consumers with `deps.purge`. A scheduled job uses `deps.purge_later` ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). GET entry points (Server Islands, `Api::get`, `Download::private`, a WebSocket route's function) have no purge.
+Forms, `Api::post`, webhooks and queue consumers purge with `ctx.purge`. A scheduled job uses `ctx.purge_later` ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). GET entry points (Server Islands, `Api::get`, `Download::private`, a WebSocket route's function) have no purge.
 
 - `ctx.purge` accepts `Purge::Page` (that page only), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. Each target is sent once: targets that name the same page or tag (`/products/1` and `/products/1/`, a path written with its characters and with their `%xx`), or the same prefix, are taken once before they are split into calls, so a URL named twice is never sent twice. If more than 100 remain, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
 
@@ -2998,7 +2998,7 @@ pub async fn receive(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
 ```
 
 - **`ctx.email(MAIL)?` returns the workers-rs `SendEmail`.** The message is built and sent with the workers-rs types as they are (`SendEmailBuilder::builder(from, to, subject)`, then `.text(…)`, `.html(…)`, `.reply_to(…)`, `.cc(…)`, `.bcc(…)`, attachments and custom headers); Hermet adds no message type of its own. `send_with_builder` answers the message ID.
-- **Where a site can send: forms, `Api::post`, webhooks and scheduled jobs** (`ctx.email` in a form and an `Api::post`, `WebhookDeps::email`, `CronDeps::email`). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and a queue's consumers** (`ctx.email` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **The restrictions of the binding are the firm line.** `destination_address` (one recipient) or `allowed_destination_addresses` (a list; a binding has one or the other, and setting both stops the build), and `allowed_sender_addresses`, are enforced by Cloudflare, whatever the site's code does. A form that notifies one inbox should be restricted to that inbox. Each address is checked when the configuration is evaluated: one bare address (`name@example.com`), not empty and not a placeholder.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
 - **A refused message is an error with Cloudflare's `code`**, read with `worker::js_sys::Reflect::get(&error, &"code".into())`. The ones a site is likely to meet: `E_VALIDATION_ERROR` (an address that is not one, neither text nor html), `E_RECIPIENT_NOT_ALLOWED` (outside the binding's restrictions, or not a verified address while no sending domain is onboarded), `E_RECIPIENT_PLAN_RESTRICTED` (not a verified destination address, on a plan that sends to those only), `E_SENDER_NOT_VERIFIED` (outside `allowed_sender_addresses`), `E_SENDER_DOMAIN_NOT_AVAILABLE` (the sender's domain is not the account's, or not onboarded), `E_RATE_LIMIT_EXCEEDED` and `E_DAILY_LIMIT_EXCEEDED`. A message with no recipient at all is a `TypeError` without a code.
@@ -3043,8 +3043,8 @@ pub async fn publish(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
 }
 
 // The consumer: called once per message
-pub async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry> {
-    let db = deps.bindings().d1(bindings::DB)?;
+pub async fn notify(ctx: context::Queue, job: Notify) -> Result<(), Retry> {
+    let db = ctx.bindings().d1(bindings::DB)?;
     /* … the work for job.post_id … */
     Ok(())
 }
@@ -3059,10 +3059,10 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 - **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!()`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
 - **`ctx.queue(JOBS)?` returns the workers-rs `Queue`.** `send(&message)` sends a value that is `serde::Serialize` as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Hermet adds no message type of its own. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
   - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. The `Queue` also has `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
-- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`ctx.queue` in a form and an `Api::post`, `WebhookDeps::queue`, `CronDeps::queue`, `QueueDeps::queue`). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
-- **A consumer is a function, called once per message**, with the message read as the type of its first argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from `QueueDeps`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
+- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **A consumer is a function, called once per message**, with the message read as the type of its second argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from its first argument, `context::Queue`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
 - **A message that cannot be read as the consumer's type is retried too**, and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
-- **`QueueDeps`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`) and `queue()`, to pass the next step on. Nobody is signed in where a message is handled: there is no `Session` and no session control.
+- **`context::Queue`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`, and `queue()`, to pass the next step on). Nobody is signed in where a message is handled: there is no `Session` and no session control.
 - **A message can be delivered more than once**, also after the consumer returned `Ok`: Cloudflare delivers at least once. Write the consumer so that running it twice for one message does no harm. A message that carries the ID of a row and sets that row's state is safe as it is; for other work, record the work's ID in the same D1 `batch` as the work, as for [webhooks](#webhooks).
 - **Retries and the dead letter queue.** A message is delivered `max_retries` + 1 times at most (without the setting, Cloudflare retries 3 times). After that it moves to the consumer's `dead_letter_queue`, and is dropped when the consumer names none. A dead letter queue is a queue like any other: a second consumer can receive from it (`examples/queue` marks such jobs as given up). The settings are Cloudflare's, under its names: `max_batch_size` (1 to 100; 10 without it), `max_batch_timeout` (seconds, 0 to 60; 5 without it), `max_retries` (0 to 100) and `dead_letter_queue`.
 - **A wait before a retry, and a limit on batches at once.** `retry_delay(seconds)` (0 to 86400, one day) has a message that failed wait before it is delivered again; without it, it comes again at once. A job that calls an outside service with a rate limit needs it: retried at once, it meets the same limit and uses up its retries. `max_concurrency(n)` (1 to 250) is the most **batches** of the queue the Worker handles at the same moment; without it, Cloudflare runs more of them as the backlog grows, up to its own maximum. `max_concurrency(1)` handles one batch at a time, for work that must not run in parallel or a service that takes few calls at once (this is separate from `App::consumer_concurrent`, which controls how many **messages within one batch** run at once; with the default `App::consumer`, messages inside each batch stay sequential, whereas `App::consumer_concurrent` with `concurrency > 1` runs multiple messages from the same batch at once even under `max_concurrency(1)`). Both are settings of the consumer, written on `triggers::queue(…)`.
@@ -3175,13 +3175,13 @@ app.websocket(
     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |ctx| async move {
         Ok(Room::named(ctx.params().require("room")?))      // which room, or a refusal: runs in the Gate
     })
-    .opened(|room, connection| async move { Ok(connection.reply(&Line::hello(room.room())).await?) })
-    .message(|room, connection, post: Post| async move { Ok(room.send_to_room(&Line::said(connection.id(), post)).await?) })
-    .closed(|room, connection| async move { Ok(room.send_to_room(&Line::left(connection.id())).await?) })
-    .from_handler(|room, notice: Notice| async move { Ok(room.send_to_room(&Line::notice(notice)).await?) }),
+    .opened(|ctx, connection| async move { Ok(connection.reply(&Line::hello(ctx.room())).await?) })
+    .message(|ctx, connection, post: Post| async move { Ok(ctx.send_to_room(&Line::said(connection.id(), post)).await?) })
+    .closed(|ctx, connection| async move { Ok(ctx.send_to_room(&Line::left(connection.id())).await?) })
+    .from_handler(|ctx, notice: Notice| async move { Ok(ctx.send_to_room(&Line::notice(notice)).await?) }),
 )
 
-// A form or an Api::post (deps.room in a webhook, a queue's consumer and the scheduled job)
+// A form, an Api::post, a webhook, a queue's consumer or the scheduled job
 ctx.room(routes::CHAT, "lobby").send(&Notice { .. }).await
 ```
 
@@ -3223,11 +3223,11 @@ socket.send(JSON.stringify({ text: "hello" }));
 **The site's part in a room**
 
 - **Four callbacks**, each optional: `opened` (a connection was accepted), `message` (a message from a browser), `closed` (a connection closed or ended with an error, reported once), `from_handler` (a message from a handler). They run in the room's object.
-- **What a callback is given** is of two kinds. About the room, in every callback: `room.route_id()`, `room.room()`, `room.send_to_room(&line).await` and `room.storage()`. About the connection, in `opened`, `message` and `closed`: `connection.id()`, `connection.param("room")` (the route's values at the handshake), `connection.user()` and `connection.member()` (`None` for a guest), and `connection.reply(&line).await` to answer the sender. **None of them is given a socket**: a message leaves only through Hermet's send, which is what lets `only_for` hold however the callbacks are written.
-- **`room.send_to_room` reaches everyone in the room.** Nothing that belongs to one person goes there; what is for the sender alone goes with `connection.reply`. Both are awaited: before a message goes to a member's connection the room may check that member's session (**Members**, below), and most sends wait for nothing.
-- **`room.storage()` is the room's own storage**, for the site's keys alone: `get`, `put`, `delete` and `list(prefix)`, with values stored as JSON. What Hermet keeps in the same object is not reached through it. A room that keeps what was said saves it first and sends after the save has succeeded.
+- **What a callback is given** is of two kinds. About the room, in every callback, `context::Room<Line>` (with the type the route sends to browsers): `ctx.route_id()`, `ctx.room()`, `ctx.send_to_room(&line).await` and `ctx.storage()`. About the connection, in `opened`, `message` and `closed`: `connection.id()`, `connection.param("room")` (the route's values at the handshake), `connection.user()` and `connection.member()` (`None` for a guest), and `connection.reply(&line).await` to answer the sender. **None of them is given a socket**: a message leaves only through Hermet's send, which is what lets `only_for` hold however the callbacks are written.
+- **`ctx.send_to_room` reaches everyone in the room.** Nothing that belongs to one person goes there; what is for the sender alone goes with `connection.reply`. Both are awaited: before a message goes to a member's connection the room may check that member's session (**Members**, below), and most sends wait for nothing.
+- **`ctx.storage()` is the room's own storage**, for the site's keys alone: `get`, `put`, `delete` and `list(prefix)`, with values stored as JSON. What Hermet keeps in the same object is not reached through it. A room that keeps what was said saves it first and sends after the save has succeeded.
 - **A callback that answers an error is logged, and the connection stays open.** An `opened` that fails closes that connection (1011).
-- **The room's alarm is Hermet's.** Timed work of the site's own in a room is not in Hermet yet; meanwhile the scheduled job can send to a room through `deps.room(…)`, to the minute.
+- **The room's alarm is Hermet's.** Timed work of the site's own in a room is not in Hermet yet; meanwhile the scheduled job can send to a room through `ctx.room(…)`, to the minute.
 
 **Messages**
 
@@ -3243,7 +3243,7 @@ socket.send(JSON.stringify({ text: "hello" }));
 
   A refusal that comes after the value was read (an empty post, a member who may not do this) is the site's, in its callback.
 - **A message from the room that is over the largest size is sent to no one**: `send_to_room` and `reply` answer `RoomSendError::TooLarge` with both sizes, and the connections stay open.
-- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::ApiPost`, `WebhookDeps`, `QueueDeps`, `CronDeps`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
+- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::ApiPost`, `context::Webhook`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
 
 **Members**
 
@@ -3419,9 +3419,9 @@ A webhook is an entry point where another service (a payment provider, for examp
 // Manifest. The secret is passed by the name of a Workers secret (hermet secret put STRIPE_WEBHOOK_SECRET)
 .webhook(Webhook::at("/webhooks/stripe", Verify::stripe("STRIPE_WEBHOOK_SECRET"), billing::stripe))
 
-pub async fn stripe(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+pub async fn stripe(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let e: Event = body.json()?;                       // 400 if it cannot be parsed. e.subscription_id is the subscription that changed
-    let db = deps.bindings().d1("USERS")?;
+    let db = ctx.bindings().d1("USERS")?;
     if seen(&db, &e.id).await? { return Ok(()); }      // already processed: succeed without doing anything (the sender stops retrying)
 
     // 1. One at a time per subscription: take a lock for the subscription, with a random token and an expiry. If it is taken, return 429 (the sender retries later)
@@ -3441,7 +3441,7 @@ pub async fn stripe(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> 
     }
 
     // 2. Fetch the subscription's current state from the sender instead of trusting the event payload
-    let sub = stripe_api::subscription(&deps, &e.subscription_id).await?;   // your own call to the Stripe API
+    let sub = stripe_api::subscription(&ctx, &e.subscription_id).await?;    // your own call to the Stripe API
 
     // 3. If the token is still ours, commit the event record, the per-subscription state, and the lock release in one transaction
     let held = "EXISTS (SELECT 1 FROM webhook_locks WHERE key = ?1 AND token = ?2)";
@@ -3473,7 +3473,7 @@ SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = ?1 AND status IN ('ac
 - Responses are status codes only: 200 on success, 400 if the signature fails (the reason is logged, not returned), and 500 for `Reject::Internal` (the sender retries). If the secret is not configured, everything is rejected with 500.
 - POST only, at a fixed path. The body is limited to 1 MiB (413 beyond that).
 - A request from a browser (one with `Sec-Fetch-Site`) gets 403 even with a valid signature. `Origin` alone is not grounds for rejection.
-- The handler receives the verified raw body (`WebhookBody`) and `WebhookDeps` (the site's D1 and KV through `bindings()`, reads through `shared()`, `purge`, `email`, and `revoke_user`). It receives no session or cookies.
+- The handler receives `context::Webhook` (the site's D1 and KV through `bindings()`, reads through `shared()`, `purge`, `email`, `queue`, `room` and `revoke_user`) and the verified raw body (`WebhookBody`). It receives no session or cookies.
 - **The same event arrives more than once** (a sender retries whenever it cannot tell whether delivery succeeded). As in the example above, commit the event-ID record and the data update in the same D1 transaction (`batch`). If you record the ID first and the following update fails, the retry is discarded as "already processed". Keep the records longer than the sender's retry window (Stripe: up to 3 days automatically, up to 30 days for manual resends).
 - **Notifications for the same subscription can also arrive concurrently.** If another notification slips in between fetching the current state and writing it, the older state fetched first gets written last (for example, "paid", fetched before a cancellation, overwrites "canceled", written after it). Both events are recorded, so a retry does not fix it. As in the example above, process **one notification per subscription at a time**: keep a per-subscription lock in D1 (random token plus expiry) and return 429 if it is taken, so the sender retries. Make every write conditional on "the token is still ours"; if the lock expired and another run took it, write nothing and return 429. The lock expiry must be longer than the timeout of your call to the sender. Different subscriptions may be processed concurrently. After taking the lock, check "already processed?" again (so that when the same event arrives concurrently, the second run does not fail trying to insert an ID that is already recorded).
 - **Keep state per subscription and decide entitlements at read time.** When one user has several subscription IDs (after re-subscribing, for example), a single status row per user lets a late cancellation of the old subscription wipe out the entitlement of the new one (both events are recorded, so a retry does not fix it). A per-user lock does not help either if the old subscription's notification simply arrives later. `src/api/billing.rs` and `tests/webhook.cjs` in the law sample test interleaving, lock expiry, and re-subscription (and reproduce the stale state both without one-at-a-time processing and with a single row per user).
@@ -3566,13 +3566,13 @@ async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
 App::new(hermet::generated!())
     .shared_d1("DB")
     .purge_queue("DB")
-    .cron(|deps: CronDeps| async move {   // import data from outside, and so on
-        deps.shared_d1("DB")?.prepare("UPDATE …").run().await?;
-        deps.purge_later(&[Purge::Tag("catalog".into())]).await
+    .cron(|ctx| async move {   // import data from outside, and so on (a function takes ctx: context::Cron)
+        ctx.shared_d1("DB")?.prepare("UPDATE …").run().await?;
+        ctx.purge_later(&[Purge::Tag("catalog".into())]).await
     })
 ```
 
-The job writes a shared-data KV the same way: `deps.shared_kv("NOTICES")?` is the `KvStore` (only for a KV declared with `App::shared_kv`). In production a value written to KV can take a while to be read everywhere, so a purge right after the write may store the old value again (see Shared data).
+The job has `ctx.purge_later` and no `ctx.purge`: it records what to purge, and the same run purges it after the job. It writes a shared-data KV as it writes the D1: `ctx.shared_kv("NOTICES")?` is the `KvStore` (only for a KV declared with `App::shared_kv`). In production a value written to KV can take a while to be read everywhere, so a purge right after the write may store the old value again (see Shared data).
 
 ```sql
 -- An external tool: in the same transaction as the data update
@@ -3650,7 +3650,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps, context::ApiGet, context::Download or context::WebSocket; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps, context::ApiGet, context::Download or context::WebSocket; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -3948,7 +3948,7 @@ Cloudflare keeps a separate cache for each entry point, so the rename also start
 - To remove it all the same, run `Purge::Everything` in the older version before you upgrade. A page that is requested between the purge and the switch to the new version is cached under the old name again, so mind the traffic at that moment.
 - If you roll back to the older version, it can serve an entry from before the upgrade that has not expired. If that matters, purge again in the older version.
 
-The handlers of forms, APIs and private downloads, and the function of a WebSocket route that chooses the room, take one context in place of the arguments of before. `hermet update` does not make this edit, and `hermet check --full` names each handler that still has the old arguments:
+The handlers of forms, APIs, private downloads, webhooks, queues and the scheduled job, and the functions of a WebSocket route, take one context in place of the arguments of before. `hermet update` does not make this edit, and `hermet check --full` names each handler that still has the old arguments:
 
 | Registered with | Before | Now |
 |---|---|---|
@@ -3957,6 +3957,12 @@ The handlers of forms, APIs and private downloads, and the function of a WebSock
 | `Form::at` | `(deps: Deps, session: Option<Session>, form: FormData)` | `(ctx: context::Form, form: FormData)` |
 | `Download::private` | `(deps: GetDeps, session: Session, params: RouteParams)` | `(ctx: context::Download)` |
 | `hermet::websocket_route!` | `(deps: GetDeps, session: Option<Session>, params: RouteParams)` | `(ctx: context::WebSocket)` |
+| `Webhook::at` | `(deps: WebhookDeps, body: WebhookBody)` | `(ctx: context::Webhook, body: WebhookBody)` |
+| `App::consumer`, `App::consumer_concurrent` | `(job: Notify, deps: QueueDeps)` | `(ctx: context::Queue, job: Notify)`: the context is first |
+| `App::cron` | `(deps: CronDeps)` | `(ctx: context::Cron)` |
+| `.opened(…)`, `.closed(…)` of a WebSocket route | `(room: RoomDeps<Line>, connection: …)` | `(ctx: context::Room<Line>, connection: …)` |
+| `.message(…)` | `(room: RoomDeps<Line>, connection: Connection<Line>, post: Post)` | `(ctx: context::Room<Line>, connection: Connection<Line>, post: Post)` |
+| `.from_handler(…)` | `(room: RoomDeps<Line>, notice: Notice)` | `(ctx: context::Room<Line>, notice: Notice)` |
 
 In the handler, with `use hermet::context;`:
 
@@ -3964,7 +3970,8 @@ In the handler, with `use hermet::context;`:
 - `session` is `ctx.session()`, an `Option<&Session>`: `ctx.session().ok_or(Reject::Login)?` for a user who must be signed in. In a private download it is a `&Session`, as Hermet answers a guest before the handler.
 - `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was, and `ctx.shared().clone()` where the code needs a `Shared` of its own.
 - A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. One that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
-- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` the context and the body, `|ctx, body| async move { … }`. Neither needs types. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
+- `WebhookDeps`, `QueueDeps`, `CronDeps` and `RoomDeps` are gone, and `context::Webhook`, `context::Queue`, `context::Cron` and `context::Room` have the same methods: a webhook and a consumer purge with `ctx.purge`, and the scheduled job with `ctx.purge_later`, as before. In a room's callback, `room.` is `ctx.`. A function of your own that takes one of the old types takes the new one, or the part it uses.
+- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
 **Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.

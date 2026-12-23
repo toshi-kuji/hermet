@@ -726,12 +726,13 @@ async fn send_to_all(room: &RoomInner, text: &str) {
     }
 }
 
+/// The room a callback runs in: what [`context::Room`] holds.
 #[derive(Clone)]
-struct RoomInner {
+pub(crate) struct RoomInner {
     state: Rc<State>,
     env: Env,
-    route_id: &'static str,
-    name: Rc<str>,
+    pub(crate) route_id: &'static str,
+    pub(crate) name: Rc<str>,
     /// The member types the manifest declares (`Sessions::members`)
     members: Rc<[Member]>,
     /// The current manifest's session store and time limit
@@ -743,6 +744,17 @@ struct RoomInner {
 }
 
 impl RoomInner {
+    /// [`context::Room::send_to_room`]
+    pub(crate) async fn send<S: Serialize>(&self, message: &S) -> std::result::Result<(), RoomSendError> {
+        send_to_all(self, &write_message(message)?).await;
+        Ok(())
+    }
+
+    /// [`context::Room::storage`]
+    pub(crate) fn storage(&self) -> RoomStorage {
+        RoomStorage { state: self.state.clone() }
+    }
+
     fn ttl_secs(&self) -> u64 {
         self.sessions.as_ref().map_or(0, |sessions| sessions.ttl_secs())
     }
@@ -751,47 +763,6 @@ impl RoomInner {
         #[cfg(feature = "test-faults")]
         self.deserializations.set(self.deserializations.get().saturating_add(1));
         kept_of(ws)
-    }
-}
-
-/// What a callback of a room works with: the room it runs in, the send to the whole room, and the room's storage.
-///
-/// It gives neither a socket nor the object's state: a message leaves a room only through Hermet's send.
-pub struct RoomDeps<ToBrowser> {
-    inner: RoomInner,
-    types: PhantomData<fn(ToBrowser)>,
-}
-
-impl<S: Serialize> RoomDeps<S> {
-    /// The ID of the route this room belongs to.
-    pub fn route_id(&self) -> &'static str {
-        self.inner.route_id
-    }
-
-    /// The room's name, as the route's function gave it.
-    pub fn room(&self) -> &str {
-        &self.inner.name
-    }
-
-    /// Sends a message to every connection of the room, the sender's included. A message over
-    /// [`WEBSOCKET_MESSAGE_MAX`] is sent to no one, and the connections stay open.
-    ///
-    /// A member's connection whose session has expired receives nothing, also before the room has closed it.
-    ///
-    /// **The send waits where the room first checks its members.** A member's connection whose session was last
-    /// confirmed a minute ago or more is checked against the session store before the message goes out: a session
-    /// that has ended is closed and receives nothing, and one that could not be checked (KV did not answer)
-    /// receives nothing until a later check succeeds, while the other connections receive the message as usual.
-    /// A message not sent for that reason is not sent later. No other event of the room is delivered during the
-    /// check, so messages leave the room in the order of the sends. Most sends read nothing and do not wait.
-    pub async fn send_to_room(&self, message: &S) -> std::result::Result<(), RoomSendError> {
-        send_to_all(&self.inner, &write_message(message)?).await;
-        Ok(())
-    }
-
-    /// The room's storage: what this room keeps, apart from every other room.
-    pub fn storage(&self) -> RoomStorage {
-        RoomStorage { state: self.inner.state.clone() }
     }
 }
 
@@ -890,7 +861,7 @@ impl<S: Serialize> Connection<S> {
     /// Sends a message to this connection alone. A message over [`WEBSOCKET_MESSAGE_MAX`] is not sent, and the
     /// connection stays open. Nothing is sent to a member's connection whose session has expired.
     ///
-    /// As [`RoomDeps::send_to_room`], the send first checks a member's connection whose session was last confirmed
+    /// As [`context::Room::send_to_room`], the send first checks a member's connection whose session was last confirmed
     /// a minute ago or more, and sends nothing to one whose session has ended or could not be checked. In the
     /// callback for a message the connection was checked just before, so the reply does not wait.
     pub async fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
@@ -938,10 +909,10 @@ impl ClosedConnection {
 }
 
 type ChooseFn = Box<dyn Fn(context::WebSocket) -> Boxed<std::result::Result<Room, Reject>>>;
-type OpenedFn<S> = Box<dyn Fn(RoomDeps<S>, Connection<S>) -> Boxed<Result<()>>>;
-type MessageFn<B, S> = Box<dyn Fn(RoomDeps<S>, Connection<S>, B) -> Boxed<Result<()>>>;
-type ClosedFn<S> = Box<dyn Fn(RoomDeps<S>, ClosedConnection) -> Boxed<Result<()>>>;
-type FromHandlerFn<H, S> = Box<dyn Fn(RoomDeps<S>, H) -> Boxed<Result<()>>>;
+type OpenedFn<S> = Box<dyn Fn(context::Room<S>, Connection<S>) -> Boxed<Result<()>>>;
+type MessageFn<B, S> = Box<dyn Fn(context::Room<S>, Connection<S>, B) -> Boxed<Result<()>>>;
+type ClosedFn<S> = Box<dyn Fn(context::Room<S>, ClosedConnection) -> Boxed<Result<()>>>;
+type FromHandlerFn<H, S> = Box<dyn Fn(context::Room<S>, H) -> Boxed<Result<()>>>;
 
 /// A WebSocket route with its URL, its function and its callbacks, for `App::websocket`.
 pub struct WebSocketAt<B, H, S> {
@@ -967,7 +938,7 @@ struct Callbacks<B, H, S> {
 ///     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |ctx| async move {
 ///         Ok(Room::named(ctx.params().require("room")?))
 ///     })
-///     .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text }).await?) }),
+///     .message(|ctx, _from, post: Post| async move { Ok(ctx.send_to_room(&Line { text: post.text }).await?) }),
 /// )
 /// ```
 ///
@@ -1071,10 +1042,10 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// the room here reaches it too.
     pub fn opened<F, Fut>(mut self, callback: F) -> Self
     where
-        F: Fn(RoomDeps<S>, Connection<S>) -> Fut + 'static,
+        F: Fn(context::Room<S>, Connection<S>) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.opened = Some(Box::new(move |room, connection| Box::pin(callback(room, connection))));
+        self.callbacks.opened = Some(Box::new(move |ctx, connection| Box::pin(callback(ctx, connection))));
         self
     }
 
@@ -1086,20 +1057,20 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// who may not do this) is the callback's own.
     pub fn message<F, Fut>(mut self, callback: F) -> Self
     where
-        F: Fn(RoomDeps<S>, Connection<S>, B) -> Fut + 'static,
+        F: Fn(context::Room<S>, Connection<S>, B) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.message = Some(Box::new(move |room, connection, message| Box::pin(callback(room, connection, message))));
+        self.callbacks.message = Some(Box::new(move |ctx, connection, message| Box::pin(callback(ctx, connection, message))));
         self
     }
 
     /// Called in the room on a close or a connection error. A close following an error reports no second departure.
     pub fn closed<F, Fut>(mut self, callback: F) -> Self
     where
-        F: Fn(RoomDeps<S>, ClosedConnection) -> Fut + 'static,
+        F: Fn(context::Room<S>, ClosedConnection) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.closed = Some(Box::new(move |room, connection| Box::pin(callback(room, connection))));
+        self.callbacks.closed = Some(Box::new(move |ctx, connection| Box::pin(callback(ctx, connection))));
         self
     }
 
@@ -1108,10 +1079,10 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// an update on sends it to the room here; a room that keeps what was said saves it first.
     pub fn from_handler<F, Fut>(mut self, callback: F) -> Self
     where
-        F: Fn(RoomDeps<S>, H) -> Fut + 'static,
+        F: Fn(context::Room<S>, H) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.from_handler = Some(Box::new(move |room, message| Box::pin(callback(room, message))));
+        self.callbacks.from_handler = Some(Box::new(move |ctx, message| Box::pin(callback(ctx, message))));
         self
     }
 }
@@ -1140,7 +1111,7 @@ fn done() -> Boxed<Result<()>> {
 impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> RoomRoute for Callbacks<B, H, S> {
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>> {
         match &self.opened {
-            Some(callback) => callback(RoomDeps { inner: room.clone(), types: PhantomData }, Connection { room, ws, kept, types: PhantomData }),
+            Some(callback) => callback(context::Room::new(room.clone()), Connection { room, ws, kept, types: PhantomData }),
             None => done(),
         }
     }
@@ -1148,7 +1119,7 @@ impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> R
     fn message(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>, text: String) -> std::result::Result<Boxed<Result<()>>, WebSocketClose> {
         let message: B = read_websocket_message(&text)?;
         Ok(match &self.message {
-            Some(callback) => callback(RoomDeps { inner: room.clone(), types: PhantomData }, Connection { room, ws, kept, types: PhantomData }, message),
+            Some(callback) => callback(context::Room::new(room.clone()), Connection { room, ws, kept, types: PhantomData }, message),
             None => done(),
         })
     }
@@ -1157,7 +1128,7 @@ impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> R
         match &self.closed {
             Some(callback) => {
                 let members = room.members.clone();
-                callback(RoomDeps { inner: room, types: PhantomData }, ClosedConnection { kept, members })
+                callback(context::Room::new(room), ClosedConnection { kept, members })
             }
             None => done(),
         }
@@ -1170,7 +1141,7 @@ impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> R
         let Ok(message) = serde_json::from_str::<H>(&text) else {
             return Box::pin(async { FromHandler::NotOfTheType });
         };
-        let called = callback(RoomDeps { inner: room, types: PhantomData }, message);
+        let called = callback(context::Room::new(room), message);
         Box::pin(async move {
             match called.await {
                 Ok(()) => FromHandler::Done,

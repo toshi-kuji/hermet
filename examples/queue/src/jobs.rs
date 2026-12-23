@@ -75,8 +75,8 @@ struct Kind {
 /// the kind that fails. `Err` has Cloudflare deliver the message again; after the consumer's retries are used up, the
 /// message moves to the dead letter queue, where `give_up` receives it.
 #[cfg(target_arch = "wasm32")]
-pub async fn run(job: Job, deps: hermet::QueueDeps) -> Result<(), hermet::Retry> {
-    let db = deps.bindings().d1(crate::bindings::LOG)?;
+pub async fn run(ctx: hermet::context::Queue, job: Job) -> Result<(), hermet::Retry> {
+    let db = ctx.bindings().d1(crate::bindings::LOG)?;
     // The count is for the page: it shows how many times the queue delivered the job
     let row: Option<Kind> = db.prepare("UPDATE jobs SET deliveries = deliveries + 1 WHERE id = ?1 RETURNING kind").bind(&[job.id.into()])?.first(None).await?;
     match row {
@@ -92,8 +92,8 @@ pub async fn run(job: Job, deps: hermet::QueueDeps) -> Result<(), hermet::Retry>
 
 /// The consumer of the dead letter queue (`GIVEN_UP`): marks the job as given up.
 #[cfg(target_arch = "wasm32")]
-pub async fn give_up(job: Job, deps: hermet::QueueDeps) -> Result<(), hermet::Retry> {
-    let db = deps.bindings().d1(crate::bindings::LOG)?;
+pub async fn give_up(ctx: hermet::context::Queue, job: Job) -> Result<(), hermet::Retry> {
+    let db = ctx.bindings().d1(crate::bindings::LOG)?;
     db.prepare("UPDATE jobs SET state = 'given up' WHERE id = ?1").bind(&[job.id.into()])?.run().await?;
     Ok(())
 }

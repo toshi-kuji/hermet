@@ -1,6 +1,6 @@
 //! The weekly job. It is the only code in the Worker that writes shared data: no request from a user reaches it.
 
-use hermet::{CronDeps, Result, PURGE_QUEUE_TABLE};
+use hermet::{context, Result, PURGE_QUEUE_TABLE};
 use worker::{wasm_bindgen::JsValue, Error, Fetch, Headers, Method, Request, RequestInit};
 
 use crate::bindings::{NOTICES, STATUS_DB};
@@ -17,7 +17,7 @@ use crate::source::{snapshot, Summary, KEPT, SUMMARY_URL};
 ///   write fails, the job reports the error and the pages show the new states with last week's texts.
 ///
 /// If the summary cannot be read, nothing is written and the job fails (the last snapshot stays on the page).
-pub async fn take_snapshot(deps: CronDeps) -> Result<()> {
+pub async fn take_snapshot(ctx: context::Cron) -> Result<()> {
     let headers = Headers::new();
     headers.set("accept", "application/json")?;
     headers.set("user-agent", "hermet-status-demo (weekly)")?;
@@ -30,7 +30,7 @@ pub async fn take_snapshot(deps: CronDeps) -> Result<()> {
     let summary: Summary = serde_json::from_str(&res.text().await?).map_err(|e| Error::RustError(format!("status summary: {e}")))?;
     let snap = snapshot(summary);
 
-    let db = deps.shared_d1(STATUS_DB)?;
+    let db = ctx.shared_d1(STATUS_DB)?;
     // The next run number and its slot, computed in SQL so the batch below is the only place they are decided
     let next = "(SELECT coalesce(max(run), 0) + 1 FROM snapshots)";
     let mut batch = vec![db
@@ -53,5 +53,5 @@ pub async fn take_snapshot(deps: CronDeps) -> Result<()> {
 
     let text = serde_json::to_string(&snap.incidents).map_err(|e| Error::RustError(e.to_string()))?;
     let kv_err = |e: worker::kv::KvError| Error::RustError(e.to_string());
-    deps.shared_kv(NOTICES)?.put("incidents", text).map_err(kv_err)?.execute().await.map_err(kv_err)
+    ctx.shared_kv(NOTICES)?.put("incidents", text).map_err(kv_err)?.execute().await.map_err(kv_err)
 }

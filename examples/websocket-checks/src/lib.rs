@@ -75,7 +75,7 @@ mod routes {
 
 /// The site's part in the rooms: the function that chooses a room, and the callbacks.
 mod rooms {
-    use hermet::{context, ClosedConnection, Connection, Reject, Result, Room, RoomDeps};
+    use hermet::{context, ClosedConnection, Connection, Reject, Result, Room};
 
     use crate::routes::{Line, Notice, Post};
 
@@ -97,10 +97,10 @@ mod rooms {
         Ok(Room::named(room))
     }
 
-    pub async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {
+    pub async fn opened(ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
         connection.reply(&Line::Hello {
-            route: room.route_id().to_string(),
-            room: room.room().to_string(),
+            route: ctx.route_id().to_string(),
+            room: ctx.room().to_string(),
             connection: connection.id().to_string(),
             room_param: connection.param("room").map(str::to_string),
             // Not a value of the route: a browser that sends one under this name does not set it
@@ -118,55 +118,55 @@ mod rooms {
         "x".repeat(bytes - r#"{"kind":"fill","fill":""}"#.len())
     }
 
-    pub async fn message(room: RoomDeps<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
+    pub async fn message(ctx: context::Room<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
         match post.text.as_str() {
             // The room's own count, kept in its storage
             "count" => {
-                let count = room.storage().get::<u32>("count").await?.unwrap_or(0) + 1;
-                room.storage().put("count", &count).await?;
+                let count = ctx.storage().get::<u32>("count").await?.unwrap_or(0) + 1;
+                ctx.storage().put("count", &count).await?;
                 connection.reply(&Line::Count { count }).await?;
             }
             // A message of exactly the largest size, to the room
-            "largest" => room.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) }).await?,
+            "largest" => ctx.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) }).await?,
             // One byte over, to the room and to the sender: neither is sent, and the sender is told why
             "over" => {
                 let over = Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX + 1) };
-                let to_room = room.send_to_room(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
+                let to_room = ctx.send_to_room(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
                 let to_sender = connection.reply(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
                 connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") }).await?;
             }
             // What Hermet keeps in the room is not under the site's keys
             "keys" => {
-                let keys: Vec<String> = room.storage().list::<serde::de::IgnoredAny>("").await?.into_iter().map(|(key, _)| key).collect();
+                let keys: Vec<String> = ctx.storage().list::<serde::de::IgnoredAny>("").await?.into_iter().map(|(key, _)| key).collect();
                 connection.reply(&Line::Refused { why: keys.join(",") }).await?;
             }
             // A callback that answers an error: the connection stays open
             "fail" => return Err(worker::Error::RustError("the callback failed on purpose".into())),
             // A long text is answered with its size alone
             text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 }).await?,
-            _ => room.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text }).await?,
+            _ => ctx.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text }).await?,
         }
         Ok(())
     }
 
-    pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) }).await?;
+    pub async fn closed(ctx: context::Room<Line>, connection: ClosedConnection) -> Result<()> {
+        ctx.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) }).await?;
         Ok(())
     }
 
     /// A message from a handler: saved first, then sent to the room.
-    pub async fn from_handler(room: RoomDeps<Line>, notice: Notice) -> Result<()> {
+    pub async fn from_handler(ctx: context::Room<Line>, notice: Notice) -> Result<()> {
         if notice.text == "fail" {
             return Err(worker::Error::RustError("the callback failed on purpose".into()));
         }
         // A long text is passed on as its size alone
         if notice.text.len() > 1000 {
-            room.send_to_room(&Line::Count { count: notice.text.len() as u32 }).await?;
+            ctx.send_to_room(&Line::Count { count: notice.text.len() as u32 }).await?;
             return Ok(());
         }
-        let saved = room.storage().list::<String>("notice:").await?.len();
-        room.storage().put(&format!("notice:{saved:06}"), &notice.text).await?;
-        room.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 }).await?;
+        let saved = ctx.storage().list::<String>("notice:").await?.len();
+        ctx.storage().put(&format!("notice:{saved:06}"), &notice.text).await?;
+        ctx.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 }).await?;
         Ok(())
     }
 }
