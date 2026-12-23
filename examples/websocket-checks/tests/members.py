@@ -349,6 +349,25 @@ with Dev("default") as dev:
     fresh.close()
     codes = [Client("/limited/ws").status for _ in range(5)]
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
+    # A route with a room's name in its path has one count, not one for each room: with a brake and with an exact
+    # limit, per client and per route. The two brakes use one binding and the exact limits one table, and what is
+    # counted at one route is not counted at another. The counts start again with each minute of the clock
+    first, second = login("limit-first"), login("limit-second")
+    if time.time() % 60 > 45:
+        time.sleep(61 - time.time() % 60)
+    codes = [Client("/limited/exact/ws").status for _ in range(5)]
+    check("exact limit: the handshakes over the route's limit are answered 429", codes == [101, 101, 101, 429, 429], codes)
+    for kind in ("brake", "exact"):
+        def connects(path, cookie):
+            c = Client(f"/limited/{kind}/{path}/ws", headers=[f"Cookie: {cookie}"])
+            # An exact limit knows the end of its window, and says it
+            return c.status if (c.header("retry-after") is not None) == (c.status == 429 and kind == "exact") else (c.status, c.head)
+        codes = [connects(f"per-client/{room}", first) for room in ("a", "b", "c", "d", "a")]
+        check(f"{kind}, per_client on a route with {{room}}: one user's handshakes share a count whatever the room is", codes == [101, 101, 101, 429, 429], codes)
+        codes = [connects(f"per-client/{room}", second) for room in ("a", "b", "c", "d")]
+        check(f"{kind}, per_client on a route with {{room}}: another user has a count of their own", codes == [101, 101, 101, 429], codes)
+        codes = [connects(f"per-route/{room}", who) for room, who in (("a", first), ("b", second), ("c", first), ("d", second), ("a", first))]
+        check(f"{kind}, per_route on a route with {{room}}: everyone's handshakes share one count whatever the room is", codes == [101, 101, 101, 429, 429], codes)
 
     # --- The limit of a GET API: 3 a minute for one visitor -------------------------------------------------------
     def asked(path, cookie=None, *more):

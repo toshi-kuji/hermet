@@ -6,8 +6,10 @@ use hermet_config::*;
 
 /// The sessions of the members' route (tests/members.py). Only Hermet reads and writes it
 pub const SESSIONS: Kv = Kv::binding("SESSIONS");
-/// The limit of the route /limited/ws: 3 handshakes a minute for the route
+/// The brake of the routes under /limited/: 3 a minute
 pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
+/// Where the exact limits of the routes under /limited/exact/ are counted
+pub const DB: D1 = D1::binding("DB");
 
 pub fn site() -> Site {
     Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid).mode("record", record)
@@ -15,7 +17,11 @@ pub fn site() -> Site {
 
 fn worker(name: &str) -> Worker {
     // The storage exists only locally: this site is never deployed
-    Worker::new(name).compatibility_date("2026-11-13").env(SESSIONS, bindings::kv().id("local-sessions")).env(BRAKE, bindings::rate_limit().namespace("1004").simple(3, 60))
+    Worker::new(name)
+        .compatibility_date("2026-11-13")
+        .env(SESSIONS, bindings::kv().id("local-sessions"))
+        .env(BRAKE, bindings::rate_limit().namespace("1004").simple(3, 60))
+        .env(DB, bindings::d1().id("websocket-checks-db").name("hermet-websocket-checks"))
 }
 
 /// The routes are on: the Worker exports Hermet's two classes

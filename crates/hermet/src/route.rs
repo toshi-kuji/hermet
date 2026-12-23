@@ -422,6 +422,15 @@ mod tests {
         }
     }
 
+    /// A declared limit is counted under the route as it is registered: a path without a `{name}` is counted under
+    /// itself, and one with a `{name}` under its pattern.
+    #[test]
+    fn a_pattern_is_written_back_as_it_was_registered() {
+        for path in ["/", "/limited/ws", "/api/posts", "/rooms/{room}/ws", "/audio/{id}"] {
+            assert_eq!(Pattern::parse(path).source(), path);
+        }
+    }
+
     #[test]
     fn shapes_and_reserved() {
         assert!(Pattern::parse("/products/{id}").same_shape(&Pattern::parse("/products/{slug}")));
