@@ -4983,7 +4983,8 @@ pub struct SignedInApi {
 
 impl SignedInApi {
     /// A limit at the entrance, as [`Api::limit`]: applied after who may call it (401 and 403) and the query (400), before
-    /// the handler. A request for a part of a file (Range) is a request like any other, and is counted.
+    /// the handler. A request for a part of a file (Range) is a request like any other, and is counted. On a route with a
+    /// `{name}` in its path, the count is the route's: `/audio/1` and `/audio/2` are counted together at `/audio/{id}`.
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
@@ -8242,7 +8243,7 @@ async fn signed_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, pa
 
 #[allow(clippy::too_many_arguments)]
 async fn signed_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &SignedInApi, params: RouteParams, head: bool) -> Result<Response> {
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, true, api.only_for.as_deref(), &api.limits).await? {
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), true, api.only_for.as_deref(), &api.limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
@@ -8832,8 +8833,11 @@ struct Admitted {
 /// The checks before the handler of every GET API of the Gate, in this order: the same origin (403), who may call it (401,
 /// 403), the query (400), the declared limits (429). `signed_in`: without a session, 401 (`signed_in(…)`, `only_for(…)`).
 /// The same function for each kind of route, so that the order is the same. `Err` is the refusal.
+///
+/// `path` is the request's and `route` the one in the manifest (`/audio/{id}`): a limit counts for the route, whatever the
+/// values in the path are.
 #[allow(clippy::too_many_arguments)]
-async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, signed_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
+async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, signed_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
     let headers = req.headers();
     let site = headers.get("sec-fetch-site")?;
     let origin = headers.get("origin")?;
@@ -8862,7 +8866,7 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     // Limits that are all per route are applied before the session is read, as for a POST
     let by_client = limits_by_client(limits);
     if !by_client {
-        if let Some(refused) = refuse_by_limit(env, "GET", path, limits, None, None).await? {
+        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, None, None).await? {
             return Ok(Err(refused));
         }
     }
@@ -8872,7 +8876,7 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     };
     if by_client {
         let ip = headers.get("cf-connecting-ip")?;
-        if let Some(refused) = refuse_by_limit(env, "GET", path, limits, session.as_ref(), ip.as_deref()).await? {
+        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, session.as_ref(), ip.as_deref()).await? {
             return Ok(Err(refused));
         }
     }
@@ -8896,7 +8900,8 @@ async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, 
 
 #[allow(clippy::too_many_arguments)]
 async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, false, only_for, limits).await? {
+    // A path alone has no {name}: the route is the path
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, false, only_for, limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };

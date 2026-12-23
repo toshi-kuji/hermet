@@ -195,6 +195,11 @@ mod gate {
         Ok(Text::json(&(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1))?)
     }
 
+    /// `GET /limited/per-client/{id}` and `GET /limited/per-route/{id}` (`only_for(path, [PAID])`, with a limit) → the `{id}`
+    pub async fn limited_with_a_value(ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+        Ok(Text::plain(ctx.params().require("id")?))
+    }
+
     /// `GET /limited/after-it` (`.only_for([PAID])`, with the same limit) → the same
     pub async fn limited_after_it(_ctx: context::ApiGet) -> Result<u32, Reject> {
         Ok(AFTER_IT.fetch_add(1, Ordering::Relaxed) + 1)
@@ -532,6 +537,9 @@ mod manifest {
             // The same member types and the same limit, written in the two ways of a GET API
             .api(Api::get(only_for("/limited/on-the-path", [gate::PAID]), gate::limited_on_the_path).limit(Limit::brake(BRAKE).per_client()))
             .api(Api::get("/limited/after-it", gate::limited_after_it).only_for([gate::PAID]).limit(Limit::brake(BRAKE).per_client()))
+            // A limit on a route with a value in its path: one count for the route, whatever the value
+            .api(Api::get(only_for("/limited/per-client/{id}", [gate::PAID]), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_client()))
+            .api(Api::get(only_for("/limited/per-route/{id}", [gate::PAID]), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_route()))
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))

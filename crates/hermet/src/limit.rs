@@ -242,15 +242,15 @@ pub fn combined_limits(limits: &[Limit]) -> Vec<Limit> {
     out
 }
 
-/// The key a declared limit counts under: the method and the route's path first, so that two routes that use one
-/// binding do not share a count, then what the count is kept for. `user` is the signed-in user's ID and `ip` the
+/// The key a declared limit counts under: the method and the route first, so that two routes that use one binding do not
+/// share a count, then what the count is kept for. `user` is the signed-in user's ID and `ip` the
 /// connecting IP; a client with neither is counted under one key.
-pub fn limit_key(method: &str, path: &str, kept_for: LimitFor, user: Option<&str>, ip: Option<&str>) -> String {
+pub fn limit_key(method: &str, route: &str, kept_for: LimitFor, user: Option<&str>, ip: Option<&str>) -> String {
     match (kept_for, user, ip) {
-        (LimitFor::Route, _, _) => format!("{method} {path} route"),
-        (LimitFor::Client, Some(user), _) => format!("{method} {path} user:{user}"),
-        (LimitFor::Client, None, Some(ip)) => format!("{method} {path} ip:{ip}"),
-        (LimitFor::Client, None, None) => format!("{method} {path} client:unknown"),
+        (LimitFor::Route, _, _) => format!("{method} {route} route"),
+        (LimitFor::Client, Some(user), _) => format!("{method} {route} user:{user}"),
+        (LimitFor::Client, None, Some(ip)) => format!("{method} {route} ip:{ip}"),
+        (LimitFor::Client, None, None) => format!("{method} {route} client:unknown"),
     }
 }
 
