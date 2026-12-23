@@ -9236,6 +9236,12 @@ mod tests {
         assert!(hermet_syntax::MANIFEST_CHECK_PATH.starts_with("/__hermet/"));
     }
 
+    /// `generated!()` names the public files of a build in the section where the commands look for them (Issue #495)
+    #[test]
+    fn the_public_files_are_named_where_hermet_build_looks() {
+        assert!(include_str!("lib.rs").contains(&format!("#[unsafe(link_section = \"{}\")]\n            static FILES", hermet_syntax::PUBLIC_FILES_SECTION)));
+    }
+
     /// A page per member type given as a `load` function, put in the site's layout with `.layout(f)` before or after
     /// `.only_for(…)`: the page and the layout are rendered with the member type of the request, and the page is still
     /// one per member type. Without a member type the load is not called (the Gate always gives one to such a page).

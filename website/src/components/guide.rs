@@ -53,6 +53,8 @@ pub struct How;
 hermet::template!(How, "components/guide/chapters/how.html");
 pub struct State;
 hermet::template!(State, "components/guide/chapters/state.html");
+pub struct Philosophy;
+hermet::template!(Philosophy, "components/guide/chapters/philosophy.html");
 pub struct Setup;
 hermet::template!(Setup, "components/guide/chapters/setup.html");
 pub struct First;

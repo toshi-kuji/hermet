@@ -220,6 +220,48 @@ fn client_island_js_alone_counts_as_public_files() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// What the public directory was written with is one empty file, named by the files, with a time cargo takes as old
+/// (Issue #495): the same files give the same name, other files another, and only the last one is there.
+#[test]
+fn a_worker_build_writes_down_what_the_public_directory_has() {
+    let root = new_site("contents");
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(root.join(".hermet/public-contents")).unwrap().map(|e| e.unwrap()).collect();
+        assert_eq!(names.len(), 1);
+        let file = names.remove(0);
+        assert!(file.metadata().unwrap().modified().unwrap() < std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400));
+        file.file_name().into_string().unwrap()
+    };
+    build(&root);
+    let nothing = names();
+    fs::create_dir_all(root.join("src/components")).unwrap();
+    fs::write(root.join("src/components/counter.html"), "<x-counter></x-counter>\n<script type=\"module\">customElements.define(\"x-counter\", class extends HTMLElement {});</script>\n").unwrap();
+    build(&root);
+    let script = names();
+    // Its Wasm will name the file, by the URL it is served at
+    let list = fs::read_to_string(root.join("out/hermet_public_files")).unwrap();
+    let file = public_files(&root).into_iter().map(|(path, _)| path.replace('\\', "/")).find(|path| path.ends_with(".js")).unwrap();
+    assert_eq!(list, format!("/{file}\n"));
+    // A file under public/ keeps its name when its contents change
+    fs::create_dir_all(root.join("public")).unwrap();
+    let mut seen = vec![nothing.clone(), script.clone()];
+    for text in ["User-agent: *\n", "User-agent: *\nAllow: /\n"] {
+        fs::write(root.join("public/robots.txt"), text).unwrap();
+        build(&root);
+        assert!(!seen.contains(&names()), "{text:?}");
+        seen.push(names());
+        build(&root);
+        assert_eq!(names(), seen[seen.len() - 1]);
+    }
+    fs::remove_dir_all(root.join("public")).unwrap();
+    build(&root);
+    assert_eq!(names(), script);
+    fs::remove_file(root.join("src/components/counter.html")).unwrap();
+    build(&root);
+    assert_eq!(names(), nothing);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Each Worker build writes the configuration for Wrangler of its own mode and leaves the other modes' files alone (a
 /// local Worker may be running from one of them); a native build writes none.
 #[test]
