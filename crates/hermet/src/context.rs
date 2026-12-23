@@ -20,7 +20,7 @@
 //! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `revoke_user(…)` |
 //! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
 //! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `room(…)` |
-//! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room()`, `send_to_room(…)`, `storage()` |
+//! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `name()`, `send_to_room(…)`, `storage()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
@@ -39,22 +39,24 @@
 //! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
 //! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
 //!
-//! Each context type has a type argument for the site's languages (Issue #302), with a default for a site that declares
-//! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::ServerIsland` is
-//! `context::ServerIsland<NoLocale>`. A site without languages writes the types without it, as above.
+//! The contexts of a page ([`Page`], [`BundledPage`], [`MemberPage`], [`BundledMemberPage`]), of a Server Island
+//! ([`ServerIsland`], [`ServerIslandWithQuery`]), of a form ([`Form`]) and of a login ([`Login`]) have a type argument for
+//! the site's languages (Issue #302), with a default for a site that declares none ([`NoLocale`]): `context::Page` is
+//! `context::Page<NoLocale>`, and `context::ServerIsland` is `context::ServerIsland<NoLocale>`. A site without languages
+//! writes the types without it, as above. The other contexts have none. ([`Room`]'s type argument is
+//! what the route sends to browsers.)
 //!
 //! A context holds what Hermet gives the handler. What was sent (the body of a request, the message of a queue) is apart
 //! from it, as the argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`,
 //! `async fn notify(ctx: context::Queue, job: Notify)`.
 //!
 //! A page and a Server Island also accept the functions of before (`load(shared, params)`, an Island with
-//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. The other entry
-//! points take their context only.
+//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. A form, an
+//! API, a private download, a webhook, a queue's consumer, the scheduled job and a WebSocket route take their context only.
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
-//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. Two differ:
+//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
 //! `ctx.session()` is an `Option<&Session>`, and on [`Download`] a `&Session`, since a guest never reaches that handler.
-//! `ctx.room(route, name)` is a room to send to, and on [`Room`] `ctx.room()` is the name of the room the callback runs in.
 //!
 //! What a context does not have does not compile:
 //!
@@ -295,6 +297,11 @@
 //! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.purge(&[]); }
 //! ```
 //!
+//! ```compile_fail,E0599
+//! // `ctx.room(route, name)` is a room a handler sends to. In a room's callback, the room's own name is `ctx.name()`
+//! fn call(ctx: hermet::context::Room<String>) { let _ = ctx.room(); }
+//! ```
+//!
 //! ```compile_fail,E0308
 //! // A room sends the type its route declares, and no other
 //! async fn call(ctx: hermet::context::Room<String>) { let _ = ctx.send_to_room(&1u32).await; }
@@ -385,7 +392,7 @@
 //!     let _ = (ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"), ctx.purge_later(&[]).await);
 //! }
 //! async fn room(ctx: context::Room<String>) {
-//!     let _: (&str, &str) = (ctx.route_id(), ctx.room());
+//!     let _: (&str, &str) = (ctx.route_id(), ctx.name());
 //!     let _ = (ctx.storage(), ctx.send_to_room(&"hello".to_string()).await);
 //! }
 //!
@@ -1109,7 +1116,7 @@ impl<S: serde::Serialize> Room<S> {
     }
 
     /// The room's name, as the route's function gave it.
-    pub fn room(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.inner.name
     }
 

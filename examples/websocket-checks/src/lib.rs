@@ -100,7 +100,7 @@ mod rooms {
     pub async fn opened(ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
         connection.reply(&Line::Hello {
             route: ctx.route_id().to_string(),
-            room: ctx.room().to_string(),
+            room: ctx.name().to_string(),
             connection: connection.id().to_string(),
             room_param: connection.param("room").map(str::to_string),
             // Not a value of the route: a browser that sends one under this name does not set it

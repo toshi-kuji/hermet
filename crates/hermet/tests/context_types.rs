@@ -187,7 +187,7 @@ async fn cron(ctx: context::Cron) -> Result<()> {
 }
 
 async fn opened(ctx: context::Room<String>, connection: Connection<String>) -> Result<()> {
-    Ok(connection.reply(&format!("{} {}", ctx.route_id(), ctx.room())).await?)
+    Ok(connection.reply(&format!("{} {}", ctx.route_id(), ctx.name())).await?)
 }
 
 async fn message(ctx: context::Room<String>, _from: Connection<String>, text: String) -> Result<()> {
@@ -232,7 +232,7 @@ fn manifest() -> App {
         // The callbacks of a room have one form each, so a closure's arguments need no types
         .websocket(
             hermet::websocket_route!(LOBBY, "/lobby/ws", |ctx| async move { Ok(Room::named(ctx.session().map_or("guests", |_| "members"))) })
-                .opened(|ctx, connection| async move { Ok(connection.reply(&ctx.room().to_string()).await?) })
+                .opened(|ctx, connection| async move { Ok(connection.reply(&ctx.name().to_string()).await?) })
                 .message(|ctx, _from, text| async move { Ok(ctx.send_to_room(&text).await?) })
                 .closed(|ctx, connection| async move { Ok(ctx.send_to_room(&connection.id().to_string()).await?) })
                 .from_handler(|ctx, text| async move { Ok(ctx.send_to_room(&text).await?) }),
