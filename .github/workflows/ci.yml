@@ -257,11 +257,11 @@ jobs:
       # The public files are those of the Worker after builds of other kinds (Issue #495): on a small site with the shop's
       # bundle feature, hermet build after hermet check --full, after a build of another mode, after cargo build, and with
       # another HERMET_FONT_CSS; the same build again compiles nothing; a file that is missing stops hermet build with its
-      # name. One test of deploy_rust.rs, by name. In this job because the shop has compiled what the feature needs
-      - name: The public files are those of the Worker after builds of other kinds (crates/hermet-cli/tests/deploy_rust.rs)
+      # name. In this job because the shop has compiled what the feature needs
+      - name: The public files are those of the Worker after builds of other kinds (crates/hermet-cli/tests/public_files.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_public_files_are_those_of_the_worker_after_builds_of_other_kinds --nocapture
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test public_files -- --nocapture
       # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
