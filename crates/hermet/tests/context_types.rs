@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, Download, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template};
+use hermet::{bundled, context, per_member, per_member_bundled, shared, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, Download, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -30,7 +30,7 @@ async fn page(ctx: context::Page) -> Result<Option<PageView>> {
     Ok(Some(PageView { text: format!("page {}", ctx.params().require("id")?) }))
 }
 
-async fn bundled(ctx: context::BundledPage) -> Result<PageView> {
+async fn bundled_page(ctx: context::BundledPage) -> Result<PageView> {
     Ok(PageView { text: format!("bundled {}", ctx.params().get("slug").unwrap_or("index")) })
 }
 
@@ -207,7 +207,7 @@ async fn from_handler(ctx: context::Room<String>, text: String) -> Result<()> {
 fn manifest() -> App {
     App::new(&GENERATED)
         .page(Page::at("/pages/{id}", page).cache(Cache::Ttl(60)))
-        .page(Page::at("/bundled/{slug}", bundled).until_deploy())
+        .page(Page::at("/bundled/{slug}", bundled_page).until_deploy())
         .page(Page::at("/members", member_page).only_for([REGULAR]).cache(Cache::Ttl(60)))
         .page(Page::at("/bundled-members", bundled_member).only_for([REGULAR]).until_deploy())
         .page(Page::at("/nothing", without_arguments).until_deploy())
@@ -218,14 +218,33 @@ fn manifest() -> App {
         .page(Page::at("/body/bundled-members", PageBody::per_member_bundled(bundled_member_in_layout).layout(frame)).only_for([REGULAR]).until_deploy())
         // The load of a `PageBody` has one form for each constructor, so a closure's argument needs no type
         .page(Page::at("/body/closure/{slug}", PageBody::bundled(|ctx| async move { Ok(ctx.params().get("slug").map(|slug| Fragment { text: slug.to_string() })) }).layout(frame)).until_deploy())
+        .page(Page::at("/body/closure-shared", PageBody::new(|ctx| async move { let _ = ctx.shared(); Ok(Some(Fragment { text: "shared".to_string() })) }).layout(frame)).cache(Cache::None))
+        .page(Page::at("/body/closure-members", PageBody::per_member(|ctx| async move { let _ = ctx.shared(); Ok(Some(Fragment { text: ctx.member().name().to_string() })) }).layout(frame)).only_for([REGULAR]).cache(Cache::None))
+        .page(Page::at("/body/closure-bundled-members", PageBody::per_member_bundled(|ctx| async move { Ok(Some(Fragment { text: ctx.member().name().to_string() })) }).layout(frame)).only_for([REGULAR]).until_deploy())
         // In the site's layout: `.layout(f)` before the cache, and for a page per member type before or after `.only_for(…)`
         .page(Page::at("/laid-out/pages/{id}", page_in_layout).layout(frame).cache(Cache::Ttl(60)))
         .page(Page::at("/laid-out/bundled/{slug}", bundled_in_layout).layout(frame).until_deploy())
         .page(Page::at("/laid-out/members", member_page_in_layout).layout(frame).only_for([REGULAR]).cache(Cache::None))
         .page(Page::at("/laid-out/bundled-members", bundled_member_in_layout).layout(frame).only_for([REGULAR]).until_deploy())
         .page(Page::at("/laid-out/members-after", member_page_in_layout).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60)))
-        // A closure names its context's type, as it names its arguments' types
-        .page(Page::at("/closure", |ctx: context::BundledPage| async move { Ok(PageView { text: format!("closure {}", ctx.params().get("x").is_none()) }) }).until_deploy())
+        // The kind of page is on the path (#317): a closure calls what its context has, and names no type
+        .page(Page::at(shared("/closure/shared/{id}"), |ctx| async move {
+            let row = ctx.shared().kv_text("CATALOG", ctx.params().require("id")?).await?;
+            Ok(row.map(|text| PageView { text }))
+        }).cache(Cache::Ttl(60)))
+        .page(Page::at(bundled("/closure/bundled/{slug}"), |ctx| async move { Ok(PageView { text: ctx.params().require("slug")?.to_string() }) }).until_deploy())
+        .page(Page::at(per_member("/closure/members"), |ctx| async move {
+            let _ = (ctx.shared(), ctx.params());
+            Ok(PageView { text: ctx.member().name().to_string() })
+        }).only_for([REGULAR]).cache(Cache::Ttl(60)))
+        .page(Page::at(per_member_bundled("/closure/bundled-members"), |ctx| async move { Ok(PageView { text: ctx.member().name().to_string() }) }).only_for([REGULAR]).until_deploy())
+        .page(Page::at(shared("/closure/laid-out"), |ctx| async move { let _ = ctx.shared(); Ok(Fragment { text: "closure".to_string() }) }).layout(frame).cache(Cache::None))
+        .page(Page::at(per_member("/closure/laid-out-members"), |ctx| async move { Ok(Fragment { text: ctx.member().name().to_string() }) }).only_for([REGULAR]).layout(frame).cache(Cache::None))
+        // A named function that takes the context of the kind
+        .page(Page::at(shared("/kind/pages/{id}"), page).cache(Cache::Ttl(60)))
+        .page(Page::at(per_member("/kind/members"), member_page).only_for([REGULAR]).cache(Cache::Ttl(60)))
+        // With the path alone, a closure that names its context's type
+        .page(Page::at("/closure/typed", |ctx: context::BundledPage| async move { Ok(PageView { text: format!("closure {}", ctx.params().get("x").is_none()) }) }).until_deploy())
         .api(Api::get("/api/get", api_get))
         .api(Api::post("/api/post", api_post))
         // An API has one form of handler, so a closure's arguments need no types
@@ -251,6 +270,15 @@ fn manifest() -> App {
         .consumer(SHORT, |ctx, job: u32| async move { let _ = (ctx.bindings(), job); Ok(()) })
         .cron(cron)
         .api(Api::post("/api/closure", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
+}
+
+/// The path is a `&str`, or a reference to what holds one, as before the kind of page could be on it.
+#[test]
+fn a_path_is_any_reference_to_a_text() {
+    let owned = String::from("/owned");
+    let boxed: Box<str> = "/boxed".into();
+    let app = ["/one", "/two"].iter().fold(App::new(&GENERATED), |app, path| app.page(Page::at(path, without_arguments).until_deploy()));
+    let _ = app.page(Page::at(&owned, without_arguments).until_deploy()).page(Page::at(&boxed, without_arguments).until_deploy()).page(Page::at(bundled(&format!("{owned}/more")), |_ctx| async { Ok(PageView { text: String::new() }) }).until_deploy());
 }
 
 #[test]

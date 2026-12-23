@@ -3767,6 +3767,7 @@ where
     note = "a `PageBody` goes to `Page::at` as it is only when its view is a whole HTML document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`); a fragment is put in the site's layout first, on the page side: `.map(layout)` (`framed(…)` in the samples), where `layout` returns a whole document",
     note = "a `PageBody` whose `load` returns rendered `Markup` is not a page: return the view, and let `.map(layout)` or the view's own whole-document template make the page",
     note = "a `load` function is an `async fn` that takes one context value (`ctx: context::Page`, `context::BundledPage`, `context::MemberPage` or `context::BundledMemberPage`), or nothing (`load()`); it returns `Result<View>` or `Result<Option<View>>`",
+    note = "a closure goes with the kind of page on the path, and its argument needs no type: `Page::at(shared(\"/x\"), |ctx| async move {{ … }})`, or `bundled(…)`, `per_member(…)`, `per_member_bundled(…)`",
     note = "a `load` that took `Shared`, `RouteParams` or `Member` takes the context that has them: `ctx.shared()`, `ctx.params()`, `ctx.member()`",
     note = "a page's `load` cannot take the request, the session or `Deps`: its HTML is shared. Render what is per user in a Server Island"
 )]
@@ -3774,6 +3775,194 @@ pub trait IntoPageAt<M = ()> {
     type At;
     #[doc(hidden)]
     fn into_page_at(self, pattern: Pattern) -> Self::At;
+}
+
+/// What `Page::at` takes first (#317): the path (`"/about"`), or the path with the kind of page (`shared("/products")`).
+///
+/// - The path alone takes a named `load` function, whose argument says the kind of page, a `load` without arguments,
+///   `hermet::html!(…)`, or a [`PageBody`].
+/// - A path with its kind ([`Route`]) says what the `load` receives, so a closure needs no type on its argument. A named
+///   function that takes the same context goes there too.
+///
+/// `M` is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a path `Page::at` takes",
+    label = "not a path, or a path with the kind of page",
+    note = "write the path (`\"/about\"`, or `&path` for a `String`), or the path with the kind of page: `shared(\"/about\")`, `bundled(\"/about\")`, `per_member(\"/about\")` or `per_member_bundled(\"/about\")`"
+)]
+pub trait PageRoute<B, M = ()> {
+    type At;
+    #[doc(hidden)]
+    fn page_at(self, body: B) -> Self::At;
+}
+
+impl<T: AsRef<str> + ?Sized, M, B: IntoPageAt<M>> PageRoute<B, M> for &T {
+    type At = B::At;
+    fn page_at(self, body: B) -> B::At {
+        body.into_page_at(Pattern::parse(self.as_ref()))
+    }
+}
+
+/// A path with the kind of what is at it (#317), as the first argument of [`Page::at`]. The kind says what the `load`
+/// receives, so a closure needs no type on its argument, and what it may not read does not compile.
+///
+/// | Written | The page | `ctx` |
+/// |---|---|---|
+/// | [`shared`]`("/products")` | the same for everyone | [`context::Page`]: `params()`, `shared()` |
+/// | [`bundled`]`("/about")` | the same for everyone, from what is in the Worker alone | [`context::BundledPage`]: `params()` |
+/// | [`per_member`]`("/dashboard")` | rendered once per member type | [`context::MemberPage`]: `params()`, `shared()`, `member()` |
+/// | [`per_member_bundled`]`("/welcome")` | rendered once per member type, from what is in the Worker alone | [`context::BundledMemberPage`]: `params()`, `member()` |
+///
+/// ```
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// # use pages::View;
+/// use hermet::{bundled, per_member, shared, Cache, Member, Page};
+/// const EDITOR: Member = Member::new("editor");
+/// # fn build() {
+/// let _ = Page::at(shared("/products/{id}"), |ctx| async move {
+///     let _price = ctx.shared().kv_text(hermet::Kv::binding("PRICES"), ctx.params().require("id")?).await?;
+///     Ok(View)
+/// })
+/// .cache(Cache::Ttl(300));
+/// let _ = Page::at(bundled("/about/{topic}"), |ctx| async move { Ok(ctx.params().get("topic").map(|_| View)) }).until_deploy();
+/// // Who may open the page is said apart from the kind: `.only_for(…)` is written as for a named `load`
+/// let _ = Page::at(per_member("/dashboard"), |ctx| async move {
+///     let (_member, _shared) = (ctx.member(), ctx.shared());
+///     Ok(View)
+/// })
+/// .only_for([EDITOR])
+/// .cache(Cache::Ttl(60));
+/// # }
+/// ```
+///
+/// What the kind of page may not do does not compile:
+///
+/// ```compile_fail,E0599
+/// // A bundled page has no shared data
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// let _ = hermet::Page::at(hermet::bundled("/x"), |ctx| async move { let _ = ctx.shared(); Ok(pages::View) }).until_deploy();
+/// ```
+///
+/// ```compile_fail,E0599
+/// // A page that is the same for everyone has no member type
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// let _ = hermet::Page::at(hermet::shared("/x"), |ctx| async move { let _ = ctx.member(); Ok(pages::View) }).cache(hermet::Cache::None);
+/// ```
+///
+/// ```compile_fail,E0599
+/// // A page that reads the shared data cannot be cached until the next deploy
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// let _ = hermet::Page::at(hermet::shared("/x"), |ctx| async move { let _ = ctx.shared(); Ok(pages::View) }).until_deploy();
+/// ```
+///
+/// ```compile_fail,E0599
+/// // A page per member type says who may open it before its cache
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// let _ = hermet::Page::at(hermet::per_member("/x"), |ctx| async move { let _ = ctx.member(); Ok(pages::View) }).cache(hermet::Cache::None);
+/// ```
+///
+/// ```compile_fail,E0631
+/// // A named `load` of another kind
+/// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+/// async fn load(_ctx: hermet::context::BundledPage) -> hermet::Result<pages::View> { Ok(pages::View) }
+/// let _ = hermet::Page::at(hermet::shared("/x"), load);
+/// ```
+///
+/// `K` and `D` are the kind, and `L` the language type of the site ([`App::routes`]). A site does not write them.
+#[must_use]
+pub struct Route<'a, K, D, L = NoLocale> {
+    path: &'a str,
+    _kind: std::marker::PhantomData<fn() -> (K, D, L)>,
+}
+
+impl<'a, K, D, L> Route<'a, K, D, L> {
+    fn new(path: &'a str) -> Self {
+        Route { path, _kind: std::marker::PhantomData }
+    }
+}
+
+/// The path of a page that is the same for everyone and reads the shared data: its `load` receives [`context::Page`]
+/// (see [`Route`]).
+pub fn shared(path: &str) -> Route<'_, Everyone, Live> {
+    Route::new(path)
+}
+
+/// The path of a page that is the same for everyone, from what is in the Worker alone: its `load` receives
+/// [`context::BundledPage`], and the page can be `.until_deploy()` or generated at build time (see [`Route`]).
+pub fn bundled(path: &str) -> Route<'_, Everyone, Bundled> {
+    Route::new(path)
+}
+
+/// The path of a page rendered once per member type: its `load` receives [`context::MemberPage`], and
+/// `.only_for(…)` says the member types before the cache is chosen (see [`Route`]).
+pub fn per_member(path: &str) -> Route<'_, PerMember, Live> {
+    Route::new(path)
+}
+
+/// The path of a page rendered once per member type, from what is in the Worker alone: its `load` receives
+/// [`context::BundledMemberPage`] (see [`Route`]).
+pub fn per_member_bundled(path: &str) -> Route<'_, PerMember, Bundled> {
+    Route::new(path)
+}
+
+/// [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`] with the site's language type, from
+/// [`App::routes`].
+#[derive(Debug, Clone, Copy)]
+pub struct Routes<L = NoLocale> {
+    _locale: std::marker::PhantomData<L>,
+}
+
+impl<L: SiteLocale> Routes<L> {
+    /// As [`shared`]: `ctx` is [`context::Page<L>`](context::Page).
+    pub fn shared<'a>(&self, path: &'a str) -> Route<'a, Everyone, Live, L> {
+        Route::new(path)
+    }
+
+    /// As [`bundled`]: `ctx` is [`context::BundledPage<L>`](context::BundledPage).
+    pub fn bundled<'a>(&self, path: &'a str) -> Route<'a, Everyone, Bundled, L> {
+        Route::new(path)
+    }
+
+    /// As [`per_member`]: `ctx` is [`context::MemberPage<L>`](context::MemberPage).
+    pub fn per_member<'a>(&self, path: &'a str) -> Route<'a, PerMember, Live, L> {
+        Route::new(path)
+    }
+
+    /// As [`per_member_bundled`]: `ctx` is [`context::BundledMemberPage<L>`](context::BundledMemberPage).
+    pub fn per_member_bundled<'a>(&self, path: &'a str) -> Route<'a, PerMember, Bundled, L> {
+        Route::new(path)
+    }
+}
+
+/// The context the `load` of a page receives at a [`Route`].
+#[doc(hidden)]
+pub trait PageContext {
+    type Context;
+}
+impl<L: SiteLocale> PageContext for Route<'_, Everyone, Live, L> {
+    type Context = context::Page<L>;
+}
+impl<L: SiteLocale> PageContext for Route<'_, Everyone, Bundled, L> {
+    type Context = context::BundledPage<L>;
+}
+impl<L: SiteLocale> PageContext for Route<'_, PerMember, Live, L> {
+    type Context = context::MemberPage<L>;
+}
+impl<L: SiteLocale> PageContext for Route<'_, PerMember, Bundled, L> {
+    type Context = context::BundledMemberPage<L>;
+}
+
+// `Fn(Context) -> Fut` is a bound of its own beside `IntoPageAt`: it is what gives the compiler the type of a closure's
+// argument before it reads the closure's body. `IntoPageAt` alone has an impl per context, and says none
+impl<K, D, L, F, Fut, R> PageRoute<F, (Fut, R)> for Route<'_, K, D, L>
+where
+    Self: PageContext,
+    F: Fn(<Self as PageContext>::Context) -> Fut + IntoPageAt<((<Self as PageContext>::Context,), R)>,
+{
+    type At = <F as IntoPageAt<((<Self as PageContext>::Context,), R)>>::At;
+    fn page_at(self, load: F) -> Self::At {
+        load.into_page_at(Pattern::parse(self.path))
+    }
 }
 
 /// A page's view on its way into the site's layout (`PageBody::layout(f)` gives it to `f`; prototype, 2026-11-26). Only
@@ -4214,15 +4403,18 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
 }
 
 impl Page {
-    /// The page at `pattern`. Its contents are a `PageBody` the page's file defines (Load and Islands), or the page's `load`
-    /// function itself when its view is a whole document and it has no Server Islands (see [`IntoPageAt`]).
+    /// The page at `route`: a path, or a path with the kind of page ([`Route`]). Its contents are a `PageBody` the page's
+    /// file defines (Load and Islands), or the page's `load` function itself (see [`IntoPageAt`]).
+    ///
+    /// - A named `load` goes with the path alone, and its argument says the kind of page:
+    ///   `Page::at("/products", products::load)`.
+    /// - A closure goes with the kind on the path, and needs no types: `Page::at(shared("/products"), |ctx| async move { … })`.
     ///
     /// A page whose HTML takes no value needs neither: `Page::at("/about", hermet::html!("pages/about.html"))` names the
     /// HTML file, and the macro gives the `load` ([`crate::html!`]).
-    pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
-        body.into_page_at(Pattern::parse(pattern))
+    pub fn at<M, B, R: PageRoute<B, M>>(route: R, body: B) -> R::At {
+        route.page_at(body)
     }
-
 }
 
 impl<Lc> Page<Lc> {
@@ -4869,6 +5061,53 @@ impl App {
     /// `/en/about` and `/ja/about`, and `/about` redirects to one of them), unless it says otherwise (`.only_in(…)`,
     /// `.unlocalized()`). `.locales::<Lang>()` is the same.
     ///
+    /// A page given as a closure takes the language type from [`App::routes`], so `ctx` needs no type and the language is
+    /// written once. Here `.locales::<Lang>()` is written with the type: the compiler reads the closures before it knows
+    /// the manifest's return type.
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+    /// # use pages::View;
+    /// use hermet::{App, Cache, Generated, Page};
+    /// fn app(generated: &'static Generated) -> App<Lang> {
+    ///     let site = App::new(generated).locales::<Lang>();
+    ///     let routes = site.routes();
+    ///     site.page(
+    ///         Page::at(routes.shared("/hello"), |ctx| async move {
+    ///             let _greeting = match ctx.locale() {
+    ///                 Lang::En => "Hello",
+    ///                 Lang::Ja => "こんにちは",
+    ///             };
+    ///             Ok(View)
+    ///         })
+    ///         .cache(Cache::Ttl(300)),
+    ///     )
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+    /// // Taken before the languages: its pages read none
+    /// fn app(generated: &'static hermet::Generated) -> hermet::App<Lang> {
+    ///     let site = hermet::App::new(generated);
+    ///     let routes = site.routes();
+    ///     site.locales::<Lang>().page(hermet::Page::at(routes.shared("/x"), |ctx| async move { let _ = ctx.locale(); Ok(pages::View) }).cache(hermet::Cache::None))
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+    /// // Taken from a site in other languages
+    /// fn add(site: hermet::App<Lang>, other: &hermet::App<Other>) -> hermet::App<Lang> {
+    ///     let routes = other.routes();
+    ///     site.page(hermet::Page::at(routes.shared("/x"), |ctx| async move { let _ = ctx.locale(); Ok(pages::View) }).cache(hermet::Cache::None))
+    /// }
+    /// ```
+    ///
     /// `.only_in(…)` and `.unlocalized()` come after the cache, as in the README's example:
     ///
     /// ```
@@ -5384,7 +5623,6 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
 }
 
 impl<L: SiteLocale> App<L> {
-
     /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
     /// puts a page in its template: `.markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)`.
     ///
@@ -5995,6 +6233,36 @@ impl<L: SiteLocale> App<L> {
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
         let webhook_secrets = self.core.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
         Bindings { env: env.clone(), shared: self.core.shared.clone(), sessions_kv: self.core.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()), websockets: self.core.websockets }
+    }
+
+    /// The paths of this site's pages with their kind, in the site's language type (#317). Taken once, and used for each
+    /// page given as a closure: `Page::at(routes.shared("/products"), |ctx| async move { … })`.
+    ///
+    /// ```
+    /// # mod pages { pub struct View; hermet::template!(View, "testdata/html/Terms.html"); }
+    /// # use pages::View;
+    /// use hermet::{App, Cache, Generated, Page};
+    /// pub fn app(generated: &'static Generated) -> App {
+    ///     let site = App::new(generated);
+    ///     let routes = site.routes();
+    ///     site.page(
+    ///         Page::at(routes.shared("/products"), |ctx| async move {
+    ///             let _ = ctx.shared();
+    ///             Ok(View)
+    ///         })
+    ///         .cache(Cache::Ttl(300)),
+    ///     )
+    ///     .page(Page::at(routes.bundled("/about"), |_ctx| async { Ok(View) }).until_deploy())
+    /// }
+    /// ```
+    ///
+    /// On a site with languages, take it after [`App::locales`], written with the type (`.locales::<Lang>()`): `ctx` then
+    /// has `locale()` and `url()`, and no page names the type. A site that declares its languages later changes that line
+    /// and none of its pages.
+    ///
+    /// On a site without languages it is the same as [`shared`], [`bundled`], [`per_member`] and [`per_member_bundled`].
+    pub fn routes(&self) -> Routes<L> {
+        Routes { _locale: std::marker::PhantomData }
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
@@ -8994,6 +9262,67 @@ mod tests {
             crate::TextValue::write_text(&html.0, &mut out);
             assert_eq!(out, format!("<!doctype html><html><head></head><body><main><p>{text} regular</p></main></body></html>"));
             assert!(crate::prerender::finished((page.body.load)(shared, RouteParams::default(), None)).unwrap().is_err(), "{text}");
+        }
+    }
+
+    /// `Page::at` with the kind of page on its path (#317): the closures call what their context has without naming its
+    /// type, and each is rendered with what its kind gives.
+    #[test]
+    fn a_closure_page_receives_what_the_kind_on_its_path_gives() {
+        const REGULAR: Member = Member::new("regular");
+        const VIP: Member = Member::new("vip");
+        struct Doc(String);
+        impl crate::Islands for Doc {}
+        impl crate::DocumentTemplate for Doc {}
+        impl crate::Template for Doc {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str(&self.0);
+            }
+        }
+        async fn named(ctx: context::Page) -> crate::Result<Doc> {
+            Ok(Doc(format!("shared {}", ctx.params().require("id")?)))
+        }
+        let html = |page: &Page, member: Option<Member>| {
+            let params = page.pattern.matches("/x/7").expect("the path is the page's");
+            let html = crate::prerender::finished((page.body.load)(Shared { env: None, names: Default::default() }, params, member)).expect("ready");
+            html.map(|html| {
+                html.map(|html| {
+                    let mut out = String::new();
+                    crate::TextValue::write_text(&html.0, &mut out);
+                    out
+                })
+            })
+        };
+        let site = App::new(&GENERATED);
+        let routes = site.routes();
+        for page in [
+            Page::at(shared("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("shared {}", ctx.params().require("id")?))) }).cache(Cache::Ttl(60)),
+            Page::at(routes.shared("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Some(Doc(format!("shared {}", ctx.params().require("id")?)))) }).cache(Cache::None),
+            // A named function that takes the context of the kind, and the same function with the path alone
+            Page::at(shared("/x/{id}"), named).cache(Cache::None),
+            Page::at("/x/{id}", named).cache(Cache::None),
+        ] {
+            assert!(!page.body.per_member && page.only_for.is_none());
+            assert_eq!(html(&page, None).unwrap().unwrap(), "shared 7");
+        }
+        for page in [
+            Page::at(bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("bundled {}", ctx.params().require("id")?))) }).until_deploy(),
+            Page::at(routes.bundled("/x/{id}"), |ctx| async move { Ok(ctx.params().get("id").map(|id| Doc(format!("bundled {id}")))) }).cache(Cache::None),
+        ] {
+            assert!(!page.body.per_member);
+            assert_eq!(html(&page, None).unwrap().unwrap(), "bundled 7");
+        }
+        for page in [
+            Page::at(per_member("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)),
+            Page::at(routes.per_member("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).cache(Cache::None),
+            Page::at(per_member_bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).until_deploy(),
+            Page::at(routes.per_member_bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).until_deploy(),
+        ] {
+            assert!(page.body.per_member);
+            assert_eq!(page.only_for.as_ref().map(Vec::len), Some(2));
+            assert_eq!(html(&page, Some(REGULAR)).unwrap().unwrap(), "regular 7");
+            assert_eq!(html(&page, Some(VIP)).unwrap().unwrap(), "vip 7");
+            assert!(html(&page, None).is_err(), "without a member type nothing is rendered");
         }
     }
 
@@ -12210,6 +12539,53 @@ mod tests {
             let generated = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", plain_part).prerender()));
             assert_eq!(generated.write_prerendered_with(&out, None), Ok(3));
             assert!(read(&out, "ja/contact.html").contains(&field_of("ja")));
+            let _ = std::fs::remove_dir_all(out);
+        }
+
+        /// `App::routes` on a site with languages (#317): the language type is the site's, written once, and the
+        /// closures of the four kinds read the language of the page without naming it.
+        #[test]
+        fn a_closure_page_reads_the_language_of_the_site_from_its_routes() {
+            const REGULAR: Member = Member::new("regular");
+            let site = App::new(&GENERATED).locales::<Lang>();
+            let routes = site.routes();
+            let site = site
+                .page(Page::at(routes.shared("/shared"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: format!("shared {} {}", ctx.locale().tag(), ctx.url().as_str()) }) }).cache(Cache::Ttl(60)))
+                .page(Page::at(routes.bundled("/bundled"), |ctx| async move { Ok(Article { said: format!("bundled {} {}", ctx.locale().tag(), ctx.url().as_str()) }) }).until_deploy())
+                .page(Page::at(routes.per_member("/member"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: format!("{} {} {}", ctx.member().name(), ctx.locale().tag(), ctx.url().as_str()) }) }).only_for([REGULAR]).cache(Cache::None))
+                .page(Page::at(routes.per_member_bundled("/bundled-member"), |ctx| async move { Ok(Article { said: format!("{} {} {}", ctx.member().name(), ctx.locale().tag(), ctx.url().as_str()) }) }).only_for([REGULAR]).until_deploy())
+                // A closure that reads no language, a page in some of the languages, and one at its path only
+                .page(Page::at(routes.shared("/plain"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: "plain".to_string() }) }).cache(Cache::None))
+                .page(Page::at(routes.bundled("/some"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).until_deploy().only_in([Lang::Ja]))
+                .page(Page::at(routes.bundled("/alone"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).until_deploy().unlocalized());
+            let app = __erase_app(site);
+            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
+            for (path, member, said) in [
+                ("/shared", None, "shared en /shared"),
+                ("/ja/shared", None, "shared ja /ja/shared"),
+                ("/ar/bundled", None, "bundled ar /ar/bundled"),
+                ("/ja/member", Some(REGULAR), "regular ja /ja/member"),
+                ("/bundled-member", Some(REGULAR), "regular en /bundled-member"),
+                ("/ja/plain", None, "plain"),
+                ("/ja/some", None, "ja"),
+                ("/alone", None, "en"),
+            ] {
+                // The page is looked up at its path without the language, as the routing gives it
+                let own = path.trim_start_matches("/ja").trim_start_matches("/ar");
+                let (page, params) = match app.find_get(own) {
+                    Some((GetRoute::Page(page), params)) => (page, params),
+                    _ => panic!("{own} is a page"),
+                };
+                let html = rendered(crate::prerender::finished(load_in(&app, path, &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
+                assert!(html.contains(&format!("<body>{said}</body>")), "{path}: {html}");
+            }
+            // Generated at build time, one page per language
+            let site = App::new(&GENERATED).locales::<Lang>();
+            let routes = site.routes();
+            let out = out_dir("routes");
+            let app = __erase_app(site.page(Page::at(routes.bundled("/hello"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).prerender()));
+            assert_eq!(app.write_prerendered_with(&out, None), Ok(3));
+            assert!(read(&out, "ja/hello.html").contains("<body>ja") && read(&out, "ar/hello.html").contains("<body>ar"));
             let _ = std::fs::remove_dir_all(out);
         }
 

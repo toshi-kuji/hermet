@@ -7,6 +7,9 @@
 //    context::Download and context::WebSocket (each separately), and passing one of them where `&Deps` is asked for
 //  - The contexts of a page have no bindings(), session(), cookie(), purge() or queue(), and shared() is on the two that
 //    read the shared data only
+//  - The same for a page given as a closure, whose context comes from the kind of page on its path (shared("/x"), bundled(…),
+//    per_member(…), per_member_bundled(…), and App::routes): what the context has compiles with no type written, and what it
+//    has not fails for that method, not for a type the compiler could not infer
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
 //    fails for the method it is about, and not because the type is private
 //  - What nobody is signed in for: context::Webhook and context::Queue purge now (purge()), context::Cron records what to purge
@@ -42,6 +45,29 @@ hermet = { path = ${JSON.stringify(path.join(repo, "crates/hermet"))} }
 `);
 // Resolve with the same dependency versions
 fs.copyFileSync(path.join(repo, "Cargo.lock"), path.join(dir, "Cargo.lock"));
+
+// A site's crate with a view, for the cases of a page given as a closure. `body` makes the App
+const closurePage = (body) => `
+#![allow(unused_imports, dead_code)]
+use hermet::{bundled, per_member, per_member_bundled, shared, Cache, Member, Page};
+const EDITOR: Member = Member::new("editor");
+pub struct View { text: String }
+hermet::template!(View, "view.html");
+fn view() -> View { View { text: String::new() } }
+async fn other(_ctx: hermet::context::BundledPage) -> hermet::Result<View> { Ok(view()) }
+pub fn app(generated: &'static hermet::Generated) -> hermet::App {${body}
+}`;
+fs.writeFileSync(path.join(dir, "src/view.html"), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>View</title>
+</head>
+<body>
+<p>{text}</p>
+</body>
+</html>
+`);
 
 const cases = [
   ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "Download", "WebSocket"].map((type) => ({ name: `control: what a GET reads can be called on context::${type}`, ok: true, code: `
@@ -90,6 +116,46 @@ pub fn f(ctx: hermet::context::${type}) {
 ${calls.map((call) => `    let _ = ctx.${call};`).join("\n")}
 }` };
   }),
+  // The kind of page on the path (Page::at(shared("/x"), |ctx| …)) gives a closure its context: ctx has no type written in
+  // these cases. In one crate for each kind, through the free function and through App::routes
+  { name: "control: closures of the four kinds call what their context has, with no type written", ok: true, code: closurePage(`
+    let site = hermet::App::new(generated);
+    let routes = site.routes();
+    site.page(Page::at(shared("/a/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(View { text: ctx.params().require("id")?.to_string() }) }).cache(Cache::None))
+        .page(Page::at(routes.shared("/b"), |ctx| async move { let _ = ctx.shared(); Ok(Some(view())) }).cache(Cache::Ttl(60)))
+        .page(Page::at(bundled("/c"), |ctx| async move { let _ = ctx.params(); Ok(view()) }).until_deploy())
+        .page(Page::at(routes.bundled("/d"), |ctx| async move { let _ = ctx.params(); Ok(view()) }).prerender())
+        .page(Page::at(per_member("/e"), |ctx| async move { let _ = ctx.shared(); Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).cache(Cache::None))
+        .page(Page::at(routes.per_member("/f"), |ctx| async move { let _ = ctx.shared(); Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).cache(Cache::None))
+        .page(Page::at(per_member_bundled("/g"), |ctx| async move { Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).until_deploy())
+        .page(Page::at(routes.per_member_bundled("/h"), |ctx| async move { Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).until_deploy())`) },
+  ...[["shared", "hermet::context::Page", ["member()"]], ["bundled", "BundledPage", ["shared()", "member()"]], ["per_member", "MemberPage", []], ["per_member_bundled", "BundledMemberPage", ["shared()"]]].flatMap(([kind, type, more]) => [kind, `routes.${kind}`].map((route) => {
+    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    return { name: `${calls.join(", ")} cannot be called in a closure at ${route}(…)`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct \`${type}<L>\``), code: closurePage(`
+    let site = hermet::App::new(generated);
+    let routes = site.routes();
+    let _ = &routes;
+    let _ = Page::at(${route}("/x"), |ctx| async move {
+${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
+        Ok(view())
+    });
+    site`) };
+  })),
+  { name: "a closure page that reads the shared data cannot be until_deploy() or prerender(), and one per member type has no cache before only_for(…)", ok: false, want: [
+    ...["until_deploy", "prerender"].map((method) => `no method named \`${method}\` found for struct \`PageAt<Live, View,`),
+    ...["cache", "until_deploy"].map((method) => `no method named \`${method}\` found for struct \`MemberPageAt<`),
+  ], code: closurePage(`
+    let _ = Page::at(shared("/x"), |ctx| async move { let _ = ctx.shared(); Ok(view()) }).until_deploy();
+    let _ = Page::at(shared("/x"), |ctx| async move { let _ = ctx.shared(); Ok(view()) }).prerender();
+    let _ = Page::at(per_member("/x"), |ctx| async move { let _ = ctx.member(); Ok(view()) }).cache(Cache::None);
+    let _ = Page::at(per_member_bundled("/x"), |ctx| async move { let _ = ctx.member(); Ok(view()) }).until_deploy();
+    hermet::App::new(generated)`) },
+  { name: "a named load of another kind does not go at shared(…)", ok: false, want: ["expected function signature `fn(hermet::context::Page) -> _`", "found function signature `fn(BundledPage) -> _`"], code: closurePage(`
+    let _ = Page::at(shared("/x"), other);
+    hermet::App::new(generated)`) },
+  { name: "a closure that takes Shared is told to put the kind of page on the path", ok: false, want: ["cannot be registered as a page with `Page::at`", "a closure goes with the kind of page on the path, and its argument needs no type: `Page::at(shared(\"/x\"), |ctx| async move { … })`"], code: closurePage(`
+    let _ = Page::at("/x", |shared: hermet::Shared| async move { let _ = shared; Ok(view()) });
+    hermet::App::new(generated)`) },
   { name: "queue() cannot be called on Shared (what a page's load receives)", ok: false, want: "no method named `queue`", code: `
 pub fn f(s: hermet::Shared) {
     let _ = s.queue("JOBS");

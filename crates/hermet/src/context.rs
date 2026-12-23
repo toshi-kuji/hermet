@@ -59,6 +59,13 @@
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
 //! `ctx.session()` is an `Option<&Session>`, and on [`Download`] a `&Session`, since a guest never reaches that handler.
 //!
+//! A closure names no type for its context. An entry point with one kind of handler gives it (`Api::get(path, |ctx| …)`),
+//! and for a page the kind is written on the path ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
+//! [`Page`], [`bundled`](crate::bundled) a [`BundledPage`], [`per_member`](crate::per_member) a [`MemberPage`], and
+//! [`per_member_bundled`](crate::per_member_bundled) a [`BundledMemberPage`], each in the site's language type when the path
+//! is from [`App::routes`](crate::App::routes). [`Form`] alone is still named: its type says whether the form reads a
+//! language.
+//!
 //! What a context does not have does not compile:
 //!
 //! ```compile_fail,E0599

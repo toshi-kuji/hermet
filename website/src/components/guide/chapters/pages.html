@@ -167,7 +167,54 @@ pub async fn load(ctx: context::Page) -&gt; Result&lt;Option&lt;ArticleView&gt;&
 <td data-label=".prerender()">No</td>
 </tr>
 </tbody>
-</table></div><p>A page in the site's layout takes a context the same way: <code>Page::at(pattern, load).layout(layout)</code> works with all four. A <code>PageBody</code> takes the same contexts: <code>PageBody::new</code> takes <code>context::Page</code>, <code>PageBody::bundled</code> takes <code>context::BundledPage</code>, <code>PageBody::per_member</code> takes <code>context::MemberPage</code>, and <code>PageBody::per_member_bundled</code> takes <code>context::BundledMemberPage</code>.</p><div class="doc-note"><b>Three ways to write a page</b><ul>
+</table></div><p>A page in the site's layout takes a context the same way: <code>Page::at(pattern, load).layout(layout)</code> works with all four. A <code>PageBody</code> takes the same contexts: <code>PageBody::new</code> takes <code>context::Page</code>, <code>PageBody::bundled</code> takes <code>context::BundledPage</code>, <code>PageBody::per_member</code> takes <code>context::MemberPage</code>, and <code>PageBody::per_member_bundled</code> takes <code>context::BundledMemberPage</code>.</p><h3 id="closure-pages">A page written as a closure</h3><p>A short page can be a closure in the manifest. Write the kind of page on the path, as the first argument of <code>Page::at</code>. The kind says what <code>ctx</code> is, so you write no type for it.</p><x-code class="doc-code"><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span><span class="w"> </span><span class="n">hermet</span><span class="p">::{</span><span class="n">per_member</span><span class="p">,</span><span class="w"> </span><span class="n">shared</span><span class="p">,</span><span class="w"> </span><span class="n">Cache</span><span class="p">,</span><span class="w"> </span><span class="n">Page</span><span class="p">};</span>
+
+<span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="n">shared</span><span class="p">(</span><span class="s">"/products/&#123;id}"</span><span class="p">),</span><span class="w"> </span><span class="o">|</span><span class="n">ctx</span><span class="o">|</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">product</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">catalog</span><span class="p">::</span><span class="n">find</span><span class="p">(</span><span class="n">ctx</span><span class="p">.</span><span class="n">shared</span><span class="p">(),</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">params</span><span class="p">().</span><span class="n">require</span><span class="p">(</span><span class="s">"id"</span><span class="p">)</span><span class="o">?</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">product</span><span class="p">.</span><span class="n">map</span><span class="p">(</span><span class="n">ProductView</span><span class="p">::</span><span class="n">of</span><span class="p">))</span>
+<span class="p">}).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span><span class="p">::</span><span class="n">Ttl</span><span class="p">(</span><span class="mi">300</span><span class="p">)))</span>
+<span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="n">per_member</span><span class="p">(</span><span class="s">"/dashboard"</span><span class="p">),</span><span class="w"> </span><span class="o">|</span><span class="n">ctx</span><span class="o">|</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">dashboard</span><span class="p">::</span><span class="n">view</span><span class="p">(</span><span class="n">ctx</span><span class="p">.</span><span class="n">shared</span><span class="p">(),</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">member</span><span class="p">()).</span><span class="k">await</span>
+<span class="p">}).</span><span class="n">only_for</span><span class="p">([</span><span class="n">EDITOR</span><span class="p">]).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span><span class="p">::</span><span class="n">Ttl</span><span class="p">(</span><span class="mi">60</span><span class="p">)))</span>
+</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="The kinds of page on a path"><table>
+<thead>
+<tr>
+<th scope="col">On the path</th>
+<th scope="col">The page</th>
+<th scope="col"><code>ctx</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="On the path"><code>shared("/x")</code></td>
+<td data-label="The page">The same for everyone</td>
+<td data-label="ctx"><code>context::Page</code></td>
+</tr>
+<tr>
+<td data-label="On the path"><code>bundled("/x")</code></td>
+<td data-label="The page">The same for everyone, from what is in the Worker alone</td>
+<td data-label="ctx"><code>context::BundledPage</code></td>
+</tr>
+<tr>
+<td data-label="On the path"><code>per_member("/x")</code></td>
+<td data-label="The page">Once per member type</td>
+<td data-label="ctx"><code>context::MemberPage</code></td>
+</tr>
+<tr>
+<td data-label="On the path"><code>per_member_bundled("/x")</code></td>
+<td data-label="The page">Once per member type, from what is in the Worker alone</td>
+<td data-label="ctx"><code>context::BundledMemberPage</code></td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>What the page may read and which caches it can choose are the same as for a function that takes that context.</li>
+<li><code>per_member(…)</code> says that the HTML is made once per member type. Who may open the page is <code>.only_for(…)</code>, as for every page.</li>
+<li>A named function goes with the path alone, as above: <code>Page::at("/products/&#123;id}", product::load)</code>. Its argument says the kind.</li>
+<li>If the compiler says <code>type annotations needed</code> at <code>|ctx|</code>, the kind is missing on the path.</li>
+</ul><p><code>site.routes()</code> gives the same four kinds for the whole site. If you add <a href="/guide/languages">languages</a> later, you change the first line, and the pages stay as they are.</p><x-code class="doc-code"><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="kd">let</span><span class="w"> </span><span class="n">site</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">App</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">hermet</span><span class="p">::</span><span class="n">generated</span><span class="o">!</span><span class="p">());</span><span class="w">   </span><span class="c1">// with languages: .locales::&lt;Lang&gt;()</span>
+<span class="kd">let</span><span class="w"> </span><span class="n">routes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">site</span><span class="p">.</span><span class="n">routes</span><span class="p">();</span>
+<span class="n">site</span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="n">routes</span><span class="p">.</span><span class="n">shared</span><span class="p">(</span><span class="s">"/products"</span><span class="p">),</span><span class="w"> </span><span class="o">|</span><span class="n">ctx</span><span class="o">|</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* … */</span><span class="w"> </span><span class="p">}).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span><span class="p">::</span><span class="n">Ttl</span><span class="p">(</span><span class="mi">300</span><span class="p">)))</span>
+</code></pre></x-code><div class="doc-note"><b>Three ways to write a page</b><ul>
 <li><strong>A whole document</strong>: you can pass the <code>load</code> function to <code>Page::at</code> as it is (for example, <code>.page(Page::at("/about", about::load).until_deploy())</code>). If the page has a Server Island, write it in the template's <code>islands { … }</code>, and it comes along (the shape of the product page above). <code>load</code> takes one context, or nothing (<a href="#load-context">The context that Load takes</a>). It returns <code>Result&lt;View&gt;</code> or <code>Result&lt;Option&lt;View&gt;&gt;</code>, where <code>None</code> is a 404.</li>
 <li><strong>A fragment with only the main content</strong>: put it in the shared layout on the page side with <code>.layout(layout)</code> (the shape of both pages of your first site; the samples' <code>framed(…)</code>). The Islands of both the page and the layout are wired. If you pass the fragment to <code>Page::at</code> as it is, compilation stops.</li>
 <li><strong>Load returns a plain struct (data that is not a template)</strong>: in <code>PageBody::new(load).map(f)</code>, <code>f</code> turns it into a whole-document template. The Islands that are wired are those of the document template that <code>f</code> returns.</li>

@@ -23,6 +23,19 @@ pub enum Lang {
 <li><strong><code>.only_in([Lang::Ja])</code></strong>, written after the cache, puts the page in those languages only. Its path in another language is a 404.</li>
 <li><strong><code>.unlocalized()</code></strong> is one page at its path only, in the default language: <code>/legal</code>, and no <code>/ja/legal</code>.</li>
 <li><strong>Forms, APIs, webhooks and WebSocket routes</strong> have one path and no language. They stay at the path they are declared at.</li>
+</ul><h3 id="closures-in-languages">A page written as a closure</h3><p>A page <a href="/guide/pages#closure-pages">written as a closure</a> gets the language type from the site. Take <code>site.routes()</code> once, after <code>.locales::&lt;Lang&gt;()</code>, and use it for the path of each page. Then <code>ctx.locale()</code> is a <code>Lang</code>, and no page writes the type.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>pub fn app() -&gt; App&lt;Lang&gt; {
+    let site = App::new(hermet::generated!()).locales::&lt;Lang&gt;();
+    let routes = site.routes();
+    site.page(Page::at(routes.shared("/hello"), |ctx| async move {
+        let greeting = match ctx.locale() {
+            Lang::En =&gt; "Hello",
+            Lang::Ja =&gt; "こんにちは",
+        };
+        Ok(Hello { greeting })
+    }).cache(Cache::Ttl(300)))
+}</code></pre></x-code><ul>
+<li>Write the type in <code>.locales::&lt;Lang&gt;()</code> here. The compiler reads the closures before it reads the return type of the function.</li>
+<li>A closure that reads no language can use <code>routes</code> too.</li>
 </ul><h2 id="urls">Which URL answers what</h2><p>On the site above with <code>#[locale(prefix = "all")]</code>:</p><div class="doc-table" role="region" tabindex="0" aria-label="The answers of a site with a prefix on every language"><table>
 <thead>
 <tr>

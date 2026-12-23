@@ -907,6 +907,37 @@ pub async fn load() -> Result<HomeView> {
   A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)`, for every context. A `PageBody` takes the same contexts: `PageBody::new` takes `context::Page`, `PageBody::bundled` `context::BundledPage`, `PageBody::per_member` `context::MemberPage`, and `PageBody::per_member_bundled` `context::BundledMemberPage`.
 
   A page that needs none of it is written without an argument, `async fn load() -> Result<View>` (the page above), and goes to `Page::at`. It is a bundled page: it can choose every cache in the table. The request, the session and `Deps` cannot be taken.
+- **A closure in place of the function**: write the kind of page on the path, as the first argument of `Page::at`. The kind gives the closure its context, so `ctx` needs no type:
+
+  ```rust
+  use hermet::{bundled, per_member, shared, Cache, Page};
+
+  .page(Page::at(shared("/products/{id}"), |ctx| async move {
+      let product = catalog::find(ctx.shared(), ctx.params().require("id")?).await?;
+      Ok(product.map(ProductView::of))
+  }).cache(Cache::Ttl(300)))
+  .page(Page::at(bundled("/about/{topic}"), |ctx| async move { about::view(ctx.params().require("topic")?) }).until_deploy())
+  .page(Page::at(per_member("/dashboard"), |ctx| async move {
+      dashboard::view(ctx.shared(), ctx.member()).await
+  }).only_for([EDITOR]).cache(Cache::Ttl(60)))
+  ```
+
+  | On the path | `ctx` is |
+  |---|---|
+  | `shared("/x")` | `context::Page` |
+  | `bundled("/x")` | `context::BundledPage` |
+  | `per_member("/x")` | `context::MemberPage` |
+  | `per_member_bundled("/x")` | `context::BundledMemberPage` |
+
+  What a page may read and which caches it can choose are the same as for a function with that context, and so is what does not compile. `per_member(…)` says that the HTML is rendered once per member type; who may open the page is `.only_for(…)`, as for every page. A named function goes with the path alone, `Page::at("/products/{id}", product::load)`, since its argument says the kind. So do a `load()` without arguments, `hermet::html!(…)` and a `PageBody`, whose closures need no type either (`PageBody::new(|ctx| async move { … })`). If the compiler says `type annotations needed` at `|ctx|`, the kind is missing on the path.
+
+  `site.routes()` gives the same four with the site's language type, so a page reads `ctx.locale()` with no type written. It works on a site in one language too, and a site that adds languages later changes the first line and none of its pages:
+
+  ```rust
+  let site = App::new(hermet::generated!());                          // with languages: .locales::<Lang>()
+  let routes = site.routes();
+  site.page(Page::at(routes.shared("/products"), |ctx| async move { … }).cache(Cache::Ttl(300)))
+  ```
 - **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.
 - **The view must be a whole document.** `hermet::template!` marks a template that has `<head>…</head>` and then `<body>` (outside comments, `<template>`, `<style>`, `<script>` and attribute values) as a `DocumentTemplate`, and choosing the cache (`.cache()`, `.until_deploy()`, `.prerender()`) asks for one. A fragment meant for a shared layout, or a `load` that returns `Markup`, does not compile: put that page in the layout, with `.layout(layout)` after `Page::at(pattern, load)` or with a `PageBody` (`framed(PageBody::new(load))` in the samples, which uses `.layout`). This is decided by the template alone, so it holds on a site with no JS or CSS too.
 - **Server Islands** come with the view: its template's `islands { … }` (the product page above), never the manifest. A template with placeholders must have the block (there is no other way to register a Server Island, since 2026-11-27).
@@ -2453,7 +2484,7 @@ Lang::urls(&article);                       // the URL in each language, in the 
 
 Serving a site in its languages needs the Cargo feature `locales` on the `hermet` dependency in the site's Cargo.toml (`hermet = { git = "…", tag = "…", features = ["locales"] }`; with Markdown, `features = ["markdown", "locales"]`). A site without the feature has none of the code below in its Worker. Without it, `.locales()`, `.only_in(…)`, `.unlocalized()`, a page, Server Island or form context with a language (`context::Page<Lang>`, `context::ServerIsland<Lang>`, `context::Form<Lang>`), `EmailLogin::with_locale` (`context::Login<Lang>`), `{hermet:lang}`, `{hermet:dir}` and `{hermet:lang-field}` do not compile, and the message names the feature to add. The language type itself (`#[derive(Locale)]`, `Lang::path`, the URLs, above) needs no feature.
 
-The manifest declares the languages with `.locales()`; the type comes from the manifest's return type (`.locales::<Lang>()` is the same).
+The manifest declares the languages with `.locales()`; the type comes from the manifest's return type (`.locales::<Lang>()` is the same, and is the one to write in a manifest that uses `site.routes()`, below).
 
 ```rust
 pub fn app() -> App<Lang> {
@@ -2472,6 +2503,27 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
     // …
 }
 ```
+
+A page given as a closure takes the language type from the site: `site.routes()` once, after `.locales::<Lang>()`, and then `routes.shared(…)`, `routes.bundled(…)`, `routes.per_member(…)` or `routes.per_member_bundled(…)` on the path of each page. No page names the type.
+
+```rust
+pub fn app() -> App<Lang> {
+    let site = App::new(hermet::generated!()).locales::<Lang>();
+    let routes = site.routes();
+    site.page(Page::at(routes.shared("/hello"), |ctx| async move {
+        let greeting = match ctx.locale() {
+            Lang::En => "Hello",
+            Lang::Ja => "こんにちは",
+        };
+        Ok(Hello { greeting })
+    }).cache(Cache::Ttl(300)))
+}
+```
+
+- The type is written in `.locales::<Lang>()` here, because the compiler reads the closures before the return type of the function. In a function that takes the site, `fn blog(site: App<Lang>) -> App<Lang>`, `site.routes()` knows it.
+- A closure that reads no language goes there too. A named `load` that takes `context::Page<Lang>` can; one that takes `context::Page` goes with the path alone, as above.
+
+What each page does in the languages:
 
 - **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs and webhooks have one path and no language; a form can take the language of the page it was sent from (below).
 - **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`; `zh-Hant-TW` is looked up as `zh-Hant`, then `zh`, so it matches `zh-Hant` before `zh-Hans`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect. For a page generated from a list (`.prerender_each`, below), the choice is among the languages the list wrote that URL in.
@@ -3979,7 +4031,7 @@ In the function, with `use hermet::context;`:
 - `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was, and `ctx.shared().clone()` where the code needs a `Shared` of its own.
 - A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. `GetDeps` is no longer part of the public API: a function of your own that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
 - `WebhookDeps`, `QueueDeps`, `CronDeps` and `RoomDeps` are gone, and `context::Webhook`, `context::Queue`, `context::Cron` and `context::Room` have the same methods, with one renamed: `room.room()`, the room's name, is `ctx.room_name()`. A webhook and a consumer purge with `ctx.purge`, and the scheduled job with `ctx.purge_later`, as before. In a room's callback, `room.` is `ctx.`. A function of your own that takes one of the old types takes the new one, or the part it uses.
-- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
+- A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. For a page, write its kind on the path: `Page::at("/products", |shared: Shared| …)` is `Page::at(shared("/products"), |ctx| …)`, and in the same way `bundled(…)`, `per_member(…)` or `per_member_bundled(…)`, with `use hermet::shared;`. A page that reads the site's language takes them from `site.routes()`. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
 **Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
