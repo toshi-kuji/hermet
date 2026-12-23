@@ -1,7 +1,7 @@
 //! The help pages (static generation; `Page::prerender_each`). Fixed text: nothing to read at request time, so they become
 //! finished HTML at build time. The manifest names the URLs (`paths`), and the render program calls `load` for each.
 
-use hermet::{Result, RouteParams};
+use hermet::{context, Result};
 
 pub struct Help {
     title: &'static str,
@@ -34,7 +34,7 @@ pub fn paths() -> Vec<String> {
 /// The page's Load: the topic named by the URL (`/help/<topic>/`), or a 404. At build time the render program calls it
 /// once for each URL of [`paths`]; it takes no `Shared`, so it uses only what is deployed with the code. In production a
 /// URL of this pattern that reaches the Gate was not generated, and gets a 404 without calling this
-pub async fn load(params: RouteParams) -> Result<Option<Help>> {
-    let topic = params.require("topic")?;
+pub async fn load(ctx: context::BundledPage) -> Result<Option<Help>> {
+    let topic = ctx.params().require("topic")?;
     Ok(TOPICS.iter().find(|t| t.0 == topic).map(|t| Help { title: t.1, lead: t.2, body: t.3 }))
 }

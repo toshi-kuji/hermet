@@ -2,7 +2,7 @@
 //! their cache setting in the manifest differs.
 
 use hermet::Markup;
-use hermet::{Result, RouteParams, Shared, Url};
+use hermet::{context, Result, Shared, Url};
 
 use crate::bindings::{NOTICES, STATUS_DB};
 use crate::source::{group, label, JoinedRow, Notice, SNAPSHOTS_SQL};
@@ -82,10 +82,10 @@ async fn read(shared: &Shared, heading: &'static str, freshness: &'static str) -
     Ok(Some(Status { heading, freshness, taken_at: latest.taken_at.clone(), description: latest.description.clone(), services, incidents, history }))
 }
 
-pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<Status>> {
-    read(&shared, "Weekly snapshot", "This page is cached for up to a day, and cleared when a new snapshot is taken.").await
+pub async fn load(ctx: context::Page) -> Result<Option<Status>> {
+    read(ctx.shared(), "Weekly snapshot", "This page is cached for up to a day, and cleared when a new snapshot is taken.").await
 }
 
-pub async fn load_live(shared: Shared, _params: RouteParams) -> Result<Option<Status>> {
-    read(&shared, "Weekly snapshot (live)", "This page is checked with the database on every request.").await
+pub async fn load_live(ctx: context::Page) -> Result<Option<Status>> {
+    read(ctx.shared(), "Weekly snapshot (live)", "This page is checked with the database on every request.").await
 }

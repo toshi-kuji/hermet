@@ -27,8 +27,8 @@ struct Row {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub async fn load(shared: hermet::Shared) -> hermet::Result<HomeView> {
-    let rows = shared.all::<Row>(crate::bindings::LOG, "SELECT id, kind, state, deliveries FROM jobs ORDER BY id DESC LIMIT 20", &[]).await?;
+pub async fn load(ctx: hermet::context::Page) -> hermet::Result<HomeView> {
+    let rows = ctx.shared().all::<Row>(crate::bindings::LOG, "SELECT id, kind, state, deliveries FROM jobs ORDER BY id DESC LIMIT 20", &[]).await?;
     let jobs = Markup::each(rows.into_iter().map(|r| JobRow { id: r.id, label: crate::jobs::state_label(&r.state), kind: r.kind, state: r.state, deliveries: r.deliveries }));
     Ok(HomeView { jobs })
 }

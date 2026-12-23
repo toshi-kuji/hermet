@@ -5,10 +5,11 @@ Hermet is a Rust web framework for Cloudflare Workers.
 ## Where data and behavior belong
 
 - Shared HTML can be cached. A page's `load` takes one `hermet::context` type
-  (`Page`, `BundledPage`, `MemberPage`…) or its values as arguments, never
+  (`Page`, `BundledPage`, `MemberPage`…), or nothing: `load()`. It cannot read
   cookies, the session or the query. Keep personal data out of the page.
 - Server Islands stream request-specific HTML, such as a visitor's cart. Wire
-  them in `islands { … }`. Their `render` takes one `context::ServerIsland`.
+  them in `islands { … }`. Their `render` takes one `context::ServerIsland`,
+  or `context::ServerIslandWithQuery` for an entry `with query(…)`.
 - Client Islands add browser behavior with custom elements. For a cart, the
   server owns the items and prices. The browser can track whether the cart
   is open with `data-open`. Never trust a price or permission from the DOM.
@@ -20,6 +21,9 @@ Hermet is a Rust web framework for Cloudflare Workers.
   values or Server Islands can use `hermet::html!("pages/terms.html")`.
 - Register routes in `src/manifest.rs`. Use `.until_deploy()` or `.cache(…)`
   for request-time rendering and `.prerender()` for static generation.
+- A page can be a closure. Name its kind on the path, and `ctx` needs no type:
+  `Page::at(shared("/x"), |ctx| async move { … })`. The others are `bundled`,
+  `per_member` and `per_member_bundled`. With languages, use `site.routes()`.
 - `.markdown(…)` builds pages from Markdown. Raw HTML stops the build.
   Use the folder's `style.css` for CSS and `layout.html` for the page layout.
   The layout can have its own `<style>` and Client Island `<script>`.

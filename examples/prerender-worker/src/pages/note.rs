@@ -1,6 +1,6 @@
 //! The note page (static generation; `Page::prerender_each`; plan 5.8, 6.1). The body is fixed (no outside input, no database).
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{Markup, Result};
 
 use crate::components::GreetView;
 
@@ -24,6 +24,6 @@ pub fn paths() -> Vec<String> {
 /// for each URL of [`paths`]; it takes no `Shared`, so it can use only what is deployed with the code.
 /// Returns a page for any URL, so if Load ran in the Worker for a URL that was not generated, it would be 200 (the checks
 /// verify that it does not run and the result is 404)
-pub async fn load(_params: RouteParams) -> Result<Option<Note>> {
+pub async fn load() -> Result<Option<Note>> {
     Ok(Some(Note { title: "First note", body: "HERMET_PRERENDER_WORKER_BODY: body text rendered natively at build time.", greet: Markup::of(&GreetView { label: "Say hello" }) }))
 }

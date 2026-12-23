@@ -867,9 +867,9 @@ mod tests {
         out
     }
 
-    async fn note(params: crate::RouteParams) -> crate::Result<Option<Note>> {
+    async fn note(ctx: crate::context::BundledPage) -> crate::Result<Option<Note>> {
         // Only the notes the site has: another slug is a 404
-        Ok(match params.get("slug") {
+        Ok(match ctx.params().get("slug") {
             Some(slug @ ("a" | "b")) => Some(Note(format!("note {slug}"))),
             _ => None,
         })
@@ -926,8 +926,8 @@ mod tests {
                 .page(crate::Page::at("/", home).prerender())
                 .page(crate::Page::at("/copy", home).prerender_each_dated(|| vec![PrerenderUrl::new("/copy").modified("2026-01-01")]).canonical(|_| None))
         };
-        async fn note_or_c(params: crate::RouteParams) -> crate::Result<Option<Doc>> {
-            Ok(matches!(params.get("slug"), Some("a" | "b" | "c")).then_some(Doc("<!doctype html><html><head></head><body>n</body></html>")))
+        async fn note_or_c(ctx: crate::context::BundledPage) -> crate::Result<Option<Doc>> {
+            Ok(matches!(ctx.params().get("slug"), Some("a" | "b" | "c")).then_some(Doc("<!doctype html><html><head></head><body>n</body></html>")))
         }
         let out = out_dir("dated");
         assert_eq!(app().write_prerendered(&out), Ok(6));
@@ -1020,7 +1020,7 @@ mod tests {
         async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
-        async fn any(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+        async fn any() -> crate::Result<Option<Doc>> {
             Ok(Some(Doc("<!doctype html><html><head></head><body>any</body></html>")))
         }
         let files = sitemap_files("https://example.com", &urls(0..MAX + 1).into_iter().map(|url| (url, None)).collect::<Vec<_>>()).unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
         fn paths() -> Vec<String> {
             (1..=MAX + 1).map(|i| format!("/p/{i}")).collect()
         }
-        async fn page(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+        async fn page() -> crate::Result<Option<Doc>> {
             Ok(Some(Doc("<!doctype html><html><head></head><body>p</body></html>")))
         }
         async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(!own_dir.join("sitemap.xml").exists() && page_in(&own_dir, "index.html").contains("rel=\"canonical\" href=\"https://example.com/\""));
         // A route with a {param} that also accepts /sitemap.xml is not a second sitemap (Issue #74): a generated page at
         // the top level, and a page the Worker renders there beside a generated /. The sitemap is written
-        async fn any(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+        async fn any() -> crate::Result<Option<Doc>> {
             Ok(Some(Doc("<!doctype html><html><head></head><body>any</body></html>")))
         }
         let top = out_dir("top-param");
@@ -1163,10 +1163,10 @@ mod tests {
     /// What stops the generation, each with the URL and the page's path in the reason
     #[test]
     fn a_page_that_cannot_be_written_stops_with_the_reason() {
-        async fn fails(_params: crate::RouteParams) -> crate::Result<Option<Note>> {
+        async fn fails() -> crate::Result<Option<Note>> {
             Err(worker::Error::RustError("no such data".into()))
         }
-        async fn waits(_params: crate::RouteParams) -> crate::Result<Option<Note>> {
+        async fn waits() -> crate::Result<Option<Note>> {
             std::future::pending::<()>().await;
             Ok(None)
         }
@@ -1190,7 +1190,7 @@ mod tests {
         let why = stopped("waits", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", waits).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.contains("did not finish at once"), "{why}");
         // A load that panics (as one that reaches the Worker runtime does): a reason with the URL, not a panic of the program
-        async fn panics(_params: crate::RouteParams) -> crate::Result<Option<Note>> {
+        async fn panics() -> crate::Result<Option<Note>> {
             panic!("no runtime here")
         }
         let why = stopped("panics", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", panics).prerender_each(|| vec!["/notes/a".into()])));
@@ -1308,7 +1308,7 @@ mod tests {
         assert!(warning.starts_with("warning: page /about is generated at build time") && warning.contains("Page::at(\"/about\", load).layout(f)"), "{warning}");
         let _ = std::fs::remove_dir_all(&out);
     }
-    async fn part_option(_params: crate::RouteParams) -> crate::Result<Option<Part>> {
+    async fn part_option(_ctx: crate::context::BundledPage) -> crate::Result<Option<Part>> {
         Ok(Some(Part("<p>part</p>")))
     }
 
@@ -1320,7 +1320,7 @@ mod tests {
         impl crate::Islands for FrameWithIsland {
             const PLACEHOLDER_NAMES: &'static [&'static str] = &["who"];
             fn wire<K: crate::IslandWiring>(islands: &mut crate::IslandRegistry<K>) {
-                islands.add("who", |_deps: crate::GetDeps, _session: Option<crate::Session>, _params: crate::RouteParams| async { Ok(crate::Markup::wired(&Part("who"))) });
+                islands.add("who", |_ctx: crate::context::ServerIsland| async { Ok(crate::Markup::wired(&Part("who"))) });
             }
         }
         impl crate::DocumentTemplate for FrameWithIsland {}
@@ -1376,8 +1376,8 @@ mod tests {
         fn paths() -> Vec<String> {
             (0..PAGES).map(|i| format!("/p/{i}/")).collect()
         }
-        async fn page(params: crate::RouteParams) -> crate::Result<Option<Note>> {
-            Ok(params.get("n").map(|n| Note(format!("page {n}"))))
+        async fn page(ctx: crate::context::BundledPage) -> crate::Result<Option<Note>> {
+            Ok(ctx.params().get("n").map(|n| Note(format!("page {n}"))))
         }
 
         // App::write_prerendered checks/writes each unique asset on disk once across all N pages (O(F), not O(N * F))

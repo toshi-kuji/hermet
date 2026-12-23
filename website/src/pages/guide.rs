@@ -2,7 +2,7 @@
 //! `/guide/{chapter}`. [`CHAPTERS`] is the one list: the URLs to generate, the contents on every page and the links to
 //! the previous and the next chapter all come from it.
 
-use hermet::{Markup, Result, RouteParams, Url};
+use hermet::{context, Markup, Result, Url};
 
 use crate::components::guide::{self, PagerLink, TocGroup, TocItem};
 use crate::components::{FontPreload, SiteHeader};
@@ -72,7 +72,7 @@ pub struct Index {
 }
 hermet::template!(Index, "pages/guide/index.html");
 
-pub async fn index(_params: RouteParams) -> Result<Option<Index>> {
+pub async fn index() -> Result<Option<Index>> {
     Ok(Some(Index { font_preload: FontPreload::markup(), header: SiteHeader::with_search(Markup::of(&guide::Search)), start: url(&CHAPTERS[0]), toc: toc(None) }))
 }
 
@@ -97,8 +97,8 @@ pub fn chapter_paths() -> Vec<String> {
     CHAPTERS.iter().map(|c| format!("/guide/{}", c.slug)).collect()
 }
 
-pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
-    let slug = params.require("chapter")?;
+pub async fn chapter(ctx: context::BundledPage) -> Result<Option<ChapterPage>> {
+    let slug = ctx.params().require("chapter")?;
     let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else { return Ok(None) }; // 404
     let here = &CHAPTERS[at];
     // The first chapter has nothing before it and the last nothing after it

@@ -1,6 +1,6 @@
 //! The article page. The same HTML for everyone (Shared Renderer cache). The text is rendered from the paragraph/item structure by templates (no trusted HTML).
 //! The favorite button is per user, so it is layered on with a Server Island.
-use hermet::{Markup, PageBody, Result, RouteParams, Shared, Url};
+use hermet::{context, Markup, PageBody, Result, Url};
 
 use crate::{components::{framed, PageView}, laws};
 
@@ -50,11 +50,11 @@ pub fn page() -> PageBody {
     framed(PageBody::new(load))
 }
 
-pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ArticleView>> {
-    let slug = params.require("slug")?;
-    let num = params.require("num")?;
+pub async fn load(ctx: context::Page) -> Result<Option<ArticleView>> {
+    let slug = ctx.params().require("slug")?;
+    let num = ctx.params().require("num")?;
     // Read the statute, the article, and the previous and next ones in one round trip to D1
-    let Some(a) = laws::article_page(&shared, slug, num).await? else { return Ok(None) };
+    let Some(a) = laws::article_page(ctx.shared(), slug, num).await? else { return Ok(None) };
     let link = |n: &str| Url::local(&format!("/law/{slug}/{n}")).expect("a same-site path");
     let prev = a.prev_num.clone().zip(a.prev_title.clone());
     let next = a.next_num.clone().zip(a.next_title.clone());

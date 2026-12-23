@@ -1,5 +1,5 @@
 //! One published article. The same HTML for everyone (Shared Renderer cache, tagged per article). An unknown slug is a 404.
-use hermet::{Markup, PageBody, Result, RouteParams, Shared};
+use hermet::{context, Markup, PageBody, Result};
 
 use crate::{
     articles,
@@ -37,9 +37,9 @@ pub fn page() -> PageBody {
     framed(PageBody::new(load))
 }
 
-pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ArticleView>> {
-    let slug = params.require("slug")?;
-    let Some(a) = articles::one(&shared, slug).await? else { return Ok(None) };
+pub async fn load(ctx: context::Page) -> Result<Option<ArticleView>> {
+    let slug = ctx.params().require("slug")?;
+    let Some(a) = articles::one(ctx.shared(), slug).await? else { return Ok(None) };
     let body = a.body.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).map(|p| Paragraph { text: p.to_string() });
     let tags = crate::tags::of_column(&a.tags).map(|t| Tag { name: t.to_string(), url: crate::tags::View::DEFAULT.url(t) });
     Ok(Some(ArticleView {

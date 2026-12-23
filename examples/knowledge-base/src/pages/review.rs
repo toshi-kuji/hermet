@@ -1,6 +1,6 @@
 //! `/review`: the editor's page. The shared HTML is a heading and a loading note: the lists come from
 //! the Server Island wired below, per request (the page's HTML is cached; the list changes with every approval).
-use hermet::{BundledPageBody, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -19,6 +19,6 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<ReviewView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<ReviewView>> {
     Ok(Some(ReviewView))
 }

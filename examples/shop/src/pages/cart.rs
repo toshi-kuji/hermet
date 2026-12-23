@@ -1,7 +1,7 @@
 //! The cart page. The contents differ per user, so the Shared Renderer is only the frame; a Server Island (cart-detail) streams the contents.
 //! This is a "page where the personal part is the main content" in plan 3.2.
 
-use hermet::{BundledPageBody, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -20,6 +20,6 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<CartView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<CartView>> {
     Ok(Some(CartView))
 }

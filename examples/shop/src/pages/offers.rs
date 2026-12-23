@@ -1,8 +1,8 @@
 //! Member offers: one Shared Renderer per member type (plan 7.3, P6 in 5.7).
-//! The Load takes a Member and renders different HTML per type. There is one cache entry per member type.
+//! The Load reads the member type (`ctx.member()`) and renders different HTML per type. There is one cache entry per member type.
 //! It does not take the User (who it is). Everyone of the same type gets the same HTML.
 
-use hermet::{Markup, Member, MemberPageBody, PageBody, Result, RouteParams, Shared};
+use hermet::{context, Markup, MemberPageBody, PageBody, Result};
 
 use crate::{components::{framed, PageView}, members::VIP};
 
@@ -31,11 +31,11 @@ pub fn page() -> MemberPageBody {
     framed(PageBody::per_member(load))
 }
 
-pub async fn load(_shared: Shared, _params: RouteParams, member: Member) -> Result<Option<OffersView>> {
-    let list = match member {
+pub async fn load(ctx: context::MemberPage) -> Result<Option<OffersView>> {
+    let list = match ctx.member() {
         m if m == VIP => Markup::of(&VipOffers),
         _ => Markup::of(&RegularOffers),
     };
-    let view = OffersView { title: "Member offers", list, member: member.name(), rendered_at: worker::Date::now().to_string() };
+    let view = OffersView { title: "Member offers", list, member: ctx.member().name(), rendered_at: worker::Date::now().to_string() };
     Ok(Some(view))
 }

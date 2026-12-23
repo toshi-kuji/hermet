@@ -2,7 +2,7 @@
 //! program runs (`App::write_prerendered`). The Worker's build of such a `load` is checked on a sample
 //! (`examples/prerender-worker`, built for wasm32 in CI), and the refusal in a Worker on `examples/prerender-refusals`.
 
-use hermet::{App, Cache, Generated, Page, PageMain, PageMarkup, Result, RouteParams, Template, TrustedHtml};
+use hermet::{context, App, Cache, Generated, Page, PageMain, PageMarkup, Result, Template, TrustedHtml};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -27,8 +27,8 @@ hermet::template!(Whole, "testdata/build_time/Whole.html");
 
 /// A `load` with route values that returns `Option`, with `?` in its body
 #[hermet::build_time]
-async fn part(params: RouteParams) -> Result<Option<Part>> {
-    let slug = params.require("slug")?.to_string();
+async fn part(ctx: context::BundledPage) -> Result<Option<Part>> {
+    let slug = ctx.params().require("slug")?.to_string();
     let body = hermet::built_html(format!("<p>built for {slug}</p>")).map_err(worker::Error::RustError)?;
     Ok(Some(Part { body }))
 }
@@ -88,7 +88,7 @@ fn a_page_rendered_on_request_refuses_a_build_time_load() {
         assert!(why.contains(".prerender()") && why.contains(".prerender_each(paths)") && why.contains("remove #[hermet::build_time]"), "case {i}: {why}");
     }
     // The same pages without the mark's refusal: a load that is not marked, in the same layout, is taken
-    async fn plain(_params: RouteParams) -> Result<Option<Part>> {
+    async fn plain() -> Result<Option<Part>> {
         Ok(None)
     }
     assert_eq!(refusal(|| App::new(&GENERATED).page(Page::at("/notes/{slug}", plain).layout(frame).until_deploy())), None);

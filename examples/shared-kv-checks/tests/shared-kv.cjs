@@ -15,7 +15,7 @@
 //
 //   7. Not about the KV (it needs a running Gate, a form and a Server Island, which this site has): the login page
 //      whatever way App::guest_redirect writes its path. The manifest says App::guest_redirect("/login/"); the page and its form are at
-//      /login. On the login page a Server Island gets no login link (GetDeps::login_url is None), from the page (GET)
+//      /login. On the login page a Server Island gets no login link (ctx.login_url() is None), from the page (GET)
 //      and from the page its form shows again for input that is not accepted (422). On another page it gets the link
 //      to /login. (Before 2026-12-01 the path was kept as written and never equalled a request's: both showed
 //      /login/?next=/login, a link to the page it is on)
@@ -122,7 +122,7 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     check("a form: Bindings::kv gives the shared-data KV, and Deps::shared() reads it", form.status === 303 && form.location === "/form-done?direct=allowed&shared=hello-from-KV", { status: form.status, location: form.location });
     const island = await get("/island");
     const fragment = (island.text.match(/island direct=\[([^\]]*)\] shared=\[([^\]]*)\]/) || []).slice(1);
-    check("a Server Island: Bindings::kv gives the shared-data KV, and GetDeps::shared() reads it", island.status === 200 && fragment[0] === allowed && fragment[1] === seed.text, { status: island.status, fragment });
+    check("a Server Island: Bindings::kv gives the shared-data KV, and ctx.shared() reads it", island.status === 200 && fragment[0] === allowed && fragment[1] === seed.text, { status: island.status, fragment });
 
     // 7. The login page, written as /login/ in the manifest: no login link on it, from the page and from its form's 422
     const loginLink = (text) => (text.match(/login_url=\[([^\]]*)\]/) || [])[1];

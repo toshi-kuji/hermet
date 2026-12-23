@@ -1,5 +1,5 @@
 //! Where the form sends its author after a draft was saved.
-use hermet::{BundledPageBody, PageBody, Result, RouteParams};
+use hermet::{context, BundledPageBody, PageBody, Result};
 
 use crate::components::{framed, PageView};
 
@@ -16,6 +16,6 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<PostSavedView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<PostSavedView>> {
     Ok(Some(PostSavedView))
 }

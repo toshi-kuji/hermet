@@ -2,7 +2,7 @@
 //! The Load does not take `Shared` (`PageBody::bundled`). It can read only what is deployed with the code (D18).
 //! It is rendered once on the first request, and Workers Cache shares it until the next deploy.
 
-use hermet::{BundledPageBody, PageBody, Result, RouteParams, Url};
+use hermet::{context, BundledPageBody, PageBody, Result, Url};
 
 use crate::components::{framed, PageView};
 
@@ -23,7 +23,7 @@ pub fn page() -> BundledPageBody {
     framed(PageBody::bundled(load))
 }
 
-pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<AboutView>> {
     let view = AboutView {
         // A value for checking: it stays the same while the cache HITs and changes after a deploy.
         // A deliberate exception: a page cached until deploy must not read the current time (each data center

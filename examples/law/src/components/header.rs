@@ -1,5 +1,5 @@
 //! Server Island "header": the login state. Attached to every page.
-use hermet::{GetDeps, Markup, Result, RouteParams, Session, Url};
+use hermet::{context, Markup, Result, Url};
 
 struct SignedIn {
     name: String,
@@ -12,9 +12,9 @@ struct Guest {
 }
 hermet::template!(Guest, "components/header/guest.html");
 
-pub async fn render(deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Markup> {
-    Ok(match session {
-        Some(s) => Markup::of(&SignedIn { name: s.user.id }),
-        None => Markup::of(&Guest { login: deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("a same-site path")) }),
+pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
+    Ok(match ctx.session() {
+        Some(s) => Markup::of(&SignedIn { name: s.user.id.clone() }),
+        None => Markup::of(&Guest { login: ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("a same-site path")) }),
     })
 }

@@ -18,7 +18,7 @@ impl ChartView {
 }
 
 /// Server Island "late-chart": returns the chart, after the page's `<head>` was sent without the chart's JS.
-pub async fn late_chart(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<ChartView> {
+pub async fn late_chart(_ctx: hermet::context::ServerIsland) -> hermet::Result<ChartView> {
     Ok(ChartView::sample())
 }
 
@@ -39,7 +39,7 @@ hermet::template!(SeenView, "components/seen.html");
 
 /// Server Island "late-seen": returns an `<x-seen>` after the page was sent, so the loader meets an element it did not
 /// find in the page.
-pub async fn late_seen(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<SeenView> {
+pub async fn late_seen(_ctx: hermet::context::ServerIsland) -> hermet::Result<SeenView> {
     Ok(SeenView { text: "This element came from a Server Island." })
 }
 

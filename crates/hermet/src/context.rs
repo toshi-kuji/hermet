@@ -25,7 +25,8 @@
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
 //! (`PageBody::bundled`, `Download::bundled`). A page whose `load` takes a bundled context can be cached until the next
-//! deploy (`.until_deploy()`); a [`BundledPage`] can also be generated at build time (`.prerender()`). A page per member
+//! deploy (`.until_deploy()`); a [`BundledPage`] can also be generated at build time (`.prerender()`). So can a page whose
+//! `load` takes nothing at all, `async fn load() -> Result<View>`: it is a bundled page that needs no route values. A page per member
 //! type cannot: the Gate has to see the member type of each request (the manifest refuses `.only_for(…)` on a generated page).
 //!
 //! | Context | `.cache(…)` | `.until_deploy()` | `.prerender()` |
@@ -35,9 +36,10 @@
 //! | [`MemberPage`] | yes | no | no |
 //! | [`BundledMemberPage`] | yes | yes | no (refused at startup) |
 //!
-//! A page given as a `load` that takes a context goes in the site's layout with `Page::at(pattern, load).layout(f)`, for
-//! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
-//! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
+//! A page goes in the site's layout with `Page::at(pattern, load).layout(f)`, for every context (for a page per member type,
+//! before or after `.only_for(…)`). A [`PageBody`](crate::PageBody) takes the same contexts, without a language:
+//! `PageBody::new` takes [`Page`], `PageBody::bundled` [`BundledPage`], `PageBody::per_member` [`MemberPage`], and
+//! `PageBody::per_member_bundled` [`BundledMemberPage`].
 //!
 //! The contexts of a page ([`Page`], [`BundledPage`], [`MemberPage`], [`BundledMemberPage`]), of a Server Island
 //! ([`ServerIsland`], [`ServerIslandWithQuery`]), of a form ([`Form`]) and of a login ([`Login`]) have a type argument for
@@ -50,13 +52,19 @@
 //! from it, as the argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`,
 //! `async fn notify(ctx: context::Queue, job: Notify)`.
 //!
-//! A page and a Server Island also accept the functions of before (`load(shared, params)`, an Island with
-//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. A form, an
-//! API, a private download, a webhook, a queue's consumer, the scheduled job and a WebSocket route take their context only.
+//! A context is the only thing Hermet gives a handler: the functions of before (`load(shared, params)`, an Island with
+//! `deps, session, params`) do not compile. A `load` that needs none of what a page may read takes no argument.
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
 //! `ctx.session()` is an `Option<&Session>`, and on [`Download`] a `&Session`, since a guest never reaches that handler.
+//!
+//! A closure names no type for its context. An entry point with one kind of handler gives it (`Api::get(path, |ctx| …)`),
+//! and for a page the kind is written on the path ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
+//! [`Page`], [`bundled`](crate::bundled) a [`BundledPage`], [`per_member`](crate::per_member) a [`MemberPage`], and
+//! [`per_member_bundled`](crate::per_member_bundled) a [`BundledMemberPage`], each in the site's language type when the path
+//! is from [`App::routes`](crate::App::routes). [`Form`] alone is still named: its type says whether the form reads a
+//! language.
 //!
 //! What a context does not have does not compile:
 //!
@@ -139,7 +147,7 @@
 //!
 //! ```compile_fail,E0593
 //! // An API takes its context, not the arguments of before
-//! async fn list(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _query: hermet::Query) -> Result<u8, hermet::Reject> { Ok(0) }
+//! async fn list(_deps: hermet::Deps, _session: Option<hermet::Session>, _query: hermet::Query) -> Result<u8, hermet::Reject> { Ok(0) }
 //! let _ = hermet::Api::get("/api/list", list);
 //! ```
 //!
@@ -214,13 +222,13 @@
 //! ```
 //!
 //! ```compile_fail,E0593
-//! async fn export(_deps: hermet::GetDeps, _session: hermet::Session, _params: hermet::RouteParams) -> Result<Option<hermet::File>, hermet::Reject> { Ok(None) }
+//! async fn export(_deps: hermet::Deps, _session: hermet::Session, _params: hermet::RouteParams) -> Result<Option<hermet::File>, hermet::Reject> { Ok(None) }
 //! let _ = hermet::Download::private("/export", export);
 //! ```
 //!
 //! ```compile_fail,E0593
 //! const CHAT: hermet::WebSocketRoute<String, String, String> = hermet::WebSocketRoute::new("chat");
-//! async fn room(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> Result<hermet::Room, hermet::Reject> { Ok(hermet::Room::named("lobby")) }
+//! async fn room(_deps: hermet::Deps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> Result<hermet::Room, hermet::Reject> { Ok(hermet::Room::named("lobby")) }
 //! let _ = hermet::websocket_route!(CHAT, "/ws", room);
 //! ```
 //!
@@ -318,6 +326,35 @@
 //! async fn run(_job: u32, _ctx: hermet::context::Queue) -> Result<(), hermet::Retry> { Ok(()) }
 //! const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
 //! fn add(app: hermet::App) -> hermet::App { app.consumer_concurrent(RUN, 6, run) }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor purge the shared cache
+//! fn purge(ctx: hermet::context::ServerIsland) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // A page's load takes a context, not `Shared` and `RouteParams`
+//! # struct View; hermet::template!(View, "testdata/context/Plain.html");
+//! async fn load(_shared: hermet::Shared, _params: hermet::RouteParams) -> hermet::Result<Option<View>> { Ok(None) }
+//! let _ = hermet::Page::at("/", load);
+//! ```
+//!
+//! ```compile_fail,E0593
+//! // And so does the load of a `PageBody`
+//! async fn load(_shared: hermet::Shared, _params: hermet::RouteParams) -> hermet::Result<Option<u8>> { Ok(None) }
+//! let _ = hermet::PageBody::new(load);
+//! ```
+//!
+//! ```compile_fail,E0631
+//! // What reads the shared data is not a bundled page
+//! async fn load(_ctx: hermet::context::Page) -> hermet::Result<Option<u8>> { Ok(None) }
+//! let _ = hermet::PageBody::bundled(load);
+//! ```
+//!
+//! ```compile_fail,E0603
+//! // What the contexts of a GET hold is Hermet's own
+//! fn deps(_deps: hermet::GetDeps) {}
 //! ```
 //!
 //! ```compile_fail,E0451

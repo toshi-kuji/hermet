@@ -1,7 +1,7 @@
 //! A page in the same layout, rendered by the Worker when it is requested:
 //! `Page::at("/on-request", on_request::load).layout(layout).until_deploy()`. The layout stays in the Worker for it.
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{Markup, Result};
 
 pub struct OnRequest {
     body: &'static str,
@@ -11,7 +11,7 @@ pub struct OnRequest {
 }
 hermet::template!(OnRequest, "pages/on_request.html");
 
-pub async fn load(_params: RouteParams) -> Result<Option<OnRequest>> {
+pub async fn load() -> Result<Option<OnRequest>> {
     let article = Markup::json_ld(&serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "In the layout, on request" }))?;
     let crumbs = Markup::json_ld(&serde_json::json!({
         "@context": "https://schema.org",

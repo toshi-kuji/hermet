@@ -75,7 +75,7 @@ const rows = () => store.count("SELECT count(*) AS n FROM recent_views");
   } else {
     // A missing direct page can itself return 404. Use the ID that tests/direct.cjs expects to find.
     for (const route of [
-      "island-timeout", "direct/1", "direct-member", "direct-member-shared", "direct-island", "plain-data",
+      "island-timeout", "direct/1", "direct-member", "direct-island", "plain-data",
       "context/1", "context-bundled/7", "context-member", "context-bundled-member", "context-islands/3",
     ]) {
       const response = await fetch(base + "/checks/" + route, { redirect: "manual" });

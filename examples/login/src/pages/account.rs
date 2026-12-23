@@ -15,7 +15,7 @@ pub async fn load() -> hermet::Result<AccountView> {
 }
 
 /// The address of the session (kept as a session value when the session started, src/members.rs).
-pub async fn who(_deps: hermet::GetDeps, session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<hermet::Markup> {
-    let address = session.as_ref().and_then(|s| s.value(crate::members::ADDRESS)).unwrap_or_default().to_string();
+pub async fn who(ctx: hermet::context::ServerIsland) -> hermet::Result<hermet::Markup> {
+    let address = ctx.session().and_then(|s| s.value(crate::members::ADDRESS)).unwrap_or_default().to_string();
     Ok(hermet::Markup::of(&Who { address }))
 }

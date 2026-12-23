@@ -5,7 +5,7 @@
 //! If a signed-in user chose "Show only in-stock products by default", then when they open `/products`,
 //! the Gate redirects them to `/products/in-stock` before calling the Shared Renderer (`prefer_list`; plan 5.7, D30).
 
-use hermet::{Go, Markup, PageBody, Result, RouteParams, Session, Shared, Url};
+use hermet::{context, Go, Markup, PageBody, Result, RouteParams, Session, Shared, Url};
 
 use crate::{
     catalog,
@@ -55,16 +55,16 @@ pub fn prefer_list(session: Option<&Session>, _params: &RouteParams) -> Go {
     }
 }
 
-pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<ProductListView>> {
-    view(shared, "Products", false).await
+pub async fn load(ctx: context::Page) -> Result<Option<ProductListView>> {
+    view(ctx.shared(), "Products", false).await
 }
 
-pub async fn load_in_stock(shared: Shared, _params: RouteParams) -> Result<Option<ProductListView>> {
-    view(shared, "In-stock products", true).await
+pub async fn load_in_stock(ctx: context::Page) -> Result<Option<ProductListView>> {
+    view(ctx.shared(), "In-stock products", true).await
 }
 
-async fn view(shared: Shared, heading: &str, in_stock_only: bool) -> Result<Option<ProductListView>> {
-    let products = catalog::all(&shared).await?.into_iter().filter(|p| !in_stock_only || p.in_stock);
+async fn view(shared: &Shared, heading: &str, in_stock_only: bool) -> Result<Option<ProductListView>> {
+    let products = catalog::all(shared).await?.into_iter().filter(|p| !in_stock_only || p.in_stock);
     let rows = Markup::each(products.map(|p| ProductRow {
         url: Url::local(&format!("/products/{}", p.id)).expect("same-site path"),
         price: catalog::yen(p.price),

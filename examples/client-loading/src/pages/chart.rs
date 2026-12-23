@@ -1,6 +1,6 @@
 //! The page with a chart: a Client Island that draws with a library from `src/modules/`.
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{Markup, Result};
 
 use crate::components::ChartView;
 
@@ -10,6 +10,6 @@ pub struct Chart {
 }
 hermet::template!(Chart, "pages/chart.html");
 
-pub async fn load(_params: RouteParams) -> Result<Option<Chart>> {
+pub async fn load() -> Result<Option<Chart>> {
     Ok(Some(Chart { title: "A chart drawn by a library", chart: Markup::of(&ChartView::sample()) }))
 }
