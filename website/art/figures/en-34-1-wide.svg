@@ -74,5 +74,5 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 </g>
 <text x="388" y="318" font-size="14" font-weight="600" fill="var(--grey)" text-anchor="start" class="">New visitor</text>
 <rect x="388" y="329" width="322" height="36" fill="var(--paper)" stroke="var(--line)" rx="6" stroke-width="1"/>
-<text x="398" y="352" font-size="15" font-weight="600" fill="var(--ink)" text-anchor="start" class="">Log in to use your cart</text>
+<text x="398" y="352" font-size="15" font-weight="600" fill="var(--ink)" text-anchor="start" class="">Sign in to use your cart</text>
 </svg>

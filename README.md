@@ -4091,6 +4091,8 @@ In the function, with `use hermet::context;`:
 - A closure takes the context, `|ctx| async move { … }`, and for `Api::post` and a webhook the context and the body, `|ctx, body| async move { … }`. Neither needs types. For a page, write its kind on the path: `Page::at("/products", |shared: Shared| …)` is `Page::at(shared("/products"), |ctx| …)`, and in the same way `bundled(…)`, `per_member(…)` or `per_member_bundled(…)`, with `use hermet::shared;`. A page that reads the site's language takes them from `site.routes()`. A closure given to `App::consumer` names the type of its message, `|ctx, job: Notify| async move { … }`. A closure given to `Form::at` needs no types on a site without languages, `|ctx, form| async move { … }`. On a site with languages it says whether it reads the language ([Languages of a site](#languages-of-a-site)): `Form::at(routes.form("/contact"), |ctx, form| …)` reads it, and `Form::at("/newsletter", |ctx: context::Form, form| …)` does not.
 - `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
+`hermet::SetRefused::NotSignedIn` is now `hermet::SetRefused::NotLoggedIn`, as the names in Hermet follow login and logout. Change it in code of your own that names it.
+
 <a id="upgrading-api-routes"></a>Who may call an API, and who gets its answer, is now written on its path ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). `.only_for(…)` after an API, `App::download` and `Download` are gone, with no version in between that takes both forms. In the manifest:
 
 | In 0.13.0 | In 0.14.0 |
