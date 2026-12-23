@@ -8724,33 +8724,34 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
 /// the 429 to answer (with `Retry-After` for an exact limit, whose window's end is known); or the limit cannot be
 /// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
-/// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too).
-pub(crate) async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
+/// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too), and `route` its path
+/// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request.
+pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
     // Exact limits that share a row are one check: a request is counted once
     for limit in &crate::combined_limits(limits) {
-        let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
+        let key = crate::limit_key(method, route, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
         // The key is not logged: it holds the user's ID or the IP
         match limit.counted() {
             crate::Counted::Brake(binding) => match brake_passes(env, binding.name(), &key).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    console_warn!("{method} {path}: over the limit of {}; 429", binding.name());
-                    return reject_response(path, Reject::TooManyRequests).map(Some);
+                    console_warn!("{method} {route}: over the limit of {}; 429", binding.name());
+                    return reject_response(route, Reject::TooManyRequests).map(Some);
                 }
                 Err(e) => {
-                    console_error!("{method} {path}: the declared limit cannot be applied: {e}; 500");
+                    console_error!("{method} {route}: the declared limit cannot be applied: {e}; 500");
                     return plain(500, "Internal Server Error").map(Some);
                 }
             },
             crate::Counted::Exact(exact) => match exact_passes(env, exact, &key).await {
                 Ok(None) => {}
                 Ok(Some(seconds)) => {
-                    console_warn!("{method} {path}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
-                    return reject_response(path, Reject::RetryAfter(seconds)).map(Some);
+                    console_warn!("{method} {route}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
+                    return reject_response(route, Reject::RetryAfter(seconds)).map(Some);
                 }
                 Err(e) => {
-                    console_error!("{method} {path}: the exact limit in {} cannot be counted: {e}; 503", exact.db().name());
-                    return reject_response(path, Reject::Unavailable).map(Some);
+                    console_error!("{method} {route}: the exact limit in {} cannot be counted: {e}; 503", exact.db().name());
+                    return reject_response(route, Reject::Unavailable).map(Some);
                 }
             },
         }

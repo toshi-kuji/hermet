@@ -34,6 +34,12 @@ mod routes {
     pub const MEMBERS: WebSocketRoute<Post, Notice, Line> = WebSocketRoute::new("members");
     /// A route with a limit on its handshakes.
     pub const LIMITED: WebSocketRoute<String, String, String> = WebSocketRoute::new("limited");
+    pub const LIMITED_EXACT: WebSocketRoute<String, String, String> = WebSocketRoute::new("limited-exact");
+    /// Routes with a limit and a room's name in their path: a brake and an exact limit, per client and per route.
+    pub const BRAKE_PER_CLIENT: WebSocketRoute<String, String, String> = WebSocketRoute::new("brake-per-client");
+    pub const BRAKE_PER_ROUTE: WebSocketRoute<String, String, String> = WebSocketRoute::new("brake-per-route");
+    pub const EXACT_PER_CLIENT: WebSocketRoute<String, String, String> = WebSocketRoute::new("exact-per-client");
+    pub const EXACT_PER_ROUTE: WebSocketRoute<String, String, String> = WebSocketRoute::new("exact-per-route");
     /// A constant no route is registered with: a handler's send with it is refused.
     pub const NOWHERE: WebSocketRoute<String, String, String> = WebSocketRoute::new("nowhere");
     /// A second constant with the ID of `ROOMS`, for the build that registers both.
@@ -526,9 +532,9 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{only_for, Api, App, Form, Limit, Page, Room, Sessions};
+    use hermet::{only_for, Api, App, Form, Limit, Page, Per, Room, Sessions};
 
-    use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
+    use crate::{bindings::{BRAKE, DB, SESSIONS}, gate, rooms, routes};
 
     pub fn app() -> App {
         let app = App::new(hermet::generated!())
@@ -588,7 +594,13 @@ mod manifest {
                     .from_handler(rooms::from_handler),
             )
             // Three handshakes a minute for the route (cloudflare.rs)
-            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()));
+            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()))
+            .websocket(hermet::websocket_route!(routes::LIMITED_EXACT, "/limited/exact/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::exact(DB, 3, Per::Minute).per_route()))
+            // The same limits on routes with a room's name in their path: one count for the route, whatever the room
+            .websocket(hermet::websocket_route!(routes::BRAKE_PER_CLIENT, "/limited/brake/per-client/{room}/ws", rooms::by_path).limit(Limit::brake(BRAKE).per_client()))
+            .websocket(hermet::websocket_route!(routes::BRAKE_PER_ROUTE, "/limited/brake/per-route/{room}/ws", rooms::by_path).limit(Limit::brake(BRAKE).per_route()))
+            .websocket(hermet::websocket_route!(routes::EXACT_PER_CLIENT, "/limited/exact/per-client/{room}/ws", rooms::by_path).limit(Limit::exact(DB, 3, Per::Minute).per_client()))
+            .websocket(hermet::websocket_route!(routes::EXACT_PER_ROUTE, "/limited/exact/per-route/{room}/ws", rooms::by_path).limit(Limit::exact(DB, 3, Per::Minute).per_route()));
         // An ID at two places in the code: the build stops on each of the two
         #[cfg(checks = "same-constant-twice")]
         let app = app.websocket(hermet::websocket_route!(routes::ROOMS, "/again/ws", rooms::by_path));

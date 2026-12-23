@@ -1032,7 +1032,8 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// A limit on handshakes at this route: `Limit::brake(BRAKE).per_client()` or `.per_route()`, as on `Api::get`.
     /// The Gate applies it after the check of where the handshake comes from and `only_for`, before the site's
     /// function. A handshake over the limit is answered 429 and opens nothing. Several limits are applied in the
-    /// order written. It counts handshakes, not messages.
+    /// order written. It counts handshakes, not messages, and it counts them for the route: at `/rooms/{room}/ws`,
+    /// the handshakes into every room share one count (with `per_client()`, one count for each client).
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
@@ -1345,7 +1346,8 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     }
     if !entry.limits.is_empty() {
         let ip = if runtime::limits_by_client(&entry.limits) { headers.get("cf-connecting-ip")? } else { None };
-        if let Some(refused) = runtime::refuse_by_limit(env, "GET", path, &entry.limits, session.as_ref(), ip.as_deref()).await? {
+        // Counted for the route as it is registered (`/rooms/{room}/ws`), whatever the values in the path are
+        if let Some(refused) = runtime::refuse_by_limit(env, "GET", &entry.pattern.source(), &entry.limits, session.as_ref(), ip.as_deref()).await? {
             return Ok(refused);
         }
     }

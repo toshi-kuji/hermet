@@ -88,7 +88,7 @@ SAID = {
 }
 # ... and about the record of revocations, in the one mode that has it without the routes
 RECORD = "  Record of revocations: on (RevocationRecord::Enabled). "
-STOPPED = "Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes limited, members, rooms, text. "
+STOPPED = "Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes brake-per-client, brake-per-route, exact-per-client, exact-per-route, limited, limited-exact, members, rooms, text. "
 sizes = {}
 # The routes are in the code in the two modes that keep the classes; the others are built without them
 for mode, has_classes in [("default", True), ("stopped", True), ("deleted", False), ("unsaid", False), ("record", False)]:
@@ -118,7 +118,7 @@ check("the two classes are code of their own: a Worker without them is smaller",
 check("the record alone: more than a Worker without it, and less than one with the routes' code", sizes["unsaid"] < sizes["record"] < sizes["default"], sizes)
 
 # --- The routes in the code against the mode's state: the build stops before a record is written ---------------------
-ROUTES = "the site's code registers WebSocket routes (limited, members, rooms, text), and "
+ROUTES = "the site's code registers WebSocket routes (brake-per-client, brake-per-route, exact-per-client, exact-per-route, limited, limited-exact, members, rooms, text), and "
 stops("unsaid, with the routes in the code", "unsaid", None, ROUTES + "mode unsaid says nothing of WebSocket routes. Write the state on the mode's Worker")
 stops("deleted, with the routes in the code", "deleted", None, ROUTES + "mode deleted deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest")
 stops("record, with the routes in the code: the record does not turn the routes on", "record", None, ROUTES + "mode record says nothing of WebSocket routes. Write the state on the mode's Worker")
