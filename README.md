@@ -2964,6 +2964,11 @@ pub async fn article(ctx: context::Download) -> Result<Option<File>, Reject> {
 - The only kinds you can return are those on the `FileKind` allowlist (mp3, ogg, wav, png, jpeg, webp, pdf, csv, json, zip, xlsx, docx, octet-stream). The list may get more kinds, so a `match` on `FileKind` in your site needs a `_ =>` arm. HTML, CSS, SVG, JS, and XML cannot be returned.
 - Failures are status codes only (`<audio>` cannot tell 404 from 403). To show a reason on the page, check first with a POST API.
 - A page that plays audio declares `media = ["self"]` in Cargo.toml (see [Audio and video](#audio-and-video)).
+
+**Cache purge (`ctx.purge`)**
+
+Forms and `Api::post` purge with `ctx.purge`, and webhooks and queue consumers with `deps.purge`. A scheduled job uses `deps.purge_later` ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). GET entry points (Server Islands, `Api::get`, `Download::private`, a WebSocket route's function) have no purge.
+
 - `ctx.purge` accepts `Purge::Page` (that page only), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. Each target is sent once: targets that name the same page or tag (`/products/1` and `/products/1/`, a path written with its characters and with their `%xx`), or the same prefix, are taken once before they are split into calls, so a URL named twice is never sent twice. If more than 100 remain, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
 
 ### Sending email
@@ -3957,10 +3962,10 @@ In the handler, with `use hermet::context;`:
 
 - `deps.` is `ctx.`, `query.get(…)` is `ctx.query().get(…)`, and `params.require(…)` is `ctx.params().require(…)`.
 - `session` is `ctx.session()`, an `Option<&Session>`: `ctx.session().ok_or(Reject::Login)?` for a user who must be signed in. In a private download it is a `&Session`, as Hermet answers a guest before the handler.
-- `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was.
+- `deps.shared()` is `ctx.shared()`, a `&Shared`: write `ctx.shared()` where `&deps.shared()` was, and `ctx.shared().clone()` where the code needs a `Shared` of its own.
 - A function of your own that takes `&Deps` accepts `&ctx` in a form and an `Api::post`. One that takes `&GetDeps` takes the part it uses in place of it, such as `&Bindings` (`ctx.bindings()`) or `&Shared` (`ctx.shared()`).
 - A closure takes the context, `|ctx| async move { … }`, and for `Api::post` the context and the body, `|ctx, body| async move { … }`. Neither needs types. A closure given to `Form::at` names the type of its context, `|ctx: context::Form, form| async move { … }`, since the type says whether the form reads a language.
-- `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler stays as it is.
+- `Form::with_context`, for a handler that takes `context::Form<Lang>`, is now `Form::at`. The handler's signature does not change. In its body, `ctx.shared()` was a `Shared` and is now a `&Shared`, as above.
 
 **Upgrading from 0.12.0.** Language support is opt-in. If a test builds a page in isolation and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
 
