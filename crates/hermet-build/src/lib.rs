@@ -263,13 +263,23 @@ fn check_only(root: &Path, out: &Path, config: &str) -> Result<target::Resolved,
         Err(_) => GENERATED_FOR_CHECK.to_string(),
     };
     let target = resolved.expect("a resolved configuration gives a resolved environment");
-    fs::write(out.join("hermet_gen.rs"), code).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
+    write_generated(out, &code, &[])?;
     fs::write(out.join(BINDINGS_RS), bindings_code(&target)).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
     Ok(target)
 }
 
 /// Where Cloudflare Web Analytics' script is served from: the one host `Config::web_analytics()` adds to `script-src`.
 pub const WEB_ANALYTICS_SCRIPT_HOST: &str = "https://static.cloudflareinsights.com";
+
+/// The two files in `$OUT_DIR` that `hermet::generated!()` reads: the generated code, and the URLs of the JS and CSS files
+/// this build writes to the public directory, one per line ([`hermet_syntax::PUBLIC_FILES_SECTION`]).
+fn write_generated(out: &Path, code: &str, public_files: &[&str]) -> Result<(), String> {
+    let list: String = public_files.iter().map(|url| format!("{url}\n")).collect();
+    for (name, text) in [("hermet_gen.rs", code), ("hermet_public_files", &list)] {
+        fs::write(out.join(name), text).map_err(|e| format!("cannot write {name}: {e}"))?;
+    }
+    Ok(())
+}
 
 /// The file in `$OUT_DIR` that `hermet::bindings!()` reads.
 const BINDINGS_RS: &str = "hermet_bindings.rs";
@@ -329,7 +339,9 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     // Check and generate only once (the code, static/public assets, font CSS, and Client Island JS served from Static Assets
     // come from the same result)
     let (parts, resolved) = try_generate_parts(root, Site::Worker, config).map_err(|problems| problems_text(&problems))?;
-    fs::write(out.join("hermet_gen.rs"), parts.code).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
+    let font_css = parts.font_css.map(|css| (font_css_url(&css), css));
+    let public_files: Vec<&str> = parts.island_js.iter().map(|(url, _)| url).chain(font_css.iter().map(|(url, _)| url)).map(String::as_str).collect();
+    write_generated(out, &parts.code, &public_files)?;
     // The typed constants of the storage bindings (read by `hermet::bindings!()`): from the Rust configuration. Without a
     // configuration the file is still there (so the macro never fails on a missing file), and empty
     let bindings = match (&config, &resolved) {
@@ -344,12 +356,14 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
         return Ok(resolved);
     }
     watch_rebuild_stamp(root);
+    let contents = public_contents(&parts.statics, &parts.fixed, &public_files);
+    forget_public_contents(root)?;
     // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names
     write_static(root, &parts.statics, &parts.fixed).map_err(|e| format!("cannot write the static/ and {FIXED_DIR}/ files: {e}"))?;
     fs::write(root.join(PUBLIC_BUILT_WITH), &folders).map_err(|e| format!("cannot write {PUBLIC_BUILT_WITH}: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
-    if let Some(css) = parts.font_css {
-        let to = root.join(PUBLIC_DIR).join(font_css_url(&css).trim_start_matches('/'));
+    if let Some((url, css)) = font_css {
+        let to = root.join(PUBLIC_DIR).join(url.trim_start_matches('/'));
         fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, css)).map_err(|e| format!("cannot write the font CSS: {e}"))?;
         if parts.statics.is_empty() {
             return Err("a separate font CSS file requires fonts under static/".to_string());
@@ -358,6 +372,7 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     // Write the Client Island JS so it is served from Static Assets (the default since 2026-11-21; plan 9.2).
     // (Not written in a native build, which already returned above)
     write_island_js(root, &parts.island_js).map_err(|e| format!("cannot write the Client Island JS: {e}"))?;
+    watch_public_contents(root, &contents)?;
     Ok(resolved)
 }
 
@@ -1011,7 +1026,7 @@ pub fn run_static() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     watch_sources(true);
     let (parts, _) = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).unwrap_or_else(|problems| panic!("hermet: {}", problems_text(&problems)));
-    fs::write(out.join("hermet_gen.rs"), parts.code).expect("cannot write hermet_gen.rs");
+    write_generated(&out, &parts.code, &[]).unwrap_or_else(|e| panic!("hermet: {e}"));
 }
 
 /// The site folders whose files are served without going through the Worker.
@@ -1109,8 +1124,45 @@ pub fn rebuild_if_public_is_stale(root: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// The folder that says what the public directory was last written with: one empty file, whose name is a hash of the files
+/// ([`public_contents`]; path relative to the site folder).
+///
+/// `.hermet/public` is one folder for every kind of build, while cargo keeps the result of the build script for each kind:
+/// each profile, and each set of features. A build of another kind can write other files there (the Client Island JS in
+/// one file or in several, by feature; the font CSS, by `HERMET_FONT_CSS`), and cargo, which sees no change in the first
+/// kind, would skip its build script and leave them for its Worker (Issue #495). So each build script watches the file
+/// with its own name here. When another kind has written other files, that file is gone, and cargo runs the build script
+/// again. When it has written the same files, the name is the same and nothing runs again.
+pub const PUBLIC_CONTENTS: &str = ".hermet/public-contents";
+
+/// The name in [`PUBLIC_CONTENTS`] of what a build writes to the public directory. The URLs of the files in `static/` and
+/// of the JS and CSS have the hash of the contents in them; those of the files in `public/` do not.
+fn public_contents(statics: &[StaticFile], fixed: &[FixedFile], js_and_css: &[&str]) -> String {
+    let mut lines: Vec<String> = statics.iter().map(|f| f.url.clone()).chain(js_and_css.iter().map(|url| url.to_string())).collect();
+    lines.extend(fixed.iter().map(|f| format!("{} {}", f.url, hex(&sha256(&f.bytes)))));
+    hex(&sha256(lines.join("\n").as_bytes()))[..32].to_string()
+}
+
+/// Empties [`PUBLIC_CONTENTS`]: until a build has written every file, the public directory is no build's.
+fn forget_public_contents(root: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(root.join(PUBLIC_CONTENTS)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot empty {PUBLIC_CONTENTS}: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// Writes down what the public directory has now, and has cargo watch it ([`PUBLIC_CONTENTS`]). The time of the file is
+/// 1970, for the reason [`watch_rebuild_stamp`] gives.
+fn watch_public_contents(root: &Path, contents: &str) -> Result<(), String> {
+    let file = root.join(PUBLIC_CONTENTS).join(contents);
+    let made = fs::create_dir_all(root.join(PUBLIC_CONTENTS)).and_then(|_| fs::File::create(&file)).and_then(|f| f.set_modified(std::time::UNIX_EPOCH));
+    made.map_err(|e| format!("cannot create {}: {e}", file.display()))?;
+    println!("cargo:rerun-if-changed={}", file.display());
+    Ok(())
+}
+
 /// Has the next Worker build run its build script again: sets the time of [`REBUILD_STAMP`] to now.
-pub(crate) fn request_rebuild(root: &Path) -> std::io::Result<()> {
+pub fn request_rebuild(root: &Path) -> std::io::Result<()> {
     let stamp = root.join(REBUILD_STAMP);
     fs::create_dir_all(stamp.parent().unwrap())?;
     fs::OpenOptions::new().create(true).truncate(false).write(true).open(&stamp)?.set_modified(std::time::SystemTime::now())

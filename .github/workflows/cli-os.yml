@@ -1,7 +1,8 @@
 # The hermet CLI on macOS and Windows (2026-11-29). CI (ci.yml) runs on Linux only; this workflow checks what depends on
 # the operating system: the CLI's own tests, downloading and unpacking the pinned workerd, serving a sample with hermet
 # dev (D1, KV, public files), reaching its local storage, stopping it (on Windows also with Ctrl-C in its console),
-# rebuilding on a change, and the comparisons with Wrangler's recorded answers (public files, R2, D1, KV). Nothing is deployed and no Cloudflare token is used.
+# rebuilding on a change, the public files after builds of different kinds, and the comparisons with Wrangler's recorded
+# answers (public files, R2, D1, KV). Nothing is deployed and no Cloudflare token is used.
 #
 # Manual only (workflow_dispatch): macOS and Windows runners count several times the minutes of a Linux runner in a
 # private repository, so this is not run on every push.
@@ -51,6 +52,16 @@ jobs:
         timeout-minutes: 12
         working-directory: examples/shop
         run: bash ../../scripts/limit.sh 600 "hermet build (shop)" hermet build
+      # What Cargo runs again after a build of another kind depends on the times and paths of files (Issue #495): hermet
+      # build after hermet check --full (and after other kinds of build) has the public files its Worker names, and the
+      # same build again compiles nothing. The log has a line per command, with whether it compiled the site. Without the
+      # variable the test does nothing, as in the step "cargo test (CLI)"
+      - name: The public files are those of the Worker after builds of other kinds (crates/hermet-cli/tests/public_files.rs)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 22
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: bash scripts/limit.sh 1200 "public_files.rs" cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test public_files -- --nocapture
       # Inside, each command that waits on hermet dev has its own limit
       - name: hermet dev - download workerd, serve the shop, reach its D1 and KV, stop it
         if: ${{ !cancelled() }}
