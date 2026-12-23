@@ -4,7 +4,7 @@
 //  1. With JS: the search form appears; a search shows the matches and hides the full list, keeps the words in ?q=, and a
 //     reload shows them again; typed markup stays text; a search that fails (the API made to fail) leaves no earlier
 //     results, only the full list; an empty search brings the full list back
-//  2. Signed in as alice: "My posts (CSV)" in the header downloads my-posts.csv with her rows only
+//  2. Logged in as alice: "My posts (CSV)" in the header downloads my-posts.csv with her rows only
 //  2b. A tag's page: with ?sort=oldest the Island replaces the listing, Next keeps the order, and without a query the
 //      Shared Renderer's listing stays
 //  3. No JS errors (the CSP and Trusted Types allow the Islands); with JS off, no search form on screen and the full list
@@ -83,7 +83,7 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-"));
   await dl.saveAs(file);
   const text = fs.readFileSync(file, "utf8");
   check("CSV downloaded from the header link as my-posts.csv, alice's 4 posts", dl.suggestedFilename() === "my-posts.csv" && text.split("\r\n").filter(Boolean).length === 5 && !text.includes("bob"), text.split("\r\n")[1]);
-  await page.screenshot({ path: out + "/signed-in-390.png" });
+  await page.screenshot({ path: out + "/logged-in-390.png" });
   await page.goto(B + "/articles/downloads-for-one-user");
   await page.screenshot({ path: out + "/article-390.png", fullPage: true });
   console.log("search API calls:", apiCalls.length);

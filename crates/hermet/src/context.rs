@@ -14,8 +14,9 @@
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
 //! | [`Form`] | the handler of a form (`Form::at`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
 //! | [`ApiGet`] | the handler of a GET API at a path alone (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
-//! | [`ApiPost`] | the handler of a POST API (`Api::post`), beside the body | `session()`, `shared()`, and the methods of `Deps` |
-//! | [`SignedInApiGet`] | the handler of a GET API for a signed-in user (`Api::get` at [`signed_in(…)`](crate::signed_in) or [`only_for(…)`](crate::only_for)) | `session()`, `params()`, `query()`, `bindings()`, `shared()`, `cookie()` |
+//! | [`ApiPost`] | the handler of a POST API (`Api::post`) at a path alone, beside the body | `session()`, `shared()`, and the methods of `Deps` |
+//! | [`LoggedInApiPost`] | the handler of a POST API for a logged-in user (`Api::post` at [`logged_in(…)`](crate::logged_in) or [`only_for(…)`](crate::only_for)), beside the body | the same; `session()` is a `&Session` |
+//! | [`LoggedInApiGet`] | the handler of a GET API for a logged-in user (`Api::get` at [`logged_in(…)`](crate::logged_in) or [`only_for(…)`](crate::only_for)) | `session()`, `params()`, `query()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`SharedApiGet`] | the handler of a GET API that is the same for everyone (`Api::get` at [`shared(…)`](crate::shared)) | `params()`, `shared()` |
 //! | [`BundledApiGet`] | the same, from what is in the Worker alone (`Api::get` at [`bundled(…)`](crate::bundled)) | `params()` |
 //! | [`WebSocket`] | the function of a WebSocket route that chooses the room (`websocket_route!`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
@@ -59,11 +60,13 @@
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
 //! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
-//! `ctx.session()` is an `Option<&Session>`, and on [`SignedInApiGet`] a `&Session`, since a guest never reaches that handler.
+//! `ctx.session()` is an `Option<&Session>`, and on [`LoggedInApiGet`] and [`LoggedInApiPost`] a `&Session`, since a guest never
+//! reaches those handlers.
 //!
-//! A closure names no type for its context. An entry point with one kind of handler gives it (`Api::post(path, |ctx, body| …)`),
-//! and for a page or a GET API the kind is written on the path. `Api::get(signed_in("/receipt.pdf"), |ctx| …)` has a [`SignedInApiGet`], and
-//! `Api::get` at a path alone an [`ApiGet`]. For a page ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
+//! A closure names no type for its context. An entry point with one kind of handler gives it (`Webhook::at(path, verify, |ctx, body| …)`),
+//! and for a page or an API the kind is written on the path. `Api::get(logged_in("/receipt.pdf"), |ctx| …)` has a [`LoggedInApiGet`],
+//! `Api::post(logged_in("/api/cart"), |ctx, body| …)` a [`LoggedInApiPost`], and at a path alone they have an [`ApiGet`] and an
+//! [`ApiPost`]. For a page ([`Route`](crate::Route)): `Page::at(shared("/products"), |ctx| …)` has a
 //! [`Page`], [`bundled`](crate::bundled) a [`BundledPage`], [`per_member`](crate::per_member) a [`MemberPage`], and
 //! [`per_member_bundled`](crate::per_member_bundled) a [`BundledMemberPage`], each in the site's language type when the path
 //! is from [`App::routes`](crate::App::routes). `Form::at(path, |ctx, form| …)` has a [`Form`]. On a site with languages, a form's
@@ -161,30 +164,30 @@
 //! ```
 //!
 //! ```compile_fail,E0599
-//! // A GET API for a signed-in user cannot end a session
-//! fn call(ctx: hermet::context::SignedInApiGet) { let _ = ctx.sessions(); }
+//! // A GET API for a logged-in user cannot end a session
+//! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.sessions(); }
 //! ```
 //!
 //! ```compile_fail,E0599
 //! // Nor purge the shared cache
-//! fn call(ctx: hermet::context::SignedInApiGet) { let _ = ctx.purge(&[]); }
+//! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.purge(&[]); }
 //! ```
 //!
 //! ```compile_fail,E0599
 //! // Nor send an email
 //! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
-//! fn call(ctx: hermet::context::SignedInApiGet) { let _ = ctx.email(MAIL); }
+//! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.email(MAIL); }
 //! ```
 //!
 //! ```compile_fail,E0599
 //! // Nor send to a queue
 //! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
-//! fn call(ctx: hermet::context::SignedInApiGet) { let _ = ctx.queue(JOBS); }
+//! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.queue(JOBS); }
 //! ```
 //!
 //! ```compile_fail,E0614
 //! // There is no way from it to what a POST has
-//! fn deps(ctx: &hermet::context::SignedInApiGet) { let _: &hermet::Deps = &**ctx; }
+//! fn deps(ctx: &hermet::context::LoggedInApiGet) { let _: &hermet::Deps = &**ctx; }
 //! ```
 //!
 //! ```compile_fail,E0599
@@ -240,14 +243,14 @@
 //! ```
 //!
 //! ```compile_fail,E0593
-//! // A form, a GET API for a signed-in user and a WebSocket route take their context, not the arguments of before
+//! // A form, a GET API for a logged-in user and a WebSocket route take their context, not the arguments of before
 //! async fn receive(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> { Err(hermet::Reject::BadRequest) }
 //! let _ = hermet::Form::at("/contact", receive);
 //! ```
 //!
 //! ```compile_fail,E0593
 //! async fn export(_deps: hermet::Deps, _session: hermet::Session, _params: hermet::RouteParams) -> Result<Option<hermet::File>, hermet::Reject> { Ok(None) }
-//! let _ = hermet::Api::get(hermet::signed_in("/export"), export);
+//! let _ = hermet::Api::get(hermet::logged_in("/export"), export);
 //! ```
 //!
 //! ```compile_fail,E0593
@@ -281,7 +284,7 @@
 //! ```
 //!
 //! ```compile_fail,E0599
-//! // Nobody is signed in where a message of a queue is handled
+//! // Nobody is logged in where a message of a queue is handled
 //! fn call(ctx: hermet::context::Queue) { let _ = ctx.session(); }
 //! ```
 //!
@@ -423,7 +426,11 @@
 //!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
 //!     let _: (Option<&Session>, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
 //! }
-//! fn signed_in(ctx: context::SignedInApiGet) {
+//! async fn logged_in_post(ctx: context::LoggedInApiPost) {
+//!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
+//!     let _: (&Session, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
+//! }
+//! fn logged_in(ctx: context::LoggedInApiGet) {
 //!     let _ = (ctx.bindings(), ctx.query().get("month"));
 //!     // A guest is answered before the handler: there is always a session
 //!     let _: (&Session, &RouteParams, &Shared, Option<String>) = (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"));
@@ -459,14 +466,14 @@
 //!
 //! // A method of the same name is written the same way on every context
 //! fn find(_shared: &Shared, _id: &str) {}
-//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost, form: context::Form, signed_in: context::SignedInApiGet, shared: context::SharedApiGet, websocket: context::WebSocket, webhook: context::Webhook, queue: context::Queue) {
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost, form: context::Form, logged_in: context::LoggedInApiGet, shared: context::SharedApiGet, websocket: context::WebSocket, webhook: context::Webhook, queue: context::Queue) {
 //!     find(page.shared(), "1");
 //!     find(member.shared(), "1");
 //!     find(island.shared(), "1");
 //!     find(get.shared(), "1");
 //!     find(post.shared(), "1");
 //!     find(form.shared(), "1");
-//!     find(signed_in.shared(), "1");
+//!     find(logged_in.shared(), "1");
 //!     find(shared.shared(), "1");
 //!     find(websocket.shared(), "1");
 //!     find(webhook.shared(), "1");
@@ -674,7 +681,7 @@ impl<L: SiteLocale> ServerIsland<L> {
         self.deps.cookie(name)
     }
 
-    /// Where to send the visitor to sign in, with this page's path and query in `?next=`. `None` without
+    /// Where to send the visitor to log in, with this page's path and query in `?next=`. `None` without
     /// `App::guest_redirect`, and on the login page itself.
     pub fn login_url(&self) -> Option<&Url> {
         self.deps.login_url()
@@ -899,11 +906,45 @@ impl std::ops::Deref for ApiPost {
     }
 }
 
-/// What the handler of a GET API at [`crate::signed_in`] or [`crate::only_for`] receives.
+/// What the handler of a POST API at [`crate::logged_in`] or [`crate::only_for`] receives, beside the body
+/// ([`crate::ApiBody`]). As [`ApiPost`], with a session that is always there: a guest never reaches the handler.
+pub struct LoggedInApiPost {
+    deps: crate::Deps,
+    session: Session,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl LoggedInApiPost {
+    pub(crate) fn new(deps: crate::Deps, session: Session) -> Self {
+        LoggedInApiPost { deps, session, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session, as it was when the request arrived. A `&Session`, and not an `Option`: the Gate answers a guest
+    /// 401 without calling the handler.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`, and the others.
+impl std::ops::Deref for LoggedInApiPost {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
+    }
+}
+
+/// What the handler of a GET API at [`crate::logged_in`] or [`crate::only_for`] receives.
 ///
 /// As [`ApiGet`], it can read and write the site's data, and it cannot start or end a session, purge the shared cache, or
 /// send an email or a message to a queue. Its session is a `&Session`: a guest never reaches the handler.
-pub struct SignedInApiGet {
+pub struct LoggedInApiGet {
     deps: GetDeps,
     session: Session,
     params: RouteParams,
@@ -912,9 +953,9 @@ pub struct SignedInApiGet {
     shared: std::cell::OnceCell<Shared>,
 }
 
-impl SignedInApiGet {
+impl LoggedInApiGet {
     pub(crate) fn new(deps: GetDeps, session: Session, params: RouteParams, query: Query) -> Self {
-        SignedInApiGet { deps, session, params, query, shared: std::cell::OnceCell::new() }
+        LoggedInApiGet { deps, session, params, query, shared: std::cell::OnceCell::new() }
     }
 
     /// The visitor's session: who they are (`session.user`) and their member type (`session.member`). A `&Session`, and not
@@ -943,7 +984,7 @@ impl SignedInApiGet {
         self.shared.get_or_init(|| self.deps.shared())
     }
 
-    /// A cookie of the request. Who the visitor is comes from [`SignedInApiGet::session`].
+    /// A cookie of the request. Who the visitor is comes from [`LoggedInApiGet::session`].
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.deps.cookie(name)
     }
@@ -1061,7 +1102,7 @@ impl Webhook {
 
 /// What a queue's consumer receives ([`crate::App::consumer`], [`crate::App::consumer_concurrent`]), beside the message.
 ///
-/// Nobody is signed in where a message is handled, so there is no session, no control of one and no cookie. It has what
+/// Nobody is logged in where a message is handled, so there is no session, no control of one and no cookie. It has what
 /// [`Webhook`] has.
 pub struct Queue {
     deps: crate::Deps,

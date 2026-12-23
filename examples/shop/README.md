@@ -14,11 +14,11 @@ hermet dev --port 8788
 
 The sample's scheduled job does not run on its schedule locally. `hermet dev cron` (in another terminal, in this folder) runs it once.
 
-Only signed-in users can use the cart (the signed-in user determines whose cart it is).
+Only logged-in users can use the cart (the logged-in user determines whose cart it is).
 
 Open `http://127.0.0.1:8788/products`. Login is a demo: you only enter a name (the name `vip` makes you a VIP member).
 
-The demo admin entry point for purging the cache (`/admin/purge`) is available only to the user signed in under the name set in the `ADMIN_NAME` variable. Without the variable, the entry point returns 404. Pass it locally with a line `ADMIN_NAME=<a name of 16 characters or more>` in `.dev.vars` (in this folder; not committed) and in production with `hermet secret put ADMIN_NAME`.
+The demo admin entry point for purging the cache (`/admin/purge`) is available only to the user logged in under the name set in the `ADMIN_NAME` variable. Without the variable, the entry point returns 404. Pass it locally with a line `ADMIN_NAME=<a name of 16 characters or more>` in `.dev.vars` (in this folder; not committed) and in production with `hermet secret put ADMIN_NAME`.
 
 Browser tests (require Playwright and Chromium). `hermet dev` does not compress, so `ENCODING=identity` below only matters when the site is served by `wrangler dev` (which buffers the stream when it compresses):
 
@@ -37,8 +37,8 @@ node tests/body-limit.cjs                  # the body limit (64 KiB) also applie
 node tests/head.cjs                        # HEAD does not start Islands (counts rows in the D1 history)
 node tests/sold-out.cjs                    # adding a product that is out of stock: 303 back to its page (which says sold out), nothing added; the JSON API 400
 node tests/islands.cjs                     # each page's Server Islands once and all /checks/ URLs absent
-node tests/login-next.cjs                  # signing in from the header link returns to the original page (path and query)
-node tests/relogin.cjs                     # sign out from another device and sign in again (start right after revocation, user tag swap)
+node tests/login-next.cjs                  # logging in from the header link returns to the original page (path and query)
+node tests/relogin.cjs                     # log out from another device and log in again (start right after revocation, user tag swap)
 node tests/session-ttl.cjs                 # shortening the configured TTL also expires earlier sessions at that length (writes KV directly)
 ```
 
@@ -73,7 +73,7 @@ You can also run `hermet deploy` from your machine. Behind a proxy that rewrites
 
 Production URL: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
 
-Adding a sold-out product to the cart purges nothing: the form answers the usual 303, and a cached page that still offers the product is replaced when its cache time ends (5 minutes). Purging belongs to whoever changes the stock (`/admin/purge`, or a row in `hermet_purge_queue` written with the update): a form any signed-in visitor can send must not be able to use up the site's purge limit. For two days the form did purge, and migration 0004 added a column for limiting that; migration 0005 drops it again (applied SQL is not edited).
+Adding a sold-out product to the cart purges nothing: the form answers the usual 303, and a cached page that still offers the product is replaced when its cache time ends (5 minutes). Purging belongs to whoever changes the stock (`/admin/purge`, or a row in `hermet_purge_queue` written with the update): a form any logged-in visitor can send must not be able to use up the site's purge limit. For two days the form did purge, and migration 0004 added a column for limiting that; migration 0005 drops it again (applied SQL is not edited).
 
 The tables are the files of `db/migrations/DB/` (`hermet d1 migrate DB`; the deploy workflow checks that none is left to apply). Production's tables were made by hand before there were migration files, so its three files were recorded as applied without being run (`hermet d1 migrate DB --mark-applied`, 2026-11-28: the six tables and indexes were the same in the database as in the files; the sample rows of `0002` cannot be compared and were there already).
 

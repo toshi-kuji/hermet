@@ -115,7 +115,7 @@ if (admin) {
     if (adminAfter.every((s) => s === 401)) break;
     wait(3000);
   }
-  // 400 = signed in as the administrator (the scope is unknown); 401 = not signed in as the administrator
+  // 400 = logged in as the administrator (the scope is unknown); 401 = not logged in as the administrator
   check("The admin revokes the admin's own sessions with the ID @admin (the secret name is refused: 400, nothing revoked or stored)",
     adminBefore.join() === "400,400" && byName.status === 400 && stillIn === 400 && own.location?.includes("revoked=1") && adminAfter.join() === "401,401",
     { before: adminBefore, afterName: stillIn, after: adminAfter, seconds: Math.round((Date.now() - began) / 1000) });

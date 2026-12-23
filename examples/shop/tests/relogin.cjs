@@ -1,4 +1,4 @@
-// "Log out of other devices and sign in" (start right after revoke_user in the same handler; plan 7.3, D37).
+// "Log out of other devices and log in" (start right after revoke_user in the same handler; plan 7.3, D37).
 // The new session is not revoked even if it lands in the same millisecond as the revocation marker. The old session is refused once the marker arrives.
 //
 // Usage: node tests/relogin.cjs [http://127.0.0.1:8788]
@@ -47,7 +47,7 @@ try {
 
 const checks = [
   ["After the first login, the members page can be entered", okFirst],
-  ["The new session from signing in again with \"Log out of other devices\" passes right away and afterwards", [...seconds, ...after].every((s) => s === 200)],
+  ["The new session from logging in again with \"Log out of other devices\" passes right away and afterwards", [...seconds, ...after].every((s) => s === 200)],
   ["The old session is refused once the revocation marker arrives", firstRefused],
   ["A cookie whose user tag was swapped for another user's is refused", swappedStatus === 302],
   [`The revocation marker lasts for the maximum of 400 days (${markerDays} days)`, markerDays === 400],

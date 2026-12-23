@@ -55,7 +55,7 @@ def post(path, body, cookie=None):
         return head.split("\r\n")[0] + " " + text, None
 
 def login(user, cookie=None, **more):
-    """Signs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
+    """Logs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
     return post("/login", {"user": user, **more}, cookie)[1]
 def login_with(user, cookie=None, **more):
     """A login with a session's cookie (`with`: the call that answers the state of the closing; `value_key`: the key
@@ -337,7 +337,7 @@ with Dev("default") as dev:
     g, hello = enter("a")
     check("a guest on a route for everyone has no user", g.status == 101 and hello.get("user") is None and hello.get("member") is None, hello)
     p, hello = member("a", u1, route="rooms")
-    check("a visitor who is signed in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
+    check("a visitor who is logged in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
     # A room still running the query-only protocol refuses the new upgrade during rollout.
     rollout = login("rollout")
     fault("rollout", "query-only-room")
@@ -376,17 +376,24 @@ with Dev("default") as dev:
         body, _, status = curl(*args, *(["-H", f"Cookie: {cookie}"] if cookie else [])).rpartition("\n")
         return int(status), body
     paid, free = login("limit-paid"), login("limit-free", member="free")
-    for path in ("/limited/on-the-path", "/limited/after-it"):
+    # One for a member type (only_for), and one for whoever asks (a path alone)
+    for path, members in (("/limited/on-the-path", True), ("/limited/whoever", False)):
         # The count starts again with each minute of the clock: these requests do not start near the end of one
         if time.time() % 60 > 45:
             time.sleep(61 - time.time() % 60)
-        refused = [asked(path)[0] for _ in range(4)] + [asked(path, free)[0] for _ in range(4)] + [asked(path + "?q=%zz", paid)[0] for _ in range(4)]
-        check(f"{path}: a guest gets 401, another member type 403 and a broken query 400, also more often than the limit", refused == [401] * 4 + [403] * 4 + [400] * 4, refused)
+        if members:
+            refused = [asked(path)[0] for _ in range(4)] + [asked(path, free)[0] for _ in range(4)]
+            check(f"{path}: a guest gets 401 and another member type 403, also more often than the limit", refused == [401] * 4 + [403] * 4, refused)
+        broken = [asked(path + "?q=%zz", paid)[0] for _ in range(4)]
+        check(f"{path}: a broken query is a 400, also more often than the limit", broken == [400] * 4, broken)
         got = [asked(path, paid), asked(path, paid, "-I"), asked(path, paid, "-H", "range: bytes=0-0"), asked(path, paid), asked(path, paid, "-I")]
         check(f"{path}: what was refused is not counted, a HEAD and a Range are, and the fourth is a 429", [status for status, _ in got] == [200, 200, 200, 429, 429], got)
         check(f"{path}: the handler ran for the three requests that were let in, and for no other", (got[0][1], got[2][1]) == ("1", "3"), got)
         after = [asked(path)[0], asked(path, free)[0]]
-        check(f"{path}, over the limit: a guest still gets 401 and another member type 403", after == [401, 403], after)
+        if members:
+            check(f"{path}, over the limit: a guest still gets 401 and another member type 403", after == [401, 403], after)
+        else:
+            check(f"{path}, over the limit for one user: a guest and another user have counts of their own", after == [200, 200], after)
     # A route with a value in its path has one count, not one for each value. The two routes use the same binding, and
     # what is counted at one is not counted at the other
     paid2 = login("limit-paid2")
@@ -515,7 +522,7 @@ with Dev("default") as dev:
     status, out, cookie = login_with("f1", f1, **{"with": True, "value_key": "a b"})
     check("... the same with the call that answers the state of the closing", status == 400 and cookie is None and whoami(f1) == '"f1 (paid)"', (status, out, cookie))
     # The new session cannot be stored. It is written before the earlier session is ended, so nothing has changed:
-    # with the earlier session ended first, this login would leave the visitor signed out
+    # with the earlier session ended first, this login would leave the visitor logged out
     for how, more in (("start", {}), ("start_with_disconnect", {"with": True})):
         status, out, cookie = login_with("f1", f1, marker_fault="save", **more)
         ok, got = hears(cf, "fail", f"after a login whose session could not be stored ({how})")

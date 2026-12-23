@@ -93,7 +93,7 @@
 </tr>
 <tr>
 <td data-label="Symptom">The login page answers 500, and the log says it is the login page and has <code>only_for</code></td>
-<td data-label="What to check and how to fix it">Take <code>only_for</code> off the page at the path you gave to <code>App::guest_redirect</code>. A guest is sent to that page to sign in, so it must be open to guests.</td>
+<td data-label="What to check and how to fix it">Take <code>only_for</code> off the page at the path you gave to <code>App::guest_redirect</code>. A guest is sent to that page to log in, so it must be open to guests.</td>
 </tr>
 <tr>
 <td data-label="Symptom">After a purge, a page whose path has characters outside ASCII (such as Japanese) still showed the old content</td>
@@ -109,7 +109,7 @@
 </tr>
 <tr>
 <td data-label="Symptom">The pages are shown, but the browser does not read the web app manifest: it does not offer to install the site, or the name and the icons of the manifest are not used when the site is added to the home screen. The console may say that the manifest violates <code>manifest-src 'self'</code></td>
-<td data-label="What to check and how to fix it">Check whether the manifest's URL needs a login, as on a site behind Cloudflare Access. In the browser's developer tools, open Network and look at the request for the manifest. If its response is the login page, or a redirect to it, the request was not signed in. Then look at the cookies the request carried: a browser asks for a manifest without cookies, on the same origin too, so a signed-in page that is shown does not tell you. If the login's cookie is not among them, write <code>crossorigin="use-credentials"</code> on the link (if it is there, the session has ended or was refused: sign in again): <code>&lt;link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"&gt;</code>.</td>
+<td data-label="What to check and how to fix it">Check whether the manifest's URL needs a login, as on a site behind Cloudflare Access. In the browser's developer tools, open Network and look at the request for the manifest. If its response is the login page, or a redirect to it, the request was not logged in. Then look at the cookies the request carried: a browser asks for a manifest without cookies, on the same origin too, so a logged-in page that is shown does not tell you. If the login's cookie is not among them, write <code>crossorigin="use-credentials"</code> on the link (if it is there, the session has ended or was refused: log in again): <code>&lt;link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"&gt;</code>.</td>
 </tr>
 </tbody>
 </table></div><h2>Mistakes the build catches (some of them)</h2><ul>

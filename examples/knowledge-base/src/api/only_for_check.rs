@@ -1,6 +1,6 @@
 //! For checks, only in the build of mode local-checks (not in production): a POST API and a GET API that only the editor
-//! may call (`.only_for([EDITOR])`), a text and a file at a path that says who gets them (`signed_in(…)`,
-//! `only_for(…, [EDITOR])`), and a GET API anyone may call that says how many times the handlers ran.
+//! may call (`only_for([EDITOR], …)`), a POST API for any logged-in user (`logged_in(…)`), a text and a file at a path that
+//! says who gets them (the same two), and a GET API anyone may call that says how many times the handlers ran.
 //! `tests/only-for.py` sends requests as a guest, a writer and the editor and reads the counts: a refused request must
 //! leave them as they were, which shows the Gate answered without calling the handler.
 //!
@@ -12,45 +12,54 @@ use serde::Serialize;
 
 static POST_CALLS: AtomicU32 = AtomicU32::new(0);
 static GET_CALLS: AtomicU32 = AtomicU32::new(0);
-static SIGNED_IN_CALLS: AtomicU32 = AtomicU32::new(0);
+static LOGGED_IN_CALLS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Serialize)]
 pub struct Calls {
     post: u32,
     get: u32,
-    signed_in: u32,
+    logged_in: u32,
 }
 
 fn calls() -> Calls {
-    Calls { post: POST_CALLS.load(Ordering::Relaxed), get: GET_CALLS.load(Ordering::Relaxed), signed_in: SIGNED_IN_CALLS.load(Ordering::Relaxed) }
+    Calls { post: POST_CALLS.load(Ordering::Relaxed), get: GET_CALLS.load(Ordering::Relaxed), logged_in: LOGGED_IN_CALLS.load(Ordering::Relaxed) }
 }
 
 /// `POST /checks/only-for/post` (editor only)
-pub async fn post(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
+pub async fn post(_ctx: context::LoggedInApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
     POST_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(Json::new(calls()))
 }
 
-/// `GET /checks/only-for/get` (editor only)
-pub async fn get(_ctx: context::ApiGet) -> Result<Calls, Reject> {
-    GET_CALLS.fetch_add(1, Ordering::Relaxed);
-    Ok(calls())
+/// `POST /checks/logged-in/post` (any logged-in user): the user's own ID
+pub async fn mine(ctx: context::LoggedInApiPost, _body: ApiBody) -> Result<Json<String>, Reject> {
+    LOGGED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+    Ok(Json::new(ctx.session().user.id.clone()))
 }
 
-/// `GET /checks/signed-in/{name}/text` (any signed-in user), `GET /checks/editor/{name}/text` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.
+/// `GET /checks/only-for/get` (editor only). `?none=1`: JSON whose value is `None`, `null` with 200
+pub async fn get(ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
+    if ctx.query().get("none").is_some() {
+        return Ok(Text::json(&None::<Calls>)?);
+    }
+    GET_CALLS.fetch_add(1, Ordering::Relaxed);
+    Ok(Text::json(&calls())?)
+}
+
+/// `GET /checks/logged-in/{name}/text` (any logged-in user), `GET /checks/editor/{name}/text` (editor only): the user's own ID, the part of the path and the query's `q`, as JSON.
 /// `?none=1`: `None`, a 404
-pub async fn text(ctx: context::SignedInApiGet) -> Result<Option<Text>, Reject> {
-    SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+pub async fn text(ctx: context::LoggedInApiGet) -> Result<Option<Text>, Reject> {
+    LOGGED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
     if ctx.query().get("none").is_some() {
         return Ok(None);
     }
     Ok(Some(Text::json(&(&ctx.session().user.id, ctx.params().get("name"), ctx.query().get("q")))?))
 }
 
-/// `GET /checks/signed-in/{name}/file` (any signed-in user), `GET /checks/editor/{name}/file` (editor only): ten bytes, so
+/// `GET /checks/logged-in/{name}/file` (any logged-in user), `GET /checks/editor/{name}/file` (editor only): ten bytes, so
 /// that a part of them can be asked for (Range). `?none=1`: `None`, a 404
-pub async fn file(ctx: context::SignedInApiGet) -> Result<Option<File>, Reject> {
-    SIGNED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
+pub async fn file(ctx: context::LoggedInApiGet) -> Result<Option<File>, Reject> {
+    LOGGED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
     Ok(ctx.query().get("none").is_none().then(|| File::bytes(FileKind::Csv, b"0123456789".to_vec())))
 }
 

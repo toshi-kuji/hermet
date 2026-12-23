@@ -1,5 +1,5 @@
 // Server Islands wired in the templates (hermet::template!(…, islands { … }); 2026-11-26), in a running Worker: each
-// page gets its own Islands and its layout's, each exactly once, for a guest and for a signed-in reader.
+// page gets its own Islands and its layout's, each exactly once, for a guest and for a logged-in reader.
 //  - an article (/law/kenpo/1): header (the layout's) and favorite (the article page's)
 //  - a law's contents (/law/kenpo): header and my-favorites (the contents page's)
 //  - the list of laws and the login page: header only
@@ -27,7 +27,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
   const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
   const article = seen.filter((s) => s.path === "/law/kenpo/1");
   const checks = [
-    ["signed in: the login worked", cookie.startsWith("__Host-")],
+    ["logged in: the login worked", cookie.startsWith("__Host-")],
     ["an article: header and favorite once each, and nothing else (guest and reader)", article.every((s) => s.status === 200 && same(s.patches, s.expected))],
     ["an article: the favorite Island asks a guest to log in, and shows a reader the toggle", /Log in/i.test(article[0].favorite || "") && /favorites/i.test(article[1].favorite || "") && !/Log in/i.test(article[1].favorite || "")],
     ["a law's contents: header and my-favorites once each, and nothing else", seen.filter((s) => s.path === "/law/kenpo").every((s) => s.status === 200 && same(s.patches, s.expected))],

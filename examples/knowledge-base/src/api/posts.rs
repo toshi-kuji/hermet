@@ -1,4 +1,4 @@
-//! `GET /my/posts.csv`: the signed-in user's posts as a CSV file (`Api::get(signed_in(…), …)`, plan 12.1, D32 stage 3).
+//! `GET /my/posts.csv`: the logged-in user's posts as a CSV file (`Api::get(logged_in(…), …)`, plan 12.1, D32 stage 3).
 //! Hermet answers 401 without a session and never calls this handler then; the rows are chosen by the session's user,
 //! never by anything in the request. The posts are the table `posts` of the site's database, read through `bindings()`.
 use hermet::{context, File, FileKind, Reject};
@@ -18,7 +18,7 @@ struct Post {
     updated_at: String,
 }
 
-pub async fn csv(ctx: context::SignedInApiGet) -> Result<Option<File>, Reject> {
+pub async fn csv(ctx: context::LoggedInApiGet) -> Result<Option<File>, Reject> {
     let posts: Vec<Post> = ctx
         .bindings()
         .d1(DB)?

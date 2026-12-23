@@ -1,6 +1,6 @@
 //! The App manifest (plan 5.4): the entry points (pages, public text, forms, APIs) and the member definitions.
 
-use hermet::{bundled, only_for, shared, signed_in, Api, App, Cache, Form, Page, Sessions, Verify, Webhook};
+use hermet::{bundled, only_for, shared, logged_in, Api, App, Cache, Form, Page, Sessions, Verify, Webhook};
 
 use crate::{api, feeds, laws, members::READER, pages, session};
 
@@ -60,9 +60,9 @@ pub fn app() -> App {
         // For checks: a public entry point that returns a key outside the declared location (shared/). Shows Hermet returning 500 without reading it (tests/audio-shared.cjs)
         .api(Api::get(shared("/checks/audio-outside"), api::audio::outside).cache(Cache::Ttl(60)))
         // Per-user files: article read-aloud (members only; the session is checked on every Range request; plan 12.1, D32 stage 3)
-        .api(Api::get(only_for("/audio/{slug}/{num}", [READER]), api::audio::article))
+        .api(Api::get(only_for([READER], "/audio/{slug}/{num}"), api::audio::article))
         // Entry point for checks: guests cannot get it even without only_for (tests/audio.cjs)
-        .api(Api::get(signed_in("/checks/private-default"), api::audio::private_default))
+        .api(Api::get(logged_in("/checks/private-default"), api::audio::private_default))
         // A read-only GET API (plan 12.1, D32 stage 1). Not cached; same site only
         .api(Api::get("/api/favorites", api::favorites::list));
     local_checks(app)

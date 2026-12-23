@@ -33,7 +33,7 @@
 </tbody>
 </table></div><p><a href="/guide/how">How it works</a> follows one request through them.</p><h2>Where does your data belong?</h2><ul>
 <li><strong>Shared HTML: data everyone can share.</strong> Render public content once and share it across requests. Product descriptions, blog posts, navigation, public information.</li>
-<li><strong>Server Islands: personal data and authoritative state.</strong> Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Signed-in user information, shopping cart contents, account balances, order status.</li>
+<li><strong>Server Islands: personal data and authoritative state.</strong> Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Logged-in user information, shopping cart contents, account balances, order status.</li>
 <li><strong>Client Islands: local and ephemeral UI state.</strong> Keep temporary UI state in <code>data-*</code> attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.</li>
 </ul><div class="doc-table" role="region" tabindex="0" aria-label="Where does your data belong?"><table>
 <thead>

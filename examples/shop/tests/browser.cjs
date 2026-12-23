@@ -105,8 +105,8 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
   const checks = [
     ["The page (Shared Renderer) is shown", r.h1 === "Roasted coffee beans 200g"],
     ["Before the Island arrives, the placeholder written in the Shared Renderer is shown", r.placeholder.includes("Checking your cart")],
-    ["The Server Island is inserted with the signed-in user's content", r.cart.includes(`${user}'s cart`) && r.count === "0"],
-    ["Different content is inserted for a user who is not signed in", anonCart.includes("Guest cart")],
+    ["The Server Island is inserted with the logged-in user's content", r.cart.includes(`${user}'s cart`) && r.count === "0"],
+    ["Different content is inserted for a user who is not logged in", anonCart.includes("Guest cart")],
     // The Island streams after waiting 400ms. Islands start at the same time as the Shared Renderer call, so when the Shared Renderer misses the cache,
     // the gap shrinks by the Shared Renderer's render time (about 100ms). If the Island is inserted 200ms or more after the first byte, nothing was buffered
     ["The Shared Renderer arrives first, and the Island is inserted later", r.filledAt - r.responseStart >= 200],

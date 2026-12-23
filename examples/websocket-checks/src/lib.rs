@@ -6,7 +6,7 @@
 //! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.py` builds each and looks at
 //! what the build says and what the Worker exports; `tests/record.py` revokes users where the Worker has the record
 //! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.py` connects to the rooms of the first two routes below, on
-//! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
+//! `hermet dev`; `tests/members.py` logs in and connects to the route for members, and ends the session, revokes the
 //! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
 //! browser.
 //!
@@ -194,21 +194,21 @@ mod gate {
     }
 
     static ON_THE_PATH: AtomicU32 = AtomicU32::new(0);
-    static AFTER_IT: AtomicU32 = AtomicU32::new(0);
+    static WHOEVER: AtomicU32 = AtomicU32::new(0);
 
-    /// `GET /limited/on-the-path` (`only_for(path, [PAID])`, with a limit) → how many times this handler has run
-    pub async fn limited_on_the_path(_ctx: context::SignedInApiGet) -> Result<Text, Reject> {
+    /// `GET /limited/on-the-path` (`only_for([PAID], path)`, with a limit) → how many times this handler has run
+    pub async fn limited_on_the_path(_ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
         Ok(Text::json(&(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1))?)
     }
 
-    /// `GET /limited/per-client/{id}` and `GET /limited/per-route/{id}` (`only_for(path, [PAID])`, with a limit) → the `{id}`
-    pub async fn limited_with_a_value(ctx: context::SignedInApiGet) -> Result<Text, Reject> {
-        Ok(Text::plain(ctx.params().require("id")?))
+    /// `GET /limited/whoever` (a path alone, with the same limit) → the same
+    pub async fn limited_for_whoever_asks(_ctx: context::ApiGet) -> Result<u32, Reject> {
+        Ok(WHOEVER.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
-    /// `GET /limited/after-it` (`.only_for([PAID])`, with the same limit) → the same
-    pub async fn limited_after_it(_ctx: context::ApiGet) -> Result<u32, Reject> {
-        Ok(AFTER_IT.fetch_add(1, Ordering::Relaxed) + 1)
+    /// `GET /limited/per-client/{id}` and `GET /limited/per-route/{id}` (`only_for([PAID], path)`, with a limit) → the `{id}`
+    pub async fn limited_with_a_value(ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
+        Ok(Text::plain(ctx.params().require("id")?))
     }
 
     #[derive(Deserialize)]
@@ -540,12 +540,12 @@ mod manifest {
         let app = App::new(hermet::generated!())
             .sessions(Sessions::kv(SESSIONS).ttl_days(1).members([gate::PAID, gate::FREE]))
             .api(Api::get("/whoami", gate::whoami))
-            // The same member types and the same limit, written in the two ways of a GET API
-            .api(Api::get(only_for("/limited/on-the-path", [gate::PAID]), gate::limited_on_the_path).limit(Limit::brake(BRAKE).per_client()))
-            .api(Api::get("/limited/after-it", gate::limited_after_it).only_for([gate::PAID]).limit(Limit::brake(BRAKE).per_client()))
+            // The same limit on a GET API for a member type, and on one for whoever asks
+            .api(Api::get(only_for([gate::PAID], "/limited/on-the-path"), gate::limited_on_the_path).limit(Limit::brake(BRAKE).per_client()))
+            .api(Api::get("/limited/whoever", gate::limited_for_whoever_asks).limit(Limit::brake(BRAKE).per_client()))
             // A limit on a route with a value in its path: one count for the route, whatever the value
-            .api(Api::get(only_for("/limited/per-client/{id}", [gate::PAID]), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_client()))
-            .api(Api::get(only_for("/limited/per-route/{id}", [gate::PAID]), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_route()))
+            .api(Api::get(only_for([gate::PAID], "/limited/per-client/{id}"), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_client()))
+            .api(Api::get(only_for([gate::PAID], "/limited/per-route/{id}"), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_route()))
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))

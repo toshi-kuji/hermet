@@ -1,7 +1,7 @@
 //! The App manifest (plan 5.4): entry points (pages, forms, APIs), member definitions, and routing.
 //! It does not know page contents (Load and Islands); each page's page() decides those.
 
-use hermet::{Api, App, Cache, Form, Page, Sessions};
+use hermet::{logged_in, Api, App, Cache, Form, Page, Sessions};
 
 use crate::{
     api,
@@ -69,7 +69,7 @@ pub fn app() -> App {
         .form(Form::at("/cart/add", api::cart::add))
         .form(Form::at("/cart/remove", api::cart::remove))
         .form(Form::at("/cart/clear", api::cart::clear))
-        .api(Api::post("/api/cart", api::cart::add_json))
+        .api(Api::post(logged_in("/api/cart"), api::cart::add_json))
         .form(Form::at("/login", api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         .form(Form::at("/settings/list", api::settings::list))

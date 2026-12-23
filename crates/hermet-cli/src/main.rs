@@ -148,8 +148,8 @@ const USAGE: &str = "Usage:
   hermet session-key remove <number> [--mode <name>] [--dir <site folder>]
       Change the key the cookies of sessions are signed with. add makes the key of the next number (a secret,
       HERMET_SESSION_KEY_<number>) and sets it on the Worker, which signs new sessions with its highest-numbered
-      key from then on and still accepts the cookies signed with the others: nobody is signed out. remove takes
-      one of the other keys away; the sessions signed with it end (those visitors sign in again). The key new
+      key from then on and still accepts the cookies signed with the others: nobody is logged out. remove takes
+      one of the other keys away; the sessions signed with it end (those visitors log in again). The key new
       sessions are signed with cannot be removed: add the next one first. Both take effect at once, without a deploy
   hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]]
                     [--dir <site folder>]

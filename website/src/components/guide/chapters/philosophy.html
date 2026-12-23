@@ -10,7 +10,7 @@
 <p>Just as the Rust compiler catches many programming mistakes, Hermet uses its architecture, types and build-time checks to catch mistakes in web development. The goal is to let developers spend more time on ideas, design and decisions that require human judgment.</p>
 <p><strong>In Hermet:</strong></p><ul>
 <li>Pages are in <code>src/pages/</code> and components are in <code>src/components/</code>. The build refuses HTML anywhere else in <code>src/</code>.</li>
-<li>The type of a function's argument shows what the function can do. A Server Island can take <code>context::ServerIsland</code>, which has no method to sign a visitor out or to purge the cache.</li>
+<li>The type of a function's argument shows what the function can do. A Server Island can take <code>context::ServerIsland</code>, which has no method to log a visitor out or to purge the cache.</li>
 <li><code>hermet new</code> writes a short text for AI agents, <code>AGENTS.md</code>, into the site. It says what is different from other frameworks.</li>
 </ul><p>The checks are the same whether a person or an agent wrote the code.</p>
 <p><strong>Where it stops:</strong> the checks find specific mistakes. They do not tell you whether the site does what you wanted. That is still for a person to judge.</p><h2 id="security">3. Security comes first</h2><p>When security conflicts with convenience, with shorter code or with a common pattern, Hermet chooses security. Where possible, the protection is in the architecture, the types or the build, so that it does not depend on someone remembering it.</p>

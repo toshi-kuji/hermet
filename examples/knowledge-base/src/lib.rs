@@ -8,7 +8,7 @@
 //! - A tag's page (`/tags/{tag}`) is shared too, and its other orders and pages depend on the URL's query: the Shared Renderer
 //!   renders and caches the default (newest first, page 1), and a Server Island that declares `with query("sort", "page")`
 //!   renders any other view in the same response (`src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs`).
-//! - "My posts" belong to one user: `Api::get(signed_in("/my/posts.csv"), …)` needs a session, reads only that user's rows in
+//! - "My posts" belong to one user: `Api::get(logged_in("/my/posts.csv"), …)` needs a session, reads only that user's rows in
 //!   the `posts` table, and returns them as a CSV file (`src/api/posts.rs`, `src/csv.rs`).
 //!
 //! The login is a demo (a name, no password), as in the other samples. Stage 2 is posting, review and publishing: a

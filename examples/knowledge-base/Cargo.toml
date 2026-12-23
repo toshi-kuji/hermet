@@ -3,7 +3,7 @@ name = "hermet-knowledge-base"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "A knowledge base: published articles rendered on the server, tag pages, a keyword search through a GET API, each signed-in user's posts as a CSV download, and posting with the editor's review"
+description = "A knowledge base: published articles rendered on the server, tag pages, a keyword search through a GET API, each logged-in user's posts as a CSV download, and posting with the editor's review"
 
 [lib]
 crate-type = ["cdylib"]

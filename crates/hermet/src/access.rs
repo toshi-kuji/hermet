@@ -2,14 +2,14 @@
 //!
 //! - `User`: who the person is. Server Islands and form and API handlers use it to handle personal data
 //! - `Member`: which member type the person is. The site defines and names the types. The Gate uses it only for `only_for` checks
-//! - `Session`: these two together, for a signed-in person. The site's session.rs builds it from the cookie
+//! - `Session`: these two together, for a logged-in person. The site's session.rs builds it from the cookie
 //!
 //! A page declares which member types may enter with `only_for`. There is one Shared Renderer (HTML), and it does not vary by member type.
 //! The Gate decides whether to serve the page before it calls the Shared Renderer.
 
 use crate::Url;
 
-/// A signed-in person.
+/// A logged-in person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     pub id: String,
@@ -38,7 +38,7 @@ impl Member {
     }
 }
 
-/// A signed-in person: who (`user`), which member type (`member`), and small settings (`values`). Exactly one member type.
+/// A logged-in person: who (`user`), which member type (`member`), and small settings (`values`). Exactly one member type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     pub user: User,
@@ -59,9 +59,9 @@ impl Session {
 pub enum Access {
     /// Serve it
     Allow,
-    /// Not signed in. 302 if there is a login page, otherwise 401
+    /// Not logged in. 302 if there is a login page, otherwise 401
     Login,
-    /// Signed in, but the member type is not allowed. 403
+    /// Logged in, but the member type is not allowed. 403
     Forbidden,
 }
 

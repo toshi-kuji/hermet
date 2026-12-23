@@ -2,7 +2,7 @@
 //!
 //! `/products` (the main entry point), `/products/all` (everything), `/products/in-stock` (in-stock only). All are public pages anyone may view.
 //! `/products` and `/products/all` have the same content; only the main entry point `/products` has `redirect_with` (plan 5.7, D30).
-//! If a signed-in user chose "Show only in-stock products by default", then when they open `/products`,
+//! If a logged-in user chose "Show only in-stock products by default", then when they open `/products`,
 //! the Gate redirects them to `/products/in-stock` before calling the Shared Renderer (`prefer_list`; plan 5.7, D30).
 
 use hermet::{context, Go, Markup, PageBody, Result, RouteParams, Session, Shared, Url};

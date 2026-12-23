@@ -17,7 +17,7 @@ pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
     // (src/api/admin.rs)
     let is_admin = crate::api::admin::admin_name(&ctx).is_some_and(|admin| admin == name);
     let user = User { id: if is_admin { crate::api::admin::ADMIN_ID.to_string() } else { name.to_string() } };
-    // "Log out of other devices": revoke all of the user's sessions, then sign in again (plan 7.3, D37).
+    // "Log out of other devices": revoke all of the user's sessions, then log in again (plan 7.3, D37).
     // Calling start right after revoke_user in the same handler does not revoke the new session (Hermet creates it with a time after the marker)
     if form.get("logout_others") == Some("1") {
         ctx.sessions().revoke_user(&user).await?;

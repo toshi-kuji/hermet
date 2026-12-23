@@ -39,7 +39,7 @@ async function attack(context, from) {
   const browser = await chromium.launch(proxy ? { proxy } : {});
   const context = await browser.newContext(proxy ? { ignoreHTTPSErrors: true } : {});
   if (local) await context.setExtraHTTPHeaders({ "accept-encoding": "identity" });
-  // The cart belongs to the signed-in user. Use a different user on each run (carts in D1 persist across runs)
+  // The cart belongs to the logged-in user. Use a different user on each run (carts in D1 persist across runs)
   await context.request.post(base + "/login", { form: { name: `forms-${Date.now().toString(36)}`, next: "/about" }, maxRedirects: 0 });
   const page = await context.newPage();
   const count = async () => {
