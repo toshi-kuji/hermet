@@ -2206,8 +2206,8 @@ impl<L: Locale> TakesForm<L> for L {}
 impl<L: Locale> TakesForm<NoLocale> for L {}
 
 /// A site with languages, for [`Routes::form`]: a form sent without `{hermet:lang-field}` is a 400 there, and a site
-/// without languages cannot write the field. Such a site writes the path alone, and a closure at it stops compiling when
-/// the site gets languages, until it says whether it reads one.
+/// without languages cannot write the field. Such a site writes the path alone; registered after `.locales::<Lang>()`, a
+/// closure at a path alone does not compile until it says whether it reads the language.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`routes.form(…)` is for a site with languages",
@@ -2277,8 +2277,8 @@ impl<Lc: FormLocale> Form<Lc> {
     /// ```
     ///
     /// On a site with languages it says whether it reads the language: with the path from [`Routes::form`] it does, and
-    /// `ctx` has `locale()`. One that reads none names its context, `|ctx: context::Form, form|`. The path alone and no
-    /// type does not compile there:
+    /// `ctx` has `locale()`. One that reads none names its context, `|ctx: context::Form, form|`. A form registered before
+    /// `.locales::<Lang>()` reads none either, and needs no type. After it, the path alone and no type does not compile:
     #[cfg_attr(feature = "locales", doc = r#"
 ```
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
@@ -2287,6 +2287,9 @@ fn add(site: App<Lang>) -> App<Lang> {
     let routes = site.routes();
     site.form(Form::at(routes.form("/contact"), |ctx, _form| async move { let _: Lang = ctx.locale(); Err(Reject::BadRequest) }))
         .form(Form::at("/newsletter", |ctx: context::Form, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) }))
+}
+fn add_before(site: App) -> App<Lang> {
+    site.form(Form::at("/newsletter", |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) })).locales::<Lang>()
 }
 ```
 
@@ -4038,8 +4041,9 @@ impl<L: SiteLocale> Routes<L> {
     /// [`context::Form<L>`](context::Form) (see [`Form::at`]). The template writes `{hermet:lang-field}` in the form; a
     /// form sent without it is a 400.
     ///
-    /// A site without languages has no such path, and writes the path alone. The field cannot be written there, so a form
-    /// that said it reads the language would answer 400 to everyone once the site got languages:
+    /// A site without languages has no such path, and writes the path alone. Its templates cannot write the field: if this
+    /// compiled there, the same line would go on compiling after `.locales::<Lang>()` was written above it, and the form
+    /// would answer 400 to everyone.
     ///
     /// ```compile_fail,E0277
     /// use hermet::{App, Form, Reject};

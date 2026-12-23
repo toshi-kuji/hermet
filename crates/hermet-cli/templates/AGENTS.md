@@ -24,9 +24,6 @@ Hermet is a Rust web framework for Cloudflare Workers.
 - A page can be a closure. Name its kind on the path, and `ctx` needs no type:
   `Page::at(shared("/x"), |ctx| async move { … })`. The others are `bundled`,
   `per_member` and `per_member_bundled`. With languages, use `site.routes()`.
-- A form's handler can be a closure: `Form::at("/x", |ctx, form| async move { … })`.
-  With languages, use `routes.form("/x")`, or `|ctx: context::Form, form|` for a
-  form that reads no language.
 - `.markdown(…)` builds pages from Markdown. Raw HTML stops the build.
   Use the folder's `style.css` for CSS and `layout.html` for the page layout.
   The layout can have its own `<style>` and Client Island `<script>`.
@@ -34,8 +31,8 @@ Hermet is a Rust web framework for Cloudflare Workers.
   per HTML file. Use `textContent` for text. Do not use `innerHTML`.
 - Use `<style>` for scoped CSS and `src/global.css` for site-wide rules.
   Hermet renames scoped classes. Toggle `data-*` attributes from JS instead.
-- Register forms and APIs with `.form(…)` and `.api(…)`. Form and POST API
-  paths are fixed. Send IDs in the body.
+- Forms go in `.form(…)`, APIs in `.api(…)`. Form and POST API paths are fixed:
+  send IDs in the body. With languages, a form closure uses `routes.form(…)`.
 - Configure Cloudflare in `cloudflare.rs`. Adding `wrangler.toml` stops the CLI.
   Let Hermet manage session keys. Do not set `HERMET_SESSION_KEY_*` yourself.
 
