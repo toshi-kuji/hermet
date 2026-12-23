@@ -1,6 +1,6 @@
 //! The App manifest (plan 5.4): the entry points (pages, public text, forms, APIs) and the member definitions.
 
-use hermet::{Api, App, Cache, Download, Form, Page, Sessions, Verify, Webhook};
+use hermet::{bundled, only_for, shared, signed_in, Api, App, Cache, Form, Page, Sessions, Verify, Webhook};
 
 use crate::{api, feeds, laws, members::READER, pages, session};
 
@@ -26,14 +26,14 @@ pub fn app() -> App {
         .page(Page::at("/law/{slug}/{num}", pages::article::page()).cache(Cache::Ttl(LAW_TTL)).tags(law_tags).not_found_ttl(60))
         .page(Page::at("/login", pages::login::page()).until_deploy())
         // Public text (plan 12.1, D32 stage 2). Cached by the Shared Renderer like pages; Hermet adds the CSP sandbox
-        .download(Download::bundled("/robots.txt", feeds::robots).until_deploy())
-        .download(Download::public("/sitemap.xml", feeds::sitemap).cache(Cache::Ttl(LAW_TTL)).tags(|_| vec!["laws".to_string()]))
+        .api(Api::get(bundled("/robots.txt"), feeds::robots).until_deploy())
+        .api(Api::get(shared("/sitemap.xml"), feeds::sitemap).cache(Cache::Ttl(LAW_TTL)).tags(|_| vec!["laws".to_string()]))
         // Routes for checks (tests/text.cjs). Even when the {name} public text is registered before the fixed paths at the same depth,
         // the fixed paths (the page and the XML) win (fixed on 2026-11-19 after review feedback)
-        .download(Download::bundled("/checks/{name}", feeds::route_check).until_deploy())
+        .api(Api::get(bundled("/checks/{name}"), feeds::route_check).until_deploy())
         .page(Page::at("/checks/route-page", pages::route_check::page()).until_deploy())
         // XML for checks (it deliberately contains a <script>; tests/text.cjs)
-        .download(Download::bundled("/checks/xml-script.xml", feeds::xml_script_check).until_deploy())
+        .api(Api::get(bundled("/checks/xml-script.xml"), feeds::xml_script_check).until_deploy())
         .form(Form::at("/login", api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         // For checks: explicit entry points that redirect to an external site (Redirect::external)
@@ -54,15 +54,15 @@ pub fn app() -> App {
         // For checks: the webhook signing secret cannot be read from the site's code (Bindings)
         .api(Api::get("/checks/webhook-secret", api::billing::webhook_secret_check))
         // The same file for everyone: article read-aloud (the public audio; cached by the Shared Renderer, which also handles Range; continues D32)
-        .download(Download::public_file("/audio-shared/{slug}/{num}", api::audio::shared).cache(Cache::Ttl(86400)).tags(law_tags).not_found_ttl(60))
+        .api(Api::get(shared("/audio-shared/{slug}/{num}"), api::audio::shared).cache(Cache::Ttl(86400)).tags(law_tags).not_found_ttl(60))
         // For checks: the same audio with a Shared Renderer TTL of 120 seconds. Shows the browser max-age shrinking to match the time left in the Shared Renderer cache (tests/audio-shared.cjs)
-        .download(Download::public_file("/checks/audio-ttl/{slug}/{num}", api::audio::shared).cache(Cache::Ttl(120)))
+        .api(Api::get(shared("/checks/audio-ttl/{slug}/{num}"), api::audio::shared).cache(Cache::Ttl(120)))
         // For checks: a public entry point that returns a key outside the declared location (shared/). Shows Hermet returning 500 without reading it (tests/audio-shared.cjs)
-        .download(Download::public_file("/checks/audio-outside", api::audio::outside).cache(Cache::Ttl(60)))
+        .api(Api::get(shared("/checks/audio-outside"), api::audio::outside).cache(Cache::Ttl(60)))
         // Per-user files: article read-aloud (members only; the session is checked on every Range request; plan 12.1, D32 stage 3)
-        .download(Download::private("/audio/{slug}/{num}", api::audio::article).only_for([READER]))
+        .api(Api::get(only_for("/audio/{slug}/{num}", [READER]), api::audio::article))
         // Entry point for checks: guests cannot get it even without only_for (tests/audio.cjs)
-        .download(Download::private("/checks/private-default", api::audio::private_default))
+        .api(Api::get(signed_in("/checks/private-default"), api::audio::private_default))
         // A read-only GET API (plan 12.1, D32 stage 1). Not cached; same site only
         .api(Api::get("/api/favorites", api::favorites::list));
     local_checks(app)

@@ -103,7 +103,7 @@ pub mod pages {
         stamp("fixed")
     }
 
-    pub async fn text(_shared: hermet::Shared, _params: hermet::RouteParams) -> hermet::Result<Option<hermet::Text>> {
+    pub async fn text(_ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::Text>> {
         Ok(Some(hermet::Text::plain(format!("text {}\n", worker::Date::now().as_millis()))))
     }
 }
@@ -125,7 +125,7 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Cache, Download, Page};
+    use hermet::{shared, Api, App, Cache, Page};
 
     use crate::{components, gate, pages};
 
@@ -149,7 +149,7 @@ mod manifest {
             .page(framed.keep_across_deploys(1))
             .page(Page::at("/timed", pages::timed).cache(Cache::Ttl(3600)))
             .page(Page::at("/fixed", pages::fixed).until_deploy())
-            .download(Download::public("/stamp.txt", pages::text).cache(Cache::Ttl(3600)))
+            .api(Api::get(shared("/stamp.txt"), pages::text).cache(Cache::Ttl(3600)))
             .api(Api::get("/build", gate::build))
             .api(Api::post("/purge", gate::purge))
     }

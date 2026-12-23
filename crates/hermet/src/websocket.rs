@@ -2453,7 +2453,7 @@ mod tests {
         async fn api(_ctx: crate::context::ApiGet) -> std::result::Result<u8, Reject> {
             Ok(0)
         }
-        async fn text(_shared: crate::Shared, _params: RouteParams) -> crate::Result<Option<crate::Text>> {
+        async fn text(_ctx: crate::context::SharedApiGet) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
         fn app() -> App {
@@ -2466,9 +2466,9 @@ mod tests {
         let builds: [(fn() -> App, fn() -> App, &str, &str); 2] = [
             (|| app().api(crate::Api::get("/live/ws", api)).websocket(route("/live/ws")), || app().websocket(route("/live/ws")).api(crate::Api::get("/live/ws", api)), "GET API", "/live/ws"),
             (
-                || app().download(crate::Download::public("/rooms/{name}/ws", text).cache(crate::Cache::Ttl(60))).websocket(route("/rooms/{room}/ws")),
-                || app().websocket(route("/rooms/{room}/ws")).download(crate::Download::public("/rooms/{name}/ws", text).cache(crate::Cache::Ttl(60))),
-                "public text",
+                || app().api(crate::Api::get(crate::shared("/rooms/{name}/ws"), text).cache(crate::Cache::Ttl(60))).websocket(route("/rooms/{room}/ws")),
+                || app().websocket(route("/rooms/{room}/ws")).api(crate::Api::get(crate::shared("/rooms/{name}/ws"), text).cache(crate::Cache::Ttl(60))),
+                "GET API",
                 "/rooms/{name}/ws",
             ),
         ];

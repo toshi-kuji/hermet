@@ -1017,7 +1017,7 @@ mod tests {
         // App::write_prerendered writes the same files (app_above_50000_urls_writes_the_sitemap_index, ignored for its
         // time). A route written exactly at the URL of a numbered file would be replaced by it: stopped, as at
         // /sitemap.xml. One with a {param} that accepts the URL is not
-        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+        async fn feed(_ctx: crate::context::SharedApiGet) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
         async fn any() -> crate::Result<Option<Doc>> {
@@ -1026,12 +1026,12 @@ mod tests {
         let files = sitemap_files("https://example.com", &urls(0..MAX + 1).into_iter().map(|url| (url, None)).collect::<Vec<_>>()).unwrap();
         let app = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).page(crate::Page::at("/{slug}", any).until_deploy());
         assert_eq!(app().sitemap_parts_routed(&files), Ok(()));
-        let why = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600))).sitemap_parts_routed(&files).unwrap_err();
-        assert!(why.starts_with("/sitemap-2.xml: ") && why.contains("sitemap-1.xml to sitemap-2.xml") && why.contains("the public text at /sitemap-2.xml answers /sitemap-2.xml") && why.contains("App::own_sitemap()"), "{why}");
+        let why = app().api(crate::Api::get(crate::shared("/sitemap-2.xml"), feed).cache(crate::Cache::Ttl(3600))).sitemap_parts_routed(&files).unwrap_err();
+        assert!(why.starts_with("/sitemap-2.xml: ") && why.contains("sitemap-1.xml to sitemap-2.xml") && why.contains("the GET API at /sitemap-2.xml answers /sitemap-2.xml") && why.contains("App::own_sitemap()"), "{why}");
         // Within the limit, sitemap-2.xml is not the sitemap's, and the route stays
         let one = sitemap_files("https://example.com", &[("https://example.com/".to_string(), None)]).unwrap();
         let routed = out_dir("sitemap-part-routed");
-        let site = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600)));
+        let site = app().api(crate::Api::get(crate::shared("/sitemap-2.xml"), feed).cache(crate::Cache::Ttl(3600)));
         assert_eq!(site.sitemap_parts_routed(&one), Ok(()));
         assert_eq!(site.write_prerendered(&routed), Ok(1));
         assert_eq!(files_in(&routed), ["sitemap.xml"]);
@@ -1053,7 +1053,7 @@ mod tests {
         async fn page() -> crate::Result<Option<Doc>> {
             Ok(Some(Doc("<!doctype html><html><head></head><body>p</body></html>")))
         }
-        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+        async fn feed(_ctx: crate::context::SharedApiGet) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
         let urls: Vec<String> = paths().iter().map(|path| format!("https://example.com{path}")).collect();
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(read(&out, "sitemap-2.xml"), hermet_syntax::sitemap_xml(&urls[MAX..]));
         assert!(!out.join("sitemap-3.xml").exists());
         let routed = out_dir("sitemap-over-app-route");
-        let why = app().download(crate::Download::public("/sitemap-2.xml", feed).cache(crate::Cache::Ttl(3600))).write_prerendered(&routed).unwrap_err();
+        let why = app().api(crate::Api::get(crate::shared("/sitemap-2.xml"), feed).cache(crate::Cache::Ttl(3600))).write_prerendered(&routed).unwrap_err();
         assert!(why.starts_with("/sitemap-2.xml: "), "{why}");
         assert!(!routed.join("sitemap.xml").exists() && !routed.join("sitemap-1.xml").exists());
         for dir in [out, routed] {
@@ -1127,13 +1127,13 @@ mod tests {
         // A path is read as write_prerendered reads it: one without the leading / is refused, not joined to the host name
         assert!(write_sitemap(&single, &WITH_ORIGIN, &["/about", "about"]).unwrap_err().starts_with("sitemap.xml: \"about\" does not start with /"));
         // A route that answers /sitemap.xml would be replaced by the generated file: stopped, unless the site says its sitemap is its own
-        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+        async fn feed(_ctx: crate::context::SharedApiGet) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
-        let hybrid = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).download(crate::Download::public("/sitemap.xml", feed).cache(crate::Cache::Ttl(3600)));
+        let hybrid = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).api(crate::Api::get(crate::shared("/sitemap.xml"), feed).cache(crate::Cache::Ttl(3600)));
         let both = out_dir("both");
         let why = hybrid().write_prerendered(&both).unwrap_err();
-        assert!(why.starts_with("/sitemap.xml: ") && why.contains("the public text at /sitemap.xml answers that URL") && why.contains("App::own_sitemap()"), "{why}");
+        assert!(why.starts_with("/sitemap.xml: ") && why.contains("the GET API at /sitemap.xml answers that URL") && why.contains("App::own_sitemap()"), "{why}");
         assert!(!both.join("sitemap.xml").exists());
         let own_dir = out_dir("own-sitemap");
         assert_eq!(hybrid().own_sitemap().write_prerendered(&own_dir), Ok(1));
@@ -1203,11 +1203,11 @@ mod tests {
         // The same whichever is registered first, and for the other kinds of GET route
         let why = stopped("other-first", crate::App::new(&GENERATED).page(crate::Page::at("/notes/search", home).until_deploy()).page(listed()));
         assert!(why.contains("the page at /notes/search answers it"), "{why}");
-        async fn text(_params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+        async fn text(_ctx: crate::context::BundledApiGet) -> crate::Result<Option<crate::Text>> {
             Ok(Some(crate::Text::plain("x")))
         }
-        let why = stopped("other-text", crate::App::new(&GENERATED).page(listed()).download(crate::Download::bundled("/notes/search", text).until_deploy()));
-        assert!(why.contains("the public text at /notes/search answers it"), "{why}");
+        let why = stopped("other-text", crate::App::new(&GENERATED).page(listed()).api(crate::Api::get(crate::bundled("/notes/search"), text).until_deploy()));
+        assert!(why.contains("the GET API at /notes/search answers it"), "{why}");
         // Without the overlapping URL in the list, both live side by side
         let out = out_dir("beside");
         let app = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into()])).page(crate::Page::at("/notes/search", home).until_deploy());

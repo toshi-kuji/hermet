@@ -1,4 +1,4 @@
-// Public text (Download; plan 12.1, D32 stage 2): /robots.txt, /sitemap.xml
+// Public text (Api::get at shared(…) and bundled(…); plan 12.1, D32 stage 2): /robots.txt, /sitemap.xml
 //  1. robots.txt: text/plain, has a Sitemap line
 //  2. sitemap.xml: application/xml, parses with the browser's XML parser, and the URL count matches "list 1 + statutes + articles"
 //  3. Headers: CSP default-src 'none'; sandbox, nosniff, no-cache for the browser. No Set-Cookie

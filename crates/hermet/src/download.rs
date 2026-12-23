@@ -101,7 +101,7 @@ const FILE_KINDS: [FileKind; 13] = [
     FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::Xlsx, FileKind::Docx, FileKind::OctetStream,
 ];
 
-/// How long the browser may keep a file that is the same for everyone (`Download::public_file`) (seconds). The shorter of the Shared Renderer cache TTL and 1 hour.
+/// How long the browser may keep a file that is the same for everyone (a `File` of `Api::get(shared(…), …)`) (seconds). The shorter of the Shared Renderer cache TTL and 1 hour.
 /// When the file at a URL is replaced, purge only affects the Shared Renderer cache; what already reached the browser is used for up to this long.
 pub const PUBLIC_FILE_BROWSER_MAX_AGE: u64 = 3600;
 

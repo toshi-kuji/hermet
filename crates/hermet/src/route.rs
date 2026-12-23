@@ -23,7 +23,7 @@ impl RouteParams {
     ///
     /// The mistake is found when the entry point runs, not at build time. Each caller handles the error its usual way: a
     /// page's `load` answers 500 and logs `load <path>: …`; a Server Island fails alone ("Could not load." in its place,
-    /// `island <name>: …` in the log) and the rest of the page is served; a `Download::private` handler answers 500.
+    /// `island <name>: …` in the log) and the rest of the page is served; a handler of `Api::get` answers 500.
     pub fn require(&self, name: &str) -> Result<&str, MissingRouteParam> {
         self.get(name).ok_or_else(|| MissingRouteParam { name: name.to_string(), has: self.0.iter().map(|(k, _)| k.clone()).collect() })
     }
@@ -252,7 +252,7 @@ impl Pattern {
     }
 }
 
-/// Picks the one route among those that answer GET (pages, public text) that matches `path` (decided 2026-11-19 after a review comment).
+/// Picks the one route among those that answer GET (pages, and GET APIs with a kind on their path) that matches `path` (decided 2026-11-19 after a review comment).
 /// The rule is `Pattern::beats`: the one whose fixed segment comes first wins. It does not depend on registration order or route kind.
 /// The Gate and the Shared Renderer both choose with this, so they choose the same route. Before, public text was checked before pages, so
 /// adding public text at `/docs/{slug}` hid the `/docs/search` page. Pages among themselves were also decided by registration order.

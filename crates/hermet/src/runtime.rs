@@ -1324,7 +1324,7 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 }
 
 
-/// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::Download`] and
+/// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::SignedInApiGet`] and
 /// [`context::WebSocket`] (split out of `Deps` 2026-11-21 after review; Hermet's own since #317: a site has the contexts).
 ///
 /// It has `bindings()`, `shared()`, `cookie()`, and `login_url()`, and no way to `Deps`.
@@ -2074,7 +2074,7 @@ impl From<Error> for Reject {
 }
 
 // `params.require("name")?` in a `load` or a Server Island (hermet::Result) and in a handler that returns Reject
-// (Download::private): the same error, handled the way each of them handles any other
+// (at `signed_in(…)`): the same error, handled the way each of them handles any other
 impl From<crate::MissingRouteParam> for Error {
     fn from(e: crate::MissingRouteParam) -> Self {
         Error::RustError(e.to_string())
@@ -2963,9 +2963,8 @@ enum ApiHandle {
     Get(ReadFn),
 }
 
-/// A JSON API endpoint. Callable only from the same site.
-/// - `Api::post`: POST, body is application/json. May change state
-/// - `Api::get`: GET, values come in the query. Meant for reading (plan 12.1, stage 1 of D32)
+/// An API endpoint: [`Api::post`] (POST, JSON in and out) or [`Api::get`] at a path alone (GET, JSON). Callable only from
+/// the same site, and never cached. [`Api::get`] at a path with who gets the answer is a [`CachedApi`] or a [`SignedInApi`].
 pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
@@ -3004,35 +3003,58 @@ impl Api {
         Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None, limits: Vec::new() }
     }
 
-    /// A JSON API for reading (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
+    /// An API for reading (GET). The route says who gets the answer, and with it what the handler receives:
     ///
-    /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache
-    /// - Responses always have `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json`
+    /// | Written | Who | `ctx` | The handler returns |
+    /// |---|---|---|---|
+    /// | `"/api/favorites"` | who asks, a guest too | [`context::ApiGet`]: the session is an `Option<&Session>` | a value, sent as JSON |
+    /// | [`signed_in`]`("/receipt.pdf")` | a signed-in user | [`context::SignedInApiGet`]: the session is a `&Session` | [`Text`] or [`File`] |
+    /// | [`only_for`]`("/report.csv", [EDITOR])` | these member types | the same | the same |
+    /// | [`shared`]`("/feed.xml")` | everyone, the same answer | [`context::SharedApiGet`]: no session, cookie or query | [`Text`] or [`File`] |
+    /// | [`bundled`]`("/robots.txt")` | everyone, from what is in the Worker alone | [`context::BundledApiGet`] | [`Text`] |
+    ///
+    /// ```
+    /// use hermet::{bundled, only_for, shared, signed_in, Api, Cache, File, FileKind, Member, Text};
+    /// const EDITOR: Member = Member::new("editor");
+    /// # fn app(app: hermet::App) -> hermet::App {
+    /// app.api(Api::get("/api/hello", |ctx| async move { Ok(ctx.query().get("name").map(str::to_string)) }))
+    ///     .api(Api::get(signed_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }))
+    ///     .api(Api::get(only_for("/report.csv", [EDITOR]), |_ctx| async { Ok(File::bytes(FileKind::Csv, b"id\n".to_vec())) }))
+    ///     .api(Api::get(shared("/audio/{name}"), |ctx| async move {
+    ///         Ok(File::r2(FileKind::Mpeg, "AUDIO", &format!("shared/{}.mp3", ctx.params().require("name")?)))
+    ///     }).cache(Cache::Ttl(300)))
+    ///     .api(Api::get(bundled("/robots.txt"), |_ctx| async { Ok(Text::plain("User-agent: *\n")) }).until_deploy())
+    /// # }
+    /// ```
+    ///
+    /// **`None`.** A `Text` or a `File` may be an `Option`: `None` is a 404. At a path alone the value is JSON, and an
+    /// `Option` that is `None` is the JSON value `null`, with 200. A handler that returns nothing but `Ok(None)` says which
+    /// it would have returned, `Ok(None::<Text>)`.
+    ///
+    /// At a path alone, and at `signed_in(…)` and `only_for(…)`:
+    ///
+    /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache. Responses,
+    ///   refusals included, are `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`
     /// - Same origin only (`Sec-Fetch-Site`, or `Origin` if absent). Everything else gets 403. No CORS headers
-    /// - Only fixed paths. Values come in the query (`ctx.query()`)
+    /// - Values come in the query (`ctx.query()`; one that cannot be decoded is a 400). A path alone is fixed; the others may
+    ///   have `{name}` parts (`ctx.params()`)
     /// - GETs also arrive from links, prefetching, and browser retries. **Recording views can go in a GET. Operations that need the user's intent,
-    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `context::ApiGet` (no `sessions()` or `purge()`; it can write
+    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The context has no `sessions()` or `purge()` (it can write
     ///   through `bindings()`, which the type does not stop).
-    ///   The handler returns only a value, so it cannot set cookies
+    ///   The handler returns no cookie
     /// - HEAD gets the same checks and the same headers (without a body)
-    pub fn get<F, Fut, T>(pattern: &str, handle: F) -> Self
-    where
-        F: Fn(context::ApiGet) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<T, Reject>> + 'static,
-        T: serde::Serialize + 'static,
-    {
-        let handle: ReadFn = Box::new(move |deps, session, query| {
-            let fut = handle(context::ApiGet::new(deps, session, query));
-            Box::pin(async move {
-                json_reply(true, serde_json::to_string(&fut.await?), &[])
-            })
-        });
-        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Get(handle), only_for: None, limits: Vec::new() }
+    ///
+    /// At `shared(…)` and `bundled(…)`, see [`CachedApi`]: any site may ask, and the cache is chosen in the manifest.
+    pub fn get<M, F, R: ApiRoute<F, M>>(route: R, handle: F) -> R::At {
+        route.get_at(handle)
     }
 
-    /// Only these member types can call it (`Api::post` and `Api::get`; the same list as a page's `only_for`). The Gate
-    /// decides before the handler is called: a guest gets 401 and another member type 403. Without it, the handler is
-    /// called for everyone, guests included, and decides itself.
+    /// Only these member types can call it (`Api::post`, and `Api::get` at a path alone; the same list as a page's
+    /// `only_for`). The Gate decides before the handler is called: a guest gets 401 and another member type 403. Without it,
+    /// the handler is called for everyone, guests included, and decides itself.
+    ///
+    /// The handler's context stays the same, so its session is still an `Option<&Session>`. `Api::get(only_for(path, members), …)`
+    /// makes the same decision, and gives the handler a `&Session` ([`only_for`]).
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());
         self
@@ -3803,8 +3825,9 @@ impl<T: AsRef<str> + ?Sized, M, B: IntoPageAt<M>> PageRoute<B, M> for &T {
     }
 }
 
-/// A path with the kind of what is at it (#317), as the first argument of [`Page::at`]. The kind says what the `load`
-/// receives, so a closure needs no type on its argument, and what it may not read does not compile.
+/// A path with the kind of what is at it (#317), as the first argument of [`Page::at`] and of [`Api::get`]. The kind says
+/// what the `load` or the handler receives, so a closure needs no type on its argument, and what it may not read does not
+/// compile. This is the table for a page; [`Api::get`] has its own, and takes [`shared`] and [`bundled`].
 ///
 /// | Written | The page | `ctx` |
 /// |---|---|---|
@@ -3882,13 +3905,15 @@ impl<'a, K, D, L> Route<'a, K, D, L> {
 }
 
 /// The path of a page that is the same for everyone and reads the shared data: its `load` receives [`context::Page`]
-/// (see [`Route`]).
+/// (see [`Route`]). For [`Api::get`], of a text or a file that is the same for everyone: its handler receives
+/// [`context::SharedApiGet`] (see [`CachedApi`]).
 pub fn shared(path: &str) -> Route<'_, Everyone, Live> {
     Route::new(path)
 }
 
 /// The path of a page that is the same for everyone, from what is in the Worker alone: its `load` receives
-/// [`context::BundledPage`], and the page can be `.until_deploy()` or generated at build time (see [`Route`]).
+/// [`context::BundledPage`], and the page can be `.until_deploy()` or generated at build time (see [`Route`]). For
+/// [`Api::get`], of a text from what is in the Worker alone: its handler receives [`context::BundledApiGet`].
 pub fn bundled(path: &str) -> Route<'_, Everyone, Bundled> {
     Route::new(path)
 }
@@ -4622,78 +4647,285 @@ impl<Lc> Page<Lc> {
 }
 
 type TextFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<Text>>>>;
+type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>>>>;
 
-/// Non-HTML text that is the same for everyone (`robots.txt`, `sitemap.xml`, RSS, public JSON; plan 12.1, stage 2 of D32).
+/// What [`Api::get`] takes first: the path alone (JSON, never cached), or the path with who gets the answer:
+/// [`shared`] and [`bundled`] (everyone, cached), [`signed_in`] and [`only_for`] (per user, never cached).
 ///
-/// As with pages, the Gate calls the Shared Renderer, and the Shared Renderer's response is stored in Workers Cache. The handler receives only
-/// `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in.
-/// It can return only `Text` (types on the allow list only). Hermet adds the headers: `Content-Security-Policy: default-src 'none'; sandbox`,
-/// `X-Content-Type-Options: nosniff`. The browser gets `Cache-Control: no-cache` (caching happens on the Shared Renderer side).
-pub struct Download {
+/// `M` is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`Api::get` cannot take this route with this handler",
+    label = "not a route `Api::get` takes",
+    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `signed_in(\"/receipt.pdf\")` or `only_for(\"/report.csv\", [EDITOR])` (per user, never cached)",
+    note = "`per_member(…)` and `per_member_bundled(…)` are for pages, and so are the kinds of `App::routes()`: a feed or a file has no language"
+)]
+pub trait ApiRoute<F, M = ()> {
+    type At;
+    #[doc(hidden)]
+    fn get_at(self, handle: F) -> Self::At;
+}
+
+impl<T: AsRef<str> + ?Sized, F, Fut, V> ApiRoute<F, (Fut, V)> for &T
+where
+    F: Fn(context::ApiGet) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<V, Reject>> + 'static,
+    V: JsonValue + 'static,
+{
+    type At = Api;
+    fn get_at(self, handle: F) -> Api {
+        let handle: ReadFn = Box::new(move |deps, session, query| {
+            let fut = handle(context::ApiGet::new(deps, session, query));
+            Box::pin(async move { json_reply(true, serde_json::to_string(&fut.await?), &[]) })
+        });
+        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Get(handle), only_for: None, limits: Vec::new() }
+    }
+}
+
+/// The context the handler of a GET API receives at a [`Route`] for everyone.
+#[doc(hidden)]
+pub trait ApiContext {
+    type Context;
+    fn context(shared: Shared, params: RouteParams) -> Self::Context;
+}
+impl ApiContext for Route<'_, Everyone, Live> {
+    type Context = context::SharedApiGet;
+    fn context(shared: Shared, params: RouteParams) -> context::SharedApiGet {
+        context::SharedApiGet { params, shared }
+    }
+}
+impl ApiContext for Route<'_, Everyone, Bundled> {
+    type Context = context::BundledApiGet;
+    fn context(_shared: Shared, params: RouteParams) -> context::BundledApiGet {
+        context::BundledApiGet { params }
+    }
+}
+
+// As for a page (`PageRoute`), `Fn(Context) -> Fut` is a bound of its own: it is what gives the compiler the type of a
+// closure's argument before it reads the closure's body
+impl<'a, D: 'static, F, Fut, R> ApiRoute<F, (Fut, R)> for Route<'a, Everyone, D>
+where
+    Route<'a, Everyone, D>: ApiContext,
+    F: Fn(<Self as ApiContext>::Context) -> Fut + 'static,
+    Fut: Future<Output = Result<R>> + 'static,
+    R: CachedReply<D>,
+{
+    type At = CachedApiAt<D>;
+    fn get_at(self, handle: F) -> CachedApiAt<D> {
+        let load = R::load(move |shared, params| handle(<Self as ApiContext>::context(shared, params)));
+        CachedApiAt { pattern: Pattern::parse(self.path), load, _data: std::marker::PhantomData }
+    }
+}
+
+#[doc(hidden)]
+pub enum CachedLoad {
+    Text(TextFn),
+    File(PublicFileFn),
+}
+
+/// What the handler of a GET API at [`shared`] or [`bundled`] returns: [`Text`], or at [`shared`] a [`File`], or `Option`
+/// of it (`None` is a 404).
+///
+/// A value is not sent as JSON here, as it is at a path alone: a `String` meant for `robots.txt` would go out as a JSON
+/// string. Public JSON is `Text::json(&value)?`. Nor is [`Json`] taken: it can carry a cookie, and the answer is cached.
+#[diagnostic::on_unimplemented(
+    message = "a handler at this route cannot return `{Self}`",
+    label = "not an answer this route can cache",
+    note = "return `Text` (`Text::xml(…)`, `Text::json(&value)?`, …) or, at `shared(…)`, `File` (`File::r2(…)`, `File::bytes(…)`); `Option` of it answers 404 for `None`",
+    note = "a `File` lives outside the deploy, so `bundled(…)` does not take it"
+)]
+pub trait CachedReply<D>: Sized {
+    #[doc(hidden)]
+    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad;
+}
+impl<D> CachedReply<D> for Option<Text> {
+    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+        CachedLoad::Text(Box::new(move |shared, params| Box::pin(f(shared, params))))
+    }
+}
+impl<D> CachedReply<D> for Text {
+    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+        CachedLoad::Text(Box::new(move |shared, params| { let fut = f(shared, params); Box::pin(async move { fut.await.map(Some) }) }))
+    }
+}
+impl CachedReply<Live> for Option<File> {
+    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+        CachedLoad::File(Box::new(move |shared, params| Box::pin(f(shared, params))))
+    }
+}
+impl CachedReply<Live> for File {
+    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+        CachedLoad::File(Box::new(move |shared, params| { let fut = f(shared, params); Box::pin(async move { fut.await.map(Some) }) }))
+    }
+}
+
+/// Text or a file that is the same for everyone, kept in Workers Cache: what [`Api::get`] makes at [`shared`] or
+/// [`bundled`], once its cache is chosen (`robots.txt`, `sitemap.xml`, RSS, public JSON, audio).
+///
+/// - As with pages, the Gate calls the Shared Renderer, and the Shared Renderer's response is stored in Workers Cache. The handler
+///   receives only the path values and, at [`shared`], the shared data (not the session, a cookie, the query or a header), so
+///   there is no way for per-user values to mix in. The query is ignored
+/// - Any site may ask, a crawler or a feed reader included. A page of another site cannot read a text (no CORS headers)
+/// - Hermet adds the headers, `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff` among them. The type is
+///   one of the allow lists ([`TextKind`](crate::TextKind), [`FileKind`])
+/// - A [`Text`] goes to the browser with `Cache-Control: no-cache` (caching happens on the Shared Renderer side)
+///
+/// A [`File`]:
+///
+/// - **The cache handles Range**: the Gate passes Range to the Shared Renderer, and the cache returns 206 and `Content-Range` from the stored whole
+///   (416 when out of range) (confirmed 2026-11-20 on Cloudflare). Multiple ranges and a Range with `If-Range`
+///   are dropped by the Gate, which returns the whole file with 200. When the whole file arrives without going through the cache (local wrangler dev, etc.), the Gate slices it
+/// - The browser gets `public, max-age=` (the shorter of the Shared Renderer TTL and 1 hour). Purge only affects the Shared
+///   Renderer cache; what already reached the browser is used until it expires there
+/// - R2 is read only from the locations declared with [`App::shared_r2`]
+/// - It lives outside the deploy (R2, etc.), so [`bundled`] and `.until_deploy()` do not take one
+pub struct CachedApi {
     pattern: Pattern,
-    load: TextFn,
+    load: CachedLoad,
     cache: CachePolicy,
     not_found_ttl: u32,
     tags: fn(&RouteParams) -> Vec<String>,
 }
 
-/// A `Download` whose cache has not been chosen yet. `D` is whether the handler receives `Shared` (`Live`) or not (`Bundled`).
-pub struct DownloadAt<D = Live> {
+/// A [`CachedApi`] whose cache has not been chosen yet. `D` is whether the handler receives the shared data ([`shared`]) or
+/// not ([`bundled`]).
+#[must_use = "choose the cache with `.cache(…)` or, at `bundled(…)`, `.until_deploy()`"]
+pub struct CachedApiAt<D = Live> {
     pattern: Pattern,
-    load: TextFn,
+    load: CachedLoad,
     _data: std::marker::PhantomData<D>,
 }
 
-impl Download {
-    /// Text built from shared data (`sitemap.xml`, RSS, etc.). `Ok(None)` is a 404. Choose `.cache(…)` in the manifest.
-    pub fn public<F, Fut>(pattern: &str, load: F) -> DownloadAt<Live>
-    where
-        F: Fn(Shared, RouteParams) -> Fut + 'static,
-        Fut: Future<Output = Result<Option<Text>>> + 'static,
-    {
-        DownloadAt { pattern: Pattern::parse(pattern), load: Box::new(move |shared, params| Box::pin(load(shared, params))), _data: std::marker::PhantomData }
-    }
-
-    /// Text that does not receive `Shared` (`robots.txt` etc., deployed with the code). Can choose `.until_deploy()`.
-    pub fn bundled<F, Fut>(pattern: &str, load: F) -> DownloadAt<Bundled>
-    where
-        F: Fn(RouteParams) -> Fut + 'static,
-        Fut: Future<Output = Result<Option<Text>>> + 'static,
-    {
-        DownloadAt { pattern: Pattern::parse(pattern), load: Box::new(move |_shared, params| Box::pin(load(params))), _data: std::marker::PhantomData }
-    }
-
+impl CachedApi {
     /// Cache-Tag. `Purge::Tag` purges them together. Hermet always adds the `path:<path>` tag.
     pub fn tags(mut self, tags: fn(&RouteParams) -> Vec<String>) -> Self {
         self.tags = tags;
         self
     }
 
+    /// How long a 404 (`None`) is kept (seconds). 60 unless it is written.
     pub fn not_found_ttl(mut self, seconds: u32) -> Self {
         self.not_found_ttl = seconds;
         self
     }
 }
 
-impl<D> DownloadAt<D> {
-    fn with(self, cache: CachePolicy) -> Download {
-        Download { pattern: self.pattern, load: self.load, cache, not_found_ttl: 60, tags: |_| Vec::new() }
+impl<D> CachedApiAt<D> {
+    fn with(self, cache: CachePolicy) -> CachedApi {
+        CachedApi { pattern: self.pattern, load: self.load, cache, not_found_ttl: 60, tags: |_| Vec::new() }
     }
 
     /// How long to keep it in Workers Cache (same as pages; Q4 of the tree in plan chapter 4).
-    pub fn cache(self, cache: Cache) -> Download {
+    pub fn cache(self, cache: Cache) -> CachedApi {
         self.with(CachePolicy::Chosen(cache))
     }
 }
 
-impl DownloadAt<Bundled> {
-    /// Shared until the next deploy. Only those whose handler does not receive `Shared` can choose this (same as a page's `until_deploy`; D18).
-    pub fn until_deploy(self) -> Download {
+impl CachedApiAt<Bundled> {
+    /// Kept until the next deploy. Only what is from the Worker alone can choose this (same as a page's `until_deploy`; D18).
+    pub fn until_deploy(self) -> CachedApi {
         self.with(CachePolicy::UntilDeploy)
     }
 }
 
-/// Per-user files (plan 12.1, stage 3 of D32). The handler returns only "which file to return"; Hermet handles Range, headers,
+/// The path of a GET API that answers only a signed-in user ([`signed_in`], [`only_for`]).
+#[must_use]
+pub struct SignedInRoute<'a> {
+    path: &'a str,
+    only_for: Option<Vec<Member>>,
+}
+
+/// The path of a GET API for a signed-in user, for [`Api::get`]: a guest gets 401, and the handler receives
+/// [`context::SignedInApiGet`], whose session is a `&Session`. Never cached. See [`SignedInApi`].
+///
+/// Such an answer has no cache to choose:
+///
+/// ```compile_fail,E0599
+/// use hermet::{signed_in, Api, Cache, Text};
+/// let _ = Api::get(signed_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }).cache(Cache::Ttl(60));
+/// ```
+pub fn signed_in(path: &str) -> SignedInRoute<'_> {
+    SignedInRoute { path, only_for: None }
+}
+
+/// As [`signed_in`], for these member types only: a guest gets 401 and another member type 403, without the handler.
+///
+/// It is `.only_for(…)` of an API with a path alone ([`Api::only_for`]) with the same decision and the same statuses. There
+/// the handler is one that a guest could reach without that line, so its session is an `Option<&Session>`; here the route
+/// itself lets no guest in, and the session is a `&Session`. The member types are written once:
+///
+/// ```compile_fail,E0599
+/// use hermet::{only_for, Api, Member, Text};
+/// const EDITOR: Member = Member::new("editor");
+/// let _ = Api::get(only_for("/report", [EDITOR]), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+/// ```
+pub fn only_for(path: &str, members: impl IntoIterator<Item = Member>) -> SignedInRoute<'_> {
+    SignedInRoute { path, only_for: Some(members.into_iter().collect()) }
+}
+
+impl<F, Fut, R> ApiRoute<F, (Fut, R)> for SignedInRoute<'_>
+where
+    F: Fn(context::SignedInApiGet) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<R, Reject>> + 'static,
+    R: PrivateReply,
+{
+    type At = SignedInApi;
+    fn get_at(self, handle: F) -> SignedInApi {
+        SignedInApi { pattern: Pattern::parse(self.path), load: R::load(handle), only_for: self.only_for, limits: Vec::new() }
+    }
+}
+
+type PrivateFn<T> = Box<dyn Fn(context::SignedInApiGet) -> Boxed<std::result::Result<Option<T>, Reject>>>;
+
+#[doc(hidden)]
+pub enum PrivateLoad {
+    Text(PrivateFn<Text>),
+    File(PrivateFn<File>),
+}
+
+/// What the handler of a GET API at [`signed_in`] or [`only_for`] returns: [`Text`] or [`File`], or `Option` of it (`None`
+/// is a 404). JSON is `Text::json(&value)?`.
+#[diagnostic::on_unimplemented(
+    message = "a handler at this route cannot return `{Self}`",
+    label = "not `Text` or `File`",
+    note = "return `Text` (`Text::json(&value)?`, …) or `File` (`File::r2(…)`, `File::bytes(…)`); `Option` of it answers 404 for `None`"
+)]
+pub trait PrivateReply: Sized {
+    #[doc(hidden)]
+    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad;
+}
+impl PrivateReply for Option<Text> {
+    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+        PrivateLoad::Text(Box::new(move |ctx| Box::pin(f(ctx))))
+    }
+}
+impl PrivateReply for Text {
+    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+        PrivateLoad::Text(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    }
+}
+impl PrivateReply for Option<File> {
+    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+        PrivateLoad::File(Box::new(move |ctx| Box::pin(f(ctx))))
+    }
+}
+impl PrivateReply for File {
+    fn load<F: Fn(context::SignedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
+        PrivateLoad::File(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    }
+}
+
+/// What the handler of a GET API at a path alone returns: a value, sent as JSON (`None` is `null`, with 200).
+#[diagnostic::on_unimplemented(
+    message = "a handler at a path alone returns a value to send as JSON, and `{Self}` is not one",
+    label = "a path alone answers JSON",
+    note = "`Text` and `File` go with who gets them: `shared(…)` or `bundled(…)` (the same for everyone, cached), `signed_in(…)` or `only_for(…)` (per user, never cached)",
+    note = "for a value of your own, add `#[derive(serde::Serialize)]` to its type"
+)]
+pub trait JsonValue: serde::Serialize {}
+#[diagnostic::do_not_recommend]
+impl<T: serde::Serialize> JsonValue for T {}
+
+/// A file a GET API answers with ([`Api::get`]). The handler returns only "which file to return"; Hermet handles Range, headers,
 /// and how the body is streamed.
 pub struct File {
     kind: FileKind,
@@ -4729,126 +4961,58 @@ impl File {
     }
 }
 
-type FileFn = Box<dyn Fn(context::Download) -> Boxed<std::result::Result<Option<File>, Reject>>>;
-
-/// The entry point for per-user files (`Download::private`). Runs only in the Gate and never enters the cache.
-pub struct PrivateDownload {
-    pattern: Pattern,
-    handle: FileFn,
-    only_for: Option<Vec<Member>>,
-}
-
-impl Download {
-    /// Per-user files (exports, personal audio; plan 12.1, stage 3 of D32).
-    ///
-    /// - Runs only in the Gate. Never enters the cache; responses always have `Cache-Control: private, no-store`
-    /// - **Every Range request is checked against the normal session** (including `only_for`). The playback URL does not change
-    ///   (decided 2026-11-19, after measuring how browsers ask for media). Guests get 401, member types not allowed get 403. Status codes only
-    /// - Same origin only (same as `Api::get`). Everything else gets 403
-    /// - Answers Range (206, `Content-Range`, 416 when out of range). Types only from the `FileKind` allow list
-    /// - Adds `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`, and `Content-Disposition`
-    /// - The handler receives [`context::Download`]: `async fn audio(ctx: context::Download) -> Result<Option<File>, Reject>`. It returns a `File` (`Ok(None)` is 404). No operations that need the user's intent (same line as `Api::get`)
-    /// - **Login is required** (default). Without a session, 401 without calling the handler. `ctx.session()` is a `&Session`,
-    ///   not an `Option` (fixed 2026-11-20 after a review comment. Before, forgetting `.only_for` meant the handler was called even
-    ///   for guests, so personal files could be made public). `.only_for(…)` narrows the member types further
-    /// - A Range with `If-Range` is ignored, and the whole file is returned with 200 (no ETag is sent yet, so it cannot be checked;
-    ///   this keeps new fragments of replaced audio from being returned as the continuation of the previous version)
-    pub fn private<F, Fut>(pattern: &str, handle: F) -> PrivateDownload
-    where
-        F: Fn(context::Download) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Option<File>, Reject>> + 'static,
-    {
-        PrivateDownload { pattern: Pattern::parse(pattern), handle: Box::new(move |ctx| Box::pin(handle(ctx))), only_for: None }
-    }
-}
-
-impl PrivateDownload {
-    /// Narrows the member types that can fetch it (same as a page's `only_for`). If omitted, anyone signed in can fetch it. Guests cannot either way.
-    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
-        self.only_for = Some(members.into_iter().collect());
-        self
-    }
-}
-
-type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>>>>;
-
-/// A file that is the same for everyone (`Download::public_file`; statute readings, etc. Continuation of plan 12.1, D32).
+/// An answer per user: what [`Api::get`] makes at [`signed_in`] or [`only_for`].
 ///
-/// - As with pages, the Gate calls the Shared Renderer, and the Shared Renderer's response (the whole file, 200) is stored in Workers Cache. The handler receives only
-///   `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in
-/// - **The cache handles Range**: the Gate passes Range to the Shared Renderer, and the cache returns 206 and `Content-Range` from the stored whole
-///   (416 when out of range) (confirmed 2026-11-20 on Cloudflare). Multiple ranges and a Range with `If-Range`
-///   are dropped by the Gate, which returns the whole file with 200. When the whole file arrives without going through the cache (local wrangler dev, etc.), the Gate slices it
-/// - Hermet adds the headers: the type from the `FileKind` allow list, `Content-Security-Policy: default-src 'none'; sandbox`,
-///   `nosniff`, `Accept-Ranges`. The browser gets `public, max-age=` (the shorter of the Shared Renderer TTL and 1 hour)
-/// - Choose `.cache(Cache::Ttl(…))`. The file lives outside the deploy (R2, etc.), so there is no `.until_deploy()`.
-///   Purge only affects the Shared Renderer cache; what already reached the browser is used until it expires there
-pub struct PublicFile {
+/// - Runs only in the Gate. Never enters the cache; responses always have `Cache-Control: private, no-store`
+/// - **Every request is checked against the session, each Range request included** (and `only_for(…)`). The URL does not
+///   change. Guests get 401, member types not allowed get 403. Status codes only: an `<audio>` sent to the login page could
+///   not come back
+/// - Same origin only (same as `Api::get` at a path alone). Everything else gets 403
+/// - A [`File`] answers Range (206, `Content-Range`, 416 when out of range), with its type from the `FileKind` allow list and
+///   `Content-Disposition`. A Range with `If-Range` is ignored, and the whole file is returned with 200 (no ETag is sent yet,
+///   so it cannot be checked; this keeps new fragments of a replaced file from being returned as the continuation of the
+///   previous version). A [`Text`] is returned whole
+/// - Adds `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`
+/// - Without a session the handler is not called, so a handler for one user's data cannot be reached by a guest by mistake
+pub struct SignedInApi {
     pattern: Pattern,
-    load: PublicFileFn,
-    cache: CachePolicy,
-    not_found_ttl: u32,
-    tags: fn(&RouteParams) -> Vec<String>,
+    load: PrivateLoad,
+    only_for: Option<Vec<Member>>,
+    limits: Vec<crate::Limit>,
 }
 
-/// A `PublicFile` whose cache has not been chosen yet.
-pub struct PublicFileAt {
-    pattern: Pattern,
-    load: PublicFileFn,
-}
-
-impl Download {
-    /// A file that is the same for everyone. `Ok(None)` is a 404. Choose `.cache(Cache::Ttl(…))` in the manifest.
-    pub fn public_file<F, Fut>(pattern: &str, load: F) -> PublicFileAt
-    where
-        F: Fn(Shared, RouteParams) -> Fut + 'static,
-        Fut: Future<Output = Result<Option<File>>> + 'static,
-    {
-        PublicFileAt { pattern: Pattern::parse(pattern), load: Box::new(move |shared, params| Box::pin(load(shared, params))) }
-    }
-}
-
-impl PublicFileAt {
-    /// How long to keep it in Workers Cache.
-    pub fn cache(self, cache: Cache) -> PublicFile {
-        PublicFile { pattern: self.pattern, load: self.load, cache: CachePolicy::Chosen(cache), not_found_ttl: 60, tags: |_| Vec::new() }
-    }
-}
-
-impl PublicFile {
-    /// Cache-Tag. `Purge::Tag` purges them together. Hermet always adds the `path:<path>` tag.
-    pub fn tags(mut self, tags: fn(&RouteParams) -> Vec<String>) -> Self {
-        self.tags = tags;
-        self
-    }
-
-    pub fn not_found_ttl(mut self, seconds: u32) -> Self {
-        self.not_found_ttl = seconds;
+impl SignedInApi {
+    /// A limit at the entrance, as [`Api::limit`]: applied after who may call it (401 and 403) and the query (400), before
+    /// the handler. A request for a part of a file (Range) is a request like any other, and is counted. On a route with a
+    /// `{name}` in its path, the count is the route's: `/audio/1` and `/audio/2` are counted together at `/audio/{id}`.
+    pub fn limit(mut self, limit: crate::Limit) -> Self {
+        self.limits.push(limit);
         self
     }
 }
 
-impl IntoDownload for PublicFile {
-    fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
-        app.add_public_file(self)
-    }
-}
-
-/// What can be passed to `App::download` (public text and per-user files).
-pub trait IntoDownload {
+/// What can be passed to `App::api`.
+#[diagnostic::on_unimplemented(
+    message = "`App::api` cannot take `{Self}`",
+    note = "an `Api::get` at `shared(…)` or `bundled(…)` chooses its cache first: `.cache(Cache::Ttl(300))`, or `.until_deploy()` at `bundled(…)`"
+)]
+pub trait IntoApi {
     #[doc(hidden)]
     fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L>;
 }
-
-impl IntoDownload for Download {
+impl IntoApi for Api {
     fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
-        app.add_public_download(self)
+        app.add_api(self)
     }
 }
-
-impl IntoDownload for PrivateDownload {
+impl IntoApi for CachedApi {
     fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
-        app.add_private_download(self)
+        app.add_cached_api(self)
+    }
+}
+impl IntoApi for SignedInApi {
+    fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
+        app.add_signed_in_api(self)
     }
 }
 
@@ -4937,9 +5101,8 @@ impl Webhook {
 #[derive(Clone, Copy)]
 enum GetRoute<'a> {
     Page(&'a Page),
-    Download(&'a Download),
-    File(&'a PrivateDownload),
-    PublicFile(&'a PublicFile),
+    Cached(&'a CachedApi),
+    SignedIn(&'a SignedInApi),
 }
 
 /// The site's manifest (plan 5.4).
@@ -4971,9 +5134,8 @@ pub(crate) struct AppCore {
     pages: Vec<Page>,
     forms: Vec<FormRoute>,
     apis: Vec<Api>,
-    downloads: Vec<Download>,
-    files: Vec<PrivateDownload>,
-    public_files: Vec<PublicFile>,
+    cached: Vec<CachedApi>,
+    signed_in: Vec<SignedInApi>,
     webhooks: Vec<Webhook>,
     pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
@@ -5043,7 +5205,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), signed_in: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -5663,7 +5825,7 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
+    /// The site writes its sitemap itself (`Api::get(shared("/sitemap.xml"), …)`, or `public/sitemap.xml`): static
     /// generation writes no `sitemap.xml`. For a site that declares its public origin (`Config::public_origin`, for the
     /// canonical URLs) and whose sitemap also lists pages the Worker renders, which only the site's data knows.
     pub fn own_sitemap(mut self) -> Self {
@@ -5718,7 +5880,7 @@ impl<L: SiteLocale> App<L> {
     /// Shared Renderer would call it, and its result is written as the Shared Renderer and the Gate would send it
     /// (`crate::prerender::write_html`: the same checks, closing tags and headers). Stops at the first problem:
     /// - a URL that does not match its page's path, or that the Gate would answer with another route (a page with a fixed
-    ///   segment there, a public text, a file, a GET API): the generated file would be served in that route's place,
+    ///   segment there, a GET API): the generated file would be served in that route's place,
     ///   since Static Assets answers before the Gate;
     /// - a `load` that returns `None` (a 404) or an error for a URL its own list names;
     /// - a `load` that does not finish at once: nothing can be waited for here (no request, no storage, no timer);
@@ -6081,9 +6243,8 @@ impl<L: SiteLocale> App<L> {
         match self.find_get(route) {
             Some((GetRoute::Page(chosen), _)) if own.is_some_and(|own| std::ptr::eq(chosen, own)) => None,
             Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
-            Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
-            Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
-            Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
+            Some((GetRoute::Cached(a), _)) => Some(("the GET API", a.pattern.source())),
+            Some((GetRoute::SignedIn(a), _)) => Some(("the GET API", a.pattern.source())),
             None => None,
         }
         .or_else(|| self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
@@ -6093,14 +6254,13 @@ impl<L: SiteLocale> App<L> {
     #[cfg(not(target_arch = "wasm32"))]
     fn get_route_at(&self, path: &str) -> Option<(&'static str, String)> {
         let pages = self.core.pages.iter().map(|p| ("the page", &p.pattern));
-        let downloads = self.core.downloads.iter().map(|d| ("the public text", &d.pattern));
-        let files = self.core.files.iter().map(|f| ("the private file", &f.pattern));
-        let public_files = self.core.public_files.iter().map(|f| ("the public file", &f.pattern));
+        let cached = self.core.cached.iter().map(|a| ("the GET API", &a.pattern));
+        let signed_in = self.core.signed_in.iter().map(|a| ("the GET API", &a.pattern));
         let apis = self.core.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
-        pages.chain(downloads).chain(files).chain(public_files).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
+        pages.chain(cached).chain(signed_in).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
     }
 
-    /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.
+    /// Declares the R2 location that files the same for everyone (a `File` at `shared(…)`) may read: a bucket (binding name) and a key prefix.
     /// The public entry point does not read keys outside the declared location (500, with the reason in the log). A prefix of `""` means the whole bucket.
     /// Put members-only files outside the declared location (added 2026-11-20 after review. As with `shared_d1` for D1, the boundary between shared and personal
     /// is set by configuration. Before, if a handler forgot the key prefix, members-only files ended up in the public cache).
@@ -6352,9 +6512,8 @@ impl<L: SiteLocale> App<L> {
         }
         Some(match self.find_get(path)?.0 {
             GetRoute::Page(p) => &p.pattern,
-            GetRoute::Download(d) => &d.pattern,
-            GetRoute::File(f) => &f.pattern,
-            GetRoute::PublicFile(f) => &f.pattern,
+            GetRoute::Cached(a) => &a.pattern,
+            GetRoute::SignedIn(a) => &a.pattern,
         })
     }
 
@@ -6373,7 +6532,11 @@ impl<L: SiteLocale> App<L> {
 
     /// Adds an API. A POST API stops at startup if a form or POST API already exists at the same path.
     /// A GET API stops if a page or GET API with the same shape already exists (one GET API and one POST API can share a path).
-    pub fn api(mut self, api: Api) -> Self {
+    pub fn api(self, api: impl IntoApi) -> Self {
+        api.add_to(self)
+    }
+
+    fn add_api(mut self, api: Api) -> Self {
         if api.is_get() {
             self.check_get("GET API", &api.pattern);
         } else {
@@ -6519,14 +6682,13 @@ impl<L: SiteLocale> App<L> {
         self.page(ask_page).form(ask).page(code_page).form(check)
     }
 
-    /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
+    /// Picks the one page or GET API with a kind on its path (`shared(…)`, `signed_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
     /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Shared Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
         let pages = self.core.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
-        let downloads = self.core.downloads.iter().map(|d| (&d.pattern, GetRoute::Download(d)));
-        let files = self.core.files.iter().map(|f| (&f.pattern, GetRoute::File(f)));
-        let public_files = self.core.public_files.iter().map(|f| (&f.pattern, GetRoute::PublicFile(f)));
-        crate::best_match(pages.chain(downloads).chain(files).chain(public_files), path)
+        let cached = self.core.cached.iter().map(|a| (&a.pattern, GetRoute::Cached(a)));
+        let signed_in = self.core.signed_in.iter().map(|a| (&a.pattern, GetRoute::SignedIn(a)));
+        crate::best_match(pages.chain(cached).chain(signed_in), path)
     }
 
     fn find(&self, path: &str) -> Option<(&Page, RouteParams)> {
@@ -6536,28 +6698,15 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
-    /// Adds public text (`robots.txt`, `sitemap.xml`, etc.; plan 12.1, stage 2 of D32).
-    /// Stops at startup if something that answers GET (a page, a GET API, public text) has the same shape.
-    /// Adds public text (`Download::public`, `Download::bundled`) and per-user files (`Download::private`).
-    pub fn download(self, download: impl IntoDownload) -> Self {
-        download.add_to(self)
-    }
-
-    fn add_public_download(mut self, download: Download) -> Self {
-        self.check_get("public text", &download.pattern);
-        self.core.downloads.push(download);
+    fn add_cached_api(mut self, api: CachedApi) -> Self {
+        self.check_get("GET API", &api.pattern);
+        self.core.cached.push(api);
         self
     }
 
-    fn add_public_file(mut self, file: PublicFile) -> Self {
-        self.check_get("public file", &file.pattern);
-        self.core.public_files.push(file);
-        self
-    }
-
-    fn add_private_download(mut self, file: PrivateDownload) -> Self {
-        self.check_get("private file", &file.pattern);
-        self.core.files.push(file);
+    fn add_signed_in_api(mut self, api: SignedInApi) -> Self {
+        self.check_get("GET API", &api.pattern);
+        self.core.signed_in.push(api);
         self
     }
 
@@ -6591,15 +6740,14 @@ impl<L: SiteLocale> App<L> {
             .chain(self.core.webhooks.iter().map(|w| &w.pattern))
     }
 
-    /// Paths of entry points that answer GET (pages, GET APIs, public text). Only one per shape.
+    /// Paths of entry points that answer GET (pages, GET APIs). Only one per shape.
     fn get_routes(&self) -> impl Iterator<Item = &Pattern> {
         self.core.pages
             .iter()
             .map(|p| &p.pattern)
             .chain(self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
-            .chain(self.core.downloads.iter().map(|d| &d.pattern))
-            .chain(self.core.files.iter().map(|f| &f.pattern))
-            .chain(self.core.public_files.iter().map(|f| &f.pattern))
+            .chain(self.core.cached.iter().map(|a| &a.pattern))
+            .chain(self.core.signed_in.iter().map(|a| &a.pattern))
     }
 
     /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
@@ -7462,14 +7610,14 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     // On a site with languages (App::locales): the path without its language, to look up, or a 404, or the redirect of
     // a page's path without a language to one of its languages. A site without languages has no hooks, and the code
     // behind them is not in its Worker
-    // Chosen together across pages, public text, public files, and per-user files; the one whose fixed segment comes first wins. The Shared Renderer chooses with the same function
+    // Chosen together across pages and the GET APIs with a kind on their path; the one whose fixed segment comes first wins. The Shared Renderer chooses with the same function
     let (page, params) = match app.find_get(lookup_path(app, &path)) {
         // Public text
-        Some((GetRoute::Download(_), _)) => return download(&req, &env, &ctx, &path).await,
+        Some((GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _)) => return download(&req, &env, &ctx, &path).await,
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
-        Some((GetRoute::PublicFile(_), _)) => return public_file(&req, &env, &ctx, &path).await,
-        // Per-user files (returned by the Gate alone; the Shared Renderer is not called)
-        Some((GetRoute::File(file), params)) => return serve_file(app, &req, env, &url, &path, file, params).await,
+        Some((GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _)) => return public_file(&req, &env, &ctx, &path).await,
+        // Per user (answered by the Gate alone; the Shared Renderer is not called)
+        Some((GetRoute::SignedIn(api), params)) => return signed_in_api(app, &req, env, &url, &path, api, params).await,
         Some((GetRoute::Page(page), params)) => (page, params),
         None => {
             // On a site with languages, a path that is no page in its language comes here (`lookup_path` gives the
@@ -8081,12 +8229,11 @@ async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result
     Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_status(status).with_headers(headers))
 }
 
-/// Per-user files (plan 12.1, stage 3 of D32). On every Range request, checks same origin and the normal session
-/// (including `only_for`) before calling the handler. Responses, including refusals, are `private, no-store`.
-#[allow(clippy::too_many_arguments)]
-async fn serve_file(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, file: &PrivateDownload, params: RouteParams) -> Result<Response> {
+/// A GET API per user (`Api::get(signed_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
+/// of [`admit_get`] come before the handler. Responses, refusals included, are `private, no-store`.
+async fn signed_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &SignedInApi, params: RouteParams) -> Result<Response> {
     let head = req.method() == Method::Head;
-    let mut res = serve_file_inner(app, req, env, url, path, file, params, head).await?;
+    let mut res = signed_in_api_inner(app, req, env, url, path, api, params, head).await?;
     let h = res.headers_mut();
     h.set("cache-control", "private, no-store")?;
     h.set("x-content-type-options", "nosniff")?;
@@ -8095,33 +8242,35 @@ async fn serve_file(app: &App, req: &Request, env: Env, url: &worker::Url, path:
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn serve_file_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, file: &PrivateDownload, params: RouteParams, head: bool) -> Result<Response> {
-    let headers = req.headers();
-    let site = headers.get("sec-fetch-site")?;
-    let origin = headers.get("origin")?;
-    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
-        console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
-        return plain(403, "Forbidden");
-    }
-    let cookie_header = headers.get("cookie")?;
-    let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
-    // An <audio> sent to the login page cannot come back, so unlike pages there is no redirect; refuse with a status code only
-    // Login is required (default). Even without only_for, the handler is not called for guests
-    if let Some(mistake) = only_for_mistake_response(app, path, file.only_for.as_deref())? {
-        return Ok(mistake);
-    }
+async fn signed_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &SignedInApi, params: RouteParams, head: bool) -> Result<Response> {
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), true, api.only_for.as_deref(), &api.limits).await? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(refused),
+    };
+    // admit_get has answered a guest already
     let Some(session) = session else { return plain(401, "Unauthorized") };
-    match decide(file.only_for.as_deref(), Some(session.member)) {
-        Access::Allow => {}
-        Access::Login => return plain(401, "Unauthorized"),
-        Access::Forbidden => return plain(403, "Forbidden"),
-    }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    let found = match (file.handle)(context::Download::new(deps, session, params)).await {
+    let ctx = context::SignedInApiGet::new(deps, session, params, query);
+    let load = match &api.load {
+        PrivateLoad::File(load) => load,
+        PrivateLoad::Text(load) => {
+            return match in_site(app, || load(ctx)).await {
+                Ok(Some(text)) => {
+                    let out = Headers::new();
+                    out.set("content-type", text.kind().content_type())?;
+                    Ok(if head { Response::empty()? } else { Response::ok(text.body)? }.with_headers(out))
+                }
+                Ok(None) => plain(404, "Not Found"),
+                Err(reject) => reject_response(path, reject),
+            };
+        }
+    };
+    let found = match in_site(app, || load(ctx)).await {
         Ok(Some(found)) => found,
         Ok(None) => return plain(404, "Not Found"),
         Err(reject) => return reject_response(path, reject),
     };
+    let headers = req.headers();
     // With If-Range, Range is not used (crate::usable_range). Range on HEAD is not used either (crate::range_for_method)
     let range_header = crate::range_for_method(!head, crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref()));
     let out = Headers::new();
@@ -8307,7 +8456,7 @@ async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher
 /// The time (milliseconds) the Shared Renderer produced a file that is the same for everyone. Read only by the Gate, never passed to the browser.
 const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
 
-/// A file that is the same for everyone (`Download::public_file`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
+/// A file that is the same for everyone (a `File` at `shared(…)`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
 /// Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
 async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let headers = req.headers();
@@ -8633,7 +8782,7 @@ pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
 }
 
 /// `only_for` on a form or an API: a guest gets 401 and a member type not in the list 403, status codes only (as
-/// `Download::private`). `None` when the request may go on to the handler.
+/// at `signed_in(…)`). `None` when the request may go on to the handler.
 ///
 /// A manifest that can never let anyone in is a mistake in the site, not a refusal: `only_for` without `App::sessions`
 /// (every request would be a guest) or with an empty list answers 500, with the reason in the log.
@@ -8663,7 +8812,7 @@ pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]
 }
 
 /// 500 for an `only_for` that can let no one in (`crate::only_for_mistake`), with the reason in the log. Used by pages,
-/// forms, APIs and private downloads alike.
+/// forms and APIs alike.
 fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>) -> Result<Option<Response>> {
     match crate::only_for_mistake(only_for, app.core.sessions.as_ref().map(|s| s.members.as_slice())) {
         Some(why) => {
@@ -8674,7 +8823,67 @@ fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>)
     }
 }
 
-/// GET APIs (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Shared Renderer (never enters the cache).
+/// What a request for a GET API of the Gate brings to its handler, once [`admit_get`] has let it in.
+struct Admitted {
+    cookie_header: Option<String>,
+    session: Option<Session>,
+    query: Query,
+}
+
+/// The checks before the handler of every GET API of the Gate, in this order: the same origin (403), who may call it (401,
+/// 403), the query (400), the declared limits (429). `signed_in`: without a session, 401 (`signed_in(…)`, `only_for(…)`).
+/// The same function for each kind of route, so that the order is the same. `Err` is the refusal.
+///
+/// `path` is the request's and `route` the one in the manifest (`/audio/{id}`): a limit counts for the route, whatever the
+/// values in the path are.
+#[allow(clippy::too_many_arguments)]
+async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, signed_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
+    let headers = req.headers();
+    let site = headers.get("sec-fetch-site")?;
+    let origin = headers.get("origin")?;
+    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
+        console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
+        return plain(403, "Forbidden").map(Err);
+    }
+    // Who may call it before the query is read: a guest gets 401 whatever the query is. Without only_for the session is read
+    // after the query, so a broken query costs no KV reads, as before
+    let cookie_header = headers.get("cookie")?;
+    let mut loaded = None;
+    if signed_in || only_for.is_some() {
+        let (_, session) = load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
+        if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
+            return Ok(Err(refused));
+        }
+        if signed_in && session.is_none() {
+            return plain(401, "Unauthorized").map(Err);
+        }
+        loaded = Some(session);
+    }
+    let Some(query) = FormData::parse(url.query().unwrap_or("")) else {
+        return plain(400, "Bad Request").map(Err);
+    };
+    // The declared limits: after who may call it, before the handler. A HEAD is counted as the GET it stands for.
+    // Limits that are all per route are applied before the session is read, as for a POST
+    let by_client = limits_by_client(limits);
+    if !by_client {
+        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, None, None).await? {
+            return Ok(Err(refused));
+        }
+    }
+    let session = match loaded {
+        Some(session) => session,
+        None => load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?.1,
+    };
+    if by_client {
+        let ip = headers.get("cf-connecting-ip")?;
+        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, session.as_ref(), ip.as_deref()).await? {
+            return Ok(Err(refused));
+        }
+    }
+    Ok(Ok(Admitted { cookie_header, session, query: Query(query) }))
+}
+
+/// A GET API at a path alone (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Shared Renderer (never enters the cache).
 /// Same origin is always checked before the handler is called. Site code cannot turn this off.
 #[allow(clippy::too_many_arguments)]
 async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
@@ -8691,47 +8900,13 @@ async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, 
 
 #[allow(clippy::too_many_arguments)]
 async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
-    let headers = req.headers();
-    let site = headers.get("sec-fetch-site")?;
-    let origin = headers.get("origin")?;
-    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
-        console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
-        return plain(403, "Forbidden");
-    }
-    // only_for before the query is read: a guest gets 401 whatever the query is. Without only_for the session is read
-    // after the query, so a broken query costs no KV reads, as before
-    let cookie_header = headers.get("cookie")?;
-    let mut loaded = None;
-    if only_for.is_some() {
-        let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
-        if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
-            return Ok(refused);
-        }
-        loaded = Some(session);
-    }
-    let Some(query) = FormData::parse(url.query().unwrap_or("")) else {
-        return plain(400, "Bad Request");
+    // A path alone has no {name}: the route is the path
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, false, only_for, limits).await? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(refused),
     };
-    // The declared limits: after who may call it, before the handler. A HEAD is counted as the GET it stands for.
-    // Limits that are all per route are applied before the session is read, as for a POST
-    let by_client = limits_by_client(limits);
-    if !by_client {
-        if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, None, None).await? {
-            return Ok(refused);
-        }
-    }
-    let session = match loaded {
-        Some(session) => session,
-        None => load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
-    };
-    if by_client {
-        let ip = headers.get("cf-connecting-ip")?;
-        if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, session.as_ref(), ip.as_deref()).await? {
-            return Ok(refused);
-        }
-    }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    match in_site(app, || handle(deps, session, Query(query))).await {
+    match in_site(app, || handle(deps, session, query)).await {
         Ok(response) => Ok(response),
         Err(reject) => reject_response(path, reject),
     }
@@ -8747,7 +8922,7 @@ pub async fn shared_renderer(app: impl std::borrow::Borrow<App>, req: Request, e
 /// ([`crate::locale::InSite`]). The call that makes the work is in it too: a closure may render a view before it
 /// returns its future.
 #[inline(always)]
-fn in_site(app: &App, make: impl FnOnce() -> Boxed<std::result::Result<Response, Reject>>) -> Boxed<std::result::Result<Response, Reject>> {
+fn in_site<T: 'static>(app: &App, make: impl FnOnce() -> Boxed<std::result::Result<T, Reject>>) -> Boxed<std::result::Result<T, Reject>> {
     #[cfg(feature = "locales")]
     if let Some(hooks) = app.core.locales {
         let default = (hooks.default_locale)();
@@ -8975,14 +9150,14 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     // On a site with languages, the path is looked up without its language, as the Gate looked it up
     let (page, params) = match app.find_get(lookup_path(app, &path)) {
         // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
-        Some((GetRoute::PublicFile(file), params)) => {
+        Some((GetRoute::Cached(file @ CachedApi { load: CachedLoad::File(load), .. }), params)) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
             let tags = cache_tag_header(&path, &(file.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
             let not_found = || shared_renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
-            let found = match (file.load)(app.shared(&env), params).await {
+            let found = match load(app.shared(&env), params).await {
                 Ok(Some(found)) => found,
                 Ok(None) => return not_found(),
                 Err(e) => {
@@ -9019,13 +9194,13 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             };
         }
         // Public text. Chosen together with pages by the same function as the Gate (find_get)
-        Some((GetRoute::Download(download), params)) => {
+        Some((GetRoute::Cached(download @ CachedApi { load: CachedLoad::Text(load), .. }), params)) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
             let tags = cache_tag_header(&path, &(download.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
-            return match (download.load)(app.shared(&env), params).await {
+            return match load(app.shared(&env), params).await {
                 Ok(Some(text)) => shared_renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
                 Ok(None) => shared_renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
                 Err(e) => {
@@ -9036,7 +9211,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
         }
         Some((GetRoute::Page(page), params)) => (page, params),
         // Per-user files are served by the Gate alone and never rendered here
-        Some((GetRoute::File(_), _)) | None => {
+        Some((GetRoute::SignedIn(_), _)) | None => {
             return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
         }
     };

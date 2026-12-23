@@ -28,21 +28,27 @@
 <td data-label="Cached">No</td>
 </tr>
 <tr>
-<td data-label="Route">Public text</td>
-<td data-label="manifest"><code>.download(Download::public(…).cache(…))</code></td>
-<td data-label="What it can return">robots.txt, sitemap.xml, RSS</td>
+<td data-label="Route">Text or files, the same for everyone</td>
+<td data-label="manifest"><code>.api(Api::get(shared("/sitemap.xml"), feeds::sitemap).cache(…))</code></td>
+<td data-label="What it can return">A <code>Text</code> (sitemap.xml, RSS, public JSON) or a <code>File</code> (in R2)</td>
 <td data-label="Cached">Yes</td>
 </tr>
 <tr>
-<td data-label="Route">Public files</td>
-<td data-label="manifest"><code>.download(Download::public_file(…).cache(…))</code></td>
-<td data-label="What it can return">Files in R2</td>
+<td data-label="Route">Text built from the Worker alone</td>
+<td data-label="manifest"><code>.api(Api::get(bundled("/robots.txt"), feeds::robots).until_deploy())</code></td>
+<td data-label="What it can return">A <code>Text</code> (robots.txt)</td>
 <td data-label="Cached">Yes</td>
 </tr>
 <tr>
-<td data-label="Route">Per-user files</td>
-<td data-label="manifest"><code>.download(Download::private(…))</code></td>
-<td data-label="What it can return">Files (login required)</td>
+<td data-label="Route">Text or files for a signed-in user</td>
+<td data-label="manifest"><code>.api(Api::get(signed_in("/my/posts.csv"), posts::csv))</code></td>
+<td data-label="What it can return">A <code>Text</code> or a <code>File</code>. A guest gets 401</td>
+<td data-label="Cached">No</td>
+</tr>
+<tr>
+<td data-label="Route">Text or files for some member types</td>
+<td data-label="manifest"><code>.api(Api::get(only_for("/audio/&#123;id}", [READER]), audio::article))</code></td>
+<td data-label="What it can return">The same. Another member type gets 403</td>
 <td data-label="Cached">No</td>
 </tr>
 </tbody>
@@ -183,7 +189,43 @@
 <span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">req</span><span class="p">:</span><span class="w"> </span><span class="nc">AddRequest</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">body</span><span class="p">.</span><span class="n">json</span><span class="p">()</span><span class="o">?</span><span class="p">;</span><span class="w">        </span><span class="c1">// 400 if the shape is wrong</span>
 <span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">add_item</span><span class="p">(</span><span class="o">&amp;</span><span class="n">ctx</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">s</span><span class="p">.</span><span class="n">user</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">req</span><span class="p">.</span><span class="n">product_id</span><span class="p">,</span><span class="w"> </span><span class="n">req</span><span class="p">.</span><span class="n">qty</span><span class="p">.</span><span class="n">unwrap_or</span><span class="p">(</span><span class="mi">1</span><span class="p">)).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
 <span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Json</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">AddResponse</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="p">}))</span><span class="w">       </span><span class="c1">// 200</span>
-<span class="p">}</span></code></pre></x-code><p>The handler of a POST API (<code>Api::post</code>) receives <code>context::ApiPost</code>, which says what it may do: <code>ctx.session()</code>, <code>ctx.bindings()</code>, <code>ctx.shared()</code>, <code>ctx.purge(…)</code> and the rest of what a form's context has. What was sent is the second argument.</p><p>A GET API (<code>Api::get</code>) is meant for reading, and its handler takes one argument: <code>list(ctx: context::ApiGet)</code>. It can receive a query (<code>?slug=…</code>), read with <code>ctx.query().get("slug")</code>. As in a Server Island, the context has no operation that signs anyone out, purges the cache, or sends an email or a message to a queue. The type does not stop a write to the database through <code>ctx.bindings()</code>. A GET also arrives when someone follows a link, so put what needs the user's intent, such as a purchase, in a form or a POST API. To call it from the browser, call it from a page of the same origin. An origin is the combination of URL scheme (such as HTTPS), host name, and port.</p><h2 id="purging-the-cache-purge">Purging the cache (Purge)</h2><ol class="doc-steps">
+<span class="p">}</span></code></pre></x-code><p>The handler of a POST API (<code>Api::post</code>) receives <code>context::ApiPost</code>, which says what it may do: <code>ctx.session()</code>, <code>ctx.bindings()</code>, <code>ctx.shared()</code>, <code>ctx.purge(…)</code> and the rest of what a form's context has. What was sent is the second argument.</p><p>A GET API (<code>Api::get</code>) is meant for reading, and its handler takes one argument: <code>list(ctx: context::ApiGet)</code>. It can receive a query (<code>?slug=…</code>), read with <code>ctx.query().get("slug")</code>. As in a Server Island, the context has no operation that signs anyone out, purges the cache, or sends an email or a message to a queue. The type does not stop a write to the database through <code>ctx.bindings()</code>. A GET also arrives when someone follows a link, so put what needs the user's intent, such as a purchase, in a form or a POST API. To call it from the browser, call it from a page of the same origin. An origin is the combination of URL scheme (such as HTTPS), host name, and port.</p><h2 id="get-api-who">Who gets the answer of a GET API</h2><p>With a path alone, <code>Api::get</code> answers JSON to whoever asks, and never caches it. A text or a file has who gets it written on its path. That also decides what the handler receives.</p><div class="doc-table" role="region" tabindex="0" aria-label="Who gets the answer of a GET API"><table>
+<thead>
+<tr>
+<th scope="col">Path</th>
+<th scope="col">Who gets it</th>
+<th scope="col">What <code>ctx</code> has</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="Path"><code>shared("/sitemap.xml")</code></td>
+<td data-label="Who gets it">Everyone, the same answer. It is cached, so choose <code>.cache(…)</code></td>
+<td data-label="What ctx has"><code>params()</code> and <code>shared()</code></td>
+</tr>
+<tr>
+<td data-label="Path"><code>bundled("/robots.txt")</code></td>
+<td data-label="Who gets it">Everyone, from what is in the Worker alone. Choose <code>.cache(…)</code> or <code>.until_deploy()</code></td>
+<td data-label="What ctx has"><code>params()</code></td>
+</tr>
+<tr>
+<td data-label="Path"><code>signed_in("/my/posts.csv")</code></td>
+<td data-label="Who gets it">A signed-in user. A guest gets 401. Never cached</td>
+<td data-label="What ctx has"><code>session()</code> (always there), <code>params()</code>, <code>query()</code>, <code>bindings()</code>, <code>shared()</code></td>
+</tr>
+<tr>
+<td data-label="Path"><code>only_for("/audio/&#123;id}", [READER])</code></td>
+<td data-label="Who gets it">These member types. A guest gets 401 and another member type 403. Never cached</td>
+<td data-label="What ctx has">The same</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>One user's data cannot get into the cache: a cached answer's <code>ctx</code> has no session, cookie or query, and an answer for a signed-in user has no <code>.cache(…)</code>. Either one is a compile error.</li>
+<li>The handler returns a <code>Text</code> or a <code>File</code>. For JSON, return <code>Text::json(&amp;value)?</code>. A file at <code>signed_in(…)</code>, <code>only_for(…)</code> or <code>shared(…)</code> can be read in parts (Range), so audio can be seeked.</li>
+<li><strong><code>None</code> means two things.</strong> For a <code>Text</code> or a <code>File</code>, <code>Ok(None)</code> is a 404. With a path alone, the answer is JSON, and <code>Ok(None)</code> is <code>null</code> with 200. A handler that returns nothing but <code>None</code> says which it is: <code>Ok(None::&lt;Text&gt;)</code>.</li>
+<li><strong>Two ways to write member types.</strong> <code>Api::get("/api/reports", …).only_for([EDITOR])</code> is for JSON, and its <code>ctx.session()</code> is an <code>Option</code>. <code>Api::get(only_for("/reports.csv", [EDITOR]), …)</code> is for a text or a file, and its <code>ctx.session()</code> is always there. The Gate decides the same way in both.</li>
+<li>Both take a limit, <code>.limit(…)</code>. It is applied after who may ask and before the handler. At a path with a <code>&#123;name}</code>, the values share one count: <code>/audio/1</code> and <code>/audio/2</code> are counted together.</li>
+</ul><h2 id="purging-the-cache-purge">Purging the cache (Purge)</h2><ol class="doc-steps">
 <li>Tag the page: <code>.cache(Cache::Ttl(300)).tags(|p| vec![format!("product-{}", p.get("id").unwrap_or_default())])</code></li>
 <li>In the form or API that changed the data, purge by that tag: <code>ctx.purge(&amp;[Purge::Tag(…)])</code></li>
 </ol><ul>
@@ -379,7 +421,7 @@
 <li><strong>It is a brake, not a quota.</strong> Cloudflare counts approximately and per location, and more calls than the limit can pass. In a measurement on Cloudflare, a limit of 3 per 60 seconds let 50 of 110 calls pass. Use it to slow a flood down. For a number that must hold, such as &quot;20 emails in an hour&quot;, use <code>Limit::exact</code>, below.</li>
 <li><strong>A limit on the route</strong> (<code>Form</code>, <code>Api::post</code>, <code>Api::get</code>) is applied by the Gate after the Origin check and <code>only_for</code>, before the body is read. A request over the limit gets 429 and the handler is not called.</li>
 <li><strong>Say what the count is kept for.</strong> <code>per_client()</code> counts per signed-in user, or per connecting IP for a guest (read from <code>cf-connecting-ip</code> only). <code>per_route()</code> keeps one count for the route, whoever sends. Many people can share one IP, so <code>per_client()</code> suits a loose brake.</li>
-<li>The key of a limit on a route carries the method and the path, so two routes that use one binding do not share a count. The key given to <code>ctx.limit</code> is used as written.</li>
+<li>The key of a limit on a route carries the method and the route, so two routes that use one binding do not share a count. The key given to <code>ctx.limit</code> is used as written.</li>
 <li>The 429 has no <code>Retry-After</code>: the binding says only whether a call passes. When the binding fails to answer, the request passes and the error is logged. A name that is not a Rate Limiting binding of the Worker (a misspelled plain name) answers 500, so a limit you wrote is never silently off.</li>
 <li>Locally, <code>hermet dev</code> counts exactly, in memory: with a limit of 30, the 31st call in a minute is refused. What Cloudflare lets pass is seen after deploying.</li>
 </ul><p>For a number that must hold, <code>Limit::exact</code> counts in your D1. Write it on the route after a brake, or call it in the handler just before the work the number is for.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="c1">// The brake first: a flood is cut before it reaches D1

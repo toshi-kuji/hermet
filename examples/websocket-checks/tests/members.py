@@ -4,7 +4,9 @@
 #   python3 tests/members.py
 # It builds the default mode and the stopped mode with hermet build and starts hermet dev on each, on port 8805
 # (HERMET names the hermet executable; default: hermet on PATH). The client is in tests/ws.py:
-#  - who may connect (only_for, limit), and what a callback reads of who connected
+#  - who may connect (only_for, limit), and what a callback reads of who connected; and the same limit on a GET API whose
+#    member types are on its path and on one with .only_for: it comes after who may ask and after the query, and before
+#    the handler. On a route with a {name} in its path, the values share one count, per client and per route
 #  - a member who is connected and loses access: the session expires, a logout, revoke_user, a login that ends the
 #    earlier session. Nothing arrives after it, and the connection is closed
 #  - a login that fails: one refused for its values, one whose new session cannot be stored, and one whose earlier
@@ -347,6 +349,36 @@ with Dev("default") as dev:
     fresh.close()
     codes = [Client("/limited/ws").status for _ in range(5)]
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
+
+    # --- The limit of a GET API: 3 a minute for one visitor -------------------------------------------------------
+    def asked(path, cookie=None, *more):
+        """A GET as a page of the site sends it: the status and the body (of a HEAD with -I, the status alone)."""
+        args = ["-o", "/dev/stdout", "-w", "\n%{http_code}", "-H", "sec-fetch-site: same-origin", *more, B + path]
+        body, _, status = curl(*args, *(["-H", f"Cookie: {cookie}"] if cookie else [])).rpartition("\n")
+        return int(status), body
+    paid, free = login("limit-paid"), login("limit-free", member="free")
+    for path in ("/limited/on-the-path", "/limited/after-it"):
+        # The count starts again with each minute of the clock: these requests do not start near the end of one
+        if time.time() % 60 > 45:
+            time.sleep(61 - time.time() % 60)
+        refused = [asked(path)[0] for _ in range(4)] + [asked(path, free)[0] for _ in range(4)] + [asked(path + "?q=%zz", paid)[0] for _ in range(4)]
+        check(f"{path}: a guest gets 401, another member type 403 and a broken query 400, also more often than the limit", refused == [401] * 4 + [403] * 4 + [400] * 4, refused)
+        got = [asked(path, paid), asked(path, paid, "-I"), asked(path, paid, "-H", "range: bytes=0-0"), asked(path, paid), asked(path, paid, "-I")]
+        check(f"{path}: what was refused is not counted, a HEAD and a Range are, and the fourth is a 429", [status for status, _ in got] == [200, 200, 200, 429, 429], got)
+        check(f"{path}: the handler ran for the three requests that were let in, and for no other", (got[0][1], got[2][1]) == ("1", "3"), got)
+        after = [asked(path)[0], asked(path, free)[0]]
+        check(f"{path}, over the limit: a guest still gets 401 and another member type 403", after == [401, 403], after)
+    # A route with a value in its path has one count, not one for each value. The two routes use the same binding, and
+    # what is counted at one is not counted at the other
+    paid2 = login("limit-paid2")
+    if time.time() % 60 > 45:
+        time.sleep(61 - time.time() % 60)
+    got = [asked(f"/limited/per-client/{id}", paid) for id in (1, 2, 3, 4, 1)]
+    check("per_client on /limited/per-client/{id}: one user's requests share a count whatever the id is", got == [(200, "1"), (200, "2"), (200, "3"), (429, "Too Many Requests"), (429, "Too Many Requests")], got)
+    got = [asked(f"/limited/per-client/{id}", paid2)[0] for id in (1, 2, 3, 4)]
+    check("per_client on /limited/per-client/{id}: another user has a count of their own", got == [200, 200, 200, 429], got)
+    got = [asked(f"/limited/per-route/{id}", who)[0] for id, who in ((1, paid), (2, paid2), (3, paid), (4, paid2), (5, paid), (1, paid))]
+    check("per_route on /limited/per-route/{id}: everyone's requests share one count whatever the id is", got == [200, 200, 200, 429, 429, 429], got)
 
     # --- A member who only listens, and loses access -------------------------------------------------------------
     # A session's cookie with another user's tag in place of its own is not a value the site issued (the MAC is

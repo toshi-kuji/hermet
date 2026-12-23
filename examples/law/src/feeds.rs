@@ -1,5 +1,5 @@
 //! Public text (plan 12.1, D32 stage 2): `/robots.txt` and `/sitemap.xml`. Both are cached by the Shared Renderer.
-use hermet::{escape_text, Result, RouteParams, Shared, Text};
+use hermet::{context, escape_text, Result, Text};
 use serde::Deserialize;
 
 use crate::laws;
@@ -10,7 +10,7 @@ use crate::laws;
 pub const SITE_URL: &str = "https://hermet-law.zushi323.workers.dev";
 
 /// `/robots.txt`. Deployed together with the code, so it is cached until the next deploy.
-pub async fn robots(_params: RouteParams) -> Result<Option<Text>> {
+pub async fn robots(_ctx: context::BundledApiGet) -> Result<Option<Text>> {
     Ok(Some(Text::plain(format!(
         "User-agent: *\nAllow: /\nDisallow: /login\nDisallow: /api/\nDisallow: /checks/\nDisallow: /webhooks/\n\nSitemap: {SITE_URL}/sitemap.xml\n"
     ))))
@@ -23,8 +23,9 @@ struct ArticleRef {
 }
 
 /// `/sitemap.xml`. Built from D1: the list of statutes, each statute's contents page, and the articles.
-pub async fn sitemap(shared: Shared, _params: RouteParams) -> Result<Option<Text>> {
-    let laws = laws::all(&shared).await?;
+pub async fn sitemap(ctx: context::SharedApiGet) -> Result<Option<Text>> {
+    let shared = ctx.shared();
+    let laws = laws::all(shared).await?;
     let articles: Vec<ArticleRef> = shared.all(laws::DB, "SELECT slug, num FROM articles ORDER BY slug, seq", &[]).await?;
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
     let mut url = |path: &str| {
@@ -45,7 +46,7 @@ pub async fn sitemap(shared: Shared, _params: RouteParams) -> Result<Option<Text
 
 /// An XML document for checks (tests/text.cjs). It deliberately contains a <script> in the XHTML namespace.
 /// When opened directly in a browser, the CSP Hermet adds (default-src 'none'; sandbox) must keep it from running.
-pub async fn xml_script_check(_params: RouteParams) -> Result<Option<Text>> {
+pub async fn xml_script_check(_ctx: context::BundledApiGet) -> Result<Option<Text>> {
     Ok(Some(Text::xml(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<check xmlns=\"urn:hermet:check\">\n<script xmlns=\"http://www.w3.org/1999/xhtml\">document.documentElement.setAttribute(\"data-ran\", \"1\");</script>\n</check>\n",
     )))
@@ -53,6 +54,6 @@ pub async fn xml_script_check(_params: RouteParams) -> Result<Option<Text>> {
 
 /// Public text for checks (tests/text.cjs): `/checks/{name}`. Fixed paths at the same depth
 /// (the page `/checks/route-page`, and `/checks/xml-script.xml`) win regardless of registration order.
-pub async fn route_check(params: RouteParams) -> Result<Option<Text>> {
-    Ok(Some(Text::plain(format!("checks/{{name}}: {}\n", params.require("name")?))))
+pub async fn route_check(ctx: context::BundledApiGet) -> Result<Option<Text>> {
+    Ok(Some(Text::plain(format!("checks/{{name}}: {}\n", ctx.params().require("name")?))))
 }
