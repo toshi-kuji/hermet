@@ -687,6 +687,24 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&plain, None, &mock);
     assert!(ok && !compiled(&out), "nothing changed, so the site crate is not compiled again: {out}");
+
+    // 1b. Zero public files (an empty public directory, no _headers or _redirects): sends an empty list, uses the JWT from the session response
+    //     as the completion token, and sends the Worker (Wrangler also sends the empty list as is). The site has one image, and the public
+    //     directory is emptied before a run where the build script does not run (unchanged sources). The Worker names no JS or CSS file,
+    //     which would stop the deploy (3f)
+    fs::create_dir_all(plain.join("static")).unwrap();
+    fs::write(plain.join("static/logo.png"), "logo").unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok && out.contains("Public files: 1 files"), "{out}");
+    fs::remove_dir_all(plain.join(".hermet/public")).unwrap();
+    fs::create_dir_all(plain.join(".hermet/public")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok && out.contains("Public files: 0 files") && out.contains("sent 0 (the manifest has 0"), "{out}");
+    assert_eq!(mock.find("POST /workers/scripts/plain/assets-upload-session")[0].text(), "{\"manifest\":{}}");
+    assert!(!mock.routes().iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{:?}", mock.routes());
+    assert!(metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains(&format!("\"assets\":{{\"jwt\":\"{UPLOAD_JWT}\",\"config\":{{}}}}")));
     let _ = fs::remove_dir_all(&base);
 
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
@@ -715,6 +733,7 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let public = shop.join(".hermet/public");
     let session_body = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text();
     assert!(session_body.starts_with("{\"manifest\":{\"/assets/") && !session_body.contains("_headers"), "{session_body}");
+    let first_list = session_body.clone();
     // Batch body: part name is the hash, content is base64, type is JS
     let upload = mock.find("POST /workers/assets/upload")[0].text();
     assert!(upload.contains("Content-Type: text/javascript; charset=utf-8") && upload.contains("filename=\""), "{}", &upload[..upload.len().min(600)]);
@@ -784,22 +803,19 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(singles.iter().any(|r| r.body == b"WEBVTT\n") && singles.iter().all(|r| r.auth == format!("Bearer {SINGLE_JWT}")), "sent raw, with the session JWT");
     assert!(metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]).contains(&format!("\"jwt\":\"{COMPLETION_JWT}\"")));
 
-    // 3f. Zero public files (an empty public directory, no _headers or _redirects): sends an empty list, uses the JWT from the session response
-    //     as the completion token, and sends the Worker (Wrangler also sends the empty list as is)
-    fs::remove_file(public.join("_redirects")).unwrap();
-    fs::remove_dir_all(public.join("captions")).unwrap();
-    let keep = shop.join("public-keep");
-    fs::rename(&public, &keep).unwrap();
+    // 3f. The public directory is emptied before a run where the build script does not run (unchanged sources), and the Worker names
+    //     Client Island JS (Issue #495): the deploy names the file and stops, and the API is never called. The next deploy writes the
+    //     files again and sends them
+    fs::remove_dir_all(&public).unwrap();
     fs::create_dir_all(&public).unwrap();
-    // The shop writes Client Island JS, so deploy with the public directory still empty on a run where the build script does not run (unchanged sources)
     let mock = Mock::start(false);
     let (ok, out) = deploy(&shop, dev, &mock);
-    assert!(ok && out.contains("Public files: 0 files") && out.contains("sent 0 (the manifest has 0"), "{out}");
-    assert_eq!(mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text(), "{\"manifest\":{}}");
-    assert!(!mock.routes().iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{:?}", mock.routes());
-    assert!(metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]).contains(&format!("\"assets\":{{\"jwt\":\"{UPLOAD_JWT}\",\"config\":{{}}}}")));
-    fs::remove_dir_all(&public).unwrap();
-    fs::rename(&keep, &public).unwrap();
+    assert!(!ok && out.contains("error [build.public_file] the built Worker names /assets/") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "a public file is missing: the API is never called");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert_eq!(mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text(), first_list, "the same files as in 2");
 
     // 6. The public file upload fails: the Worker is not sent
     let mock = Mock::start(true);
