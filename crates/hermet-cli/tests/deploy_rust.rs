@@ -1726,7 +1726,7 @@ fn hermet_build_runs_the_built_worker_once_to_check_its_manifest() {
 pub async fn never_load(_ctx: hermet::context::BundledPage) -> hermet::Result<Option<home::HomeView>> {
     panic!("a page's load was called")
 }
-pub async fn never_form(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn never_form(_ctx: hermet::context::Form, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     panic!("a form's handler was called")
 }
 pub async fn never_get(_ctx: hermet::context::ApiGet) -> Result<u8, hermet::Reject> {

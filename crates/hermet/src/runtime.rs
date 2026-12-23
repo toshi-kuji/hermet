@@ -1324,8 +1324,9 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 }
 
 
-/// The type Hermet passes to GET entry points: `Download::private`, a WebSocket route's function, and a Server Island written
-/// with arguments (split out 2026-11-21 after review). `Api::get` receives [`context::ApiGet`], with the same limits.
+/// The type Hermet passes to a Server Island written with arguments (split out 2026-11-21 after review). The other GET entry
+/// points receive a context with the same limits: [`context::ServerIsland`], [`context::ApiGet`], [`context::Download`] and
+/// [`context::WebSocket`].
 ///
 /// Only `bindings()`, `shared()`, `cookie()`, and `login_url()` are public (no `Deref` to `Deps`).
 /// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a signed-in user just follows
@@ -1334,7 +1335,7 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
 ///
 /// Writes to D1 and KV are not blocked by type. Recording the fact that a page was opened (browsing history etc.) can go in a GET.
 /// Operations that need the user's intent, such as purchases, contract changes, or granting permissions, go in a form or `Api::post`.
-/// The signed-in user is read from the `Session` argument (`Option<Session>` for Islands).
+/// The signed-in user is read from the `Option<Session>` argument.
 #[derive(Clone)]
 pub struct GetDeps {
     bindings: Bindings,
@@ -1349,8 +1350,8 @@ impl GetDeps {
     }
 
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
-    /// Has a value only inside a page's Server Island. `None` when `App::guest_redirect` is not set, in `Download::private`,
-    /// and on the login page itself (2026-11-21. Before, `Deps` had it too, but only Islands have a value, so it is only here now).
+    /// `None` when `App::guest_redirect` is not set, and on the login page itself (2026-11-21. Before, `Deps` had it too,
+    /// but only Islands have a value, so it is only here now).
     pub fn login_url(&self) -> Option<&Url> {
         self.login_url.as_ref()
     }
@@ -1371,8 +1372,8 @@ impl GetDeps {
     }
 }
 
-/// The entry point to application data. Received by forms, and by `Api::post` as part of [`context::ApiPost`] (runs only in the Gate).
-/// The GET entry point is `GetDeps`.
+/// The entry point to application data (runs only in the Gate). Forms and `Api::post` have it as part of their context
+/// ([`context::Form`], [`context::ApiPost`]). What a GET entry point may do is less: [`context::ApiGet`] and the others.
 #[derive(Clone)]
 pub struct Deps {
     bindings: Bindings,
@@ -2291,9 +2292,8 @@ type WriteFn = Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::R
 
 /// A form endpoint (POST, application/x-www-form-urlencoded). Redirects back with 303 after processing.
 ///
-/// `Lc` is the language type its handler reads: [`NoLocale`] for one registered with [`Form::at`], and the site's for
-/// one registered with [`Form::with_context`] that takes `context::Form<Lang>`. `App::form` checks it against the
-/// site's. A site writes `Form` without it.
+/// `Lc` is the language type its handler reads: [`NoLocale`] for one that takes `context::Form`, and the site's for one
+/// that takes `context::Form<Lang>`. `App::form` checks it against the site's. A site writes `Form` without it.
 pub struct Form<Lc = NoLocale> {
     route: FormRoute,
     _locale: std::marker::PhantomData<fn() -> Lc>,
@@ -2321,59 +2321,65 @@ impl<S: SiteLocale> FormOf<S> for NoLocale {}
 #[cfg(feature = "locales")]
 impl<L: Locale> FormOf<L> for L {}
 
-impl Form {
-    /// A form whose handler takes `(Deps, Option<Session>, FormData)`: `Form::at("/contact", contact::receive)`. A
-    /// closure's arguments need no types:
+impl<Lc: FormLocale> Form<Lc> {
+    /// A form: `Form::at("/contact", contact::receive)`, with
+    /// `async fn receive(ctx: context::Form, form: FormData) -> Result<Redirect, Reject>`. The handler receives what it may
+    /// do ([`crate::context::Form`]) and, apart from it, what was sent ([`FormData`]).
+    ///
+    /// On a site with languages, a handler that takes `context::Form<Lang>` has the language of the page the form was
+    /// sent from (`ctx.locale()`), which the form sends in the field `{hermet:lang-field}` writes. The Gate reads the
+    /// field before it calls the handler, and answers 400 without calling it when the field is missing, empty, sent
+    /// twice, or not the tag of one of the site's languages as Hermet writes it (`ja`, not `JA`). The handler gets the
+    /// form's values without the field, and runs in the language: a view it renders writes it
+    /// (`ctx.invalid_page(&view)`). A handler that takes `context::Form` reads no language, and needs no field.
+    ///
+    /// The language is for what the answer shows. A visitor can send any language of the site, whatever page they were
+    /// on: it does not decide who may do what (sessions and `only_for` do), nor a price or another decision of the site.
+    ///
+    /// A closure names the type of its context, which says whether it reads the language. The rest needs no types:
     ///
     /// ```
-    /// use hermet::{Form, LocalUrl, Redirect};
-    /// let _form = Form::at("/contact", |_deps, _session, _form| async { Ok(Redirect::to(LocalUrl::new("/thanks").unwrap())) });
+    /// use hermet::{context, Form, LocalUrl, Redirect};
+    /// let _form = Form::at("/contact", |_ctx: context::Form, _form| async { Ok(Redirect::to(LocalUrl::new("/thanks").unwrap())) });
     /// ```
     pub fn at<F, Fut>(pattern: &str, handle: F) -> Self
     where
-        F: Fn(Deps, Option<Session>, FormData) -> Fut + 'static,
+        F: Fn(context::Form<Lc>, FormData) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
     {
         // Only the part that calls the handler and boxes the result is duplicated per handler type.
         // The 400 for an unreadable body and building the 303 response live in one place, form_response (keeps the Wasm small. 2026-11-21)
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            let fut = FormData::parse(&body).map(|form| -> Boxed<std::result::Result<Redirect, Reject>> { Box::pin(handle(deps, session, form)) });
-            form_response(fut)
+            form_response(Lc::read_form(&body, |locale, form| Box::pin(handle(context::Form::new(deps, session, locale), form))))
         });
         Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+    }
+}
+
+/// How a form's handler reads the language: not at all ([`NoLocale`]), or from the field of the form.
+#[doc(hidden)]
+pub trait FormLocale: SiteLocale + Sized {
+    /// Reads a form's body and makes the handler's work. `None`, a 400, for a body that is not such a form.
+    #[doc(hidden)]
+    fn read_form<T: 'static>(body: &str, call: impl FnOnce(Self::Current, FormData) -> Boxed<T>) -> Option<Boxed<T>>;
+}
+
+impl FormLocale for NoLocale {
+    fn read_form<T: 'static>(body: &str, call: impl FnOnce((), FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+        FormData::parse(body).map(|form| call((), form))
     }
 }
 
 #[cfg(feature = "locales")]
-impl<L: Locale> Form<L> {
-    /// A form whose handler takes a context: `Form::with_context("/contact", contact::receive)`, with
-    /// `async fn receive(ctx: context::Form<Lang>, form: FormData) -> Result<Redirect, Reject>`. On a site with
-    /// languages, the context has the language of the page the form was sent from (`ctx.locale()`), which the form sends
-    /// in the field `{hermet:lang-field}` writes. A form registered with [`Form::at`] is as it was: it reads no language.
-    ///
-    /// The Gate reads the field before it calls the handler, and answers 400 without calling it when the field is
-    /// missing, empty, sent twice, or not the tag of one of the site's languages as Hermet writes it (`ja`, not `JA`).
-    /// The handler gets the form's values without the field, and runs in the language: a view it renders writes it
-    /// (`ctx.invalid_page(&view)`).
-    ///
-    /// The language is for what the answer shows. A visitor can send any language of the site, whatever page they were
-    /// on: it does not decide who may do what (sessions and `only_for` do), nor a price or another decision of the site.
-    pub fn with_context<F, Fut>(pattern: &str, handle: F) -> Self
-    where
-        F: Fn(crate::context::Form<L>, FormData) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
-    {
-        let handle: WriteFn = Box::new(move |deps, session, body| {
-            let fut = in_form_language::<L, _>(&body, |locale, form| Box::pin(handle(crate::context::Form { deps, session, locale }, form)));
-            form_response(fut)
-        });
-        Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+impl<L: Locale> FormLocale for L {
+    fn read_form<T: 'static>(body: &str, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+        in_form_language(body, call)
     }
 }
 
-/// The language of a form's body and its values without the field (`Form::with_context`): `None`, a 400, for a body that
-/// cannot be read, and for a field that is missing, empty, sent twice, or not one of the site's tags as Hermet writes
-/// them (`ja`, not `JA`): anything else is not a form a page of the site sent.
+/// The language of a form's body and its values without the field (a handler that takes `context::Form<Lang>`): `None`,
+/// a 400, for a body that cannot be read, and for a field that is missing, empty, sent twice, or not one of the site's
+/// tags as Hermet writes them (`ja`, not `JA`): anything else is not a form a page of the site sent.
 #[cfg(feature = "locales")]
 fn form_language<L: Locale>(body: &str) -> Option<(L, FormData)> {
     let mut form = FormData::parse(body)?;
@@ -2861,28 +2867,15 @@ impl<S: SiteLocale> LoginOf<S> for NoLocale {}
 #[cfg(feature = "locales")]
 impl<L: Locale> LoginOf<L> for L {}
 
-/// How the two forms of a login flow read the language: not at all ([`NoLocale`]), or from the field of the form, as
-/// `Form::with_context` does.
+/// How the two forms of a login flow read the language, as any form does ([`FormLocale`]).
 #[doc(hidden)]
-pub trait LoginLocale: SiteLocale + Sized {
-    #[doc(hidden)]
-    fn login_form<H, Fut>(path: &str, handle: H) -> Form<Self>
-    where
-        H: Fn(Deps, Self::Current, FormData) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static;
+pub trait LoginLocale: FormLocale {
     /// The index of the language in the site's languages, for [`LoginFlow::code_to`]
     #[doc(hidden)]
     fn login_index(locale: Self::Current) -> Option<usize>;
 }
 
 impl LoginLocale for NoLocale {
-    fn login_form<H, Fut>(path: &str, handle: H) -> Form
-    where
-        H: Fn(Deps, (), FormData) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
-    {
-        Form::at(path, move |deps, _session, form| handle(deps, (), form))
-    }
     fn login_index(_: ()) -> Option<usize> {
         None
     }
@@ -2890,13 +2883,6 @@ impl LoginLocale for NoLocale {
 
 #[cfg(feature = "locales")]
 impl<L: Locale> LoginLocale for L {
-    fn login_form<H, Fut>(path: &str, handle: H) -> Form<L>
-    where
-        H: Fn(Deps, L, FormData) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
-    {
-        Form::with_context(path, move |ctx: crate::context::Form<L>, form| handle(ctx.deps, ctx.locale, form))
-    }
     fn login_index(locale: L) -> Option<usize> {
         Some(usize::from(crate::locale::locale_index(locale).index))
     }
@@ -3396,7 +3382,7 @@ impl IslandWiring for OnInvalidPage {
 /// the page it shows (#302, part 6). Stops the build of the code (`cargo build`, `hermet check --full`, `hermet
 /// build`), when the function that makes the `InvalidPage` is built; `cargo check` does not build it.
 #[cfg(feature = "locales")]
-const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout, which have no language to give it. Show the page from a handler that takes the language (Form::with_context, ctx.invalid_page or ctx.invalid_page_in_layout), or a template whose Islands take no language";
+const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout, which have no language to give it. Show the page from a handler that takes the language (context::Form<Lang>, with ctx.invalid_page or ctx.invalid_page_in_layout), or a template whose Islands take no language";
 
 /// What `islands { "name": render }` accepts as `render`: a function that takes `context::ServerIsland`, or the three
 /// arguments of before (`GetDeps, Option<Session>, RouteParams`), and returns `Result<View>`. `Form` tells the two
@@ -4776,7 +4762,7 @@ impl File {
     }
 }
 
-type FileFn = Box<dyn Fn(GetDeps, Session, RouteParams) -> Boxed<std::result::Result<Option<File>, Reject>>>;
+type FileFn = Box<dyn Fn(context::Download) -> Boxed<std::result::Result<Option<File>, Reject>>>;
 
 /// The entry point for per-user files (`Download::private`). Runs only in the Gate and never enters the cache.
 pub struct PrivateDownload {
@@ -4794,18 +4780,18 @@ impl Download {
     /// - Same origin only (same as `Api::get`). Everything else gets 403
     /// - Answers Range (206, `Content-Range`, 416 when out of range). Types only from the `FileKind` allow list
     /// - Adds `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`, and `Content-Disposition`
-    /// - The handler receives `GetDeps`, the session, and the path values, and returns a `File` (`Ok(None)` is 404). No operations that need the user's intent (same line as `Api::get`)
-    /// - **Login is required** (default). Without a session, 401 without calling the handler. The handler receives `Session`,
-    ///   not `Option` (fixed 2026-11-20 after a review comment. Before, forgetting `.only_for` meant the handler was called even
+    /// - The handler receives [`context::Download`]: `async fn audio(ctx: context::Download) -> Result<Option<File>, Reject>`. It returns a `File` (`Ok(None)` is 404). No operations that need the user's intent (same line as `Api::get`)
+    /// - **Login is required** (default). Without a session, 401 without calling the handler. `ctx.session()` is a `&Session`,
+    ///   not an `Option` (fixed 2026-11-20 after a review comment. Before, forgetting `.only_for` meant the handler was called even
     ///   for guests, so personal files could be made public). `.only_for(…)` narrows the member types further
     /// - A Range with `If-Range` is ignored, and the whole file is returned with 200 (no ETag is sent yet, so it cannot be checked;
     ///   this keeps new fragments of replaced audio from being returned as the continuation of the previous version)
     pub fn private<F, Fut>(pattern: &str, handle: F) -> PrivateDownload
     where
-        F: Fn(GetDeps, Session, RouteParams) -> Fut + 'static,
+        F: Fn(context::Download) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<Option<File>, Reject>> + 'static,
     {
-        PrivateDownload { pattern: Pattern::parse(pattern), handle: Box::new(move |deps, session, params| Box::pin(handle(deps, session, params))), only_for: None }
+        PrivateDownload { pattern: Pattern::parse(pattern), handle: Box::new(move |ctx| Box::pin(handle(ctx))), only_for: None }
     }
 }
 
@@ -5317,8 +5303,8 @@ impl App {
     /// ```
     ///
     /// A form's handler that reads the language takes `context::Form<Lang>` and is registered with
-    /// [`Form::with_context`]: the language is the one the page sent with the form (`{hermet:lang-field}`). A form
-    /// registered with [`Form::at`] is as on a site without languages.
+    /// [`Form::at`]: the language is the one the page sent with the form (`{hermet:lang-field}`). A form whose handler
+    /// takes `context::Form` is as on a site without languages.
     ///
     /// ```
     /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
@@ -5327,7 +5313,7 @@ impl App {
     ///     let _: Lang = ctx.locale();
     ///     Err(Reject::BadRequest)
     /// }
-    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::with_context("/contact", receive)) }
+    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::at("/contact", receive)) }
     /// ```
     ///
     /// ```compile_fail,E0277
@@ -5336,7 +5322,7 @@ impl App {
     /// // A form whose handler reads another language type than the site's
     /// use hermet::{context, App, Form, FormData, Redirect, Reject};
     /// async fn receive(_ctx: context::Form<Other>, _form: FormData) -> Result<Redirect, Reject> { Err(Reject::BadRequest) }
-    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::with_context("/contact", receive)) }
+    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::at("/contact", receive)) }
     /// ```
     ///
     /// ```compile_fail,E0277
@@ -5344,7 +5330,7 @@ impl App {
     /// // A form that reads a language, on a site that declares none
     /// use hermet::{context, App, Form, FormData, Redirect, Reject};
     /// async fn receive(_ctx: context::Form<Lang>, _form: FormData) -> Result<Redirect, Reject> { Err(Reject::BadRequest) }
-    /// fn add(app: App) -> App { app.form(Form::with_context("/contact", receive)) }
+    /// fn add(app: App) -> App { app.form(Form::at("/contact", receive)) }
     /// ```
     ///
     /// An Island whose language type is not the site's stops the manifest when it is complete: `hermet build` reports
@@ -6388,7 +6374,7 @@ impl<L: SiteLocale> App<L> {
 
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
     ///
-    /// A form whose handler takes `context::Form<Lang>` ([`Form::with_context`]) is added to the site of that `Lang`.
+    /// A form whose handler takes `context::Form<Lang>` ([`Form::at`]) is added to the site of that `Lang`.
     pub fn form<Lc: FormOf<L>>(mut self, form: Form<Lc>) -> Self {
         check_route("form", &form.route.pattern, self.post_routes(), self.core.generated.fixed_files);
         #[cfg(feature = "locales")]
@@ -6538,8 +6524,8 @@ impl<L: SiteLocale> App<L> {
             self.core.login_hooks = L::login_hooks();
         }
         let (asks, checks) = (run.clone(), run);
-        let mut ask = Lc::login_form(&ask_path, move |deps, locale, form| login_ask(asks.clone(), deps, locale, form));
-        let mut check = Lc::login_form(&code_path, move |deps, locale, form| login_check(checks.clone(), deps, locale, form));
+        let mut ask = Form::at(&ask_path, move |ctx: context::Form<Lc>, form| login_ask(asks.clone(), ctx.deps, ctx.locale, form));
+        let mut check = Form::at(&code_path, move |ctx: context::Form<Lc>, form| login_check(checks.clone(), ctx.deps, ctx.locale, form));
         for limit in flow.limits {
             ask = ask.limit(limit);
             check = check.limit(limit);
@@ -8145,7 +8131,7 @@ async fn serve_file_inner(app: &App, req: &Request, env: Env, url: &worker::Url,
         Access::Forbidden => return plain(403, "Forbidden"),
     }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    let found = match (file.handle)(deps, session, params).await {
+    let found = match (file.handle)(context::Download::new(deps, session, params)).await {
         Ok(Some(found)) => found,
         Ok(None) => return plain(404, "Not Found"),
         Err(reject) => return reject_response(path, reject),
@@ -12507,7 +12493,7 @@ mod tests {
         }
 
         #[test]
-        fn a_form_with_context_takes_one_language_of_the_site_and_refuses_the_rest() {
+        fn a_form_with_languages_takes_one_language_of_the_site_and_refuses_the_rest() {
             let read = |body: &str| form_language::<Lang>(body).map(|(locale, form)| (locale, form.pairs().to_vec()));
             let name = || vec![("name".to_string(), "Aki".to_string())];
             assert_eq!(read("hermet-lang=ja&name=Aki"), Some((Lang::Ja, name())), "the field is taken out of the values");
@@ -12530,7 +12516,7 @@ mod tests {
             ] {
                 assert_eq!(read(body), None, "{body}");
             }
-            // A form registered with Form::at reads no language: its values are as they were sent
+            // A form whose handler takes context::Form reads no language: its values are as they were sent
             assert_eq!(FormData::parse("hermet-lang=JA&name=Aki").unwrap().get("hermet-lang"), Some("JA"));
         }
 
@@ -12609,7 +12595,7 @@ mod tests {
 
         #[test]
         fn the_page_a_form_shows_again_is_in_the_forms_language() {
-            // The handler's work runs in the form's language (Form::with_context): what it renders itself is in it, and
+            // The handler's work runs in the form's language (context::Form<Lang>): what it renders itself is in it, and
             // so is the page it shows, and its Islands
             let ja = crate::locale::locale_index(Lang::Ja);
             let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async { InvalidPage::of_in(Lang::Ja, &WithPart { part: Markup::of(&LangField) }) });

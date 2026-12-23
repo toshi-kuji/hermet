@@ -46,8 +46,8 @@ pub async fn of(deps: hermet::Deps, address: String) -> Result<hermet::LoggedIn,
 
 /// `POST /logout`: ends the session and sends the browser to the top page.
 #[cfg(target_arch = "wasm32")]
-pub async fn logout(deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
-    let cookie = deps.sessions().end().await?;
+pub async fn logout(ctx: hermet::context::Form, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+    let cookie = ctx.sessions().end().await?;
     Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?).set_cookie(cookie))
 }
 

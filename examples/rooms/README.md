@@ -32,7 +32,7 @@ Nothing a visitor types is stored or shown to others: a visitor sends one of fiv
    calls `rooms::message`, which keeps the word in the room's storage and sends it to the room. Text that is not a
    `Post` closes the connection (1008) and reaches no callback.
 6. "Ring the bell" is a form (`POST /bell`). Its handler sends a message to the room it names:
-   `deps.room(ROOMS, room).send(&Bell {}).await`. In the room, `rooms::from_handler` counts the bell and tells the
+   `ctx.room(ROOMS, room).send(&Bell {}).await`. In the room, `rooms::from_handler` counts the bell and tells the
    room. The Client Island sends the form itself, so the page stays as it is and the bell arrives over the
    connection, as it does for everyone else. When the form is not answered with its redirect (503 while the routes
    are stopped, or the site cannot be reached), the Island says that the bell was not rung.

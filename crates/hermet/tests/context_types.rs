@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, Api, ApiBody, App, Cache, Deps, GetDeps, Json, Reject, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
+use hermet::{context, Api, ApiBody, App, Cache, Deps, Download, File, FileKind, Form, FormData, GetDeps, Json, LocalUrl, Redirect, Reject, Room, WebSocketRoute, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
 
@@ -135,6 +135,33 @@ async fn api_post(ctx: context::ApiPost, body: ApiBody) -> std::result::Result<J
     Ok(Json::new(count(&ctx, &session.user.id).await? + more))
 }
 
+async fn form(ctx: context::Form, form: FormData) -> std::result::Result<Redirect, Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.sessions(), ctx.cookie("cart"), form.get("name"));
+    let session = ctx.session().ok_or(Reject::Login)?;
+    // A function of the site's that takes `&Deps` is called with a form's context too
+    let _ = count(&ctx, &session.user.id).await?;
+    Ok(Redirect::to(LocalUrl::new("/thanks").expect("a path")))
+}
+
+async fn download(ctx: context::Download) -> std::result::Result<Option<File>, Reject> {
+    let _: (&Shared, &RouteParams) = (ctx.shared(), ctx.params());
+    let _ = (ctx.bindings(), ctx.cookie("cart"));
+    // Not an `Option`: a guest is answered before the handler
+    let session: &Session = ctx.session();
+    Ok(Some(File::bytes(FileKind::Csv, session.user.id.clone().into_bytes())))
+}
+
+const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("context-types-chat");
+const LOBBY: WebSocketRoute<String, String, String> = WebSocketRoute::new("context-types-lobby");
+
+async fn room(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.cookie("cart"));
+    let _ = ctx.session().ok_or(Reject::Login)?;
+    Ok(Room::named(ctx.params().require("room")?))
+}
+
 /// Every form in one manifest, as a site writes it.
 fn manifest() -> App {
     App::new(&GENERATED)
@@ -156,6 +183,12 @@ fn manifest() -> App {
         .api(Api::post("/api/post", api_post))
         // An API has one form of handler, so a closure's arguments need no types
         .api(Api::get("/api/closure", |ctx| async move { Ok(ctx.query().get("q").map(str::to_string)) }))
+        .form(Form::at("/form", form))
+        .form(Form::at("/form-closure", |ctx: context::Form, form| async move { let _ = (ctx.session().is_some(), form.get("name")); Err(Reject::BadRequest) }))
+        .download(Download::private("/files/{name}", download))
+        .download(Download::private("/files-closure", |ctx| async move { Ok(Some(File::bytes(FileKind::Csv, ctx.session().user.id.clone().into_bytes()))) }).only_for([REGULAR]))
+        .websocket(hermet::websocket_route!(CHAT, "/rooms/{room}/ws", room))
+        .websocket(hermet::websocket_route!(LOBBY, "/lobby/ws", |ctx| async move { Ok(Room::named(ctx.session().map_or("guests", |_| "members"))) }))
         .api(Api::post("/api/closure", |ctx, body| async move { Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
 }
 

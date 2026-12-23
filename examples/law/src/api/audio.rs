@@ -1,12 +1,12 @@
 //! Read-aloud audio for articles (per-user files; plan 12.1, D32 stage 3). Only members can get it.
 //! The audio lives in the R2 `AUDIO` under the name `{slug}/{num}.mp3` (put there by the admin; in this sample only Article 1 of the Constitution of Japan).
 //! On every Range request, Hermet checks the normal session and only_for before calling this.
-use hermet::{GetDeps, File, FileKind, Reject, Result, RouteParams, Session, Shared};
+use hermet::{context, File, FileKind, Reject, Result, RouteParams, Shared};
 
 /// Entry point for checks (tests/audio.cjs): `/checks/private-default`. A `Download::private` without `.only_for`.
 /// Returns a small CSV to logged-in users. For guests, Hermet returns 401 without calling this (login is required by default).
-pub async fn private_default(_deps: GetDeps, session: Session, _params: RouteParams) -> std::result::Result<Option<File>, Reject> {
-    Ok(Some(File::bytes(FileKind::Csv, format!("user\n{}\n", session.user.id).into_bytes()).download_as("me.csv")))
+pub async fn private_default(ctx: context::Download) -> std::result::Result<Option<File>, Reject> {
+    Ok(Some(File::bytes(FileKind::Csv, format!("user\n{}\n", ctx.session().user.id).into_bytes()).download_as("me.csv")))
 }
 
 /// `GET /audio-shared/{slug}/{num}`: the same read-aloud for everyone (`Download::public_file`; cached by the Shared Renderer, which also handles Range).
@@ -34,10 +34,10 @@ pub async fn outside(_shared: Shared, _params: RouteParams) -> Result<Option<Fil
 }
 
 /// `GET /audio/{slug}/{num}`: the read-aloud for the article. 404 for articles that do not exist (checked against the shared data). If there is no audio yet, Hermet returns 404.
-pub async fn article(deps: GetDeps, _session: Session, params: RouteParams) -> std::result::Result<Option<File>, Reject> {
-    let slug = params.require("slug")?;
-    let num = params.require("num")?;
-    if !crate::laws::exists(&deps.shared(), slug, num).await? {
+pub async fn article(ctx: context::Download) -> std::result::Result<Option<File>, Reject> {
+    let slug = ctx.params().require("slug")?;
+    let num = ctx.params().require("num")?;
+    if !crate::laws::exists(ctx.shared(), slug, num).await? {
         return Ok(None);
     }
     Ok(Some(File::r2(FileKind::Mpeg, BUCKET, &format!("{slug}/{num}.mp3"))))

@@ -53,7 +53,7 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <span class="c1"># to choose a mode</span>
 <span class="nb">printf</span><span class="w"> </span><span class="s1">'%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$VALUE</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>hermet<span class="w"> </span>secret<span class="w"> </span>put<span class="w"> </span>ADMIN_NAME<span class="w"> </span>--mode<span class="w"> </span>dev</code></pre></x-code><ul>
 <li>Set secrets after the first deploy. Pass the value on standard input (a value written as an argument stays in your shell history).</li>
-<li>Redeploying does not delete secrets. In code, read them from <code>deps.bindings()</code> with <code>secret</code>.</li>
+<li>Redeploying does not delete secrets. In code, read them from <code>ctx.bindings()</code> with <code>secret</code>.</li>
 <li>For local runs with <code>hermet dev</code>, write the values in <code>.dev.vars</code> in the site folder, one <code>NAME=value</code> per line. Do not commit this file to Git (<code>hermet new</code> lists it in the <code>.gitignore</code> it creates).</li>
 </ul><h2 id="the-session-key">The session key</h2><p>The cookie of a session carries a MAC made with a secret of the Worker, its session key (<code>HERMET_SESSION_KEY_1</code>). You do not set it yourself.</p><ul>
 <li><code>hermet deploy</code> makes the key for a Worker that has none: 32 random bytes, sent with the Worker's code and written nowhere else. A Worker that has a key keeps it. No deploy changes it.</li>

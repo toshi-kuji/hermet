@@ -20,7 +20,7 @@ Nothing a visitor types is stored or shown: the form has one button.
 
 1. `POST /`: Hermet checks that the POST comes from this site, then calls `counter::add`.
 2. `add` takes the namespace of the class's objects from the binding
-   (`deps.bindings().durable_object(bindings::COUNTER)?`, workers-rs's `ObjectNamespace`), picks the object named
+   (`ctx.bindings().durable_object(bindings::COUNTER)?`, workers-rs's `ObjectNamespace`), picks the object named
    `home` (`get_by_name`), and sends it a request (`fetch_with_str("https://counter/add")`). Only the path of that URL
    matters: the request goes to the object, not to the network.
 3. The object's `fetch` reads the number from its own storage, adds one, writes it back and answers with it. The

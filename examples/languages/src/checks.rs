@@ -2,7 +2,7 @@
 //! route. A site that turns its languages on keeps their URLs: none of them gets a language.
 
 use hermet::{
-    context, App, ClosedConnection, Connection, GetDeps, Reject, Result, Room, RoomDeps, RouteParams, Session, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
+    context, App, ClosedConnection, Connection, Reject, Result, Room, RoomDeps, Verify, Webhook, WebhookBody, WebhookDeps, WebSocketRoute,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,8 +50,8 @@ async fn webhook(_deps: WebhookDeps, body: WebhookBody) -> std::result::Result<(
     Ok(())
 }
 
-async fn choose(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
-    Ok(Room::named(params.require("room")?))
+async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
+    Ok(Room::named(ctx.params().require("room")?))
 }
 
 async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {

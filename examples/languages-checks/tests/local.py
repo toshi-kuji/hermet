@@ -14,7 +14,7 @@
 #  5. A page at its path only is one entry: its language paths are 404s that are never cached
 #  6. A queue's consumer writes and purges as the form does (hermet dev queue), for a page and a page kept across
 #     deploys: in every language, and in Japanese alone
-#  7. A form that takes the language (Form::with_context, Issue #302 part 6): each page writes the field
+#  7. A form that takes the language (context::Form<Lang>, Issue #302 part 6): each page writes the field
 #     {hermet:lang-field} in its language, in its form, in a part its load renders and in a Server Island; a name that is
 #     accepted goes to the thanks page in the form's language; one that is not shows the page again (422) in that
 #     language, with the reasons in it, and its Island in it; a field that is missing, empty, sent twice or not a

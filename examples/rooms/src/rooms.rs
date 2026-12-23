@@ -6,7 +6,7 @@
 //! can answer the sender, send to the whole room, and read and write the room's own storage; none of them is given a
 //! socket.
 
-use hermet::{ClosedConnection, Connection, GetDeps, Reject, Result, Room, RoomDeps, RouteParams, Session, WebSocketRoute};
+use hermet::{context, ClosedConnection, Connection, Reject, Result, Room, RoomDeps, WebSocketRoute};
 use serde::{Deserialize, Serialize};
 
 /// The route: its ID, and the types of what it receives from a browser, receives from a handler, and sends to
@@ -85,8 +85,8 @@ fn who(connection_id: &str) -> String {
 /// At the handshake, in the Gate: the room of the path, or 404 for a name this site does not allow. Who may enter
 /// which room is decided here: this site lets everyone into every room. (A site with members reads `session`, and
 /// writes `.only_for([…])` on the route.)
-pub async fn choose(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
-    room_name(params.require("room")?).map(Room::named).ok_or(Reject::NotFound)
+pub async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
+    room_name(ctx.params().require("room")?).map(Room::named).ok_or(Reject::NotFound)
 }
 
 /// In the room: a connection opened. It is told what was said before it came, and the room is told that it came.
@@ -127,10 +127,10 @@ pub async fn from_handler(room: RoomDeps<Line>, _bell: Bell) -> Result<()> {
 /// `POST /bell`: rings the bell of the room named in the form, and sends the browser back to the room's page (303).
 /// A form, an `Api::post`, a webhook, a queue's consumer and the scheduled job can send to a room this way.
 #[cfg(target_arch = "wasm32")]
-pub async fn ring(deps: hermet::Deps, _session: Option<Session>, form: hermet::FormData) -> std::result::Result<hermet::Redirect, Reject> {
+pub async fn ring(ctx: hermet::context::Form, form: hermet::FormData) -> std::result::Result<hermet::Redirect, Reject> {
     let room = form.get("room").and_then(room_name).ok_or(Reject::BadRequest)?;
     // `Ok` says that the room's callback succeeded; it says nothing of how many visitors the room has
-    deps.room(ROOMS, room).send(&Bell {}).await.map_err(|e| match e {
+    ctx.room(ROOMS, room).send(&Bell {}).await.map_err(|e| match e {
         hermet::WebSocketSendError::Stopped => Reject::Unavailable,
         e => Reject::Internal(e.into()),
     })?;

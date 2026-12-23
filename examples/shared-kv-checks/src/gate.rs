@@ -1,6 +1,6 @@
 //! What runs outside the Shared Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
 
-use hermet::{context, ApiBody, Bindings, CronDeps, Deps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
+use hermet::{context, ApiBody, Bindings, CronDeps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Shared, Url};
 use serde::Serialize;
 
 use crate::bindings::{NOTICES, OTHER};
@@ -33,8 +33,8 @@ pub async fn api(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Probe>, R
 }
 
 /// `POST /form/probe` → redirects to /form-done with the probe in the query (letters, digits and `-` only).
-pub async fn form(deps: Deps, _session: Option<Session>, _form: FormData) -> Result<Redirect, Reject> {
-    let p = probe(deps.bindings(), &deps.shared()).await;
+pub async fn form(ctx: context::Form, _form: FormData) -> Result<Redirect, Reject> {
+    let p = probe(ctx.bindings(), ctx.shared()).await;
     let plain = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
     let direct = if p.direct.starts_with("refused: ") { "refused" } else { "allowed" };
     Ok(Redirect::to(LocalUrl::new(&format!("/form-done?direct={direct}&shared={}", plain(&p.shared))).ok_or(Reject::BadRequest)?))
@@ -43,7 +43,7 @@ pub async fn form(deps: Deps, _session: Option<Session>, _form: FormData) -> Res
 /// `POST /login`, and `POST /session` (the same form at a path with no page) → without a name the input is not accepted:
 /// the login page is shown again (422), with its Server Island.
 /// With one, a redirect to /form-done. No session is started: the check is about the page shown again.
-pub async fn login(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+pub async fn login(_ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     if form.get("name").unwrap_or_default().trim().is_empty() {
         return Err(Reject::Invalid(InvalidPage::of(&crate::pages::login::Login)));
     }

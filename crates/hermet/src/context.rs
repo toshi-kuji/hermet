@@ -12,9 +12,11 @@
 //! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
-//! | [`Form`] | a form's handler registered with `Form::with_context` | `session()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
+//! | [`Form`] | the handler of a form (`Form::at`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
 //! | [`ApiGet`] | the handler of a GET API (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`ApiPost`] | the handler of a POST API (`Api::post`), beside the body | `session()`, `shared()`, and the methods of `Deps` |
+//! | [`Download`] | the handler of a file per user (`Download::private`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
+//! | [`WebSocket`] | the function of a WebSocket route that chooses the room (`websocket_route!`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
@@ -41,11 +43,12 @@
 //! argument after it: `async fn add(ctx: context::ApiPost, body: ApiBody)`.
 //!
 //! A page and a Server Island also accept the functions of before (`load(shared, params)`, an Island with
-//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. An API takes its
-//! context only.
+//! `deps, session, params`), and the two forms can be mixed in one site, one manifest and one template. A form, an API, a
+//! private download and a WebSocket route take their context only.
 //!
 //! A method of the same name means the same thing on every context that has it, and has the same signature there:
-//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`.
+//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`. One differs:
+//! `ctx.session()` is an `Option<&Session>`, and on [`Download`] a `&Session`, since a guest never reaches that handler.
 //!
 //! What a context does not have does not compile:
 //!
@@ -137,6 +140,82 @@
 //! let _ = hermet::Api::post("/api/add", add);
 //! ```
 //!
+//! ```compile_fail,E0599
+//! // A private download cannot end a session
+//! fn call(ctx: hermet::context::Download) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor purge the shared cache
+//! fn call(ctx: hermet::context::Download) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send an email
+//! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+//! fn call(ctx: hermet::context::Download) { let _ = ctx.email(MAIL); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send to a queue
+//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! fn call(ctx: hermet::context::Download) { let _ = ctx.queue(JOBS); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! // There is no way from it to what a POST has
+//! fn deps(ctx: &hermet::context::Download) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A WebSocket route's function cannot end a session
+//! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor purge the shared cache
+//! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.purge(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send an email
+//! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+//! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.email(MAIL); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor send to a queue
+//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.queue(JOBS); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! // There is no way from it to what a POST has
+//! fn deps(ctx: &hermet::context::WebSocket) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A form that reads no language has none
+//! fn locale(ctx: hermet::context::Form) { let _ = ctx.locale(); }
+//! ```
+//!
+//! ```compile_fail,E0593
+//! // A form, a private download and a WebSocket route take their context, not the arguments of before
+//! async fn receive(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> { Err(hermet::Reject::BadRequest) }
+//! let _ = hermet::Form::at("/contact", receive);
+//! ```
+//!
+//! ```compile_fail,E0593
+//! async fn export(_deps: hermet::GetDeps, _session: hermet::Session, _params: hermet::RouteParams) -> Result<Option<hermet::File>, hermet::Reject> { Ok(None) }
+//! let _ = hermet::Download::private("/export", export);
+//! ```
+//!
+//! ```compile_fail,E0593
+//! const CHAT: hermet::WebSocketRoute<String, String, String> = hermet::WebSocketRoute::new("chat");
+//! async fn room(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> Result<hermet::Room, hermet::Reject> { Ok(hermet::Room::named("lobby")) }
+//! let _ = hermet::websocket_route!(CHAT, "/ws", room);
+//! ```
+//!
 //! ```compile_fail,E0451
 //! // A context is made by Hermet, not by the site
 //! fn make(params: hermet::RouteParams) -> hermet::context::BundledPage { hermet::context::BundledPage { params } }
@@ -175,15 +254,31 @@
 //!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
 //!     let _: (Option<&Session>, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
 //! }
+//! async fn form(ctx: context::Form) {
+//!     let _ = (ctx.bindings(), ctx.sessions(), ctx.purge(&[]).await);
+//!     let _: (Option<&Session>, &Shared, Option<String>) = (ctx.session(), ctx.shared(), ctx.cookie("cart"));
+//! }
+//! fn download(ctx: context::Download) {
+//!     let _ = ctx.bindings();
+//!     // A guest is answered before the handler: there is always a session
+//!     let _: (&Session, &RouteParams, &Shared, Option<String>) = (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"));
+//! }
+//! fn websocket(ctx: context::WebSocket) {
+//!     let _ = ctx.bindings();
+//!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>) = (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"));
+//! }
 //!
 //! // A method of the same name is written the same way on every context
 //! fn find(_shared: &Shared, _id: &str) {}
-//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost) {
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland, get: context::ApiGet, post: context::ApiPost, form: context::Form, download: context::Download, websocket: context::WebSocket) {
 //!     find(page.shared(), "1");
 //!     find(member.shared(), "1");
 //!     find(island.shared(), "1");
 //!     find(get.shared(), "1");
 //!     find(post.shared(), "1");
+//!     find(form.shared(), "1");
+//!     find(download.shared(), "1");
+//!     find(websocket.shared(), "1");
 //! }
 //! ```
 
@@ -426,11 +521,13 @@ impl<L: SiteLocale> std::ops::Deref for ServerIslandWithQuery<L> {
     }
 }
 
-/// What a form's handler registered with [`crate::Form::with_context`] receives, beside the form's values
-/// ([`crate::FormData`]): on a site with languages, `context::Form<Lang>`, with the language of the page the form was
-/// sent from ([`Form::locale`]). The methods of [`Deps`](crate::Deps) are on it (`ctx.sessions()`, `ctx.purge(…)`), and
-/// so are the visitor's session ([`Form::session`]) and the page to show for input that was not accepted, in the form's
-/// language ([`Form::invalid_page`]).
+/// What the handler of a form receives ([`crate::Form::at`]), beside the form's values ([`crate::FormData`]). The methods
+/// of [`Deps`](crate::Deps) are on it (`ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`), and so is the visitor's
+/// session ([`Form::session`]).
+///
+/// On a site with languages, a handler that takes `context::Form<Lang>` also has the language of the page the form was
+/// sent from ([`Form::locale`]), and the page to show for input that was not accepted, in the form's language
+/// ([`Form::invalid_page`]). One that takes `context::Form` reads no language.
 ///
 /// The language is the value of the field `hermet-lang` that `{hermet:lang-field}` writes in the form. The Gate takes
 /// that field out of the values, and refuses with 400, without calling the handler, a form whose field is missing,
@@ -439,15 +536,26 @@ impl<L: SiteLocale> std::ops::Deref for ServerIslandWithQuery<L> {
 /// for who may do what, nor for a price or another decision of the site.
 pub struct Form<L: SiteLocale = NoLocale> {
     pub(crate) deps: crate::Deps,
-    pub(crate) session: Option<crate::Session>,
+    session: Option<Session>,
     #[cfg_attr(not(feature = "locales"), allow(dead_code))]
     pub(crate) locale: L::Current,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
 }
 
 impl<L: SiteLocale> Form<L> {
+    pub(crate) fn new(deps: crate::Deps, session: Option<Session>, locale: L::Current) -> Self {
+        Form { deps, session, locale, shared: std::cell::OnceCell::new() }
+    }
+
     /// The visitor's session, or `None` for a guest, as it was when the form arrived.
-    pub fn session(&self) -> Option<&crate::Session> {
+    pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
     }
 }
 
@@ -565,6 +673,94 @@ impl std::ops::Deref for ApiPost {
     type Target = crate::Deps;
     fn deref(&self) -> &crate::Deps {
         &self.deps
+    }
+}
+
+/// What the handler of a file per user receives ([`crate::Download::private`]).
+///
+/// As [`ApiGet`], it can read and write the site's data, and it cannot start or end a session, purge the shared cache, or
+/// send an email or a message to a queue: a download is a GET.
+pub struct Download {
+    deps: GetDeps,
+    session: Session,
+    params: RouteParams,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl Download {
+    pub(crate) fn new(deps: GetDeps, session: Session, params: RouteParams) -> Self {
+        Download { deps, session, params, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session: who they are (`session.user`) and their member type (`session.member`). A `&Session`, and not
+    /// an `Option`: the Gate answers a guest 401 without calling the handler.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The values the route's pattern took from the path.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// A cookie of the request. Who the visitor is comes from [`Download::session`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.deps.cookie(name)
+    }
+}
+
+/// What the function of a WebSocket route that chooses the room receives ([`crate::websocket_route!`]). It runs in the
+/// Gate, for each handshake.
+///
+/// As [`ApiGet`], it can read and write the site's data, and it cannot start or end a session, purge the shared cache, or
+/// send an email or a message to a queue: a handshake is a GET.
+pub struct WebSocket {
+    deps: GetDeps,
+    session: Option<Session>,
+    params: RouteParams,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl WebSocket {
+    pub(crate) fn new(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Self {
+        WebSocket { deps, session, params, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The visitor's session, or `None` for a guest. A route with `.only_for(…)` is not called for a guest.
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The values the route's pattern took from the path.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// A cookie of the request. Who the visitor is comes from [`WebSocket::session`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.deps.cookie(name)
     }
 }
 

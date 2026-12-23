@@ -75,13 +75,13 @@ mod routes {
 
 /// The site's part in the rooms: the function that chooses a room, and the callbacks.
 mod rooms {
-    use hermet::{ClosedConnection, Connection, GetDeps, Reject, Result, Room, RoomDeps, RouteParams, Session};
+    use hermet::{context, ClosedConnection, Connection, Reject, Result, Room, RoomDeps};
 
     use crate::routes::{Line, Notice, Post};
 
     /// The room named by the path. `/rooms/closed/ws` is a room nobody may enter.
-    pub async fn by_path(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
-        match params.require("room")? {
+    pub async fn by_path(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
+        match ctx.params().require("room")? {
             "closed" => Err(Reject::Forbidden),
             room => Ok(Room::named(room)),
         }
@@ -89,8 +89,8 @@ mod rooms {
 
     /// The room named by the path, for members. A room named `slow-<milliseconds>-…` is answered after that long: a
     /// function that takes its time, so that a test can end the session meanwhile.
-    pub async fn for_members(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
-        let room = params.require("room")?;
+    pub async fn for_members(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
+        let room = ctx.params().require("room")?;
         if let Some(ms) = room.strip_prefix("slow-").and_then(|rest| rest.split('-').next()).and_then(|ms| ms.parse::<u64>().ok()) {
             worker::Delay::from(std::time::Duration::from_millis(ms)).await;
         }
@@ -172,7 +172,7 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{context, ApiBody, Closing, Deps, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
+    use hermet::{context, ApiBody, Closing, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -268,11 +268,11 @@ mod gate {
     /// logout that fails was not completed, or could not be confirmed as complete: no cookie is deleted, and the
     /// browser is sent to a page of the site that says so and has the logout button again (`/logout-failed`).
     /// Whether the session is still accepted is not known from the error. `marker_fault` as in `Logout`.
-    pub async fn logout_form(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    pub async fn logout_form(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
         if let Some(fault) = form.get("marker_fault") {
-            deps.sessions().test_marker_fault(fault);
+            ctx.sessions().test_marker_fault(fault);
         }
-        match deps.sessions().end().await {
+        match ctx.sessions().end().await {
             // The session has ended: the answer deletes the cookie
             Ok(cookie) => Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie)),
             // The logout is not confirmed as complete: no cookie is deleted, and the page says to try again
@@ -548,7 +548,7 @@ mod manifest {
                     .from_handler(rooms::from_handler),
             )
             // One room for everyone, which answers each text to its sender. It has no callback for handlers
-            .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
+            .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_ctx| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
                 connection.reply(&format!("you said: {text}")).await?;
                 Ok(())
             }))
@@ -562,12 +562,12 @@ mod manifest {
                     .from_handler(rooms::from_handler),
             )
             // Three handshakes a minute for the route (cloudflare.rs)
-            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()));
+            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()));
         // An ID at two places in the code: the build stops on each of the two
         #[cfg(checks = "same-constant-twice")]
         let app = app.websocket(hermet::websocket_route!(routes::ROOMS, "/again/ws", rooms::by_path));
         #[cfg(checks = "same-id-twice")]
-        let app = app.websocket(hermet::websocket_route!(routes::ROOMS_AGAIN, "/again/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
+        let app = app.websocket(hermet::websocket_route!(routes::ROOMS_AGAIN, "/again/ws", |_ctx| async { Ok(Room::named("lobby")) }));
         app
     }
 }

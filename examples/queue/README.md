@@ -21,7 +21,7 @@ fails every time.
 
 1. `POST /`: Hermet checks that the POST comes from this site, then the brake (30 a minute for one client).
 2. `jobs::enqueue` adds one row per chosen job in one D1 `batch`, and sends the rows' numbers to the queue in one batch
-   (`deps.queue(JOBS)?.send_batch(jobs)`). The answer is a 303 back to the page. It does not wait for the jobs.
+   (`ctx.queue(JOBS)?.send_batch(jobs)`). The answer is a 303 back to the page. It does not wait for the jobs.
 3. Cloudflare delivers the messages to the Worker. Hermet calls `jobs::run` once per message, with the message read
    as `Job`.
    - A job of the kind that succeeds is set to "done", and `Ok(())` finishes its message.
