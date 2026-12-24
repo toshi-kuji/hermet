@@ -97,6 +97,112 @@ impl Figures {
     }
 }
 
+fn parse_view_box(svg: &str) -> Result<(u32, u32), String> {
+    let start = svg.find("<svg").ok_or("missing <svg> start tag")?;
+    let end = svg[start..]
+        .find('>')
+        .map(|off| start + off)
+        .ok_or("unclosed <svg> start tag")?;
+    let tag = &svg[start..end];
+    let attr = tag
+        .find("viewBox=\"")
+        .ok_or("missing viewBox attribute on <svg>")?;
+    let val_start = attr + "viewBox=\"".len();
+    let val_len = tag[val_start..]
+        .find('"')
+        .ok_or("unclosed viewBox attribute")?;
+    let parts: Vec<&str> = tag[val_start..val_start + val_len]
+        .split_ascii_whitespace()
+        .collect();
+    if parts.len() != 4 {
+        return Err(format!("invalid viewBox: {:?}", &tag[val_start..val_start + val_len]));
+    }
+    let w: u32 = parts[2]
+        .parse()
+        .map_err(|_| format!("non-integer viewBox width: {:?}", parts[2]))?;
+    let h: u32 = parts[3]
+        .parse()
+        .map_err(|_| format!("non-integer viewBox height: {:?}", parts[3]))?;
+    if w == 0 || h == 0 || w > 9999 || h > 9999 {
+        return Err(format!("viewBox dimensions out of range: {w}x{h}"));
+    }
+    Ok((w, h))
+}
+
+fn svg_dimensions(file: &str) -> Result<(u32, u32), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("art/figures")
+        .join(file);
+    let svg = fs::read_to_string(&path).map_err(|e| format!("art/figures/{file}: {e}"))?;
+    parse_view_box(&svg).map_err(|e| format!("art/figures/{file}: {e}"))
+}
+
+/// Rewrites compiled book HTML so illustrated `-wide.svg`/`-small.svg` pairs become a single
+/// `<picture>` element with intrinsic dimensions and lazy loading, and single-SVG diagrams
+/// carry `loading="lazy"` and `decoding="async"`.
+pub fn enhance_html(html: &str) -> Result<String, String> {
+    enhance_html_with(html, svg_dimensions)
+}
+
+fn enhance_html_with(
+    html: &str,
+    mut dims: impl FnMut(&str) -> Result<(u32, u32), String>,
+) -> Result<String, String> {
+    const PREFIX: &str = r#"<img src="/figures/"#;
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find(PREFIX) {
+        let pos = cursor + rel;
+        out.push_str(&html[cursor..pos]);
+        let file_start = pos + PREFIX.len();
+        let file_end = file_start
+            + html[file_start..]
+                .find('"')
+                .ok_or("unclosed src attribute on figure <img>")?;
+        let file = &html[file_start..file_end];
+        let tag_end = file_end
+            + html[file_end..]
+                .find('>')
+                .ok_or("unclosed figure <img> tag")?;
+        let rest_attrs = &html[file_end + 1..tag_end];
+        let after_tag = tag_end + 1;
+
+        if let Some(stem) = file.strip_suffix("-wide.svg") {
+            let small_file = format!("{stem}-small.svg");
+            let expected_small = format!(r#"<img src="/figures/{small_file}""#);
+            if !html[after_tag..].starts_with(&expected_small) {
+                return Err(format!(
+                    "expected {small_file} immediately after {file}"
+                ));
+            }
+            let small_tag_end = after_tag
+                + html[after_tag..]
+                    .find('>')
+                    .ok_or("unclosed small figure <img> tag")?
+                + 1;
+            let (wide_w, wide_h) = dims(file)?;
+            let (small_w, small_h) = dims(&small_file)?;
+            write!(
+                out,
+                r#"<picture><source media="(max-width: 700px)" srcset="/figures/{small_file}" width="{small_w}" height="{small_h}"><img src="/figures/{file}"{rest_attrs} width="{wide_w}" height="{wide_h}" loading="lazy" decoding="async"></picture>"#
+            )
+            .unwrap();
+            cursor = small_tag_end;
+        } else if file.ends_with("-small.svg") {
+            return Err(format!("unexpected standalone {file} without preceding wide variant"));
+        } else {
+            write!(
+                out,
+                r#"<img src="/figures/{file}"{rest_attrs} loading="lazy" decoding="async">"#
+            )
+            .unwrap();
+            cursor = after_tag;
+        }
+    }
+    out.push_str(&html[cursor..]);
+    Ok(out)
+}
+
 fn illustration(lang: &str, id: &str) -> Option<&'static str> {
     Some(match (lang, id) {
         ("ja", "1-11") => "1人目が表紙を頼むと、近くの拠点が書店から画像を取り寄せて保存する。2人目にはその拠点からコピーを返す。",
@@ -343,5 +449,38 @@ plain text
         assert!(svg.contains(r#"<path class="next""#));
         assert_eq!(width("本A"), 3 * CELL);
         assert!(figures.illustrate(ja, "ja").is_err());
+    }
+
+    #[test]
+    fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
+        assert_eq!(
+            parse_view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 468">"#),
+            Ok((740, 468)),
+        );
+        assert!(parse_view_box("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 740.5 468\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 0 468\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 10000 468\"></svg>").is_err());
+    }
+
+    #[test]
+    fn enhance_html_rewrites_illustrated_pairs_and_single_diagrams() {
+        let input = concat!(
+            r#"<p><img src="/figures/en-1-11-wide.svg" alt="Cache flow"><img src="/figures/en-1-11-small.svg" alt="Cache flow"></p>"#,
+            r#"<p><img src="/figures/en-1-1.svg" alt="Simple diagram"></p>"#,
+        );
+        let rewritten = enhance_html(input).unwrap();
+        assert_eq!(
+            rewritten,
+            concat!(
+                r#"<p><picture><source media="(max-width: 700px)" srcset="/figures/en-1-11-small.svg" width="350" height="456"><img src="/figures/en-1-11-wide.svg" alt="Cache flow" width="740" height="468" loading="lazy" decoding="async"></picture></p>"#,
+                r#"<p><img src="/figures/en-1-1.svg" alt="Simple diagram" loading="lazy" decoding="async"></p>"#,
+            ),
+        );
+        assert!(hermet::built_html(rewritten).is_ok());
+
+        // Missing paired -small.svg fails loudly
+        assert!(enhance_html(r#"<p><img src="/figures/en-1-11-wide.svg" alt="Cache flow"></p>"#).is_err());
+        assert!(enhance_html(r#"<p><img src="/figures/en-1-11-small.svg" alt="Cache flow"></p>"#).is_err());
     }
 }

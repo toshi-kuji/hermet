@@ -18,10 +18,10 @@
 //! - Comments, `<!`, `<?`, unknown tags such as `<svg>`, unquoted attributes, and unknown character references are rejected as unreadable
 
 /// Tags with no content.
-const VOID: &[&str] = &["br", "hr", "img"];
+const VOID: &[&str] = &["br", "hr", "img", "source"];
 /// Phrasing tags (their content must also be phrasing tags only).
 const PHRASING: &[&str] = &[
-    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "ins", "mark", "q", "ruby", "rp", "rt", "s", "small", "span",
+    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "ins", "mark", "picture", "q", "ruby", "rp", "rt", "s", "small", "span",
     "strong", "sub", "sup", "time", "u",
 ];
 /// Tags whose content can only be phrasing tags.
@@ -43,6 +43,7 @@ const PARENT: &[(&str, &[&str])] = &[
     ("rt", &["ruby"]),
     ("rp", &["ruby"]),
     ("figcaption", &["figure"]),
+    ("source", &["picture"]),
 ];
 /// Tags that can only contain specific children (whitespace text is allowed).
 const CHILDREN: &[(&str, &[&str])] = &[
@@ -54,6 +55,7 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tbody", &["tr"]),
     ("tfoot", &["tr"]),
     ("tr", &["td", "th"]),
+    ("picture", &["source", "img"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
 /// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
@@ -74,7 +76,8 @@ const ROLES: &[(&str, &[&str])] = &[
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
     ("div", &["tabindex"]),
-    ("img", &["src", "alt", "width", "height"]),
+    ("img", &["src", "alt", "width", "height", "loading", "decoding"]),
+    ("source", &["srcset", "media", "width", "height"]),
     ("pre", &["tabindex"]),
     ("td", &["colspan", "rowspan", "headers"]),
     ("th", &["colspan", "rowspan", "scope", "headers"]),
@@ -82,14 +85,14 @@ const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("time", &["datetime"]),
 ];
 /// Attributes a tag must have. An `<img>` without `src` shows nothing, and one without `alt` gives a screen reader the
-/// file's name (a decorative image says so with `alt=""`).
-const REQUIRED_ATTRS: &[(&str, &[&str])] = &[("img", &["src", "alt"])];
+/// file's name (a decorative image says so with `alt=""`). A `<source>` inside `<picture>` must name its `srcset`.
+const REQUIRED_ATTRS: &[(&str, &[&str])] = &[("img", &["src", "alt"]), ("source", &["srcset"])];
 /// Character references allowed in text and attribute values. `&#34;` is the same `"` as `&quot;` (Go's standard escaping writes it this way: fhl, goldmark, Hugo, etc.
 /// Added 2026-11-21). `href`, `id`, and `class` follow their own rules instead of this list
 const ENTITIES: &[&str] = &["&amp;", "&lt;", "&gt;", "&quot;", "&#34;", "&#39;", "&nbsp;"];
 
 fn allowed_tag(name: &str) -> bool {
-    PHRASING.contains(&name) || PHRASING_ONLY.contains(&name) || FLOW.contains(&name) || CHILDREN.iter().any(|(t, _)| *t == name) || name == "hr"
+    PHRASING.contains(&name) || PHRASING_ONLY.contains(&name) || FLOW.contains(&name) || CHILDREN.iter().any(|(t, _)| *t == name) || VOID.contains(&name)
 }
 
 fn allowed_attr(tag: &str, attr: &str) -> bool {
@@ -166,10 +169,39 @@ fn idrefs_ok(v: &str) -> bool {
     !v.is_empty() && v.split(' ').all(id_ok)
 }
 
+/// Safe viewport media query for `<source media>`: one or more `(min-width|max-width|min-height|max-height: <1..4 digits><px|em|rem>)`
+/// clauses joined by ` and `.
+fn media_ok(v: &str) -> bool {
+    !v.is_empty()
+        && v.split(" and ").all(|part| {
+            let Some(inner) = part.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+                return false;
+            };
+            let Some((feature, value)) = inner.split_once(": ") else {
+                return false;
+            };
+            if !matches!(feature, "min-width" | "max-width" | "min-height" | "max-height") {
+                return false;
+            }
+            let Some(num) = value
+                .strip_suffix("rem")
+                .or_else(|| value.strip_suffix("px"))
+                .or_else(|| value.strip_suffix("em"))
+            else {
+                return false;
+            };
+            !num.is_empty() && num.len() <= 4 && num.bytes().all(|c| c.is_ascii_digit())
+        })
+}
+
 fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
     match attr {
         "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {v}")),
         "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
+        "srcset" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} srcset> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
+        "media" => media_ok(v).then_some(()).ok_or_else(|| format!("media must be a viewport width/height query such as (max-width: 700px): {v:?}")),
+        "loading" => matches!(v, "lazy" | "eager").then_some(()).ok_or_else(|| format!("loading must be lazy or eager: {v:?}")),
+        "decoding" => matches!(v, "async" | "sync" | "auto").then_some(()).ok_or_else(|| format!("decoding must be async, sync, or auto: {v:?}")),
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
         "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
@@ -810,5 +842,63 @@ mod tests {
             validate_trusted_html("<div tabindex=\"\">a</div>").unwrap_err(),
             "tabindex must be 0: \"\"",
         );
+    }
+
+    #[test]
+    fn picture_source_and_img_hints() {
+        let ok = [
+            "<p><picture><source media=\"(max-width: 700px)\" srcset=\"/figures/en-1-11-small.svg\" width=\"350\" height=\"456\"><img src=\"/figures/en-1-11-wide.svg\" alt=\"Diagram\" width=\"740\" height=\"468\" loading=\"lazy\" decoding=\"async\"></picture></p>",
+            "<picture><source media=\"(min-width: 400px) and (max-width: 700px)\" srcset=\"/figures/a.svg\"><img src=\"/figures/b.svg\" alt=\"\" loading=\"eager\" decoding=\"sync\"></picture>",
+            "<picture><source srcset=\"/figures/a.svg?v=1&amp;w=2\" media=\"(max-height: 44rem)\"><img src=\"/figures/b.svg\" alt=\"b\" decoding=\"auto\"></picture>",
+            "<p><img src=\"/figures/en-1-1.svg\" alt=\"Flow\" loading=\"lazy\" decoding=\"async\"></p>",
+            "<figure><picture>\n  <source media=\"(max-width: 45em)\" srcset=\"/figures/s.svg\">\n  <img src=\"/figures/w.svg\" alt=\"fig\">\n</picture><figcaption>Caption</figcaption></figure>",
+        ];
+        for h in ok {
+            assert!(check_trusted_html(h).is_ok(), "{h}: {:?}", check_trusted_html(h));
+            assert_eq!(validate_trusted_html(h), Ok(()), "{h}");
+        }
+
+        let bad = [
+            // <source> outside <picture>, missing srcset, or with closing tag
+            "<p><source srcset=\"/a.svg\"></p>",
+            "<picture><source media=\"(max-width: 700px)\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source srcset=\"/a.svg\"></source><img src=\"/a.svg\" alt=\"a\"></picture>",
+            // Disallowed children or text inside <picture>
+            "<picture>text<img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><p>a</p><img src=\"/a.svg\" alt=\"a\"></picture>",
+            // Invalid srcset
+            "<picture><source srcset=\"https://example.com/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source srcset=\"//evil.example/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source srcset=\"a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source srcset=\"/a.svg 2x\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source srcset=\"/a.svg?x=1&y=2\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            // Invalid media
+            "<picture><source media=\"\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"all\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: 700px\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: -1px)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: 70000px)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: px)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: 700vw)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(color: red)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: 700px) or (min-width: 100px)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            "<picture><source media=\"(max-width: 700px); background: url(x)\" srcset=\"/a.svg\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+            // Invalid loading / decoding
+            "<img src=\"/a.svg\" alt=\"a\" loading=\"auto\">",
+            "<img src=\"/a.svg\" alt=\"a\" loading=\"LAZY\">",
+            "<img src=\"/a.svg\" alt=\"a\" loading=\"\">",
+            "<img src=\"/a.svg\" alt=\"a\" decoding=\"lazy\">",
+            "<img src=\"/a.svg\" alt=\"a\" decoding=\"ASYNC\">",
+            "<img src=\"/a.svg\" alt=\"a\" decoding=\"\">",
+            // Attributes on wrong tag
+            "<p loading=\"lazy\">a</p>",
+            "<p decoding=\"async\">a</p>",
+            "<picture><source srcset=\"/a.svg\" loading=\"lazy\"><img src=\"/a.svg\" alt=\"a\"></picture>",
+        ];
+        for h in bad {
+            let expected = check_trusted_html(h).map(|_| ());
+            assert!(expected.is_err(), "{h}");
+            assert_eq!(validate_trusted_html(h), expected, "{h}");
+        }
     }
 }
