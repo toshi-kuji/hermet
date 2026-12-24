@@ -73,7 +73,7 @@ If we’ve specified separate shared HTML for different kinds of members, the Ga
 
 A valid cached copy of the shared HTML in front of the Shared Renderer gives us a `HIT`. The Shared Renderer’s code for making the shared HTML doesn’t run that time. If there’s no usable copy and we get a `MISS`, the Shared Renderer prepares the page. These values come from Cloudflare’s cache status, which the Gate copies into `x-hermet-shared-renderer-cache` on the response. With `hermet dev` on your computer, you’ll mostly see `HIT` and `MISS`. In production you can see other values such as `EXPIRED`. Don’t expect one of those first two values on every response.
 
-Even pages that use `Cache::None` can have a cached copy. That setting asks the Shared Renderer to check the copy again each time before it’s used. For pages with a number of seconds set by `Cache::Ttl` and for pages using `.until_deploy()`, the cache starts empty on deployment.
+Even pages that use `Cache::None` can have a cached copy. That setting asks the Shared Renderer to check the copy again each time before it’s used. For pages with a number of seconds set by `Cache::Ttl` and for pages using `.until_deploy()`, the cache starts empty on deployment. The only exception is a `Cache::Ttl` page with `.keep_across_deploys(version)`.
 
 Meanwhile, the Server Island that looks up the cart count runs at the Gate. Even a `HIT` for the shared HTML containing the title and price leaves that job to do. How much can we share, and what do we make for each request? That’s the second distinction.
 

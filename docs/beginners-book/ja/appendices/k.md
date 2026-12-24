@@ -71,7 +71,7 @@ GateからShared Rendererへのページのリクエストは、パスをもと�
 
 Shared Rendererの手前で、共通HTMLの有効なキャッシュが見つかれば `HIT` です。その回、共通のHTMLを作るためのShared Rendererのコードは動きません。使えるキャッシュがなく `MISS` なら、Shared Rendererがページを用意します。この二つの値は、Gateがレスポンスの `x-hermet-shared-renderer-cache` に書き写した、Cloudflareのキャッシュの状態です。手元の `hermet dev` では `HIT` と `MISS` がおもに見えますが、本番では `EXPIRED` などほかの値も出ます。すべてのレスポンスに、必ずこの二つのどちらかが付くわけではありません。
 
-`Cache::None` を選んだページも、キャッシュを作らないわけではありません。作ったキャッシュを、使う前に毎回Shared Rendererに確かめ直してもらう指定です。また、`Cache::Ttl` で秒数を決めたページも、`.until_deploy()` のページも、デプロイするとキャッシュは空から始まります。
+`Cache::None` を選んだページも、キャッシュを作らないわけではありません。作ったキャッシュを、使う前に毎回Shared Rendererに確かめ直してもらう指定です。また、`Cache::Ttl` で秒数を決めたページも、`.until_deploy()` のページも、デプロイするとキャッシュは空から始まります。例外は、`Cache::Ttl` に `.keep_across_deploys(version)` を付けたページだけです。
 
 一方、カートの冊数を調べるのはGateで動くServer Islandです。書名と価格の入った共通HTMLが `HIT` でも、この仕事は残ります。どこまでを共有し、どこをリクエストごとに作るか。この境目が二つ目です。
 

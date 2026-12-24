@@ -147,7 +147,7 @@ Pass `next_label` to your HTML template as a field. Show it with a link only whe
 You can come back to this section after Chapters 14 and 25. Open [`examples/languages-checks/src/pages/contact.html`](../../../../examples/languages-checks/src/pages/contact.html) and [`examples/languages-checks/src/lib.rs`](../../../../examples/languages-checks/src/lib.rs) in your Hermet checkout. Follow a Japanese message from the contact form to the page that shows an input error.
 
 1. Find `{hermet:lang-field}` inside the POST form. It writes one hidden field, `hermet-lang`. For this page the value is `ja`.
-2. Look for `Form::with_context` and the handler named `send`. If the field is missing, empty, repeated, or names an undeclared language, Hermet returns 400 before calling the handler. A visitor can change the field to another declared language. Use it for display only. Check membership and permissions separately.
+2. Look for `.form(Form::at("/checks/contact", send))` and the handler named `send`. If the field is missing, empty, repeated, or names an undeclared language, Hermet returns 400 before calling the handler. A visitor can change the field to another declared language. Use it for display only. Check membership and permissions separately.
 3. Find `state.worded(wording(ctx.locale()))`. The site supplies the words for each error. With `ctx.invalid_page`, the visitor sees the form again in that language, with status 422.
 
 Now search the same Rust file for `.with_locale::<Lang>()`. The email login uses the language of the address form for the email. If login began on a members’ page, a validated `next` takes the reader back to that page, even if the language of the code form changed.
