@@ -22,7 +22,7 @@ If the user edits the input or starts another search while a request is in fligh
 3. Which line ensures that `<b>` inside a book title renders as literal text rather than an HTML tag?
 4. A user searches for `入門`, immediately searches for `Rust`, sees *Rust for Beginners*, and then the earlier `入門` request fails with a network error. What stays on screen, and where is that decided?
 5. If the server returns HTTP 200 with valid JSON `{"titles":"入門"}`, should the UI display “2 found” because the string has two characters?
-6. If you open `/api/books?q=Rust` twice in a row, does the second response come from the Renderer cache as in Chapter 10?
+6. If you open `/api/books?q=Rust` twice in a row, does the second response come from the Shared Renderer cache as in Chapter 10?
 
 ### Answers and explanations
 
@@ -31,7 +31,7 @@ If the user edits the input or starts another search while a request is in fligh
 3. `item.textContent = title;`. Creating `<li>` with `document.createElement("li")` and assigning the title to `textContent` guarantees plain-text rendering.
 4. *Rust for Beginners* stays on screen. Checking `if (mine !== turn) return;` inside `catch` suppresses even error messages from outdated requests.
 5. No. `Array.isArray(reply.titles)` returns `false`, so the UI displays `"Unexpected response format."` Even a single result must follow the array contract `{"titles":["入門"]}`.
-6. No. Endpoints registered with `Api::get` respond directly at the Gate without passing through the Renderer, so they are never stored in the shared Renderer cache. Responses include `Cache-Control: private, no-store` and invoke `search` on every request.
+6. No. Endpoints registered with `Api::get` respond directly at the Gate without passing through the Shared Renderer, so they are never stored in the Shared Renderer cache. Responses include `Cache-Control: private, no-store` and invoke `search` on every request.
 
 ### Key terms
 

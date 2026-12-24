@@ -6,7 +6,7 @@ In our local bookstore project, that single swap corresponded to one `hermet dev
 ### From KV writes to page rendering
 
 - **Bindings and keys**: We bound the `NOTICES` namespace in `cloudflare.rs` and stored the announcement under the `banner` key. Because keys are case-sensitive, both the binding name and key name must match exactly.
-- **Reading as shared data**: We registered `.shared_kv(NOTICES)` in `src/manifest.rs` (scoped to the entire `App` and namespace) and read `banner` in `/notice` via `shared.kv_text(NOTICES, "banner")`.
+- **Reading as shared data**: We registered `.shared_kv(NOTICES)` in `src/manifest.rs` (scoped to the entire `App` and namespace) and read `banner` in `/notice` via `ctx.shared().kv_text(NOTICES, "banner")`.
 - **Missing keys vs. read errors**: When a key is missing or expired, `/notice` returns HTTP `200` with a fallback message. When the KV read itself fails, `?` propagates an error so Hermet returns an uncached HTTP `500`.
 - **Local persistence**: Your local `bookshop/banner` project currently has `/notice` set back to `Cache::None`, the short story collections notice saved in `banner` without a TTL, and the server stopped. KV values persist across restarts in `.hermet/dev/default/state` (shown on the `Storage:` line).
 
@@ -14,7 +14,7 @@ When troubleshooting locally, use CLI `list` and `get` to inspect KV state and c
 
 ### Caching and eventual consistency
 
-- **Page cache**: With `Cache::Ttl(300)`, requests returning `x-hermet-renderer-cache: HIT` skip `load` and continue serving cached HTML even after KV is updated.
+- **Page cache**: With `Cache::Ttl(300)`, requests returning `x-hermet-shared-renderer-cache: HIT` skip `load` and continue serving cached HTML even after KV is updated.
 - **Eventual consistency and purges**: In Cloudflare production, KV’s own edge cache (60-second default) sits beneath the page cache. Purging a page immediately after writing to KV can still recache a stale value if KV propagation has not finished, so use KV for data that tolerates brief delay.
 - **Production writes**: While this chapter used CLI commands for writes, production sites update KV from an admin form handler or a scheduled job (covered in Chapter 23).
 

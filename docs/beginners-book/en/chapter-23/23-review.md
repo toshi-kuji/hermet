@@ -51,7 +51,7 @@ All data in Part 5 is shared data—every visitor sees the same content, which a
 3. Either the job returned an error logged to the server terminal, or the job succeeded without error but skipped the insert via `ON CONFLICT(issue) DO NOTHING` because that `issue` already existed. Check both server logs and D1.
 4. `ORDER BY issue DESC LIMIT 1` in `src/pages/arrivals.rs`. Sorting by `received` would risk displaying a late-arriving old report as the latest.
 5. No. `ON CONFLICT(issue) DO NOTHING` ignores rows with an existing `issue` and preserves the original row. If corrections reuse report numbers, the schema and update SQL must be redesigned.
-6. `hermet check --full` fails to compile with `no method named until_deploy`, and the server will not start. Dynamic pages taking `Shared` cannot use `.until_deploy()`; to cache them, use `Cache::Ttl` with an acceptable staleness window.
+6. `hermet check --full` fails to compile with `no method named until_deploy`, and the server will not start. Dynamic pages taking `context::Page` cannot use `.until_deploy()`; to cache them, use `Cache::Ttl` with an acceptable staleness window.
 
 ### Key terms
 
@@ -70,12 +70,12 @@ All data in Part 5 is shared data—every visitor sees the same content, which a
 | 23-3 | `CURRENT_TIMESTAMP` | SQL default inserting the current UTC date and time on row creation |
 | 23-3 | Selecting all columns | Using `SELECT *` to retrieve every column of a table |
 | 23-3 | `hermet dev cron` | Command sending a one-time Cron Trigger manually to a running local server |
-| 23-4 | `CronDeps` | Dependency handle passed to scheduled job handlers for accessing D1 and KV |
+| 23-4 | `context::Cron` | Type of the context received by a scheduled job, for accessing D1, KV, and more |
 | 23-4 | `.kv` | Method retrieving a named KV handle from `bindings()` |
 | 23-4 | `get` | KV method targeting a key for reading |
 | 23-4 | `text` | KV method reading a key’s value as a string |
 | 23-4 | Unit type | Rust type `()` representing the absence of a return value |
-| 23-4 | `shared_d1` | `CronDeps` method retrieving a registered shared D1 binding with write access |
+| 23-4 | `shared_d1` | `context::Cron` method retrieving a registered shared D1 binding with write access |
 | 23-4 | `ON CONFLICT(issue) DO NOTHING` | SQL clause skipping an insert when primary key `issue` already exists |
 | 23-4 | `.cron` | Method registering a scheduled job handler on the app |
 | 23-5 | `#[event(scheduled)]` | Attribute marking the entry point function for Cron Triggers |
@@ -90,7 +90,7 @@ All data in Part 5 is shared data—every visitor sees the same content, which a
 | 23-6 | `AS` | SQL clause aliasing a computed column |
 | 23-6 | `DESC` | SQL modifier sorting values in descending order |
 | 23-6 | `LIMIT 1` | SQL clause restricting query output to at most one row |
-| 23-6 | `shared_kv` (`CronDeps`) | Method retrieving a registered shared KV binding with write access |
+| 23-6 | `shared_kv` (`context::Cron`) | Method retrieving a registered shared KV binding with write access |
 | 23-7 | `map_err` | Method transforming an error value only when a `Result` is `Err` |
 
 ### On to the next chapter

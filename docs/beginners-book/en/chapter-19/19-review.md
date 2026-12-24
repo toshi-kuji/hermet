@@ -74,7 +74,7 @@ When designing a schema, consider future reporting and audit requirements before
 
 | First seen | Term | Summary |
 |---|---|---|
-| 19-2 | `d1` | Method on `deps.bindings()` to obtain a named D1 database handle |
+| 19-2 | `d1` | Method on `ctx.bindings()` to obtain a named D1 database handle |
 | 19-2 | `worker::D1Database` | Rust type for executing SQL against D1 on Workers |
 | 19-2 | `?1` | Numbered placeholder marking the first bound value in SQL |
 | 19-2 | Placeholder | Marker reserving a slot in SQL for a separately bound value (e.g., `?1`) |

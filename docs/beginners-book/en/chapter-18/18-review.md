@@ -69,12 +69,13 @@ When finished testing locally, stop the server with `Ctrl + C`.
 | 18-5 | `VALUES` | Clause listing column values in the same order as `INSERT INTO` |
 | 18-6 | `hermet dev d1` | Command for running SQL against the local dev server’s D1 database |
 | 18-6 | `--fresh` | Option that clears local state for the target mode and starts the dev server clean |
-| 18-7 | `Shared` | Read-only handle type passed by Hermet for reading data shared by all visitors |
+| 18-7 | `context::Page` | Type of the context received by the `load` of a shared page that reads a database or KV |
+| 18-7 | `Shared` | Read-only handle type returned by `ctx.shared()` for reading data shared by all visitors |
 | 18-7 | `.shared_d1()` | Manifest method registering a D1 binding as readable through `Shared` |
 | 18-8 | `u32` | Rust integer type covering 0 through 4,294,967,295 (non-negative only) |
 | 18-8 | Deserialization | Converting incoming external data into typed values inside a program |
 | 18-8 | `Deserialize` | Serde trait defining how incoming data maps into a Rust type |
-| 18-8 | `shared.all` | Method executing a SQL query and returning all matching rows for a shared page |
+| 18-8 | `ctx.shared().all` | Method executing a SQL query and returning all matching rows for a shared page |
 
 ### On to the next chapter
 
