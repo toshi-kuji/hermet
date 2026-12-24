@@ -132,7 +132,6 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
   .bk-brand span {font-size:12px;padding:0;border:none}
   .bk-tools a:first-child svg {display:none}
   .bk-tools {gap:14px}
-  .bk-tools button {width:28px}
 }
 @media (max-width:370px) { .bk-tools {gap:8px} .bk-row {width:calc(100% - 24px)} .bk-tools a svg {display:none} }
 
