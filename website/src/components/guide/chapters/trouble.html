@@ -134,7 +134,7 @@
 <li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
 <li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
 <li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>
-<li><code>{…}</code> in a form or API path</li>
+<li><code>{…}</code> in the path of a form, an <code>Api::post</code> or a webhook, or of an <code>Api::get</code> with a path alone</li>
 <li><code>.prerender()</code> or <code>.prerender_each(…)</code> on a page with a Server Island, <code>only_for</code>, <code>cloudflare_access</code> or <code>redirect_with</code></li>
 <li><code>.prerender()</code> on a path with a <code>&#123;…}</code> (write <code>.prerender_each(paths)</code>)</li>
 <li>A route at the same URL as a file in <code>public/</code> (<code>Page::at("/robots.txt", …)</code> and <code>public/robots.txt</code>, for example)</li>

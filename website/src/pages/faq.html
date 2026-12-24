@@ -206,7 +206,7 @@
       <section class="qa" id="canonical">
         <h3><a class="anchor" href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></h3>
         <p>Yes, once the site's public origin is declared in <code>cloudflare.rs</code> (<code>public_origin</code>). Hermet then writes <code>&lt;link rel="canonical"&gt;</code> on the pages, and <code>sitemap.xml</code> from the list of generated pages. The <code>load</code> of shared HTML does not receive the query string, so the canonical URL is the origin and the path.</p>
-        <p>A members-only page (<code>only_for</code>), an error page, and the page a form shows again after input it did not accept get no canonical URL. A page can name another URL, or none (<code>Page::canonical</code>). <code>sitemap.xml</code> lists the generated pages whose canonical URL is their own address.</p>
+        <p>A members-only page (<code>only_for</code>), a page with <code>cloudflare_access</code>, an error page, and the page a form shows again after input it did not accept get no canonical URL. A page can name another URL, or none (<code>Page::canonical</code>). <code>sitemap.xml</code> lists the generated pages whose canonical URL is their own address.</p>
         <p>Without the declaration, Hermet writes neither.</p>
         <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
       </section>

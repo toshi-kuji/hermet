@@ -3923,7 +3923,7 @@ impl<T: Future + 'static> LoadFuture for T {
 }
 
 /// What a `load` marked `#[hermet::build_time]` returns. A site does not name it: `Page::at` takes the function, and
-/// `load(params).await` gives what the function was written to return.
+/// awaiting what it returns gives what the function was written to return.
 ///
 /// It is not a future itself, which is how `Page::at` tells such a `load` from any other, and why a `PageBody` does
 /// not take one (a page whose `load` exists only at build time has nothing a `PageBody` is for: no Server Island, no
@@ -4912,7 +4912,8 @@ impl<Lc> Page<Lc> {
     ///
     /// When the site declares its public origin (`Config::public_origin` in cloudflare.rs), every page gets
     /// `<link rel="canonical" href="<origin><path>">` in its `<head>`: the page's own address, without the query string
-    /// (a page does not receive it, so the query does not change the page). A page with `only_for` gets none. This
+    /// (a page does not receive it, so the query does not change the page). A page with `only_for` or
+    /// `cloudflare_access` gets none. This
     /// changes that for one page:
     /// - `Some(Url::local("/notes/hello"))`: another page of this site (two routes with the same content). Written with the origin;
     /// - `Some(Url::https("https://first.example/post"))`: another site (content first published there);
