@@ -349,9 +349,9 @@ jobs:
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8802 / default python3 tests/local.py
           python3 tests/kept.py
-      # Pages and APIs behind Cloudflare Access (cloudflare_access; Issue #136), in the test site examples/access-checks.
+      # Pages, forms and APIs behind Cloudflare Access (cloudflare_access; Issue #136), in the test site examples/access-checks.
       # tests/verify.mjs runs the built Worker in workerd with a stand-in for the team's keys: which tokens are let in,
-      # and the keys over time. tests/dev.mjs starts hermet dev without and with --access-email: no one is let in until a
+      # the keys over time, and that people who share a cached page each see themselves alone in its Server Islands. tests/dev.mjs starts hermet dev without and with --access-email: no one is let in until a
       # person is named, and nothing of the stand-in is in the build. Nothing reaches Cloudflare
       - name: Cloudflare Access - the tokens let in, the team's keys, and hermet dev --access-email (tests/verify.mjs, tests/dev.mjs)
         working-directory: examples/access-checks

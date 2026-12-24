@@ -110,7 +110,7 @@ const USAGE: &str = "Usage:
       declared as renamed or deleted is not renamed or deleted here: that is done at Cloudflare, by hermet deploy.
       Requests are answered for localhost, 127.0.0.1 and [::1] only; another host name gets 403. --allow-host <name>
       (may be repeated) adds a name the local site is opened under (a name in the hosts file, a tunnel).
-      Pages and APIs with cloudflare_access answer 403 here. --access-email <address> lets every request in as that
+      Pages, forms and APIs with cloudflare_access answer 403 here. --access-email <address> lets every request in as that
       person: a stand-in for Cloudflare Access signs the token, with a key made in memory for the run, and the Worker
       checks it as it checks a real one.
       While it runs, a change in the site folder (or under a --watch <path>, which may be given several times) is

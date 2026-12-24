@@ -660,6 +660,15 @@ impl<L: SiteLocale> ServerIsland<L> {
         self.session.as_ref()
     }
 
+    /// The person Cloudflare Access let in to this page ([`crate::Page::cloudflare_access`]), or to the form that shows
+    /// this page again for input that was not accepted ([`crate::cloudflare_access`]).
+    ///
+    /// `None` on a page without `cloudflare_access`, whoever asks: the same Island can be on both, and a token of Access
+    /// that no application of the page has checked says nothing.
+    pub fn identity(&self) -> Option<&crate::AccessIdentity> {
+        self.deps.identity()
+    }
+
     /// The values of the `{name}` parts of the page's route.
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -787,6 +796,69 @@ impl<L: Locale> Form<L> {
 
     /// As [`Form::invalid_page`], for a view put in the site's layout: `layout` receives the view as a
     /// [`crate::PageMain`] and returns the whole document, as [`crate::InvalidPage::in_layout`] does.
+    pub fn invalid_page_in_layout<V, U, M>(&self, view: V, layout: M) -> crate::InvalidPage
+    where
+        V: crate::Template,
+        U: crate::Template + crate::DocumentTemplate,
+        M: FnOnce(crate::PageMain<V>) -> U,
+    {
+        crate::InvalidPage::in_layout_in(self.locale, view, layout)
+    }
+}
+
+/// What the handler of a form at [`crate::cloudflare_access`] receives, beside the form's values ([`crate::FormData`]).
+///
+/// As [`Form`], with the person Cloudflare Access let in, in place of the session. There is no `session()`: a session of
+/// the site plays no part here. On a site with languages, `context::AccessForm<Lang>` has the language as `Form<Lang>` has.
+pub struct AccessForm<L: SiteLocale = NoLocale> {
+    deps: crate::Deps,
+    identity: std::rc::Rc<crate::AccessIdentity>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    locale: L::Current,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl<L: SiteLocale> AccessForm<L> {
+    pub(crate) fn new(deps: crate::Deps, identity: std::rc::Rc<crate::AccessIdentity>, locale: L::Current) -> Self {
+        AccessForm { deps, identity, locale, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
+    /// calling the handler.
+    pub fn identity(&self) -> &crate::AccessIdentity {
+        &self.identity
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.purge(…)`, and the others. `ctx.sessions()` is about the
+/// site's own sessions, such as `revoke_user` for a member; it says nothing of the person here.
+impl<L: SiteLocale> std::ops::Deref for AccessForm<L> {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
+    }
+}
+
+#[cfg(feature = "locales")]
+impl<L: Locale> AccessForm<L> {
+    /// The language of the page the form was sent from, as [`Form::locale`].
+    pub fn locale(&self) -> L {
+        self.locale
+    }
+
+    /// The page to show for input that was not accepted, in the form's language, as [`Form::invalid_page`]. Its Server
+    /// Islands have the person of this form (`ctx.identity()`).
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+        crate::InvalidPage::of_in(self.locale, document)
+    }
+
+    /// As [`AccessForm::invalid_page`], for a view put in the site's layout, as [`Form::invalid_page_in_layout`].
     pub fn invalid_page_in_layout<V, U, M>(&self, view: V, layout: M) -> crate::InvalidPage
     where
         V: crate::Template,

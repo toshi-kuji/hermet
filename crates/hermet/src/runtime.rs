@@ -1340,12 +1340,15 @@ pub(crate) struct GetDeps {
     bindings: Bindings,
     cookie_header: Option<String>,
     login_url: Option<Url>,
+    /// For a Server Island ([`context::ServerIsland::identity`]): who Cloudflare Access let in to the page, or to the form
+    /// that shows it again. `None` everywhere else
+    access: Option<std::rc::Rc<crate::AccessIdentity>>,
 }
 
 impl GetDeps {
     /// For the function of a WebSocket route, which receives what a GET handler receives.
     pub(crate) fn new(bindings: Bindings, cookie_header: Option<String>) -> Self {
-        GetDeps { bindings, cookie_header, login_url: None }
+        GetDeps { bindings, cookie_header, login_url: None, access: None }
     }
 
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
@@ -1353,6 +1356,10 @@ impl GetDeps {
     /// but only Islands have a value, so it is only here now).
     pub(crate) fn login_url(&self) -> Option<&Url> {
         self.login_url.as_ref()
+    }
+
+    pub(crate) fn identity(&self) -> Option<&crate::AccessIdentity> {
+        self.access.as_deref()
     }
 
     /// The site's D1, KV, secrets, and variables (same as `Deps::bindings`).
@@ -2218,6 +2225,8 @@ pub struct Form<Lc = NoLocale> {
 struct FormRoute {
     pattern: Pattern,
     handle: WriteFn,
+    /// Of a form at [`cloudflare_access`]
+    access: Option<AccessGuard>,
     only_for: Option<Vec<Member>>,
     limits: Vec<crate::Limit>,
 }
@@ -2255,19 +2264,51 @@ pub trait WithLanguages {}
 impl<L: Locale> WithLanguages for L {}
 
 /// What `Form::at` takes first: the path (`"/contact"`), or, on a site with languages, the path from [`Routes::form`],
-/// whose handler reads the language. `Lc` is inferred.
+/// whose handler reads the language. Either can be in [`cloudflare_access`]`(STAFF, …)`. `Lc` is inferred.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a path `Form::at` takes",
     label = "not a path",
-    note = "write the path (`\"/contact\"`, or `&path` for a `String`); on a site with languages, `routes.form(\"/contact\")` with `let routes = site.routes();` for a closure that reads the language"
+    note = "write the path (`\"/contact\"`, or `&path` for a `String`); on a site with languages, `routes.form(\"/contact\")` with `let routes = site.routes();` for a closure that reads the language; for the people Cloudflare Access lets in, `cloudflare_access(STAFF, …)` around either"
 )]
-pub trait FormRoutePath<Lc> {
+pub trait FormRoutePath<Lc: SiteLocale> {
+    /// What the handler receives: `context::Form`, or `context::AccessForm` at `cloudflare_access(…)`
+    #[doc(hidden)]
+    type Context: 'static;
     #[doc(hidden)]
     fn form_path(&self) -> &str;
+    #[doc(hidden)]
+    fn guard(&self) -> FormGuard {
+        FormGuard(None)
+    }
+    /// `None` when Cloudflare Access let no one in, whom the Gate has answered before the body was read ([`write`])
+    #[doc(hidden)]
+    fn context(deps: Deps, session: Option<Session>, locale: Lc::Current) -> Option<Self::Context>;
 }
-impl<Lc, T: AsRef<str> + ?Sized> FormRoutePath<Lc> for &T {
+/// The guard of a form's path, if it has one.
+#[doc(hidden)]
+pub struct FormGuard(Option<AccessGuard>);
+
+impl<Lc: SiteLocale, T: AsRef<str> + ?Sized> FormRoutePath<Lc> for &T {
+    type Context = context::Form<Lc>;
     fn form_path(&self) -> &str {
         self.as_ref()
+    }
+    fn context(deps: Deps, session: Option<Session>, locale: Lc::Current) -> Option<Self::Context> {
+        Some(context::Form::new(deps, session, locale))
+    }
+}
+/// `P` is a path of its own, not another `cloudflare_access(…)`: a form has one application.
+impl<Lc: SiteLocale, P: FormRoutePath<Lc, Context = context::Form<Lc>>> FormRoutePath<Lc> for AccessRoute<P> {
+    type Context = context::AccessForm<Lc>;
+    fn form_path(&self) -> &str {
+        self.path.form_path()
+    }
+    fn guard(&self) -> FormGuard {
+        FormGuard(Some(AccessGuard::new(self.app)))
+    }
+    fn context(mut deps: Deps, _: Option<Session>, locale: Lc::Current) -> Option<Self::Context> {
+        let identity = deps.access.take()?;
+        Some(context::AccessForm::new(deps, identity, locale))
     }
 }
 
@@ -2277,9 +2318,13 @@ pub struct FormPath<'a, L> {
     path: &'a str,
     _locale: std::marker::PhantomData<fn() -> L>,
 }
-impl<L> FormRoutePath<L> for FormPath<'_, L> {
+impl<L: SiteLocale> FormRoutePath<L> for FormPath<'_, L> {
+    type Context = context::Form<L>;
     fn form_path(&self) -> &str {
         self.path
+    }
+    fn context(deps: Deps, session: Option<Session>, locale: L::Current) -> Option<Self::Context> {
+        Some(context::Form::new(deps, session, locale))
     }
 }
 
@@ -2334,18 +2379,60 @@ use hermet::{App, Form, Reject};
 fn add(site: App<Lang>) -> App<Lang> { site.form(Form::at("/contact", |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) })) }
 ```
 "#)]
+    ///
+    /// **At [`cloudflare_access`]`(STAFF, "/staff/price")`** the form is for the people an application of Cloudflare Access
+    /// lets in: anyone else gets 403 before the body is read. The handler receives [`context::AccessForm`], whose
+    /// `identity()` says who it is, and which has no `session()`. On a site with languages the path inside is written as
+    /// above, `cloudflare_access(STAFF, routes.form("/staff/price"))`, and the context is `context::AccessForm<Lang>`.
+    ///
+    /// ```
+    /// use hermet::{cloudflare_access, AccessApp, App, Form, LocalUrl, Redirect, Reject};
+    /// const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+    /// fn add(app: App) -> App {
+    ///     app.form(Form::at(cloudflare_access(STAFF, "/staff/price"), |ctx, form| async move {
+    ///         let _price = form.get("price").ok_or(Reject::BadRequest)?;
+    ///         let _changed_by = ctx.identity().subject();
+    ///         Ok(Redirect::to(LocalUrl::new("/staff").ok_or(Reject::BadRequest)?))
+    ///     }))
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// use hermet::{cloudflare_access, AccessApp, App, Form, Reject};
+    /// const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+    /// fn add(app: App) -> App {
+    ///     app.form(Form::at(cloudflare_access(STAFF, "/staff/price"), |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) }))
+    /// }
+    /// ```
+    #[cfg_attr(feature = "locales", doc = r#"
+```
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+use hermet::{cloudflare_access, AccessApp, App, Form, Reject};
+const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+fn add(site: App<Lang>) -> App<Lang> {
+    let routes = site.routes();
+    site.form(Form::at(cloudflare_access(STAFF, routes.form("/staff/price")), |ctx, _form| async move {
+        let (_, _): (Lang, &str) = (ctx.locale(), ctx.identity().email());
+        Err(Reject::BadRequest)
+    }))
+}
+```
+"#)]
     pub fn at<R, F, Fut>(route: R, handle: F) -> Self
     where
         R: FormRoutePath<Lc>,
-        F: Fn(context::Form<Lc>, FormData) -> Fut + 'static,
+        F: Fn(R::Context, FormData) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
     {
         // Only the part that calls the handler and boxes the result is duplicated per handler type.
         // The 400 for an unreadable body and building the 303 response live in one place, form_response (keeps the Wasm small. 2026-11-21)
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            form_response(Lc::read_form(&body, |locale, form| Box::pin(handle(context::Form::new(deps, session, locale), form))))
+            form_response(Lc::read_form(&body, |locale, form| match R::context(deps, session, locale) {
+                Some(ctx) => Box::pin(handle(ctx, form)),
+                None => Box::pin(async { Err(Reject::Forbidden) }),
+            }))
         });
-        Form { route: FormRoute { pattern: fixed_write_path(route.form_path()), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+        Form { route: FormRoute { pattern: fixed_write_path(route.form_path()), handle, access: route.guard().0, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
     }
 }
 
@@ -2407,7 +2494,8 @@ impl<Lc> Form<Lc> {
     /// Only these member types can send it (the same list as a page's `only_for`). The Gate decides before the body is read
     /// and the handler is called. Another member type gets 403. A guest is sent to the login page with a 303 (`App::guest_redirect`;
     /// `next` is the page the form was sent from), or gets 401 on a site without one: what was typed is not kept either way.
-    /// Without `only_for`, the handler is called for everyone, guests included, and decides itself.
+    /// Without `only_for`, the handler is called for everyone, guests included, and decides itself. A form at
+    /// [`cloudflare_access`] with `.only_for(…)` as well needs both: Access is asked first.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.route.only_for = Some(members.into_iter().collect());
         self
@@ -4786,7 +4874,8 @@ impl<Lc> Page<Lc> {
     /// ```
     ///
     /// - **The HTML is one for everyone let in**, and it is cached: the page's `load` is not told who asks. What is about the
-    ///   person comes from an API at [`cloudflare_access`], whose `ctx.identity()` says who it is
+    ///   person comes from a Server Island of the page ([`context::ServerIsland::identity`]), or from an API at
+    ///   [`cloudflare_access`]
     /// - It says nothing of [`Member`]. A page with `.only_for(…)` as well needs both
     /// - A page generated at build time (`.prerender()`) cannot have it, and neither can one with `.keep_across_deploys(…)`:
     ///   the manifest stops. Static Assets serves a generated page without calling the Gate
@@ -5127,16 +5216,17 @@ pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> Logged
     LoggedInRoute { path, only_for: Some(members.into_iter().collect()) }
 }
 
-/// The path of an API for someone Cloudflare Access let in ([`cloudflare_access`]).
+/// The path of an API or a form for someone Cloudflare Access let in ([`cloudflare_access`]).
 #[must_use]
 pub struct AccessRoute<P> {
     app: crate::AccessApp,
     path: P,
 }
 
-/// The path of an API for the people an application of Cloudflare Access lets in, for [`Api::get`] and [`Api::post`]:
-/// anyone else gets 403, and the handler receives [`context::AccessApiGet`] or [`context::AccessApiPost`], whose
-/// `identity()` says who it is ([`AccessIdentity`](crate::AccessIdentity)). Never cached.
+/// The path of an API or a form for the people an application of Cloudflare Access lets in, for [`Api::get`],
+/// [`Api::post`] and [`Form::at`]: anyone else gets 403, and the handler receives [`context::AccessApiGet`],
+/// [`context::AccessApiPost`] or [`context::AccessForm`], whose `identity()` says who it is
+/// ([`AccessIdentity`](crate::AccessIdentity)). Never cached.
 ///
 /// ```
 /// use hermet::{cloudflare_access, AccessApp, Api, Json, Reject, Text};
@@ -5570,7 +5660,7 @@ pub(crate) struct AppCore {
     apis: Vec<Api>,
     cached: Vec<CachedApi>,
     logged_in: Vec<LoggedInApi>,
-    /// The applications of Cloudflare Access that pages and APIs name, in the order they were added to the `App`
+    /// The applications of Cloudflare Access that pages, forms and APIs name, in the order they were added to the `App`
     /// (`<team>/<AUD tag>, …`, with repeats): the answer to the check of the manifest says them, for the stand-in of
     /// `hermet dev`. Neither part is a secret
     access_apps: String,
@@ -6976,6 +7066,7 @@ impl<L: SiteLocale> App<L> {
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "form", &form.route.pattern);
         }
+        self.guarded(form.route.access.as_ref());
         self.core.forms.push(form.route);
         self
     }
@@ -7163,7 +7254,7 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    /// Notes the application of a guard, when a page or an API with one is added.
+    /// Notes the application of a guard, when a page, a form or an API with one is added.
     fn guarded(&mut self, guard: Option<&AccessGuard>) {
         if let Some(guard) = guard {
             (guard.name)(guard.app, &mut self.core.access_apps);
@@ -7672,9 +7763,7 @@ fn island_outcome_html(outcome: Option<Result<Option<String>>>) -> Option<String
 #[allow(clippy::too_many_arguments)]
 fn spawn_islands(
     islands: &[Island],
-    bindings: Bindings,
-    cookie_header: Option<String>,
-    login_url: Option<Url>,
+    deps: GetDeps,
     session: Option<Session>,
     params: RouteParams,
     raw_query: Option<&str>,
@@ -7689,7 +7778,7 @@ fn spawn_islands(
         let name = island.name;
         // Made and polled in the page's language: the Island's view writes it ({hermet:lang-field} in a form it shows)
         let fut = crate::locale::island_in(lang, || (island.render)(
-            GetDeps { bindings: bindings.clone(), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
+            deps.clone(),
             session.clone(),
             params.clone(),
             // Only the names this Island declared, from the page's query (the Shared Renderer gets none of it)
@@ -8114,10 +8203,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     }
     // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Shared Renderer status checks still run the same as for GET
     let is_head = req.method() == Method::Head;
-    // Who Cloudflare Access let in: before the session, the Shared Renderer and any Island
+    // Who Cloudflare Access let in: before the session, the Shared Renderer and any Island. The Islands are told who it is.
+    // The Shared Renderer is not: what it renders is cached for everyone let in
+    let mut access = None;
     if let Some(guard) = &page.access {
-        if let Err(refused) = (guard.check)(req.headers(), &path).await {
-            return refused;
+        match (guard.check)(req.headers(), &path).await {
+            Ok(identity) => access = Some(identity),
+            Err(refused) => return refused,
         }
     }
     let session_need = page_session_need(page, is_head);
@@ -8222,9 +8314,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             } else {
                 spawn_islands(
                     &page.body.islands,
-                    app.bindings(&env),
-                    cookie_header,
-                    login_url,
+                    GetDeps { bindings: app.bindings(&env), cookie_header, login_url, access },
                     session,
                     params,
                     url.query(),
@@ -8293,7 +8383,6 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 None => path.clone(),
             };
             let login_url = app.login_link(&path, &next);
-            let bindings = app.bindings(&env);
             let islands = page.body.islands.clone();
             let islands_for_err = islands.clone();
             let timeout = app.core.island_timeout;
@@ -8304,6 +8393,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let sessions_cfg = app.core.sessions.clone();
             let session_env = env.clone();
             let session_cookie = cookie_header.clone();
+            let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url, access };
             let t_session_start = now_ms();
             let session_fut: Boxed<Result<Option<Session>>> = Box::pin(async move {
                 let (_, session) = load_session(sessions_cfg.as_deref(), &session_env, session_cookie.as_deref()).await?;
@@ -8318,9 +8408,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 move |session| {
                     spawn_islands(
                         &islands,
-                        bindings,
-                        cookie_header,
-                        login_url,
+                        deps,
                         session,
                         params,
                         query_str.as_deref(),
@@ -8442,8 +8530,13 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     };
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
     let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
+    let guard = match &route {
+        Kind::Form(f) => f.access.as_ref(),
+        Kind::Api(_, Caller::Access(guard), _) => Some(guard),
+        Kind::Api(..) => None,
+    };
     let mut access = None;
-    if let Kind::Api(_, Caller::Access(guard), _) = &route {
+    if let Some(guard) = guard {
         match (guard.check)(headers, path).await {
             Ok(identity) => access = Some(identity),
             Err(refused) => return refused,
@@ -8514,7 +8607,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     };
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
-    let for_islands = (session.clone(), cookie_header.clone());
+    let for_islands = (session.clone(), cookie_header.clone(), access.clone());
     let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access }, session, body);
     // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
     // is known, from the call that makes it to its end (crate::locale::Watched)
@@ -8534,7 +8627,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
                 console_error!("POST {path}: the page shown for input that was not accepted: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
                 return plain(500, "Internal Server Error");
             }
-            invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await
+            invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, for_islands.2, referer.as_deref(), &self_origin).await
         }
         Err(reject) => reject_response(path, reject),
     }
@@ -8559,6 +8652,7 @@ async fn invalid_response(
     page: InvalidPage,
     session: Option<Session>,
     cookie_header: Option<String>,
+    access: Option<std::rc::Rc<crate::AccessIdentity>>,
     referer: Option<&str>,
     self_origin: &str,
 ) -> Result<Response> {
@@ -8593,6 +8687,7 @@ async fn invalid_response(
         None => path.to_string(),
     };
     let login_url = app.form_login_link(path, &form_next, app.find(path).is_some(), referer, self_origin);
+    let deps = GetDeps { bindings: app.bindings(env), cookie_header, login_url, access };
     let t0 = now_ms();
     let timeout = app.core.island_timeout;
     let page_scripts = app.core.generated.page_scripts;
@@ -8607,7 +8702,7 @@ async fn invalid_response(
         #[cfg(not(feature = "locales"))]
         let language = ();
         let fut = crate::locale::island_in(language, || (island.render)(
-            GetDeps { bindings: app.bindings(env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
+            deps.clone(),
             session.clone(),
             // No path values: a form's path is fixed (no {param}: fixed_write_path). So the page shown here is meant to
             // be the form's own page. A page of another path whose Islands read its {param} (a product page shown by a
@@ -8753,7 +8848,7 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
         (None, Some(session)) => Who::User(session),
         (None, None) => return plain(401, "Unauthorized"),
     };
-    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
+    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None, access: None };
     let ctx = PrivateCall { deps, who, params, query };
     let load = match &api.load {
         PrivateLoad::File(load) => load,
@@ -9429,7 +9524,7 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
-    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
+    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None, access: None };
     match in_site(app, || handle(deps, session, query)).await {
         Ok(response) => Ok(response),
         Err(reject) => reject_response(path, reject),
@@ -10327,10 +10422,12 @@ mod tests {
         let get = |app| Api::get(cloudflare_access(app, "/orders/{id}"), |ctx| async move { Text::json(&ctx.params().require("id")?).map(Some).map_err(Reject::from) });
         let page = |app| Page::at("/staff", login_load).cache(Cache::Ttl(60)).cloudflare_access(app);
         let post = |app| Api::post(cloudflare_access(app, "/price"), |ctx, _body| async move { Ok(Json::new(ctx.identity().subject().to_string())) });
+        let form = |app| Form::at(cloudflare_access(app, "/note"), |ctx, _form| async move { let _ = ctx.identity(); Err(Reject::BadRequest) });
         let teams = |app: App| app.core.access_apps.split(", ").map(|named| named.split('/').next().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(teams(App::new(&GENERATED).api(get(ELSEWHERE)).page(page(STAFF)).api(post(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
         assert_eq!(teams(App::new(&GENERATED).api(post(ELSEWHERE)).page(page(STAFF)).api(get(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
         assert_eq!(teams(App::new(&GENERATED).page(page(STAFF)).api(post(ELSEWHERE)).api(get(STAFF))), ["bookstore", "elsewhere", "bookstore"]);
+        assert_eq!(teams(App::new(&GENERATED).form(form(ELSEWHERE)).page(page(STAFF))), ["elsewhere", "bookstore"]);
         let app = App::new(&GENERATED).page(Page::at("/", login_load).cache(Cache::Ttl(60))).api(Api::get(logged_in("/me"), |ctx| async move { Text::json(&ctx.session().user.id).map_err(Reject::from) }));
         assert_eq!(app.core.access_apps, "");
     }

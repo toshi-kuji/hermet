@@ -18,7 +18,7 @@
 //!    - each R2 binding: a bucket kept the same way (`r2.js`; compared with Wrangler's local R2 by `tests/r2/run.sh`);
 //!    - the Shared Renderer's cache and purge: kept in memory, between the Gate and the Shared Renderer (`entry.js`). `wrangler dev`
 //!      has neither; here a page is a MISS then a HIT, and `Purge` removes what it names;
-//!    - with `--access-email`, Cloudflare Access for the pages and APIs that name an application of it (`access.js`): a
+//!    - with `--access-email`, Cloudflare Access for the pages, forms and APIs that name an application of it (`access.js`): a
 //!      token for that person, signed with a key made in memory for the run, which the built Worker checks as it checks a
 //!      real one. Without the option no one is let in, as where Access guards nothing.
 //! 4. For each D1 binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied, with the same
@@ -1099,10 +1099,10 @@ fn email_address(value: &str) -> Result<String, String> {
 /// `None` for a site that names none, started without the option.
 fn access_lines(apps: &[(String, String)], email: Option<&str>) -> Option<String> {
     let Some((team, _)) = apps.first() else {
-        return email.map(|email| format!("Cloudflare Access: --access-email {email} changes nothing: no page or API here has cloudflare_access"));
+        return email.map(|email| format!("Cloudflare Access: --access-email {email} changes nothing: no page, form or API here has cloudflare_access"));
     };
     let Some(email) = email else {
-        return Some("Cloudflare Access: no one is let in, so pages and APIs with cloudflare_access answer 403. To open them as someone: hermet dev --access-email <address>".to_string());
+        return Some("Cloudflare Access: no one is let in, so pages, forms and APIs with cloudflare_access answer 403. To open them as someone: hermet dev --access-email <address>".to_string());
     };
     let others: std::collections::BTreeSet<&str> = apps.iter().map(|(team, _)| team.as_str()).filter(|other| other != team).collect();
     let others = if others.is_empty() { String::new() } else { format!(". Applications of another team ({}) answer 403 here", others.into_iter().collect::<Vec<_>>().join(", ")) };

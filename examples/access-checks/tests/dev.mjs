@@ -10,7 +10,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
-import { ask, done, is, pair, root, sign, wait } from "./worker.mjs";
+import { ask, done, is, pair, parts, root, sign, wait } from "./worker.mjs";
 
 const PORT = 8805, base = `http://127.0.0.1:${PORT}`;
 const CLERK = "clerk@example.com", OWNER = "owner@example.com";
@@ -46,6 +46,7 @@ rmSync(join(root, ".hermet", "dev"), { recursive: true, force: true });
 const built = contents(join(root, "build"));
 const get = (path, headers) => ask(base, path, null, { headers });
 const post = (path, body, headers) => ask(base, path, null, { body: JSON.stringify(body), headers });
+const note = (path, headers) => ask(base, path, null, { body: new URLSearchParams({ note: "a" }), headers });
 const login = async (user) => ({ cookie: (await post("/member/login", user)).headers.get("set-cookie")?.split(";")[0] });
 // A token signed with a key that is not the stand-in's, in the header Access writes
 const forged = { "cf-access-jwt-assertion": await sign(await pair(), "a", { email: OWNER }) };
@@ -55,11 +56,12 @@ let d = await dev();
 try {
   for (const path of ["/staff", "/staff/me.json", "/owners/me.json", "/elsewhere/me.json", "/staff/editors"]) is(`no one: GET ${path}`, (await get(path)).status, 403);
   is("no one: POST /staff/price", (await post("/staff/price", 7)).status, 403);
+  is("no one: the form at /staff/note", (await note("/staff/note")).status, 403);
   is("no one: a token the browser sends", [(await get("/staff", forged)).status, (await get("/staff/me.json", forged)).status], [403, 403]);
   is("the pages for everyone answer", (await get("/")).status, 200);
   const editor = await login("u-1");
   is("a member of the site is one there", (await get("/member/editor.json", editor)).text, '"u-1"');
-  is("and is no one of Access", [(await get("/staff", editor)).status, (await get("/staff/me.json", editor)).status], [403, 403]);
+  is("and is no one of Access", [(await get("/staff", editor)).status, (await get("/staff/me.json", editor)).status, (await note("/staff/editors/note", editor)).status], [403, 403, 403]);
   is("hermet dev says so", d.log().includes("Cloudflare Access: no one is let in"), true);
   const config = readFileSync(join(root, ".hermet", "dev", "default", "config.capnp"), "utf8");
   is("no stand-in runs", ["access.js", "globalOutbound", '"ACCESS"'].filter((word) => config.includes(word)), []);
@@ -83,11 +85,16 @@ try {
   is("the page, twice", pages.map((p) => [p.status, p.text.includes("For the staff"), p.text.includes(CLERK)]), [[200, true, false], [200, true, false]]);
   is("the person has no session of the site", [(await get("/member/me.json")).status, (await get("/member/editor.json")).status, (await get("/staff/editors")).status], [401, 401, 401]);
   const [one, two] = [await login("u-1"), await login("u-2")];
-  is("a page that asks for both", (await get("/staff/editors", one)).status, 200);
+  const both = await get("/staff/editors", one);
+  is("a page that asks for both, and its Server Islands", [both.status, parts(both.text).said], [200, [clerk.join(" "), clerk.join(" ")]]);
+  is("a form that asks for both", [(await note("/staff/editors/note")).status, (await note("/staff/editors/note", one)).headers.get("location")], [401, `/noted?who=${clerk[0]}&note=a`]);
   is("each API reads its own", [(await get("/staff/me.json", one)).text, (await get("/member/me.json", one)).text], [JSON.stringify(clerk), '"u-1"']);
   const counted = [];
   for (const who of [{}, one, two, {}, one]) counted.push((await get("/staff/limited.json", who)).status);
   is("a limit per client counts the person of Access, whatever session is beside it", counted, [200, 200, 200, 429, 429]);
+  counted.length = 0;
+  for (const who of [{}, one, two, {}, one]) counted.push((await note("/staff/limited", who)).status);
+  is("and so does a form's", counted, [303, 303, 303, 429, 429]);
 } finally {
   await d.stop();
 }
