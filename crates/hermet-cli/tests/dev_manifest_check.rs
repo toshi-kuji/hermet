@@ -459,3 +459,46 @@ fn dev_watch_failed_record_write_recovers_and_next_rebuild_succeeds() {
     let record_text = fs::read_to_string(&record_file).unwrap();
     assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
 }
+
+#[test]
+fn watch_does_not_restart_old_code_after_a_migration_failure() {
+    let (root, site, fake_workerd, path_env) = setup_site("migration");
+    let config = site.join("cloudflare.rs");
+    let source = fs::read_to_string(&config).unwrap().replace(
+        ".compatibility_date(\"2026-11-13\")",
+        ".compatibility_date(\"2026-11-13\").env(D1::binding(\"DB\"), bindings::d1().id(\"local-db\").name(\"test-db\"))",
+    );
+    fs::write(config, source).unwrap();
+    let migrations = site.join("db/migrations/DB");
+    fs::create_dir_all(&migrations).unwrap();
+    let dev_log = root.0.join("dev.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log = fs::File::create(&dev_log).unwrap();
+    let mut cli = ChildGuard(Some(
+        Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["dev", "--port", &port.to_string()])
+            .current_dir(&site)
+            .env("PATH", &path_env)
+            .env("HERMET_WORKERD_BIN", &fake_workerd)
+            .stderr(Stdio::from(log.try_clone().unwrap()))
+            .stdout(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    ));
+    let child = cli.0.as_mut().unwrap();
+    let timeout = Duration::from_secs(30);
+    wait_for_log(&dev_log, child, "Watching ", timeout);
+    assert!(http_get(port, "/").unwrap().0.contains("200"));
+
+    // The stand-in answers /apply without success. A preceding file could already have changed the schema.
+    let file = migrations.join("0001_test.sql");
+    fs::write(&file, "CREATE TABLE watch_test (id INTEGER);").unwrap();
+    let text = wait_for_log(&dev_log, child, "Waiting for the next change", timeout);
+    assert!(text.contains("0001_test.sql was refused") && text.contains("Nothing is served now"), "{text}");
+    assert!(http_get(port, "/").is_none());
+    assert!(!site.join(".hermet/dev/default/admin.json").exists());
+
+    fs::remove_file(file).unwrap();
+    wait_for_log_count(&dev_log, child, "Ready:", 2, timeout);
+    assert!(http_get(port, "/").unwrap().0.contains("200"));
+}

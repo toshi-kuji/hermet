@@ -1382,7 +1382,7 @@ impl Backup {
 /// Guards the transition in [`launch`] from stopping the previous server until the new server is committed.
 ///
 /// Any early return or `?` error drops the guard uncommitted, which stops and waits for the new child (if started),
-/// drains its stderr capture, restores any files moved by [`Backup::save_files`], and restarts the previous server.
+/// drains its stderr capture and, until migrations start, restores the old files and restarts the previous server.
 struct Transition<'a> {
     live: &'a mut Option<Live>,
     bin: &'a Path,
@@ -1445,13 +1445,17 @@ impl<'a> Transition<'a> {
         }
     }
 
+    fn discard_backup(&mut self) {
+        if let Some(backup) = self.backup.take() {
+            backup.cleanup();
+        }
+    }
+
     fn commit(mut self, signature: u64, admin_port: u16, token: String, admin_text: String) {
         self.committed = true;
         let child = self.child.take().expect("commit requires a started child");
         let admin_file = self.admin_file.take().expect("commit requires an admin file");
-        if let Some(backup) = self.backup.take() {
-            backup.cleanup();
-        }
+        self.discard_backup();
         *self.live = Some(Live { child, admin_file, signature, admin_port, token, admin_text });
     }
 }
@@ -1937,6 +1941,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     for binding in &d1_names {
         let from = dir.join("db").join("migrations").join(binding);
         let note = if from.is_dir() {
+            // The old Worker shares this database. Earlier migration files may already have
+            // committed when a later one fails, so its old schema cannot be restored from a file backup.
+            transition.discard_backup();
             match migrate(&admin, binding, &from) {
                 Ok((now, before)) => format!("{now} migration file(s) applied now, {before} before"),
                 Err(why) => return fail_stopped(format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
