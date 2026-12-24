@@ -76,7 +76,7 @@ After verifying, restore `vec![second, first]` back to `vec![first, second]` and
 
 ### On to the next chapter
 
-When someone opens a detail page directly, it passes through the same `.layout(layout)` as the home page, yet the store name “Hidamari Books” does not appear because it exists only in `home.html`. Shared headers, navigation, and footers belong in the common layout outside individual page templates.
+When someone opens a detail page directly, it passes through the same `.layout(layout("..."))` as the home page, yet the store name “Hidamari Books” does not appear because it exists only in `home.html`. Shared headers, navigation, and footers belong in the common layout outside individual page templates.
 
 In the next chapter, we set the bookstore aside temporarily and build a small portfolio site for Aki’s illustrations to learn shared layouts, CSS styling, and static assets across an entire site.
 
