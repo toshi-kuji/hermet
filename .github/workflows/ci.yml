@@ -25,7 +25,7 @@
 name: CI
 
 # The three sample content folders feed the generator, even for Markdown-only changes.
-# Website checks the site and book (including links to practice/src). Action pins checks
+# Website checks the site and book (including links to practice/). Action pins checks
 # docs/ci-examples. Release steps runs the release scripts' tests when their code or
 # workflows change. Keep new scripts in CI unless another workflow covers them.
 # Manual runs (workflow_dispatch) always run everything.

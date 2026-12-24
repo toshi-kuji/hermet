@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-# Section 2-7 in both editions uses this same starting site. This builds it with the
-# hermet on PATH and the crates of this checkout (--hermet-path, as the book does), so
-# a change to Hermet that breaks the practice files fails in the same pull request.
+# Section 2-7 and Chapter 33 in both editions use these same practice files. This builds
+# them with the hermet on PATH and the crates of this checkout (as the book does), so a
+# change to Hermet that breaks the practice files fails in the same pull request.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+
+# Chapter 33: the manual, copied next to the hermet folder
+ln -s "$repo" hermet
+cp -R "$repo/docs/beginners-book/practice/manual" manual
+(cd manual && hermet build) 2>&1 | tee manual.log
+grep -Fq 'stores 3 generated pages and 6 files they need' manual.log || {
+    echo 'The Service Worker of the manual does not store 3 pages and 6 files' >&2
+    exit 1
+}
+
+# Section 2-7
 hermet new hidamari --hermet-path "$repo"
 cd hidamari
 # Replace the directory, so a generated file cannot fill a gap in the book.
