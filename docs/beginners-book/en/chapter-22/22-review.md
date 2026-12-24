@@ -45,7 +45,7 @@ Checking both the updated book and an unaffected book (`/covers/4`) confirms the
 3. Before the fix, the handler returned `draft/test.png` (outside `.shared_r2`), causing Hermet to abort with `500` before reading R2. After removing that branch, the handler returned `Ok(None)`, producing `404` (the bucket contents did not change).
 4. Compare the downloaded file against the original source file using `cmp`, because different images can share the same format and byte count.
 5. Not without checking first. Verify that no other book rows or features reference the same R2 key before deleting the object.
-6. As in 18-8, fetch all rows with `shared.all` and render each book’s `<h2>` and `<img src="/covers/{id}">` with `Markup::each` (`cover_key` does not need to appear in HTML). Because `.until_deploy()` would keep serving the old list until the next deployment, switch to a TTL cache or purge on update (Chapter 20).
+6. As in 18-8, fetch all rows with `ctx.shared().all` and render each book’s `<h2>` and `<img src="/covers/{id}">` with `Markup::each` (`cover_key` does not need to appear in HTML). Because `.until_deploy()` would keep serving the old list until the next deployment, switch to a TTL cache or purge on update (Chapter 20).
 
 ### Key terms
 
@@ -76,7 +76,8 @@ Checking both the updated book and an unaffected book (`/covers/4`) confirms the
 | 22-4 | `FileKind` | Type representing the kinds of files Hermet can deliver |
 | 22-4 | `shared_r2` | Method deciding which part of R2 we may read for public distribution |
 | 22-4 | `download` | Method registering an endpoint for delivering things like files |
-| 22-4 | `Download::public_file` | Pairs a path returning the same file to anyone with the function that selects it |
+| 22-4 | `Api::get(shared(...))` | Pairs a path returning the same file to anyone with the function that selects it |
+| 22-4 | `context::SharedApiGet` | Type of the context received by the handler of an API that gives everyone the same answer |
 | 22-6 | `file` | Command that checks file type from features of the contents independently of the name |
 | 22-6 | `--mime-type` | Option to show the result from `file` as a short name like `image/png` |
 | 22-6 | `text/plain` | Name for plain text |

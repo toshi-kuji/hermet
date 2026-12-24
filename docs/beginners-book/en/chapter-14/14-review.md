@@ -104,7 +104,7 @@ No. Clicking Send issues `POST /contact`, whereas accepting the form redirected 
 |---|---|---|
 | 14-3 | Handler | A function that receives a request, processes it, and returns a response |
 | 14-3 | Form::at | Function pairing a `POST` path with a form handler |
-| 14-3 | Deps | Type providing server-side capabilities to a handler |
+| 14-3 | `context::Form` | Type of the context that a form handler receives |
 | 14-3 | FormData | Type holding field names and values submitted from a form |
 | 14-3 | Redirect | Type telling the browser where to navigate after accepting input |
 | 14-3 | Reject | Type informing Hermet why a submission was rejected |

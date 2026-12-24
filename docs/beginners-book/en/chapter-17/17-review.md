@@ -15,7 +15,7 @@ In the finished `notice` project, `POST /contact` ends in one of four outcomes. 
 
 Key operational takeaways:
 
-- **Diagnose `500` from the server log**: Failing at `deps.email(...)?` also returns `500`, so never assume an address mismatch from the browser alone—inspect the text after `Could not request notification` in the server log.
+- **Diagnose `500` from the server log**: Failing at `ctx.email(...)?` also returns `500`, so never assume an address mismatch from the browser alone—inspect the text after `Could not request notification` in the server log.
 - **Separate user messages from server records**: Only `422` shows actionable details on the user’s screen; for `500`, `429`, and `303`, the browser gets a brief status while the store inspects logs and records.
 - **Keep test data fictional**: Use only fictional names and messages in local files and shared screens.
 

@@ -7,21 +7,21 @@
 名前を選択してから個別表示されるまでの一連の流れを整理します。
 
 1. `POST /name` を受け取った `remember` が、フォーム入力が `"田中"` または `"鈴木"` であることを検証します。
-2. `deps.sessions().start` は、選んだ名前を `User.id` として新しいセッションをKV（`SESSIONS`）に保存します。保存に成功してから、リクエストのCookieが指す旧セッションがあれば無効化し、新しいCookieを返します。
+2. `ctx.sessions().start` は、選んだ名前を `User.id` として新しいセッションをKV（`SESSIONS`）に保存します。保存に成功してから、リクエストのCookieが指す旧セッションがあれば無効化し、新しいCookieを返します。
 3. `303` リダイレクト応答に `Location: /name` と `Set-Cookie`（`__Host-hermet-session`、`Max-Age=86400`）を付けて返します。
 4. ブラウザが `GET /name` に `Cookie` ヘッダーを添付して送信します。
-5. Gateがセッションを検証し、Server Islandの `greet` が `Option<Session>` から `record.user.id` を取り出してあいさつを生成します。
+5. Gateがセッションを検証し、Server Islandの `greet` が `ctx.session()`（`Option<&Session>`）から `record.user.id` を取り出してあいさつを生成します。
 
-お気に入りからの再訪時は手順4から始まります。「ログアウト」を押すと `POST /logout`（`forget`）が `deps.sessions().end()` でセッションを無効化し、`Max-Age=0` の `Set-Cookie` でCookieを削除するため、次の手順4では「まだ名前を選んでいません。」に戻ります。
+お気に入りからの再訪時は手順4から始まります。「ログアウト」を押すと `POST /logout`（`forget`）が `ctx.sessions().end()` でセッションを無効化し、`Max-Age=0` の `Set-Cookie` でCookieを削除するため、次の手順4では「まだ名前を選んでいません。」に戻ります。
 
 ### 機能別の実装箇所一覧
 
 | 機能 | ファイルと関数 | 実装のポイント |
 |---|---|---|
 | 保存先と有効期限の設定 | `src/manifest.rs` の `app` | `.sessions` 内の `Sessions::kv` と `ttl_days` |
-| セッションの作成 | `src/pages/name.rs` の `remember` | `deps.sessions().start` とレスポンスの `set_cookie` |
-| 個別表示の生成 | `src/pages/name.rs` の `greet` | `Option<Session>` の `Some` / `None` 分岐 |
-| セッションの終了 | `src/pages/name.rs` の `forget` | `deps.sessions().end` とレスポンスの `set_cookie` |
+| セッションの作成 | `src/pages/name.rs` の `remember` | `ctx.sessions().start` とレスポンスの `set_cookie` |
+| 個別表示の生成 | `src/pages/name.rs` の `greet` | `ctx.session()` の `Some` / `None` 分岐 |
+| セッションの終了 | `src/pages/name.rs` の `forget` | `ctx.sessions().end` とレスポンスの `set_cookie` |
 
 1行目はアプリ起動時の設定、残り3行はリクエストごとに動作するハンドラです。`greet` ではセッションの読み取りのみを行い、書き込みは行いません。
 
@@ -55,7 +55,7 @@
 | 24-3 | `!=` | 左右の値が等しくないときに `true` を返す比較演算子 |
 | 24-3 | `&&` | 左辺が `true` の場合のみ右辺を評価し、両方が `true` のとき `true` を返す論理演算子 |
 | 24-3 | `User` | サイト内で利用者を識別するIDを保持するHermetの型 |
-| 24-3 | `.sessions()` | `Deps` から現在のリクエスト用セッション操作ハンドルを取得するメソッド |
+| 24-3 | `.sessions()` | `context::Form` から現在のリクエスト用セッション操作ハンドルを取得するメソッド |
 | 24-3 | `.start()` | 新しいセッションを保存し、旧セッションがあれば無効化してから、新しいCookieを返すメソッド |
 | 24-3 | `.set_cookie()` | リダイレクト応答へ `Set-Cookie` ヘッダーを付与するメソッド |
 | 24-4 | `App` の `.sessions()` | アプリ全体のセッション設定を登録するメソッド |

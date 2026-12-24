@@ -340,7 +340,7 @@ MVP 22 — A site that remembers a name
 - [24-3 Following a session](chapter-24/24-03.md)
 - [24-4 Choosing storage and an expiration time](chapter-24/24-04.md)
 - [24-5 Personalizing the name in the greeting](chapter-24/24-05.md)
-- [24-6 Signing out](chapter-24/24-06.md)
+- [24-6 Logging out](chapter-24/24-06.md)
 - [24-7 Checking in another browser](chapter-24/24-07.md)
 - [Chapter 24 review — Back in the same seat](chapter-24/24-review.md)
 

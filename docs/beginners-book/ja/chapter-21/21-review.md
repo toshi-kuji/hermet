@@ -6,7 +6,7 @@
 ### KVの書き込みからページ表示までの流れ
 
 - **Bindingとキー**：`cloudflare.rs` で `NOTICES` というBinding名にKV名前空間を紐付け、その中の1件に `banner` というキーを割り当てました。キーは大文字・小文字を区別するため、Binding名とキー名の両方が一致している必要があります。
-- **共有データとしての読み取り**：`src/manifest.rs` に `.shared_kv(NOTICES)` を登録し（`App` 全体・名前空間単位で有効）、`/notice` の `load` から `shared.kv_text(NOTICES, "banner")` で値を取得しました。
+- **共有データとしての読み取り**：`src/manifest.rs` に `.shared_kv(NOTICES)` を登録し（`App` 全体・名前空間単位で有効）、`/notice` の `load` から `ctx.shared().kv_text(NOTICES, "banner")` で値を取得しました。
 - **未登録とエラーの分離**：キーが存在しない（またはTTL期限切れの）場合は代替文言でHTTP `200` を返し、読み取り自体が失敗した場合は `?` でエラーを返してHTTP `500`（キャッシュなし）としました。
 - **ローカル状態の保持**：現在の `bookshop/banner` は `/notice` を `Cache::None` に戻し、`banner` にTTLなしで短編集の案内を保存してサーバーを停止した状態です。KVの値は `Storage:`（`.hermet/dev/default/state`）に保存されるため、サーバー再起動後も残ります。
 
@@ -14,7 +14,7 @@
 
 ### キャッシュと結果整合性の整理
 
-- **ページキャッシュ**：`Cache::Ttl(300)` 設定下では、`x-hermet-renderer-cache: HIT` のあいだ `load` が実行されず、KV更新後も古いHTMLが返ります。
+- **ページキャッシュ**：`Cache::Ttl(300)` 設定下では、`x-hermet-shared-renderer-cache: HIT` のあいだ `load` が実行されず、KV更新後も古いHTMLが返ります。
 - **結果整合性とパージ**：Cloudflare本番環境ではKV自身のエッジキャッシュ（既定60秒）が加わるため、「保存してからパージ」だけでは直後のアクセスで古い値が再キャッシュされる可能性があります。そのため、更新直後に一時的な遅延があっても支障のない用途にKVを選びます。
 - **本番での書き込み手段**：この章ではCLIで書き込みを行いましたが、本番サイトでは管理フォームハンドラ、または第23章で扱う定期実行ジョブからKVへ書き込みます。
 
