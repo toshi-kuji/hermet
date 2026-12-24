@@ -1128,7 +1128,8 @@ struct Live {
     child: Child,
     #[allow(dead_code)]
     admin_file: AdminFile,
-    /// What build this is (see `launch`): a rebuild with the same one does not restart workerd
+    record: crate::record::Record,
+    /// Local variables and migration files, which are outside the build record.
     signature: u64,
 }
 
@@ -1316,7 +1317,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Err(e) => return Err(format!("cannot read {} ({e})", vars_file.display())),
     };
     let local_names: Vec<&str> = local.iter().map(|(n, _)| n.as_str()).collect();
-    let Some(Built { me, mode, modules, main_module, public }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, |me, mode| unsupported(me, mode, &local_names))? else {
+    let Some(Built { me, mode, modules, main_module, public, record }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, live.as_ref().map(|run| &run.record), |me, mode| unsupported(me, mode, &local_names))? else {
         return Ok(Launched::No);
     };
     const STOPPED: &str = "Nothing was started";
@@ -1330,8 +1331,6 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let signature = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let record = crate::record::Record::of(&mode, &me, &modules, public.as_ref().map(|(entries, headers, redirects)| (entries.as_slice(), headers.as_deref(), redirects.as_deref())));
-        format!("{record:?}").hash(&mut hasher);
         local.hash(&mut hasher);
         for (file, _) in snapshot(&[dir.join("db").join("migrations")]) {
             file.hash(&mut hasher);
@@ -1339,7 +1338,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         hasher.finish()
     };
-    if live.as_ref().is_some_and(|running| running.signature == signature) {
+    if live.as_ref().is_some_and(|running| running.record == record && running.signature == signature) {
         println!("Built: the same as what is served now (nothing a visitor or the Worker sees changed). It keeps running");
         return Ok(Launched::Same);
     }
@@ -1632,7 +1631,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, admin_file, signature });
+    *live = Some(Live { child, admin_file, record, signature });
     Ok(Launched::New)
 }
 

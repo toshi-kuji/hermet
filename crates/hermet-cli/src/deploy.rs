@@ -396,7 +396,7 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
 /// `true` when the Worker completed its manifest. Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
-/// out: a record says that the build was checked.
+/// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
 fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<bool, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
@@ -423,6 +423,8 @@ fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str)
 
 /// One mode's build, read from the site folder, for `hermet dev`.
 pub(crate) struct Built {
+    /// Kept by the live server to recognize the exact build that passed the manifest check.
+    pub(crate) record: Record,
     pub(crate) me: Resolved,
     pub(crate) mode: String,
     /// The Worker's files by module name, with their contents
@@ -440,7 +442,7 @@ pub(crate) struct Built {
 ///
 /// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
-pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
+pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&Record>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
     let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, true, STOPPED)? else {
         return Ok(None);
@@ -449,32 +451,32 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsup
         println!("Failed: {why}. {STOPPED}");
         return Ok(None);
     }
-    let found = if no_build {
-        let Some(found) = artifacts(dir, &me, true, STOPPED)? else {
-            return Ok(None);
-        };
-        if let Err(why) = found.record(&mode, &me).check(dir) {
-            println!("Failed: {why}. {STOPPED}");
-            println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
-            return Ok(None);
-        }
-        found
-    } else {
+    if !no_build {
         record::remove(dir)?;
         if !run_build(dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
             return Ok(None);
         }
-        let Some(found) = artifacts(dir, &me, false, STOPPED)? else {
-            return Ok(None);
-        };
-        if !manifest_checked(dir, &me, &found, STOPPED)? {
+    }
+    let Some(found) = artifacts(dir, &me, no_build, STOPPED)? else {
+        return Ok(None);
+    };
+    let record = found.record(&mode, &me);
+    if no_build {
+        if let Err(why) = record.check(dir) {
+            println!("Failed: {why}. {STOPPED}");
+            println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
             return Ok(None);
         }
-        found.record(&mode, &me).write(dir)?;
-        found
-    };
+    } else {
+        // The server still serves its own snapshot. Check any changed build in a separate
+        // workerd before replacing it, even when the previous on-disk record was removed.
+        if live != Some(&record) && !manifest_checked(dir, &me, &found, STOPPED)? {
+            return Ok(None);
+        }
+        record.write(dir)?;
+    }
     let Artifacts { public, modules, main_module } = found;
-    Ok(Some(Built { me, mode, modules, main_module, public }))
+    Ok(Some(Built { me, mode, modules, main_module, public, record }))
 }
 
 /// `hermet build [--mode <name>]`: builds a site configured in Rust for one mode, without a Cloudflare token and without
