@@ -21,7 +21,7 @@ To test reordering, change `vec![first, second]` at the end of `all_books` in `s
 
 ### Request path for direct access (`/books/1`)
 
-Opening `/books/1` directly skips the home page, matches `/books/{id}`, and calls `detail::load` with `id = "1"` in `params`.
+Opening `/books/1` directly skips the home page, matches `/books/{id}`, and calls `detail::load`, where `ctx.params()` holds `"1"` for `id`.
 
 `find("1")` scans the reordered list from the front, skips *Introduction to Cloudflare* (`id = "2"`), and returns *Rust for Beginners* (`id = "1"`). Thus `/books/1` still renders *Rust for Beginners* regardless of list order.
 
@@ -37,7 +37,7 @@ After verifying, restore `vec![second, first]` back to `vec![first, second]` and
 2. Why can’t we reach *Rust for Beginners* by opening `/books/01`?
 3. Both `/books/3` and `/books/1/2` return a 404. Which one gets as far as `find`?
 4. If we returned `None` from `find` as soon as the first book’s number didn’t match, which book would we no longer be able to open?
-5. Can `load` return `Ok(None)` after `params.require("id")?` successfully reads the number? If `require` fails, do we get to `match`?
+5. Can `load` return `Ok(None)` after `ctx.params().require("id")?` successfully reads the number? If `require` fails, do we get to `match`?
 6. You clicked *Introduction to Cloudflare* on the shelf and saw *Rust for Beginners* instead. Opening `/books/2` directly shows *Introduction to Cloudflare*. Where would you start looking?
 
 ### Answers and explanations
@@ -59,12 +59,13 @@ After verifying, restore `vec![second, first]` back to `vec![first, second]` and
 | 7-2 | `.until_deploy()` | Lets us reuse a cached page made in response to a request until the next deployment. |
 | 7-4 | Segment | One part of a path separated by slashes (`/`). The `15` in `/books/15` is one segment. |
 | 7-4 | Path parameter | A part we name to receive a value from the path. Here it’s `{id}`. |
-| 7-5 | `RouteParams`, `require` | The type that holds the name and value pairs we get from the path. `require` returns an error if the name we specify is missing. |
+| 7-5 | Context | One value that holds everything a function may use while it does its work. Hermet passes it to `load` as the argument `ctx`. |
+| 7-5 | `ctx.params()`, `require` | The name and value pairs we get from the path, and the method that takes one value out. `require` returns an error if the name we specify is missing. |
 | 7-6 | `Option`, `Some`, `None` | Tell us whether we have a value. We get `Some(book)` if the book is there and `None` if it isn’t. |
 | 7-6 | Two equal signs (`==`) | Compare `book.id` with the number we’re looking for to see if they’re equal. |
 | 7-6 | `return` | When we find a book, we return a value and end the function right there. |
 | 7-6 | `Result`, `Ok`, `Err` | `Ok` holds the value on success. `Err` holds the reason for a failure. |
-| 7-7 | Braces in `use` | Let us bring in names that share part of a path together, as in `use hermet::{Result, RouteParams};`. |
+| 7-7 | Braces in `use` | Let us bring in names that share part of a path together, as in `use hermet::{context, Result};`. |
 | 7-7 | `async` | Marks a function written so the caller can wait for it to finish. Here we put it on `load`. |
 | 7-7 | `?` | Takes the value out of a successful `Result` or returns the error from the function right there on failure. |
 | 7-7 | `match` | Lets us write separate steps for `Some` and `None` depending on the form of the return value from `find`. |
