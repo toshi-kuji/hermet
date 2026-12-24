@@ -2,7 +2,6 @@
 // must carry the token the CLI made for this run: a page open in a browser can send a request to a local port, but it
 // cannot know the token, and a request with this header is not one a page can send without being asked first (CORS).
 // POST /d1/<BINDING>/query | /d1/<BINDING>/apply | /ready (tells the front that requests may now reach the site)
-// POST /manifest-check: invokes the site's SharedRenderer entrypoint at MANIFEST_CHECK_PATH before /ready
 // POST /whoami: answers "hermet dev\n" (how the CLI tells this door from another program on the same port)
 // POST /cron (body: a cron expression, or empty): runs the site's scheduled job once, as that cron trigger would
 // POST /queue (body: { consumer, body }): puts one JSON message into the queue of that consumer, and answers when the
@@ -13,14 +12,10 @@
 export default {
   async fetch(request, env) {
     if (request.headers.get("x-hermet-dev-token") !== env.TOKEN) return new Response("forbidden\n", { status: 403 });
-    const url = new URL(request.url);
-    if (request.method === "POST" && url.pathname === "/ready") {
+    if (request.method === "POST" && new URL(request.url).pathname === "/ready") {
       return env.FRONT.fetch("http://front/__hermet_dev/ready", { method: "POST", headers: { "x-hermet-dev-token": env.TOKEN } });
     }
-    if (request.method === "POST" && url.pathname === "/manifest-check") {
-      if (!env.MANIFEST_CHECK) return new Response("not found\n", { status: 404 });
-      return env.MANIFEST_CHECK.fetch(new Request("http://shared-renderer" + env.MANIFEST_CHECK_PATH, { redirect: "manual" }));
-    }
+    const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/whoami") return new Response("hermet dev\n");
     if (request.method === "POST" && url.pathname === "/cron") {
       const crons = env.CRONS;

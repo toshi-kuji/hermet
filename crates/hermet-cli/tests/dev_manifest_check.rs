@@ -1,12 +1,4 @@
-//! Unix integration and regression tests for in-dev `workerd` manifest verification and build `Record` reuse:
-//! - Clean `hermet dev` spawns `workerd` once (not twice), never creates `.hermet/manifest-check`, calls
-//!   `POST /manifest-check` with `x-hermet-dev-token` before `POST /ready`, and writes a valid version 2 build record.
-//! - Watch-mode unchanged rebuild (`Launched::Same`) spawns `workerd` zero additional times and leaves a valid v2
-//!   `.hermet/build-record.json`.
-//! - Watch-mode rebuild with a panicking manifest prints `error [build.manifest]`, leaves no `.hermet/build-record.json`,
-//!   and restores the previous `worker` snapshot and working dev server.
-//! - `hermet dev --no-build` verifies the existing build record and starts `workerd` without calling `/manifest-check`
-//!   or wiring `MANIFEST_CHECK` on `admin`.
+//! Verify watched builds before replacing the running worker. Identical builds reuse the live record.
 #![cfg(unix)]
 
 use std::{
@@ -119,13 +111,22 @@ site = os.path.join("..", "..", "..")
 
 check_fds = [a for a in sys.argv if a.startswith("--socket-fd=check=")]
 if check_fds:
+    if events_log:
+        with open(events_log, "a") as f:
+            f.write("check\n")
+    if "fail-record-write" in open("worker/index.js").read():
+        os.makedirs(os.path.join(site, ".hermet", "build-record.json"), exist_ok=True)
     value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
     fd = int(check_fds[0].split("=")[2])
     conn, _ = socket.socket(fileno=fd).accept()
     req = b""
     while b"\r\n\r\n" not in req:
         req += conn.recv(4096)
-    conn.sendall(("HTTP/1.1 200 OK\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(value), value)).encode())
+    if os.path.exists(os.path.join(site, "manifest-panics")):
+        print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
+        conn.sendall(b"HTTP/1.1 500 Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    else:
+        conn.sendall(("HTTP/1.1 200 OK\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(value), value)).encode())
     conn.close()
     time.sleep(600)
     sys.exit(0)
@@ -133,9 +134,6 @@ if check_fds:
 http_port = int(re.search(r'name = "http", address = "127\.0\.0\.1:(\d+)"', config).group(1))
 admin_port = int(re.search(r'name = "admin", address = "127\.0\.0\.1:(\d+)"', config).group(1))
 token = re.search(r'name = "TOKEN", text = "([^"]+)"', config).group(1)
-mc_match = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([^"]+)"', config)
-mc_value = mc_match.group(1) if mc_match else ""
-has_mc_binding = 'name = "MANIFEST_CHECK"' in config
 worker_js = open(os.path.join("worker", "index.js")).read()
 ready = False
 
@@ -176,28 +174,6 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("x-hermet-dev-token") != token:
             self.send_response(403)
             self.end_headers()
-            return
-        if self.path == "/manifest-check":
-            log_event("manifest-check")
-            if not has_mc_binding:
-                self.send_response(404)
-                self.end_headers()
-                return
-            if os.path.exists(os.path.join(site, "manifest-panics")):
-                print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
-                body = b"Internal Server Error"
-                self.send_response(500)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if "// fail-record-write" in worker_js:
-                os.makedirs(os.path.join(site, ".hermet", "build-record.json"), exist_ok=True)
-            body = mc_value.encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
             return
         if self.path == "/ready":
             log_event("ready")
@@ -252,7 +228,7 @@ fn wait_for_log_count(log_file: &Path, child: &mut Child, needle: &str, count: u
 }
 
 #[test]
-fn dev_single_spawn_unchanged_rebuild_and_panic_rollback() {
+fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     let (root, site, fake_workerd, path_env) = setup_site("watch");
     let spawn_log = root.0.join("spawns.log");
     let events_log = root.0.join("events.log");
@@ -275,15 +251,14 @@ fn dev_single_spawn_unchanged_rebuild_and_panic_rollback() {
             .unwrap(),
     ));
 
-    // 1. Clean initial startup: exactly 1 workerd spawn, /manifest-check before /ready, valid v2 build record
+    // 1. Clean initial startup: standalone check before the serving process, valid v2 build record
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Watching ", Duration::from_secs(30));
     assert!(text.contains("Manifest: complete"), "{text}");
     assert!(text.contains("Ready:"), "{text}");
-    assert!(!site.join(".hermet/manifest-check").exists());
     let spawns = fs::read_to_string(&spawn_log).unwrap_or_default();
-    assert_eq!(spawns.lines().count(), 1, "expected single workerd spawn on clean dev startup, got:\n{spawns}");
+    assert_eq!(spawns.lines().count(), 2, "expected a check and a server on clean dev startup, got:\n{spawns}");
     let events: Vec<String> = fs::read_to_string(&events_log).unwrap_or_default().lines().map(String::from).collect();
-    assert_eq!(events, ["manifest-check", "ready"], "expected /manifest-check before /ready: {events:?}");
+    assert_eq!(events, ["check", "ready"], "expected a standalone check before /ready: {events:?}");
     let record_file = site.join(".hermet/build-record.json");
     let record_text = fs::read_to_string(&record_file).unwrap();
     assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
@@ -294,22 +269,25 @@ fn dev_single_spawn_unchanged_rebuild_and_panic_rollback() {
     //    -> 0 additional workerd spawns, valid v2 build record refreshed
     fs::write(site.join("src/lib.rs"), "// comment edit only\n").unwrap();
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Built: the same as what is served now", Duration::from_secs(30));
-    assert_eq!(fs::read_to_string(&spawn_log).unwrap_or_default().lines().count(), 1, "unchanged rebuild must spawn 0 extra workerd:\n{text}");
+    assert_eq!(fs::read_to_string(&spawn_log).unwrap_or_default().lines().count(), 2, "unchanged rebuild must spawn 0 extra workerd:\n{text}");
     let record_text = fs::read_to_string(&record_file).unwrap();
     assert!(record_text.starts_with("{\"version\":2,"), "build record must remain valid v2 after Launched::Same: {record_text}");
 
     // 3. Watch rebuild with panicking manifest: change src/version.txt to v2 and enable manifest-panics
-    //    -> prints error [build.manifest], leaves NO build-record.json, restores previous v1 server
+    //    -> prints error [build.manifest], leaves NO build-record.json, keeps the original v1 server
     fs::write(site.join("manifest-panics"), "").unwrap();
     fs::write(site.join("src/version.txt"), "v2\n").unwrap();
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "The version from before is still served", Duration::from_secs(30));
     assert!(text.contains("error [build.manifest]") && text.contains("page path /a has the same shape as /a"), "{text}");
+    assert_eq!(fs::read_to_string(&events_log).unwrap().lines().filter(|line| *line == "ready").count(), 1, "a rejected build must never restart the live server");
+    assert!(!text.contains("at stack"), "{text}");
+    assert_eq!(fs::read_to_string(&events_log).unwrap().lines().collect::<Vec<_>>(), ["check", "ready", "check"]);
     assert!(!record_file.exists(), "build-record.json must not exist after manifest panic:\n{text}");
-    let restored_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
-    assert!(restored_worker.contains("// v1"), "worker snapshot was not restored: {restored_worker}");
+    let current_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
+    assert!(current_worker.contains("// v1"), "worker snapshot changed: {current_worker}");
     let (status, body) = http_get(port, "/").unwrap();
-    assert!(status.contains("200") && body.contains("// v1"), "restored server should serve v1, got {status} {body}");
-    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should be restored");
+    assert!(status.contains("200") && body.contains("// v1"), "original server should serve v1, got {status} {body}");
+    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should still exist");
 }
 
 #[test]
@@ -349,52 +327,7 @@ fn dev_no_build_skips_manifest_check() {
     assert!(!text.contains("Manifest: complete"), "{text}");
     let events: Vec<String> = fs::read_to_string(&events_log).unwrap_or_default().lines().map(String::from).collect();
     assert_eq!(events, ["ready"], "--no-build must not call /manifest-check: {events:?}");
-    let config = fs::read_to_string(site.join(".hermet/dev/default/config.capnp")).unwrap();
-    assert!(!config.contains("name = \"MANIFEST_CHECK\""), "{config}");
-}
-
-#[test]
-fn dev_watch_failed_startup_recovers_and_next_rebuild_succeeds() {
-    let (root, site, fake_workerd, path_env) = setup_site("fail-startup");
-    let dev_log = root.0.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let log_out = fs::File::create(&dev_log).unwrap();
-    let log_err = log_out.try_clone().unwrap();
-
-    let mut cli = ChildGuard(Some(
-        Command::new(env!("CARGO_BIN_EXE_hermet"))
-            .args(["dev", "--port", &port.to_string()])
-            .current_dir(&site)
-            .env("PATH", &path_env)
-            .env("HERMET_WORKERD_BIN", &fake_workerd)
-            .stdout(Stdio::from(log_out))
-            .stderr(Stdio::from(log_err))
-            .spawn()
-            .unwrap(),
-    ));
-
-    // 1. Initial v1 server is up
-    wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Watching ", Duration::from_secs(30));
-    let (status, body) = http_get(port, "/").unwrap();
-    assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
-
-    // 2. Watched rebuild whose new workerd fails immediately on startup -> restores v1
-    fs::write(site.join("src/version.txt"), "fail-startup\n").unwrap();
-    let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "The version from before is still served", Duration::from_secs(30));
-    assert!(text.contains("workerd stopped while starting"), "{text}");
-    let restored_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
-    assert!(restored_worker.contains("// v1"), "worker snapshot was not restored: {restored_worker}");
-    let (status, body) = http_get(port, "/").unwrap();
-    assert!(status.contains("200") && body.contains("// v1"), "old site should still answer v1: {status} {body}");
-    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should be restored");
-
-    // 3. Next watched rebuild succeeds and serves v3 with a valid v2 build record
-    fs::write(site.join("src/version.txt"), "v3\n").unwrap();
-    wait_for_log_count(&dev_log, cli.0.as_mut().unwrap(), "Ready:", 2, Duration::from_secs(30));
-    let (status, body) = http_get(port, "/").unwrap();
-    assert!(status.contains("200") && body.contains("// v3"), "next rebuild should serve v3: {status} {body}");
-    let record_text = fs::read_to_string(site.join(".hermet/build-record.json")).unwrap();
-    assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
+    assert_eq!(fs::read_to_string(spawn_log).unwrap().lines().count(), 1);
 }
 
 #[test]
@@ -424,30 +357,18 @@ fn dev_watch_failed_record_write_recovers_and_next_rebuild_succeeds() {
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
 
-    // 2. Watched rebuild where /manifest-check passes but record.write(&dir) fails (build-record.json is a directory)
-    //    -> new child is stopped and waited for, v1 is restored and still answers
+    // The standalone check creates a blocking directory before the record is written.
     fs::write(site.join("src/version.txt"), "fail-record-write\n").unwrap();
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "The version from before is still served", Duration::from_secs(30));
     assert!(text.contains("cannot write") && text.contains("build-record.json"), "{text}");
 
     let pids = fs::read_to_string(&pid_log).unwrap_or_default();
-    let failed_pid: i32 = pids
-        .lines()
-        .find(|line| line.contains("// fail-record-write"))
-        .and_then(|line| line.split_whitespace().next())
-        .and_then(|p| p.parse().ok())
-        .unwrap_or_else(|| panic!("expected PID of failed workerd in:\n{pids}"));
-    extern "C" {
-        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
-    }
-    // SAFETY: signal 0 only checks whether the process still exists
-    assert_ne!(unsafe { kill(failed_pid, 0) }, 0, "new workerd (pid {failed_pid}) must be stopped and reaped after record.write failure");
-
-    let restored_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
-    assert!(restored_worker.contains("// v1"), "worker snapshot was not restored: {restored_worker}");
+    assert_eq!(pids.lines().count(), 1, "no second serving process should have started: {pids}");
+    let current_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
+    assert!(current_worker.contains("// v1"), "worker snapshot changed: {current_worker}");
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v1"), "old site should still answer v1: {status} {body}");
-    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should be restored");
+    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should still exist");
 
     // 3. Remove the blocking directory and trigger next watched rebuild -> succeeds and serves v3
     let record_file = site.join(".hermet/build-record.json");

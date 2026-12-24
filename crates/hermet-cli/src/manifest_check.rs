@@ -39,7 +39,7 @@ use crate::{deploy::Module, dev::capnp_string};
 pub(crate) const FOLDER: &str = ".hermet/manifest-check";
 
 /// How long the Worker has to answer, from the start of `workerd`.
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub(crate) fn check(dir: &Path, site: &Site) -> Outcome {
 
 /// `Some` when the Worker's files say that it cannot be asked: it has no answer to the check, or one this `hermet` does
 /// not know. Read from the Wasm, before anything is started.
-pub(crate) fn cannot_answer(modules: &BTreeMap<String, Module>) -> Option<Outcome> {
+fn cannot_answer(modules: &BTreeMap<String, Module>) -> Option<Outcome> {
     let mut wasm = false;
     let mut version = None;
     for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
@@ -202,7 +202,7 @@ fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome 
 }
 
 /// A random value, as hex: what the Worker is to answer.
-pub(crate) fn value() -> Result<String, String> {
+fn value() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| format!("the operating system gave no random bytes ({e})"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -310,7 +310,7 @@ fn status_is_kill(status: &std::process::ExitStatus) -> bool {
 }
 
 /// What a Rust panic printed in the log, without the stack: `file:line:column: message`.
-pub(crate) fn panic_message(log: &str) -> Option<String> {
+fn panic_message(log: &str) -> Option<String> {
     let start = log.find("panicked at ")? + "panicked at ".len();
     let rest = &log[start..];
     // The message ends where the stack starts (`at …` lines, or `Stack:`), or at a blank line
@@ -319,7 +319,7 @@ pub(crate) fn panic_message(log: &str) -> Option<String> {
 }
 
 /// `why`, with the last lines `workerd` printed.
-pub(crate) fn with_log(why: String, log: &str) -> String {
+fn with_log(why: String, log: &str) -> String {
     let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
         return why;
