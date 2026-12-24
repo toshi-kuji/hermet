@@ -88,8 +88,8 @@ fn old_entries(site: &Path, files: &[File]) -> Result<Vec<OldEntry>, String> {
     Ok(old)
 }
 
-/// A `src/lib.rs` as `hermet new` wrote it, with the new name in the code and in the two comments that say it. `None` for
-/// a file with any other text. Line endings stay as they are (Git may have changed them to `\r\n`).
+/// A `src/lib.rs` as `hermet new` wrote it, with the new name in the code, and the two comments as `hermet new` writes them
+/// now. `None` for a file with any other text. Line endings stay as they are (Git may have changed them to `\r\n`).
 fn moved_entry(text: &str, edits: &[entry_point::Edit]) -> Option<String> {
     let hash = hermet_syntax::sha256(text.replace("\r\n", "\n").as_bytes());
     if !GENERATED.contains(&hash.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()) {
@@ -99,7 +99,10 @@ fn moved_entry(text: &str, edits: &[entry_point::Edit]) -> Option<String> {
     for edit in edits.iter().rev() {
         out.replace_range(edit.span.clone(), edit.to);
     }
-    Some(out.replace("calls the Renderer.", "calls the Shared Renderer.").replace("/// Renderer: ", "/// Shared Renderer: "))
+    Some(
+        out.replace("Runs on every request and calls the Renderer.", "Runs on every request handled by the Worker.")
+            .replace("/// Renderer: ", "/// Shared Renderer: "),
+    )
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {

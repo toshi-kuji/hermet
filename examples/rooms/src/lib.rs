@@ -21,7 +21,8 @@ mod worker_entry {
 
     use crate::manifest;
 
-    /// Gate: cache disabled. Runs on every request, answers the WebSocket handshake, and calls the Shared Renderer for a page.
+    /// Gate: cache disabled. Runs on every request handled by the Worker, answers the WebSocket handshake, and
+    /// calls the Shared Renderer for a page.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
