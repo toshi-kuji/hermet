@@ -52,7 +52,7 @@ When access is denied, check the short screen message and HTTP status code (`302
 
 ### Cleaning up for the next chapter
 
-In Chapter 27, we extend `bookshop/login` with per-member favorite stars. To keep diffs clean, revert the four reading-group additions while the server is stopped (the finished Chapter 26 project is available in `samples/chapter-26/login`, which uses Japanese for the notice and greeting):
+In Chapter 27, we extend `bookshop/login` with per-member favorite stars. To keep diffs clean, revert the four reading-group additions while the server is stopped:
 
 - Remove the three-line “View the reading group notice” `<form>` from `src/pages/home.html`.
 - Remove the `/club` and `/visit` route lines from `src/manifest.rs` (keep `/account` and `/logout`).
