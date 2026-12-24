@@ -3455,7 +3455,7 @@ type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
 /// [`load_in_language`], as a hook of a site with languages
 #[cfg(feature = "locales")]
-type LoadPage = fn(&App, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
+type LoadPage = fn(Option<crate::locale::PageLocale>, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
 /// `None`: the Island leaves its placeholder as the Shared Renderer rendered it (only an Island that takes the query can)
 type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query, crate::locale::IslandLang) -> Boxed<Result<Option<String>>>>;
 
@@ -5624,10 +5624,22 @@ impl Webhook {
 
 /// GET entry points that are chosen by path shape.
 #[derive(Clone, Copy)]
-enum GetRoute<'a> {
+pub(crate) enum GetRoute<'a> {
     Page(&'a Page),
     Cached(&'a CachedApi),
     LoggedIn(&'a LoggedInApi),
+}
+
+/// The single-pass GET route resolution outcome for both the Gate and the Shared Renderer.
+pub(crate) enum ResolvedGet<'a> {
+    Matched(GetRoute<'a>, RouteParams, crate::locale::IslandLang),
+    #[cfg(feature = "locales")]
+    Redirect(String),
+    #[cfg(feature = "locales")]
+    LocaleNotFound,
+    #[cfg(feature = "locales")]
+    Broken(String),
+    Unmatched,
 }
 
 /// The site's manifest (plan 5.4).
@@ -5688,11 +5700,14 @@ pub(crate) struct AppCore {
     /// manifest is complete. Set by `App::guest_redirect` and `App::email_login`: the code is in the Worker only when
     /// the site calls one of them, not on every site with languages
     #[cfg(feature = "locales")]
-    prepare_login: Option<fn(&App, &crate::locale::LocaleHooks)>,
-    /// On a site with languages, the login page in the language of the page at a path ([`App::login_page_for`]). Set
+    prepare_login: Option<fn(&mut App, &crate::locale::LocaleHooks)>,
+    /// On a site with languages, the login page (`App::guest_redirect`) precomputed per language in `login_in_languages`
+    #[cfg(feature = "locales")]
+    guest_login_urls: Option<InLanguages>,
+    /// On a site with languages, the login page in a resolved page language ([`App::login_page_in`]). Set
     /// by `App::guest_redirect`, as `prepare_login`
     #[cfg(feature = "locales")]
-    make_login: Option<fn(&App, &crate::locale::LocaleHooks, &str, &Url) -> Option<Url>>,
+    make_login: Option<fn(&App, &crate::locale::LocaleHooks, Option<crate::locale::PageLocale>, &Url) -> Option<Url>>,
     /// On a site with languages, what the login pages per language read ([`crate::locale::LoginHooks`]). Set by
     /// `App::guest_redirect` and `App::email_login`, as `prepare_login`
     #[cfg(feature = "locales")]
@@ -5718,9 +5733,6 @@ pub(crate) struct AppCore {
     /// and direction, and the default): a deploy that changes either renders the page again
     #[cfg(feature = "locales")]
     html_key: &'static str,
-    /// The path to look up for a request ([`lookup_path`])
-    #[cfg(feature = "locales")]
-    lookup: for<'a> fn(&App, &'a str) -> &'a str,
     /// How the Shared Renderer calls a page's `load` on a site with languages ([`load_in_language`]); `None` without
     #[cfg(feature = "locales")]
     load_in: Option<LoadPage>,
@@ -5734,7 +5746,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -6000,7 +6012,7 @@ impl App {
             refuse_page_in_languages(hooks, page, self.core.generated.fixed_files);
         }
         self.core.locales = Some(hooks);
-        (self.core.lookup, self.core.load_in) = (language_lookup::<L>, Some(load_in_language::<L> as LoadPage));
+        self.core.load_in = Some(load_in_language as LoadPage);
         if !self.core.html_key.is_empty() {
             self.core.html_key = Box::leak((hooks.kept_html_key)(self.core.html_key).into_boxed_str());
         }
@@ -6119,12 +6131,12 @@ fn html_key(app: &App) -> &'static str {
     app.core.generated.html_key
 }
 
-/// The language the Gate passes to the Server Islands of the page at `path`: the language of its path, the default one
-/// for a page marked `.unlocalized()`. Nothing on a site without languages.
+/// The language the Gate resolves for a path when no GET resolution has run yet (POST form flows). Nothing on a site
+/// without languages.
 #[cfg(feature = "locales")]
 fn island_lang(app: &App, path: &str) -> crate::locale::IslandLang {
-    match app.core.locales.map(|hooks| (hooks.route)(app, path, None)) {
-        Some(crate::locale::Routed::Path(_, Some(locale))) => Some(locale),
+    match resolve_get(app, path, None) {
+        Ok(ResolvedGet::Matched(_, _, locale)) => locale,
         _ => None,
     }
 }
@@ -6133,16 +6145,34 @@ fn island_lang(app: &App, path: &str) -> crate::locale::IslandLang {
 #[inline(always)]
 fn island_lang(_app: &App, _path: &str) -> crate::locale::IslandLang {}
 
+/// Resolves a GET request's route and locale in a single pass. On a site without `App::locales`, dispatches straight to
+/// `App::find_get` with no locale routing code linked.
 #[cfg(feature = "locales")]
-#[inline(always)]
-fn lookup_path<'a>(app: &App, path: &'a str) -> &'a str {
-    (app.core.lookup)(app, path)
+fn resolve_get<'a>(
+    app: &'a App,
+    path: &str,
+    accept: Option<&mut dyn FnMut() -> Result<Option<String>>>,
+) -> Result<ResolvedGet<'a>> {
+    if let Some(hooks) = app.core.locales {
+        return (hooks.resolve_get)(app, path, accept);
+    }
+    Ok(match app.find_get(path) {
+        Some((route, params)) => ResolvedGet::Matched(route, params, None),
+        None => ResolvedGet::Unmatched,
+    })
 }
 
 #[cfg(not(feature = "locales"))]
 #[inline(always)]
-fn lookup_path<'a>(_app: &App, path: &'a str) -> &'a str {
-    path
+fn resolve_get<'a>(
+    app: &'a App,
+    path: &str,
+    _accept: Option<&mut dyn FnMut() -> Result<Option<String>>>,
+) -> Result<ResolvedGet<'a>> {
+    Ok(match app.find_get(path) {
+        Some((route, params)) => ResolvedGet::Matched(route, params, ()),
+        None => ResolvedGet::Unmatched,
+    })
 }
 
 /// The page a guest opened is the login page itself, in its language, and it has `only_for`: a redirect would lead back to
@@ -6151,37 +6181,50 @@ fn lookup_path<'a>(_app: &App, path: &'a str) -> &'a str {
 struct LoginPageAsksForLogin;
 
 impl App {
-    /// Where a guest on the page at `path` (a request's path; `next`: with its query) is sent: the login page in that
-    /// page's language, with `next`. `None` without a login page (401).
-    fn guest_location(&self, path: &str, next: &str) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
-        let login = self.login_page_for(path)?;
+    /// Where a guest on the page at `path` (a request's path; `next`: with its query) is sent, reusing the already
+    /// resolved `locale` from GET route resolution. `None` without a login page (401).
+    fn guest_location_in(&self, path: &str, next: &str, locale: crate::locale::IslandLang) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
+        let login = self.login_page_in(locale)?;
         if crate::page_path(path) == crate::page_path(login.as_str()) {
             return Some(Err(LoginPageAsksForLogin));
         }
         Some(Ok(login_location(&login, next)))
     }
 
-    /// The login page (`App::guest_redirect`) for a visitor on the page at `path` (a request's path, without its query).
-    /// On a site with languages, in the language of that page: `/ja/login` from `/ja/account`, the default language's
-    /// from a page marked `.unlocalized()` and from a path that is no page in a language. `None` without a login page.
+    #[cfg(all(test, feature = "locales"))]
+    fn guest_location(&self, path: &str, next: &str) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
+        self.guest_location_in(path, next, island_lang(self, path))
+    }
+
+    /// The login page (`App::guest_redirect`) for a page in `locale`. `None` without a login page.
     #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
-    fn login_page_for(&self, path: &str) -> Option<Url> {
+    fn login_page_in(&self, locale: crate::locale::IslandLang) -> Option<Url> {
         let login = self.core.login.as_ref()?;
         // Through the function `App::guest_redirect` set: this common path has no reference to the login URLs per
         // language, which a site without a login page then does not have
         #[cfg(feature = "locales")]
         if let (Some(hooks), Some(make)) = (self.core.locales, self.core.make_login) {
-            return make(self, hooks, path, login);
+            return make(self, hooks, locale, login);
         }
         Some(login.clone())
     }
 
-    /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page in that page's
-    /// language, with `next` (that page's path and query) to come back to. `None` without a login page, and on the login
-    /// page itself, where the link would lead to the page it is on. `path` is a request's path that matched a route, so
-    /// it is in the form [`App::guest_redirect`] keeps.
+    /// The login page (`App::guest_redirect`) for a visitor on the page at `path` (a request's path, without its query).
+    /// Used by POST form flows where GET route resolution has not run.
+    fn login_page_for(&self, path: &str) -> Option<Url> {
+        let _ = self.core.login.as_ref()?;
+        self.login_page_in(island_lang(self, path))
+    }
+
+    /// The login link an Island may show on the page at `path` (`GetDeps::login_url`), reusing the already resolved
+    /// `locale` from GET route resolution. `None` without a login page, and on the login page itself.
+    fn login_link_in(&self, path: &str, next: &str, locale: crate::locale::IslandLang) -> Option<Url> {
+        self.login_page_in(locale).filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(&login, next)))
+    }
+
+    #[cfg(test)]
     fn login_link(&self, path: &str, next: &str) -> Option<Url> {
-        self.login_page_for(path).filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(&login, next)))
+        self.login_link_in(path, next, island_lang(self, path))
     }
 
     /// The login link an Island may show on the page a form shows again for input it did not accept (422), and where it
@@ -6213,15 +6256,16 @@ impl App {
 /// On a site with languages: the login page (`App::guest_redirect`) and the page of each login flow's `then` are paths
 /// without a language, and each flow knows its code page and its page of `then` in each language. Stops otherwise.
 #[cfg(feature = "locales")]
-fn login_in_languages(app: &App, hooks: &crate::locale::LocaleHooks) {
+fn login_in_languages(app: &mut App, hooks: &crate::locale::LocaleHooks) {
     let refuse_prefix = |what: &str, path: &str| {
         let first = without_query(path).0.trim_start_matches('/').split('/').next().unwrap_or("");
         if let Some(tag) = (hooks.prefix_of)(first) {
             panic!("{what}: {path} starts with the prefix of the language {tag}. On a site with languages, write the path without a language (/{}): the visitor is sent to the page in their language", path.trim_start_matches('/').split_once('/').map_or("", |(_, rest)| rest));
         }
     };
-    if let Some(login) = &app.core.login {
-        refuse_prefix("App::guest_redirect", login.as_str());
+    if let Some(login) = app.core.login.as_ref().map(|u| u.as_str().to_string()) {
+        refuse_prefix("App::guest_redirect", &login);
+        app.core.guest_login_urls = Some(in_languages(app, hooks, &login));
     }
     let default = usize::from((hooks.default_locale)().index);
     for (urls, code, then) in &app.core.login_urls {
@@ -6303,12 +6347,13 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
     }
     #[cfg(feature = "locales")]
     refuse_islands_of_other_languages(&app.core.pages, L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())));
-    let app = App { core: app.core, _locale: std::marker::PhantomData };
+    #[cfg_attr(not(feature = "locales"), allow(unused_mut))]
+    let mut app = App { core: app.core, _locale: std::marker::PhantomData };
     // Through the function `App::guest_redirect` or `App::email_login` set, once the manifest is complete (a page can
     // be added after the login flow): a site that calls neither has none of this code
     #[cfg(feature = "locales")]
     if let (Some(prepare), Some(hooks)) = (app.core.prepare_login, L::hooks()) {
-        prepare(&app, hooks);
+        prepare(&mut app, hooks);
     }
     app
 }
@@ -7139,9 +7184,13 @@ impl<L: SiteLocale> App<L> {
         {
             self.core.prepare_login = Some(login_in_languages);
             self.core.login_hooks = L::login_hooks();
-            self.core.make_login = Some(|app, hooks, path, login| {
-                let index = island_lang(app, path).map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
-                Url::local(&url_in_page_language(app, hooks, login.as_str(), index))
+            self.core.make_login = Some(|app, hooks, locale, login| {
+                let index = locale.map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
+                let listed: fn(&str, PageLangs, usize) -> Option<String> = app.core.login_hooks.map_or(|_, _, _| None, |login| login.listed_url);
+                match &app.core.guest_login_urls {
+                    Some(urls) => Url::local(urls.at(index, listed).as_str()),
+                    None => Url::local(&url_in_page_language(app, hooks, login.as_str(), index)),
+                }
             });
         }
         self
@@ -7236,6 +7285,8 @@ impl<L: SiteLocale> App<L> {
     /// Picks the one page or GET API with a kind on its path (`shared(…)`, `logged_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
     /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Shared Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
+        #[cfg(all(test, feature = "locales"))]
+        FIND_GET_CALLS.with(|n| n.set(n.get() + 1));
         let pages = self.core.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
         let cached = self.core.cached.iter().map(|a| (&a.pattern, GetRoute::Cached(a)));
         let logged_in = self.core.logged_in.iter().map(|a| (&a.pattern, GetRoute::LoggedIn(a)));
@@ -7568,6 +7619,13 @@ thread_local! {
     static APP_CACHE_EXTRA: std::cell::RefCell<Vec<(usize, std::rc::Rc<App>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static MIDDLEWARE_CACHE: std::cell::OnceCell<(usize, std::rc::Rc<Middleware>)> = const { std::cell::OnceCell::new() };
     static MIDDLEWARE_CACHE_EXTRA: std::cell::RefCell<Vec<(usize, std::rc::Rc<Middleware>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(all(test, feature = "locales"))]
+    static FIND_GET_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, feature = "locales"))]
+fn take_find_get_calls() -> usize {
+    FIND_GET_CALLS.with(|n| n.replace(0))
 }
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` on every request.
@@ -8164,27 +8222,27 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         headers.set("location", to.as_str())?;
         return Ok(Response::empty()?.with_status(308).with_headers(headers));
     }
-    // On a site with languages (App::locales): the path without its language, to look up, or a 404, or the redirect of
-    // a page's path without a language to one of its languages. A site without languages has no hooks, and the code
-    // behind them is not in its Worker
+    // On a site with languages (App::locales): resolve the route and page locale in one pass, reading Accept-Language
+    // lazily only when an unprefixed route on a prefixed-default site needs language negotiation. A site without
+    // languages has no hooks and dispatches straight to `App::find_get`.
     // Chosen together across pages and the GET APIs with a kind on their path; the one whose fixed segment comes first wins. The Shared Renderer chooses with the same function
-    let (page, params) = match app.find_get(lookup_path(app, &path)) {
+    let mut read_accept = || req.headers().get("accept-language");
+    let (page, params, locale) = match resolve_get(app, &path, Some(&mut read_accept))? {
         // Public text
-        Some((GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _)) => return download(&req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _, _) => return download(&req, &env, &ctx, &path).await,
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
-        Some((GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _)) => return public_file(&req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _, _) => return public_file(&req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
-        Some((GetRoute::LoggedIn(api), params)) => return logged_in_api(app, &req, env, &url, &path, api, params).await,
-        Some((GetRoute::Page(page), params)) => (page, params),
-        None => {
-            // On a site with languages, a path that is no page in its language comes here (`lookup_path` gives the
-            // path ""): its 404, or the redirect of a page's path without a language to one of its languages
-            #[cfg(feature = "locales")]
-            if let Some(hooks) = app.core.locales {
-                if let Some(answer) = (hooks.gate)(app, &req, &url, &path) {
-                    return answer;
-                }
-            }
+        ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => return logged_in_api(app, &req, env, &url, &path, api, params).await,
+        ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+        #[cfg(feature = "locales")]
+        ResolvedGet::Redirect(to) => return language_redirect(&url, &to),
+        // Locale routing rejected this path (e.g. wrong language prefix or unavailable translation): 404 before 405 check
+        #[cfg(feature = "locales")]
+        ResolvedGet::LocaleNotFound => return plain(404, "Not Found"),
+        #[cfg(feature = "locales")]
+        ResolvedGet::Broken(why) => return Err(Error::RustError(why)),
+        ResolvedGet::Unmatched => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
             if app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
                 || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
@@ -8227,14 +8285,14 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 Some(q) => format!("{path}?{q}"),
                 None => path.clone(),
             };
-            let login_url = app.login_link(&path, &next);
+            let login_url = app.login_link_in(&path, &next, locale);
             if let Some(mistake) = only_for_mistake_response(app, &path, page.only_for.as_deref())? {
                 return Ok(mistake);
             }
             match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
                 Access::Allow => {}
                 Access::Login => {
-                    let location = match app.guest_location(&path, &next) {
+                    let location = match app.guest_location_in(&path, &next, locale) {
                         None => return plain(401, "Unauthorized"),
                         Some(Ok(location)) => location,
                         Some(Err(LoginPageAsksForLogin)) => {
@@ -8319,7 +8377,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                     session,
                     params,
                     url.query(),
-                    island_lang(app, &path),
+                    locale,
                     app.core.island_timeout,
                     app.core.generated.page_scripts,
                     app.core.generated.page_styles,
@@ -8383,13 +8441,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 Some(q) => format!("{path}?{q}"),
                 None => path.clone(),
             };
-            let login_url = app.login_link(&path, &next);
+            let login_url = app.login_link_in(&path, &next, locale);
             let islands = page.body.islands.clone();
             let islands_for_err = islands.clone();
             let timeout = app.core.island_timeout;
             let page_scripts = app.core.generated.page_scripts;
             let page_styles = app.core.generated.page_styles;
-            let lang = island_lang(app, &path);
+            let lang = locale;
 
             let sessions_cfg = app.core.sessions.clone();
             let session_env = env.clone();
@@ -9554,39 +9612,12 @@ fn in_site<T: 'static>(app: &App, make: impl FnOnce() -> Boxed<std::result::Resu
 }
 
 #[cfg(feature = "locales")]
-/// The Gate's routing per language ([`crate::locale::LocaleHooks::gate`]): the path to look up, without its language,
-/// or the answer itself (a 404, or a redirect to the page in one of its languages).
-pub(crate) fn gate_language<L: Locale>(app: &App, hooks: &crate::locale::LocaleHooks, req: &Request, url: &worker::Url, path: &str) -> Option<Result<Response>> {
-    let accept = match req.headers().get("accept-language") {
-        Ok(accept) => accept,
-        Err(e) => return Some(Err(e)),
-    };
-    match (hooks.route)(app, path, accept.as_deref()) {
-        crate::locale::Routed::Path(..) => None,
-        crate::locale::Routed::NotFound => Some(plain(404, "Not Found")),
-        crate::locale::Routed::Redirect(to) => Some(language_redirect::<L>(url, &to)),
-        crate::locale::Routed::Broken(why) => Some(Err(Error::RustError(why))),
-    }
-}
-
-#[cfg(feature = "locales")]
-/// The path the Gate and the Shared Renderer look up for a request on a site with languages: without the language's prefix,
-/// and `""`, which nothing answers, for a path the routing per language does not serve (the Gate answered it first).
-pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a str {
-    let Some(hooks) = app.core.locales else { return path };
-    match (hooks.route)(app, path, None) {
-        crate::locale::Routed::Path(rest, _) => rest,
-        crate::locale::Routed::NotFound | crate::locale::Routed::Redirect(_) | crate::locale::Routed::Broken(_) => "",
-    }
-}
-
-#[cfg(feature = "locales")]
-/// Calls a page's `load` with its language set, and puts the language back when the call returns, before the future is
-/// awaited: the call takes the language into the page's context, and into its template's rendering. The future is
-/// polled in the language as well ([`crate::locale::InLanguage`]), for the views the `load` renders itself. A path that
-/// is not a page in a language (what is not a page, which has none) calls it as it is.
-pub(crate) fn load_in_language<L: Locale>(app: &App, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
-    let Some(crate::locale::Routed::Path(_, Some(locale))) = app.core.locales.map(|hooks| (hooks.route)(app, path, None)) else {
+/// Calls a page's `load` with its already-resolved `locale` set, and puts the language back when the call returns,
+/// before the future is awaited: the call takes the language into the page's context, and into its template's
+/// rendering. The future is polled in the language as well ([`crate::locale::InLanguage`]), for the views the `load`
+/// renders itself. A path that is not a page in a language (what is not a page, which has none) calls it as it is.
+pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
+    let Some(locale) = locale else {
         return load(shared, params, member);
     };
     let mut args = Some((shared, params));
@@ -9695,7 +9726,7 @@ fn url_in_language(hooks: &crate::locale::LocaleHooks, index: usize, path: &str)
 #[cfg(feature = "locales")]
 /// The redirect of a page's path without a language (`/about`) to the page in one of its languages (`/ja/about`), on a
 /// site with a prefix on every language. Chosen per visitor (`Accept-Language`), so it is not cached anywhere.
-fn language_redirect<L: Locale>(url: &worker::Url, to: &str) -> Result<Response> {
+fn language_redirect(url: &worker::Url, to: &str) -> Result<Response> {
     let mut at = url.clone();
     at.set_path(to);
     let headers = write_headers()?;
@@ -9706,13 +9737,13 @@ fn language_redirect<L: Locale>(url: &worker::Url, to: &str) -> Result<Response>
 }
 
 #[cfg(feature = "locales")]
-/// What is at `path` (a path without a language) for the routing per language: a page and its languages, something
-/// else that answers GET, or nothing.
-pub(crate) fn found_at<L: Locale>(app: &App, path: &str) -> crate::locale::Found {
+/// What is at `path` (a path without a language) for the routing per language: a page and its languages along with the
+/// matched `GetRoute` and `RouteParams`, something else that answers GET, or nothing.
+pub(crate) fn found_at<'a, L: Locale>(app: &'a App, path: &str) -> crate::locale::Found<(GetRoute<'a>, RouteParams)> {
     match app.find_get(path) {
-        Some((GetRoute::Page(page), _)) if app.in_record(page) => crate::locale::Found::Listed(page.langs),
-        Some((GetRoute::Page(page), _)) => crate::locale::Found::Page(page.langs),
-        Some(_) => crate::locale::Found::Other,
+        Some((GetRoute::Page(page), params)) if app.in_record(page) => crate::locale::Found::Listed(page.langs, (GetRoute::Page(page), params)),
+        Some((GetRoute::Page(page), params)) => crate::locale::Found::Page(page.langs, (GetRoute::Page(page), params)),
+        Some(matched) => crate::locale::Found::Other(matched),
         // A path under where a folder of Markdown is served: its pages are in the record of languages
         #[cfg(feature = "markdown")]
         None if app.core.markdown_at.iter().any(|at| under(path, at)) => crate::locale::Found::Folder,
@@ -9771,10 +9802,11 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
         console_error!("{path}: the Shared Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
         shared_renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
     };
-    // On a site with languages, the path is looked up without its language, as the Gate looked it up
-    let (page, params) = match app.find_get(lookup_path(app, &path)) {
+    // On a site with languages, resolve the route and locale in one pass, as the Gate resolved it
+    #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
+    let (page, params, locale) = match resolve_get(app, &path, None)? {
         // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
-        Some((GetRoute::Cached(file @ CachedApi { load: CachedLoad::File(load), .. }), params)) => {
+        ResolvedGet::Matched(GetRoute::Cached(file @ CachedApi { load: CachedLoad::File(load), .. }), params, _) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
@@ -9818,7 +9850,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             };
         }
         // Public text. Chosen together with pages by the same function as the Gate (find_get)
-        Some((GetRoute::Cached(download @ CachedApi { load: CachedLoad::Text(load), .. }), params)) => {
+        ResolvedGet::Matched(GetRoute::Cached(download @ CachedApi { load: CachedLoad::Text(load), .. }), params, _) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
@@ -9833,9 +9865,13 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
                 }
             };
         }
-        Some((GetRoute::Page(page), params)) => (page, params),
+        ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
         // Per-user files are served by the Gate alone and never rendered here
-        Some((GetRoute::LoggedIn(_), _)) | None => {
+        ResolvedGet::Matched(GetRoute::LoggedIn(_), _, _) | ResolvedGet::Unmatched => {
+            return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
+        }
+        #[cfg(feature = "locales")]
+        ResolvedGet::Redirect(_) | ResolvedGet::LocaleNotFound | ResolvedGet::Broken(_) => {
             return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
         }
     };
@@ -9863,7 +9899,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     #[cfg(feature = "locales")]
     let (loaded, field_refused) = crate::locale::watch(|| match app.core.load_in {
         None => (page.body.load)(app.shared(&env), params, member),
-        Some(load_in) => load_in(app, &path, &page.body.load, app.shared(&env), params, member),
+        Some(load_in) => load_in(locale, &path, &page.body.load, app.shared(&env), params, member),
     })
     .await;
     #[cfg(not(feature = "locales"))]
@@ -12303,7 +12339,6 @@ mod tests {
     #[cfg(feature = "locales")]
     mod languages {
         use super::*;
-        use crate::locale::Routed;
         use crate::{Dir, Locale, Prefix};
 
         /// A login flow in the site's languages (#302, 6-b), with closures without types: the language type is given once
@@ -12596,8 +12631,9 @@ mod tests {
                 .page(Page::at("/status", fixed).until_deploy().unlocalized())
         }
 
-        fn routed<'a>(app: &App, path: &'a str) -> Routed<'a> {
-            (app.core.locales.expect("a site with languages has its hooks").route)(app, path, None)
+        fn resolved<'a>(app: &'a App, path: &str, accept: Option<&str>) -> ResolvedGet<'a> {
+            let mut read = || Ok(accept.map(str::to_string));
+            resolve_get(app, path, Some(&mut read)).unwrap()
         }
 
         fn rendered(html: Option<crate::Result<Option<Closed>>>) -> String {
@@ -12609,36 +12645,36 @@ mod tests {
         #[test]
         fn each_page_is_at_the_path_of_each_of_its_languages() {
             let app = __erase_app(app());
-            assert!(matches!(routed(&app, "/articles/1"), Routed::Path("/articles/1", Some(l)) if l.tag == "en"));
-            assert!(matches!(routed(&app, "/ja/articles/1"), Routed::Path("/articles/1", Some(l)) if l.tag == "ja"));
-            assert!(matches!(routed(&app, "/ar/articles/1"), Routed::Path("/articles/1", Some(l)) if l.tag == "ar" && l.dir == "rtl"));
+            assert!(matches!(resolved(&app, "/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
+            assert!(matches!(resolved(&app, "/ja/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
+            assert!(matches!(resolved(&app, "/ar/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ar" && l.dir == "rtl"));
             // A page in Japanese only, kept across deploys: the path of another language is a 404 before the cache is
             // looked up (the Gate routes first), so a page kept from a deploy when it was in English is not served there
-            assert!(matches!(routed(&app, "/ja/campaign"), Routed::Path("/campaign", Some(l)) if l.tag == "ja"));
-            assert_eq!(routed(&app, "/campaign"), Routed::NotFound);
-            assert_eq!(routed(&app, "/ar/campaign"), Routed::NotFound);
-            assert_eq!(lookup_path(&app, "/campaign"), "", "the Gate's lookup finds nothing there, and answers 404");
+            assert!(matches!(resolved(&app, "/ja/campaign", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
+            assert!(matches!(resolved(&app, "/campaign", None), ResolvedGet::LocaleNotFound));
+            assert!(matches!(resolved(&app, "/ar/campaign", None), ResolvedGet::LocaleNotFound));
             // One page, at its path only
-            assert!(matches!(routed(&app, "/status"), Routed::Path("/status", Some(l)) if l.tag == "en"));
-            assert_eq!(routed(&app, "/ja/status"), Routed::NotFound);
-            assert_eq!(lookup_path(&app, "/ja/articles/1"), "/articles/1");
-            assert!(matches!(app.find_get(lookup_path(&app, "/ja/articles/1")), Some((GetRoute::Page(_), _))));
+            assert!(matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
+            assert!(matches!(resolved(&app, "/ja/status", None), ResolvedGet::LocaleNotFound));
         }
 
         #[test]
         fn pages_of_different_languages_are_each_rendered_in_their_own() {
             let app = __erase_app(app());
-            let (page, params) = match app.find_get("/articles/1") {
-                Some((GetRoute::Page(page), params)) => (page, params),
-                _ => panic!("the article is a page"),
-            };
             let shared = || Shared { env: None, names: Default::default() };
             // Three requests whose loads are called one after the other, and whose pages are rendered afterwards, in
             // another order: each keeps the language it was called in
             let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
-            let ja = load_in(&app, "/ja/articles/1", &page.body.load, shared(), params.clone(), None);
-            let ar = load_in(&app, "/ar/articles/1", &page.body.load, shared(), params.clone(), None);
-            let en = load_in(&app, "/articles/1", &page.body.load, shared(), params, None);
+            let resolve_page = |path: &str| match resolve_get(&app, path, None).unwrap() {
+                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                _ => panic!("{path} is a page"),
+            };
+            let (page_ja, params_ja, locale_ja) = resolve_page("/ja/articles/1");
+            let (page_ar, params_ar, locale_ar) = resolve_page("/ar/articles/1");
+            let (page_en, params_en, locale_en) = resolve_page("/articles/1");
+            let ja = load_in(locale_ja, "/ja/articles/1", &page_ja.body.load, shared(), params_ja, None);
+            let ar = load_in(locale_ar, "/ar/articles/1", &page_ar.body.load, shared(), params_ar, None);
+            let en = load_in(locale_en, "/articles/1", &page_en.body.load, shared(), params_en, None);
             assert_eq!((crate::locale::page_locale(), crate::locale::rendering_is_empty()), (None, true), "nothing is left set between requests");
             assert_eq!(rendered(crate::prerender::finished(ar)), "<html lang=\"ar\" dir=\"rtl\"><head></head><body>ar /ar/articles/1</body></html>");
             assert_eq!(rendered(crate::prerender::finished(en)), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /articles/1</body></html>");
@@ -12973,7 +13009,7 @@ mod tests {
             assert!(!out.join("record.bin").exists());
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), crate::markdown::page));
             crate::locale::set_record(None);
-            assert_eq!((app.core.locales.expect("a site with languages has its hooks").route)(&app, "/docs/none", Some("ja")), crate::locale::Routed::Path("/docs/none", None));
+            assert!(matches!(resolved(&app, "/docs/none", Some("ja")), ResolvedGet::Unmatched));
             // Per-language labels via .labels(|lang| match lang { ... }) with hermet::markdown::page
             static WITH_STYLE_CSP: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; style-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
             let app = __erase_app(App::new(&WITH_STYLE_CSP).locales::<Lang>().markdown(
@@ -13072,20 +13108,20 @@ mod tests {
             assert_eq!(entries, [("/docs/".to_string(), 0b11), ("/docs/only/".to_string(), 0b10), ("/docs/setup/".to_string(), 0b01)]);
             // The Gate: a path without a language under the folder goes to a language that has the page
             let app = site("content");
-            let routed = |path, accept| (app.core.locales.expect("a site with languages has its hooks").route)(&app, path, accept);
+            let routed = |path, accept| resolved(&app, path, accept);
             crate::locale::set_record(Some(bytes));
-            assert_eq!(routed("/docs", Some("ja")), crate::locale::Routed::Redirect("/ja/docs/".to_string()));
-            assert_eq!(routed("/docs", Some("en")), crate::locale::Routed::Redirect("/en/docs/".to_string()));
-            assert_eq!(routed("/docs/setup", Some("ja")), crate::locale::Routed::Redirect("/en/docs/setup/".to_string()));
-            assert_eq!(routed("/docs/only", None), crate::locale::Routed::Redirect("/ja/docs/only/".to_string()));
-            assert_eq!(routed("/docs/missing", Some("ja")), crate::locale::Routed::NotFound);
-            assert_eq!(routed("/ja/docs/setup", None), crate::locale::Routed::NotFound);
+            assert!(matches!(routed("/docs", Some("ja")), ResolvedGet::Redirect(to) if to == "/ja/docs/"));
+            assert!(matches!(routed("/docs", Some("en")), ResolvedGet::Redirect(to) if to == "/en/docs/"));
+            assert!(matches!(routed("/docs/setup", Some("ja")), ResolvedGet::Redirect(to) if to == "/en/docs/setup/"));
+            assert!(matches!(routed("/docs/only", None), ResolvedGet::Redirect(to) if to == "/ja/docs/only/"));
+            assert!(matches!(routed("/docs/missing", Some("ja")), ResolvedGet::LocaleNotFound));
+            assert!(matches!(routed("/ja/docs/setup", None), ResolvedGet::LocaleNotFound));
             // A route under the folder is the route's; a path outside the folder is not looked up, even without a record
-            assert!(matches!(routed("/docs/about", Some("ja")), crate::locale::Routed::Redirect(url) if url == "/ja/docs/about"));
+            assert!(matches!(routed("/docs/about", Some("ja")), ResolvedGet::Redirect(url) if url == "/ja/docs/about"));
             crate::locale::set_record(None);
-            assert_eq!(routed("/docsx", None), crate::locale::Routed::Path("/docsx", None));
-            assert_eq!(routed("/other", None), crate::locale::Routed::Path("/other", None));
-            assert!(matches!(routed("/docs/setup", None), crate::locale::Routed::Broken(_)));
+            assert!(matches!(routed("/docsx", None), ResolvedGet::Unmatched));
+            assert!(matches!(routed("/other", None), ResolvedGet::Unmatched));
+            assert!(matches!(routed("/docs/setup", None), ResolvedGet::Broken(_)));
             // A route at the path of a page of the folder without its language answers that page's URLs: the build stops
             std::fs::write(dir.join("content/ja/about.md"), "# 概要\n").unwrap();
             let why = site("content").write_prerendered_with(&dir.join("out-about"), None).unwrap_err();
@@ -13182,20 +13218,18 @@ mod tests {
         fn a_page_at_its_path_only_reads_the_default_language_there() {
             // A load that reads the language, on a page marked .unlocalized(), on a site with a prefix on every language
             let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
-            let routed = |path| (app.core.locales.expect("a site with languages has its hooks").route)(&app, path, None);
-            assert!(matches!(routed("/status"), Routed::Path("/status", Some(l)) if l.tag == "en"));
+            assert!(matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
             // At no language's path, the default language's included: only /status reaches the Shared Renderer, so the page
             // has one cache entry
             for other in ["/en/status", "/ja/status"] {
-                assert_eq!(routed(other), Routed::NotFound, "{other}");
-                assert_eq!(lookup_path(&app, other), "", "{other}");
+                assert!(matches!(resolved(&app, other, None), ResolvedGet::LocaleNotFound), "{other}");
             }
-            let (page, params) = match app.find_get(lookup_path(&app, "/status")) {
-                Some((GetRoute::Page(page), params)) => (page, params),
+            let (page, params, locale) = match resolve_get(&app, "/status", None).unwrap() {
+                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
                 _ => panic!("the status page is a page"),
             };
             let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
-            let html = rendered(crate::prerender::finished(load_in(&app, "/status", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let html = rendered(crate::prerender::finished(load_in(locale, "/status", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
             // ctx.locale() is the default language, ctx.url() the path itself, and <html lang> the default language.
             // No other language's URL is written (no hreflang)
             assert_eq!(html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>");
@@ -13405,13 +13439,11 @@ mod tests {
                 ("/ja/some", None, "ja"),
                 ("/alone", None, "en"),
             ] {
-                // The page is looked up at its path without the language, as the routing gives it
-                let own = path.trim_start_matches("/ja").trim_start_matches("/ar");
-                let (page, params) = match app.find_get(own) {
-                    Some((GetRoute::Page(page), params)) => (page, params),
-                    _ => panic!("{own} is a page"),
+                let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("{path} is a page"),
                 };
-                let html = rendered(crate::prerender::finished(load_in(&app, path, &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
+                let html = rendered(crate::prerender::finished(load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
                 assert!(html.contains(&format!("<body>{said}</body>")), "{path}: {html}");
             }
             // Generated at build time, one page per language
@@ -13427,13 +13459,13 @@ mod tests {
         #[test]
         fn what_a_load_renders_itself_is_in_the_pages_language() {
             let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", with_part).until_deploy()));
-            let (page, params) = match app.find_get("/contact") {
-                Some((GetRoute::Page(page), params)) => (page, params),
-                _ => panic!("the contact page is a page"),
-            };
             let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
             for (path, tag) in [("/contact", "en"), ("/ja/contact", "ja"), ("/ar/contact", "ar")] {
-                let html = rendered(crate::prerender::finished(load_in(&app, path, &page.body.load, Shared { env: None, names: Default::default() }, params.clone(), None)));
+                let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("the contact page is a page"),
+                };
+                let html = rendered(crate::prerender::finished(load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
                 assert_eq!(html, format!("<html lang=\"{tag}\"><head></head><body>{}</body></html>", field_of(tag)), "{path}");
                 assert!(crate::locale::rendering_is_empty(), "nothing is left set after the load");
             }
@@ -13730,12 +13762,12 @@ mod tests {
             assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>rendered at the call</body></html>");
             // A site with languages built and served on this thread, then a site without languages on the same thread:
             // the second has no language to write, and does not take the first one's
-            let (page, params) = match localized.find_get("/articles/1") {
-                Some((GetRoute::Page(page), params)) => (page, params),
+            let (page, params, locale) = match resolve_get(&localized, "/ja/articles/1", None).unwrap() {
+                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
                 _ => panic!("the article is a page"),
             };
             let load_in = localized.core.load_in.expect("a site with languages calls a load in its language");
-            let _ = rendered(crate::prerender::finished(load_in(&localized, "/ja/articles/1", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let _ = rendered(crate::prerender::finished(load_in(locale, "/ja/articles/1", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
             let without = Page::at("/about", campaign).until_deploy();
             let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::prerender::finished((without.body.load)(Shared { env: None, names: Default::default() }, RouteParams::default(), None))
@@ -13814,6 +13846,225 @@ mod tests {
             let Err(panic) = html else { panic!("the template stops") };
             let text = crate::prerender::panic_text(&panic);
             assert!(text.contains("the site declares no languages"), "{text}");
+        }
+
+        #[test]
+        fn localized_get_routing_runs_find_get_once_and_record_lookup_at_most_twice() {
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .guest_redirect("/login")
+                    .page(Page::at("/login", campaign).until_deploy())
+                    .page(Page::at("/articles/{id}", article).until_deploy())
+                    .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                    .page(Page::at("/status", fixed).until_deploy().unlocalized()),
+            );
+
+            // Gate prefixed page hit with login_link_in, guest_location_in, and Island locale:
+            // exactly one find_get call and zero Accept-Language reads.
+            for (path, expected_tag, expected_login) in [
+                ("/ja/articles/42", "ja", "/ja/login?next=/ja/articles/42"),
+                ("/articles/42", "en", "/login?next=/articles/42"),
+                ("/status", "en", "/login?next=/status"),
+            ] {
+                let mut accept_reads = 0usize;
+                let mut read_accept = || {
+                    accept_reads += 1;
+                    Ok(Some("ar".to_string()))
+                };
+                let _ = take_find_get_calls();
+                let (page, params, locale) = match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("{path} should match a page"),
+                };
+                assert_eq!(locale.map(|l| l.tag), Some(expected_tag), "{path}");
+                assert_eq!(app.login_link_in(path, path, locale).as_ref().map(Url::as_str), Some(expected_login), "{path}");
+                assert_eq!(app.guest_location_in(path, path, locale).and_then(std::result::Result::ok).as_deref(), Some(expected_login), "{path}");
+                assert_eq!(<Lang as SiteLocale>::current(locale).tag(), expected_tag, "{path}");
+                assert_eq!(take_find_get_calls(), 1, "Gate GET {path} must call find_get exactly once");
+                assert_eq!(accept_reads, 0, "Gate GET {path} must not read Accept-Language");
+
+                // Renderer GET: resolve_get + load_in must also call find_get exactly once.
+                let load_in = app.core.load_in.expect("localized app has load_in");
+                let _ = take_find_get_calls();
+                let (r_page, r_params, r_locale) = match resolve_get(&app, path, None).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("{path} should match in Renderer"),
+                };
+                assert!(std::ptr::eq(page, r_page));
+                let _ = (params, rendered(crate::prerender::finished(load_in(r_locale, path, &r_page.body.load, Shared { env: None, names: Default::default() }, r_params, None))));
+                assert_eq!(take_find_get_calls(), 1, "Renderer GET {path} must call find_get exactly once");
+            }
+
+            // 404 vs 405 precedence: LocaleNotFound returns 404 before POST-only forms; Unmatched falls through to 405.
+            async fn submit(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<crate::Redirect, Reject> {
+                Err(Reject::BadRequest)
+            }
+            let app_with_form = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                    .form(Form::at("/campaign", submit))
+                    .form(Form::at("/only-post", submit)),
+            );
+            let _ = take_find_get_calls();
+            assert!(matches!(resolve_get(&app_with_form, "/campaign", None).unwrap(), ResolvedGet::LocaleNotFound));
+            assert_eq!(take_find_get_calls(), 1);
+            assert!(matches!(resolve_get(&app_with_form, "/ja/only-post", None).unwrap(), ResolvedGet::LocaleNotFound));
+            assert_eq!(take_find_get_calls(), 1);
+            assert!(matches!(resolve_get(&app_with_form, "/only-post", None).unwrap(), ResolvedGet::Unmatched));
+            assert_eq!(take_find_get_calls(), 1);
+
+            // Unprefixed redirect for Found::Listed: 1 find_get, 1 Accept-Language read, <= 2 record_lookup calls.
+            let prefixed = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/posts/{slug}", status).prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()])),
+            );
+            let record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)])).unwrap();
+            crate::locale::set_record(Some(record));
+            let mut accept_reads = 0usize;
+            let mut read_accept = || {
+                accept_reads += 1;
+                Ok(Some("ja".to_string()))
+            };
+            let _ = take_find_get_calls();
+            let _ = crate::locale::take_record_lookups();
+            assert!(matches!(resolve_get(&prefixed, "/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/posts/a"));
+            assert_eq!(take_find_get_calls(), 1, "unprefixed listed redirect must call find_get once");
+            assert_eq!(accept_reads, 1, "unprefixed listed redirect reads Accept-Language once");
+            assert_eq!(crate::locale::take_record_lookups(), 2, "unprefixed listed redirect must call record_lookup at most twice");
+
+            // Prefixed listed page hit does not read Accept-Language or langs record.
+            let mut accept_reads = 0usize;
+            let mut read_accept = || {
+                accept_reads += 1;
+                Ok(Some("ja".to_string()))
+            };
+            let _ = take_find_get_calls();
+            let _ = crate::locale::take_record_lookups();
+            assert!(matches!(resolve_get(&prefixed, "/ja/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
+            assert_eq!(take_find_get_calls(), 1);
+            assert_eq!(accept_reads, 0);
+            assert_eq!(crate::locale::take_record_lookups(), 0);
+            crate::locale::set_record(None);
+
+            // Unprefixed redirect for Found::Folder (Markdown): 1 find_get, 1 Accept-Language read, <= 2 record_lookup calls.
+            #[cfg(feature = "markdown")]
+            {
+                let dir = out_dir("folder-single-pass");
+                let content = dir.join("content");
+                for file in ["en/setup.md", "ja/setup.md"] {
+                    std::fs::create_dir_all(content.join(file).parent().unwrap()).unwrap();
+                    std::fs::write(content.join(file), "# Setup\n").unwrap();
+                }
+                let content_str: &'static str = Box::leak(content.to_str().unwrap().to_string().into_boxed_str());
+                let md_app = __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Prefixed>()
+                        .markdown(crate::Markdown::__folder(content_str, "content").at("/docs/"), crate::markdown::page),
+                );
+                let md_record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/docs/setup/".to_string(), 0b11)])).unwrap();
+                crate::locale::set_record(Some(md_record));
+                let mut accept_reads = 0usize;
+                let mut read_accept = || {
+                    accept_reads += 1;
+                    Ok(Some("ja".to_string()))
+                };
+                let _ = take_find_get_calls();
+                let _ = crate::locale::take_record_lookups();
+                assert!(matches!(resolve_get(&md_app, "/docs/setup", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/docs/setup/"));
+                assert_eq!(take_find_get_calls(), 1, "unprefixed folder redirect must call find_get once");
+                assert_eq!(accept_reads, 1, "unprefixed folder redirect reads Accept-Language once");
+                assert_eq!(crate::locale::take_record_lookups(), 2, "unprefixed folder redirect must call record_lookup at most twice");
+                crate::locale::set_record(None);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+
+        #[test]
+        #[ignore]
+        fn bench_localized_get_routing() {
+            fn build_localized_app() -> App {
+                let mut site = App::new(&GENERATED).locales::<Lang>().guest_redirect("/login");
+                site = site.page(Page::at("/login", campaign).until_deploy());
+                for i in 0..95 {
+                    let p = format!("/section-{i}/{{slug}}/{{id}}");
+                    site = site.page(Page::at(&p, article).until_deploy());
+                }
+                site = site.page(Page::at("/articles/{id}", article).until_deploy());
+                site = site.page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]));
+                site = site.page(Page::at("/status", fixed).until_deploy().unlocalized());
+                __erase_app(site)
+            }
+
+            fn build_prefixed_listed_app() -> App {
+                let mut site = App::new(&GENERATED).locales::<Prefixed>();
+                for i in 0..95 {
+                    let p = format!("/section-{i}/{{slug}}/{{id}}");
+                    site = site.page(Page::at(&p, status).until_deploy());
+                }
+                site = site.page(Page::at("/posts/{slug}", status).prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()]));
+                __erase_app(site)
+            }
+
+            fn measure(name: &str, rounds: usize, iters_per_round: usize, mut f: impl FnMut()) {
+                for _ in 0..100 {
+                    f();
+                }
+                let mut samples = Vec::with_capacity(rounds);
+                for _ in 0..rounds {
+                    let start = std::time::Instant::now();
+                    for _ in 0..iters_per_round {
+                        std::hint::black_box(&mut f)();
+                    }
+                    samples.push(start.elapsed().as_nanos() as f64 / iters_per_round as f64);
+                }
+                samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let median = samples[rounds / 2];
+                let p95 = samples[(rounds * 95) / 100];
+                println!("{name}: median={median:.1}ns p95={p95:.1}ns");
+            }
+
+            let app = build_localized_app();
+            let prefixed = build_prefixed_listed_app();
+            let record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)])).unwrap();
+            crate::locale::set_record(Some(record));
+
+            // Gate prefixed page hit with Islands + guest_redirect (single resolve_get + login_link_in + guest_location_in)
+            measure("gate_prefixed_page_with_islands_and_login", 51, 500, || {
+                let path = std::hint::black_box("/ja/articles/42");
+                let mut read_accept = || Ok(Some("ja".to_string()));
+                let (page, params, locale) = match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("expected page"),
+                };
+                let link = app.login_link_in(path, path, locale);
+                let guest = app.guest_location_in(path, path, locale);
+                std::hint::black_box((page.pattern.source(), params, link, guest, locale));
+            });
+
+            // Renderer prefixed page hit (single resolve_get + load_in with resolved locale)
+            let load_in = app.core.load_in.unwrap();
+            measure("renderer_prefixed_page", 51, 500, || {
+                let path = std::hint::black_box("/ja/articles/42");
+                let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    _ => panic!("expected page"),
+                };
+                let fut = load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, None);
+                let _ = std::hint::black_box(fut);
+            });
+
+            // Gate unprefixed listed redirect on prefixed-default site (single resolve_get)
+            measure("gate_unprefixed_listed_redirect", 51, 500, || {
+                let path = std::hint::black_box("/posts/a");
+                let mut read_accept = || Ok(Some("ja".to_string()));
+                let routed = resolve_get(&prefixed, path, Some(&mut read_accept)).unwrap();
+                std::hint::black_box(matches!(routed, ResolvedGet::Redirect(_)));
+            });
+
+            crate::locale::set_record(None);
         }
     }
 }
