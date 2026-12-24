@@ -85,14 +85,20 @@ const readBars = (page) =>
             boxAriaHidden: box?.getAttribute("aria-hidden") ?? null,
             svgAriaHidden: svg?.getAttribute("aria-hidden") ?? null,
             btnDisplay: btn ? getComputedStyle(btn).display : null,
+            btnHasAriaPressed: btn ? btn.hasAttribute("aria-pressed") : null,
+            btnAriaLabel: btn?.getAttribute("aria-label") ?? null,
           };
         });
+        const reducedHeroAccessibleCount = await page.getByRole("button", { name: /hero illustration/i }).count();
         check(
-          "reduced-motion /: hero illustration toggle stays hidden and aria-hidden is on the SVG",
+          "reduced-motion /: hero illustration toggle stays hidden (not exposed as a button), omits aria-pressed, and aria-hidden is on the SVG",
           reducedHero.boxAriaHidden === null &&
             reducedHero.svgAriaHidden === "true" &&
-            reducedHero.btnDisplay === "none",
-          reducedHero,
+            reducedHero.btnDisplay === "none" &&
+            reducedHero.btnHasAriaPressed === false &&
+            reducedHero.btnAriaLabel === "Pause hero illustration" &&
+            reducedHeroAccessibleCount === 0,
+          { ...reducedHero, reducedHeroAccessibleCount },
         );
         await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
@@ -376,9 +382,10 @@ const readBars = (page) =>
         check("normal-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
         await page.evaluate(() => customElements.whenDefined("x-headline"));
 
-        // Hero illustration pause/play toggle: visible, 36x36, keyboard-focusable, toggles animation-play-state
-        const readHeroToggle = () =>
-          page.evaluate(() => {
+        // Hero illustration pause/play button: visible, 36x36, keyboard-focusable, normal button with changing Pause/Play label (no aria-pressed)
+        const heroToggle = page.locator("[data-illustration-toggle]");
+        const readHeroToggle = async () => {
+          const dom = await page.evaluate(() => {
             const box = document.querySelector(".hm-island-illustration");
             const btn = box?.querySelector("[data-illustration-toggle]");
             const islands = Array.from(box?.querySelectorAll(".hm-island-illustration__island") ?? []);
@@ -389,31 +396,34 @@ const readBars = (page) =>
               width: rect ? Math.round(rect.width) : null,
               height: rect ? Math.round(rect.height) : null,
               state: btn?.dataset.state ?? null,
-              ariaPressed: btn?.getAttribute("aria-pressed") ?? null,
+              hasAriaPressed: btn ? btn.hasAttribute("aria-pressed") : null,
               ariaLabel: btn?.getAttribute("aria-label") ?? null,
               pausedAttr: box ? box.hasAttribute("data-paused") : null,
               playStates: islands.map((el) => getComputedStyle(el).animationPlayState),
               focused: Boolean(btn && document.activeElement === btn),
             };
           });
+          const ariaSnapshot = (await heroToggle.ariaSnapshot()).trim();
+          return { ...dom, ariaSnapshot };
+        };
 
         const heroBefore = await readHeroToggle();
         check(
-          "normal-motion /: hero toggle is visible (36x36) and illustration starts running",
+          "normal-motion /: hero toggle is visible (36x36), exposes normal Pause button without aria-pressed, and illustration starts running",
           heroBefore.hidden === false &&
             heroBefore.display !== "none" &&
             heroBefore.width === 36 &&
             heroBefore.height === 36 &&
             heroBefore.state === "playing" &&
-            heroBefore.ariaPressed === "false" &&
+            heroBefore.hasAriaPressed === false &&
             heroBefore.ariaLabel === "Pause hero illustration" &&
+            heroBefore.ariaSnapshot === '- button "Pause hero illustration"' &&
             heroBefore.pausedAttr === false &&
             heroBefore.playStates.length === 3 &&
             heroBefore.playStates.every((s) => s === "running"),
           heroBefore,
         );
 
-        const heroToggle = page.locator("[data-illustration-toggle]");
         await heroToggle.focus();
         const heroFocused = await readHeroToggle();
         check("normal-motion /: hero toggle is keyboard-focusable", heroFocused.focused === true, { focused: heroFocused.focused });
@@ -421,10 +431,11 @@ const readBars = (page) =>
         await page.keyboard.press("Space");
         const heroPaused = await readHeroToggle();
         check(
-          "normal-motion /: pressing Space pauses hero illustration and updates aria-pressed/aria-label",
+          "normal-motion /: pressing Space pauses hero illustration and exposes normal Play button without aria-pressed",
           heroPaused.state === "paused" &&
-            heroPaused.ariaPressed === "true" &&
+            heroPaused.hasAriaPressed === false &&
             heroPaused.ariaLabel === "Play hero illustration" &&
+            heroPaused.ariaSnapshot === '- button "Play hero illustration"' &&
             heroPaused.pausedAttr === true &&
             heroPaused.playStates.length === 3 &&
             heroPaused.playStates.every((s) => s === "paused"),
@@ -434,10 +445,11 @@ const readBars = (page) =>
         await page.keyboard.press("Enter");
         const heroResumed = await readHeroToggle();
         check(
-          "normal-motion /: pressing Enter resumes hero illustration and restores aria-pressed/aria-label",
+          "normal-motion /: pressing Enter resumes hero illustration and restores normal Pause button without aria-pressed",
           heroResumed.state === "playing" &&
-            heroResumed.ariaPressed === "false" &&
+            heroResumed.hasAriaPressed === false &&
             heroResumed.ariaLabel === "Pause hero illustration" &&
+            heroResumed.ariaSnapshot === '- button "Pause hero illustration"' &&
             heroResumed.pausedAttr === false &&
             heroResumed.playStates.length === 3 &&
             heroResumed.playStates.every((s) => s === "running"),
