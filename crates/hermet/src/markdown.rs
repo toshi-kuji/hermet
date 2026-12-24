@@ -3154,6 +3154,83 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// On a site with split CSS (css = "split") mixing ordinary pages and a Markdown folder with its own style.css:
+    /// every page keeps the shared base stylesheet, the folder CSS stays on its own pages, each page keeps only the
+    /// scoped template stylesheets whose classes it uses, and every linked stylesheet has a matching file and SRI hash.
+    #[test]
+    fn on_a_site_with_split_css_folder_and_scoped_styles_stay_isolated() {
+        let dir = temp("css-split");
+        let out = dir.join("out");
+        let asset = |prefix: &str, css: &'static str| -> (&'static str, &'static str) {
+            let digest = hermet_syntax::sha256(css.as_bytes());
+            let path: &'static str = format!("/assets/{prefix}.{}.css", &hermet_syntax::hex(&digest)[..16]).leak();
+            let link: &'static str = hermet_syntax::stylesheet_link(path, &hermet_syntax::base64(&digest)).leak();
+            (path, link)
+        };
+        let (base_css, card_css, nav_css) = ("body{margin:0}", ".card_a{color:red}", ".nav_b{display:flex}");
+        let (base_path, base_link) = asset("site", base_css);
+        let (card_path, card_link) = asset("style-components-card", card_css);
+        let (nav_path, nav_link) = asset("style-components-nav", nav_css);
+        let page_styles: &'static [crate::PageStyle<'static>] = Box::leak(Box::new([
+            crate::PageStyle { classes: &["card_a"], tag: card_link },
+            crate::PageStyle { classes: &["nav_b"], tag: nav_link },
+        ]));
+        let files: &'static [(&'static str, &'static str)] = Box::leak(Box::new([
+            (base_path, base_css),
+            (card_path, card_css),
+            (nav_path, nav_css),
+        ]));
+        let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated {
+            files,
+            page_styles,
+            ..WITH_CSS_FILE
+        }));
+        let head: &'static str = format!("{base_link}{card_link}{nav_link}").leak();
+        async fn card() -> crate::Result<WithHead> {
+            Ok(WithHead("<div class=\"card_a\">card</div>".into()))
+        }
+        let doc_page = |page: &crate::MarkdownPage| WithHead(format!("<nav class=\"nav_b\"></nav>{}", page.body().as_str()));
+        let app = crate::App::new(generated)
+            .page(crate::Page::at("/", plain).prerender())
+            .page(crate::Page::at("/card", card).prerender())
+            .markdown(folder_of(&dir, "docs", &[("index.md", "# Docs\n"), ("a.md", "# A\n"), ("style.css", "h1 { color: green }")]).at("/docs/"), doc_page);
+        assert_eq!(crate::with_head(Some(head), || app.write_prerendered(&out)), Ok(4));
+
+        let folder_css = format!("{}@layer markdown {{\nh1{{color:green}}\n}}\n", super::read::LAYERS);
+        let (folder_path, folder_integrity) = hermet_syntax::folder_css_asset(&folder_css);
+        let folder_link = hermet_syntax::stylesheet_link(&folder_path, &folder_integrity);
+
+        let stylesheets = |html: &str| -> Vec<(String, String)> {
+            html.split("<link rel=\"stylesheet\" href=\"")
+                .skip(1)
+                .map(|rest| {
+                    let (href, rest) = rest.split_once("\" integrity=\"").unwrap();
+                    let integrity = rest.split_once('"').unwrap().0;
+                    (href.to_string(), integrity.to_string())
+                })
+                .collect()
+        };
+        let expected: &[(&str, String)] = &[
+            ("index.html", base_link.to_string()),
+            ("card.html", format!("{base_link}{card_link}")),
+            ("docs/index.html", format!("{folder_link}{base_link}{nav_link}")),
+            ("docs/a/index.html", format!("{folder_link}{base_link}{nav_link}")),
+        ];
+        for (file, links) in expected {
+            let html = std::fs::read_to_string(out.join(file)).unwrap();
+            assert!(html.contains(&format!("<title>t</title>{links}</head>")) && styles(&html).is_empty(), "{file}: {html}");
+            let found = stylesheets(&html);
+            assert!(!found.is_empty(), "{file}: no stylesheets");
+            for (href, integrity) in found {
+                let body = std::fs::read_to_string(out.join(href.trim_start_matches('/'))).unwrap();
+                assert_eq!(integrity, format!("sha256-{}", hermet_syntax::base64(&hermet_syntax::sha256(body.as_bytes()))), "{file}: {href}");
+            }
+        }
+        let rules = std::fs::read_to_string(out.join("_headers")).unwrap();
+        assert_eq!(rules.matches(WITH_CSS_FILE.csp).count(), 4, "{rules}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The standard page: {nav} follows the subfolders, a subfolder without an index.md is its name as text, and the
     /// pages before and after are the ones above and below in {nav}. The folder's list keeps the order of 0.12.0
     #[test]
