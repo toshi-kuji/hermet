@@ -65,12 +65,46 @@ export const Clock = { fetch(request) { set(Number(new URL(request.url).search.s
 const CACHED = readFileSync(join(root, "../../crates/hermet-cli/src/dev/entry.js"), "utf8").replaceAll("__MAIN__", "./index.js") + `
 export const Kept = { fetch() { return Response.json([...store].map(([key, entry]) => ({ key, path: entry.path, headers: entry.headers, html: new TextDecoder().decode(entry.body) }))); } };`;
 
-export async function start(port) {
+// The same Worker, broken on purpose: what the shared cache must never be given or give. The checks of shared-page.mjs must
+// fail on each (tests/shared.mjs), or they would say nothing about the Worker that is right. `fetch` is the Gate's
+const BROKEN = {
+  // The Shared Renderer knows who asked, and writes it into the HTML it renders
+  "The Shared Renderer writes the person who asks into the shared HTML": `import { SharedRenderer as Built } from "./cached.js";
+let last = "";
+export class SharedRenderer extends Built { async fetch(request) { const r = await super.fetch(request); return new Response((await r.text()).replace("</main>", () => last + "</main>"), r); } }
+export default class extends Gate { async fetch(request) { last = who(request); return super.fetch(request); } }`,
+  // The cache is in front of the Gate, and keeps the page with the Server Islands of the one who came first
+  "The cache is in front of the Gate": `const whole = new Map();
+export default class extends Gate { async fetch(request) {
+  const { pathname } = new URL(request.url);
+  if (request.method !== "GET" || !pathname.endsWith("desk")) return super.fetch(request);
+  if (!whole.has(pathname)) { const r = await super.fetch(request); if (r.status !== 200) return r; whole.set(pathname, [await r.text(), [...r.headers]]); }
+  const [html, headers] = whole.get(pathname);
+  return new Response(html, { headers });
+} }`,
+  // The person is kept beside the request, where the next request writes too
+  "People who ask at the same time are mixed up": `let last = null;
+export default class extends Gate { async fetch(request) {
+  if (!who(request)) return super.fetch(request);
+  last = request.headers.get("cf-access-jwt-assertion");
+  await new Promise((r) => setTimeout(r, 5));
+  const headers = new Headers(request.headers);
+  headers.set("cf-access-jwt-assertion", last);
+  return super.fetch(new Request(request, { headers }));
+} }`,
+};
+export const BREAKS = Object.keys(BROKEN);
+const GATE = `import Gate from "./cached.js";
+const who = (request) => { const token = request.headers.get("cf-access-jwt-assertion"); return token ? JSON.parse(atob(token.split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).email : ""; };
+`;
+
+// `broken`: one of BREAKS, or the Worker as it was built
+export async function start(port, broken) {
   const dir = mkdtempSync(join(tmpdir(), "access-checks-"));
   cpSync(join(root, "build"), join(dir, "worker"), { recursive: true });
   writeFileSync(join(dir, "worker", "clock.js"), CLOCK);
   writeFileSync(join(dir, "worker", "cached.js"), CACHED);
-  writeFileSync(join(dir, "worker", "main.js"), MAIN);
+  writeFileSync(join(dir, "worker", "main.js"), broken ? MAIN.replace('export { default } from "./cached.js";', () => GATE + BROKEN[broken]) : MAIN);
   writeFileSync(join(dir, "keys.js"), KEYS);
   const modules = files(join(dir, "worker")).map((f) => relative(join(dir, "worker"), f)).filter((f) => /\.(js|wasm)$/.test(f)).sort((a, b) => (b === "main.js") - (a === "main.js"));
   writeFileSync(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";

@@ -42,6 +42,7 @@ on:
       - "examples/guide/content/**"
       - "examples/markdown/content/**"
       - "examples/offline/content/**"
+      - "docs/security-model.md"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
       - "!website/**"
@@ -150,6 +151,12 @@ jobs:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
         run: node scripts/check-deps.cjs
+      # docs/security-model.md is made from security/model.json. This stops when the definition names a file or a test that
+      # is gone, or the document was not made again. Wrong definitions are given to the same checks, which must refuse them
+      - name: The security model - its definition matches the repository, and the document is made from it
+        run: |
+          node scripts/test-security-model.cjs
+          node scripts/security-model.cjs --check
       - name: Pinned contrast pairs of the examples
         run: node scripts/check-example-contrast.cjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
@@ -351,13 +358,17 @@ jobs:
           python3 tests/kept.py
       # Pages, forms and APIs behind Cloudflare Access (cloudflare_access; Issue #136), in the test site examples/access-checks.
       # tests/verify.mjs runs the built Worker in workerd with a stand-in for the team's keys: which tokens are let in,
-      # the keys over time, and that people who share a cached page each see themselves alone in its Server Islands. tests/dev.mjs starts hermet dev without and with --access-email: no one is let in until a
-      # person is named, and nothing of the stand-in is in the build. Nothing reaches Cloudflare
-      - name: Cloudflare Access - the tokens let in, the team's keys, and hermet dev --access-email (tests/verify.mjs, tests/dev.mjs)
+      # the keys over time, and that people who share a cached page each see themselves alone in its Server Islands.
+      # tests/shared.mjs runs the checks of the shared page (the property shared-html of security/model.json) on Workers
+      # that are broken on purpose too, where they must fail. tests/dev.mjs starts hermet dev without and with
+      # --access-email: no one is let in until a person is named, and nothing of the stand-in is in the build. Nothing
+      # reaches Cloudflare
+      - name: Cloudflare Access - the tokens let in, the team's keys, a shared page, and hermet dev --access-email (tests/verify.mjs, tests/shared.mjs, tests/dev.mjs)
         working-directory: examples/access-checks
         run: |
           hermet build
           node tests/verify.mjs
+          node tests/shared.mjs
           node tests/dev.mjs
       # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
       # examples/websocket-checks: tests/modes.py builds each of its five modes (on, stopped with the data kept, data

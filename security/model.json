@@ -1,0 +1,164 @@
+{
+  "title": "Hermet's security model",
+  "summary": "What Hermet protects, how we test it, and what remains your responsibility.",
+  "intro": [
+    "This page is for a developer who is deciding whether to use Hermet, or who wants to know what is left to do on a site made with it. It is a list of the protections Hermet has today, each with the tests behind it and with what those tests do not show.",
+    "Hermet has not undergone an independent security audit. The tests named here are the project's own."
+  ],
+  "protects": [
+    "What a site shows to one visitor alone, such as a name, a cart or an order.",
+    "Pages, files and answers for logged-in users, for some member types, or for the people Cloudflare Access lets in.",
+    "What a form or an API changes for the visitor who sends it.",
+    "The pages themselves: which scripts run in them."
+  ],
+  "inputs": [
+    "Anyone on the internet chooses the URL, the headers, the cookies and the body of a request.",
+    "Another website that is open in the visitor's browser can send requests to this one.",
+    "People who can write into the site's data choose text that pages show later, such as a product name or a comment."
+  ],
+  "trusted": "The site's own code, the people who can deploy it, and Cloudflare are trusted. Hermet does not protect a site from them.",
+  "boundaries": [
+    { "from": "Browser", "to": "Gate", "what": "Every request the Worker handles arrives here, in front of the cache. The Gate decides who may have a page, a form or an API before the site's handler runs." },
+    { "from": "Gate", "to": "Shared Renderer", "what": "The Gate makes a new request with the path alone: no query, headers or cookies. Beside it go only the names a copy is cached under, which are the Worker's version and, for a page rendered once per member type, that type." },
+    { "from": "Shared Renderer", "to": "Shared cache", "what": "What the Shared Renderer returns is kept and given to everyone who may open the page. Server Islands are rendered in the Gate at each request, and are never in it." },
+    { "from": "Site's data", "to": "Page", "what": "The Shared Renderer reads only the databases and stores that the site names as shared data. Text from them is escaped where it goes into HTML." }
+  ],
+  "properties": [
+    {
+      "id": "shared-html",
+      "title": "One visitor's data stays out of HTML that is shared",
+      "claim": "The HTML that is cached for everyone holds nothing of the visitor who caused it to be rendered. A visitor's own part of a page comes in Server Islands, and each visitor gets their own, also when many ask at once.",
+      "how": "The code that renders shared HTML runs in the Shared Renderer, which never receives the visitor's request. The Gate renders Server Islands at each request and adds them after the shared HTML.",
+      "assumes": ["The data the page reads is the same for everyone who may open the page."],
+      "yours": [
+        "Do not read one person's rows in a page's `load`. Hermet gives `load` no way to know who asks, but it can read every table of a database that is named as shared data, and what it reads goes to everyone who may open the page.",
+        "Do not keep a visitor's data in a global variable. The Gate and the Shared Renderer can share one process."
+      ],
+      "code": [
+        { "path": "crates/hermet/src/runtime.rs", "has": "pub async fn shared_renderer" },
+        { "path": "crates/hermet/src/cache.rs", "has": "pub fn shared_renderer_props" }
+      ],
+      "tests": [
+        { "path": "examples/access-checks/tests/shared-page.mjs", "has": "export async function sharedPage", "what": "Three people open one cached page: the first render, the kept copy, 30 requests at once with a copy and without one, and what the cache holds" }
+      ],
+      "check": {
+        "in": "examples/access-checks",
+        "run": ["hermet build", "node tests/shared.mjs"],
+        "broken": ["The Shared Renderer writes the person who asks into the shared HTML", "The cache is in front of the Gate", "People who ask at the same time are mixed up"]
+      },
+      "unverified": [
+        "The check runs the built Worker in workerd on one machine, with the stand-in for Cloudflare's cache that `hermet dev` uses. No automated check runs on Cloudflare.",
+        "The three people are told apart by Cloudflare Access. Pages for the site's own members (`only_for`) are tested in CI, but are not part of this check."
+      ]
+    },
+    {
+      "id": "shared-load",
+      "title": "The code of a shared page cannot ask who the visitor is",
+      "claim": "A `load` that reads the session, a cookie, the query or the person from Cloudflare Access through its context does not compile.",
+      "how": "Each kind of page gives its `load` a context type that has only what is safe for that page. The methods for the visitor are on the contexts of Server Islands, forms and APIs.",
+      "assumes": ["The site's code goes through the context it is given."],
+      "yours": ["What the shared data holds. The types cannot tell a product from a customer's address."],
+      "code": [{ "path": "crates/hermet/src/context.rs", "has": "pub struct Page" }],
+      "tests": [
+        { "path": "scripts/check-get-deps.cjs", "has": "The contexts of a page have no bindings()", "what": "Compiles small sites for Wasm, and requires the compiler to name the method that is missing" },
+        { "path": "crates/hermet/tests/context_types.rs", "has": "The context types", "what": "The handlers a site may write keep compiling" }
+      ],
+      "limits": ["The types cover what the context gives. Code that goes around it, for example through a global variable, is not checked."],
+      "unverified": []
+    },
+    {
+      "id": "who-may-open",
+      "title": "Who may open a page, a form or an API is decided first",
+      "claim": "Where the site writes `only_for`, `logged_in` or `cloudflare_access`, a visitor who is not allowed gets a refusal or the login page. The handler does not run, and a cached copy is not given to them.",
+      "how": "The Gate decides at each request, in front of the cache. For a form or an API it decides before it looks at the size, the type or the content of the body.",
+      "assumes": ["The site names who may open each page. A page without `only_for` or `cloudflare_access` is open to everyone."],
+      "yours": [
+        "Whether this user may see or change this record. `only_for` knows the member type, not who owns an order.",
+        "Who gets which member type, at login.",
+        "Files that Cloudflare serves without the Worker, such as those in `static/` and `public/`, and pages made at build time. The Gate does not see requests for them."
+      ],
+      "code": [{ "path": "crates/hermet/src/runtime.rs", "has": "fn refuse_by_member" }],
+      "tests": [
+        { "path": "examples/knowledge-base/tests/only-for.py", "has": "Who may call an API", "what": "Guests, members of another type and members who are allowed call APIs; the handlers count how often they ran" },
+        { "path": "examples/shop/tests/members.cjs", "has": "A regular member cannot enter /vip", "what": "The same for pages, in a browser" },
+        { "path": "examples/access-checks/tests/verify.mjs", "has": "Which tokens are taken", "what": "Tokens of Cloudflare Access that are missing, changed, expired, or for another application" }
+      ],
+      "unverified": ["These tests run in CI on a local Worker, not on Cloudflare."]
+    },
+    {
+      "id": "other-sites",
+      "title": "Another website cannot send a visitor's form",
+      "claim": "A POST that a browser sends from a page of another site gets 403 before the handler runs. So does a request to an `Api::get` from another site.",
+      "how": "The Gate reads `Sec-Fetch-Site`, or `Origin` where a browser does not send it. A body over 64 KiB is refused, also when the request does not say how long it is.",
+      "assumes": ["The visitor's browser sends one of the two headers with a form. A request with neither passes, because a form in a current browser always comes with one."],
+      "yours": [
+        "Check the values in the body: prices, quantities, IDs.",
+        "Do not change data when a page or an `Api::get` is only read.",
+        "Webhooks are for other servers. They are accepted by their signature, and not by this rule."
+      ],
+      "code": [{ "path": "crates/hermet/src/http.rs", "has": "pub fn origin_allowed" }],
+      "tests": [
+        { "path": "crates/hermet/src/http.rs", "has": "fn origin_table", "what": "A table of methods, `Sec-Fetch-Site` and `Origin`, with who passes" },
+        { "path": "examples/shop/tests/forms.cjs", "has": "An automatic submit from a page on another site", "what": "A page on another site sends the shop's form in a browser, and the cart does not grow" },
+        { "path": "examples/shop/tests/body-limit.cjs", "has": "without Content-Length", "what": "Bodies over the limit, with a length and without one" }
+      ],
+      "unverified": ["The browser test runs in Chromium only."]
+    },
+    {
+      "id": "escaping",
+      "title": "Text from data stays text",
+      "claim": "Text that a template puts into HTML cannot add a tag, an attribute or a script to the page.",
+      "how": "The template macro knows where each value goes and escapes it for that place. `href` and `src` take a `Url` and not a string. HTML from data is taken only as `TrustedHtml`, after a check against a list of allowed tags and attributes.",
+      "assumes": ["HTML is made by templates. An API that answers JSON or text does not go through them."],
+      "yours": ["What a link says and where it leads. A `Url` can point to any https site."],
+      "code": [
+        { "path": "crates/hermet/src/value.rs", "has": "pub fn escape_text" },
+        { "path": "crates/hermet-syntax/src/trusted.rs", "has": "pub fn check_trusted_html" }
+      ],
+      "tests": [
+        { "path": "crates/hermet/tests/template.rs", "has": "fn renders_and_escapes", "what": "Values with tags and quotes in text and in attributes" },
+        { "path": "crates/hermet/tests/v11_browser.cjs", "has": "differential test against the browser", "what": "20,000 generated cases, rendered with harmless and with hostile values: Chromium must build the same elements from both" },
+        { "path": "crates/hermet-syntax/tests/trusted_browser.cjs", "has": "Differential test of the trusted-HTML check", "what": "60,000 generated pieces of HTML: Chromium must read what passed as the check did" }
+      ],
+      "unverified": ["The comparison with a browser runs in Chromium only."]
+    },
+    {
+      "id": "page-scripts",
+      "title": "Only the scripts of the build run in a page",
+      "claim": "A page is sent with a Content-Security-Policy that names each script and each style by its hash, and the browser refuses the others. Trusted Types stop a script from making HTML out of a string.",
+      "how": "The build writes the policy from the scripts it finds, and refuses event handlers such as `onclick`, a `<script>` in a page, and calls such as `innerHTML` in a Client Island.",
+      "assumes": ["The browser supports Content-Security-Policy. Trusted Types are a second protection where the browser has them."],
+      "yours": [
+        "What your own scripts and the libraries in them do. The policy lets them run.",
+        "What you allow yourself, such as a host in `form_redirects` or Cloudflare Web Analytics."
+      ],
+      "code": [{ "path": "crates/hermet-build/src/lib.rs", "has": "require-trusted-types-for 'script'; trusted-types" }],
+      "tests": [
+        { "path": "examples/markdown/tests/browser.cjs", "has": "the policy of this page does not let the JS of the blog's layout run", "what": "Chromium stops a script that the policy of the page does not name" },
+        { "path": "crates/hermet-syntax/src/prerender.rs", "has": "fn page_csp_comes_from_the_rule_that_is_served", "what": "A generated page is not published without its policy" },
+        { "path": "crates/hermet-build/tests/sw_policy_browser.cjs", "has": "no script of the site can create a policy of that name first", "what": "The one Trusted Types policy of a site with a Service Worker cannot be taken by another script" }
+      ],
+      "limits": ["Pages that the Worker renders share one policy for the site, so a script of one page is allowed on the others."],
+      "unverified": ["The headers that arrive from Cloudflare are not checked for each release."]
+    },
+    {
+      "id": "dependencies",
+      "title": "Known vulnerabilities in dependencies",
+      "claim": "Hermet claims no protection here yet. CI limits which crates Hermet may use, but nothing compares them with a list of known vulnerabilities.",
+      "how": "The list of crates is in `scripts/check-deps.cjs`, and the versions are in the lock files.",
+      "assumes": [],
+      "yours": ["The crates and JavaScript that your site adds."],
+      "code": [{ "path": "scripts/check-deps.cjs", "has": "const ALLOWED" }],
+      "tests": [],
+      "unverified": ["Whether a dependency has a known vulnerability."]
+    }
+  ],
+  "not_covered": [
+    "A mistake in the site's own code that no type or build check is about.",
+    "Personal data that a site puts into its shared data.",
+    "Cloudflare itself, and the settings of the account: who can deploy, the policies of Cloudflare Access, the rules of the firewall.",
+    "A visitor's device or account that someone else already controls.",
+    "A flood of requests. `Limit` counts requests for a form or an API that the site chose, and is no defense for the whole site.",
+    "`hermet dev`. It is for your own machine, and is less strict than Cloudflare in places."
+  ]
+}
