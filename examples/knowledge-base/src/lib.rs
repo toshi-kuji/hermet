@@ -46,7 +46,8 @@ mod worker_entry {
 
     use crate::manifest;
 
-    /// Gate: cache disabled. Runs on every request, calls the Shared Renderer, streams the Server Island, answers the API.
+    /// Gate: cache disabled. Runs on every request handled by the Worker, calls the Shared Renderer, streams
+    /// the Server Island, answers the API.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
