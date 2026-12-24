@@ -635,26 +635,39 @@ fn url_in<L: Locale>(index: usize, path: &str) -> String {
     }
 }
 
+/// Maximum comma-separated `Accept-Language` entries inspected per request.
+const MAX_ACCEPT_ENTRIES: usize = 32;
+/// Maximum byte length of a single `Accept-Language` language range.
+const MAX_ACCEPT_RANGE_BYTES: usize = 64;
+/// Maximum semicolon-separated parameters inspected per `Accept-Language` entry.
+const MAX_ACCEPT_PARAMS: usize = 8;
+
 /// The language a visitor is sent to, among the page's: the first in `Accept-Language`, by its weight, that is one of
 /// them (`ja-JP` matches `ja`, `zh-Hant-TW` matches `zh-Hant` before `zh-Hans`, and `pt` matches `pt-BR`), else the default language when the page is in it, else the
 /// page's first language in the order of the enum.
 fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
+    let first_allowed = (0..L::ALL.len()).find(|&i| langs.has(i))?;
     let allowed = |i: &usize| langs.has(*i);
-    let mut wanted: Vec<(&str, u16)> = accept
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|item| {
-            let mut parts = item.split(';');
-            let range = parts.next()?.trim();
-            let weight = parts.find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality)?;
-            (!range.is_empty() && range != "*" && weight > 0).then_some((range, weight))
-        })
-        .collect();
-    // By weight, the order of the header among equals
-    wanted.sort_by(|a, b| b.1.cmp(&a.1));
-    let primary = |tag: &str| tag.split('-').next().unwrap_or("").to_ascii_lowercase();
+    fn primary(tag: &str) -> &str {
+        tag.split('-').next().unwrap_or("")
+    }
     let exactly = |range: &str| (0..L::ALL.len()).filter(allowed).find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range));
-    for (range, _) in &wanted {
+
+    let mut best_index: Option<usize> = None;
+    let mut best_weight = 0_u16;
+
+    for item in accept.unwrap_or("").split(',').take(MAX_ACCEPT_ENTRIES) {
+        let mut parts = item.split(';');
+        let Some(range) = parts.next().map(str::trim) else { continue };
+        if range.is_empty() || range == "*" || range.len() > MAX_ACCEPT_RANGE_BYTES {
+            continue;
+        }
+        let Some(weight) = parts.take(MAX_ACCEPT_PARAMS).find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality) else {
+            continue;
+        };
+        if weight == 0 || weight <= best_weight {
+            continue;
+        }
         // The range, then the range with its last subtags taken off, one at a time (RFC 4647, lookup): zh-Hant-TW is
         // zh-Hant before it is zh. A subtag of one letter goes with the one after it (x-…, an extension)
         let mut lookup: &str = range;
@@ -670,25 +683,47 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
         };
         // Else a language of the page with the same primary subtag: zh-HK finds zh-Hant or zh-Hans, the first in the
         // order of the enum
-        let found = found.or_else(|| (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()) == primary(range)));
-        if found.is_some() {
-            return found;
+        let found = found.or_else(|| {
+            let range_primary = primary(range);
+            (!range_primary.is_empty())
+                .then(|| (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()).eq_ignore_ascii_case(range_primary)))
+                .flatten()
+        });
+        if let Some(i) = found {
+            if weight == 1000 {
+                return Some(i);
+            }
+            best_index = Some(i);
+            best_weight = weight;
         }
+    }
+
+    if best_index.is_some() {
+        return best_index;
     }
     let default = default_index::<L>();
     if langs.has(default) {
         return Some(default);
     }
-    (0..L::ALL.len()).find(|i| allowed(i))
+    Some(first_allowed)
 }
 
 /// A weight of `Accept-Language` (`0.8`), in thousandths; `None` for one that is not a weight.
 fn quality(text: &str) -> Option<u16> {
     let (whole, part) = text.split_once('.').unwrap_or((text, ""));
-    if part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+    let bytes = part.as_bytes();
+    if bytes.len() > 3 {
         return None;
     }
-    let thousandths = format!("{part:0<3}").parse::<u16>().ok()?;
+    let mut thousandths = 0_u16;
+    let mut place = 100_u16;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        thousandths += u16::from(b - b'0') * place;
+        place /= 10;
+    }
     match whole {
         "0" => Some(thousandths),
         "1" if thousandths == 0 => Some(1000),
@@ -1022,6 +1057,90 @@ mod tests {
         assert_eq!(quality("1.000"), Some(1000));
         assert_eq!(quality("0.1234"), None);
         assert_eq!(quality("1.5"), None);
+    }
+
+    #[test]
+    fn quality_parses_weights_without_allocating() {
+        for (input, expected) in [
+            ("0", Some(0)),
+            ("0.", Some(0)),
+            ("0.0", Some(0)),
+            ("0.00", Some(0)),
+            ("0.000", Some(0)),
+            ("0.8", Some(800)),
+            ("0.87", Some(870)),
+            ("0.875", Some(875)),
+            ("0.05", Some(50)),
+            ("0.005", Some(5)),
+            ("1", Some(1000)),
+            ("1.", Some(1000)),
+            ("1.0", Some(1000)),
+            ("1.00", Some(1000)),
+            ("1.000", Some(1000)),
+            ("0.1234", None),
+            ("1.0000", None),
+            ("1.001", None),
+            ("1.5", None),
+            ("2", None),
+            ("", None),
+            ("-0.5", None),
+            ("+0.5", None),
+            ("00", None),
+            ("0.a", None),
+            ("0.1.2", None),
+            (" 0.5", None),
+            ("0.5 ", None),
+        ] {
+            assert_eq!(quality(input), expected, "quality({input:?})");
+        }
+    }
+
+    #[test]
+    fn accept_language_preserves_order_and_exits_early_at_weight_1000() {
+        let every = PageLangs::EVERY;
+        // Equal weights preserve header order, including across non-matching entries
+        assert_eq!(choose::<L>(Some("fr;q=0.7, pt-BR;q=0.7, ja;q=0.7, en;q=0.7"), every), Some(2));
+        // Higher weight later in the header wins over lower earlier match
+        assert_eq!(choose::<L>(Some("en;q=0.5, ja;q=0.8, pt-BR;q=0.8"), every), Some(1));
+        // Weight 1000 exits immediately on the first matching entry
+        assert_eq!(choose::<L>(Some("fr, ja, en"), every), Some(1));
+        assert_eq!(choose::<L>(Some("en;q=0.5, ja;q=1.0, pt-BR"), every), Some(1));
+        // Case-insensitive primary subtag fallback
+        assert_eq!(choose::<Zh>(Some("ZH-hk"), every), Some(1));
+        assert_eq!(choose::<L>(Some("PT"), every), Some(2));
+        // Missing or empty header falls back to default, or first allowed if default is excluded
+        assert_eq!(choose::<L>(None, every), Some(0));
+        assert_eq!(choose::<L>(Some(" , , "), every), Some(0));
+        assert_eq!(choose::<L>(None, PageLangs::only(1 << 1 | 1 << 2)), Some(1));
+        // No allowed languages returns None immediately
+        assert_eq!(choose::<L>(Some("en, ja"), PageLangs::only(0)), None);
+        assert_eq!(choose::<L>(Some("en, ja"), PageLangs::only(1 << 10)), None);
+    }
+
+    #[test]
+    fn accept_language_bounds_entry_count_and_range_length() {
+        let every = PageLangs::EVERY;
+        // Entry at position 32 (the cap) is still matched
+        let mut at_cap = "fr;q=0.9, ".repeat(MAX_ACCEPT_ENTRIES - 1);
+        at_cap.push_str("ja;q=0.5");
+        assert_eq!(choose::<L>(Some(&at_cap), every), Some(1));
+        // Entry past position 32 is ignored and falls back to default or first allowed
+        let mut past_cap = "fr;q=0.9, ".repeat(MAX_ACCEPT_ENTRIES);
+        past_cap.push_str("ja;q=0.5");
+        assert_eq!(choose::<L>(Some(&past_cap), every), Some(0));
+        assert_eq!(choose::<L>(Some(&past_cap), PageLangs::only(1 << 2)), Some(2));
+
+        // A range over MAX_ACCEPT_RANGE_BYTES (e.g. deeply hyphenated) is skipped
+        let mut deep = String::from("ja");
+        while deep.len() <= MAX_ACCEPT_RANGE_BYTES {
+            deep.push_str("-a");
+        }
+        assert!(deep.len() > MAX_ACCEPT_RANGE_BYTES);
+        assert_eq!(choose::<L>(Some(&deep), every), Some(0));
+        // A range within MAX_ACCEPT_RANGE_BYTES still matches via RFC 4647 fallback
+        let within = format!("zh-Hant{}", "-aa".repeat(15));
+        assert!(within.len() <= MAX_ACCEPT_RANGE_BYTES);
+        assert_eq!(choose::<Zh>(Some(&within), every), Some(2));
     }
 
     #[test]
