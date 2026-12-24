@@ -6047,22 +6047,28 @@ fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fix
 }
 
 /// On a site with languages: stops at startup when a file in `public/` is at the path of a page in one of its
-/// languages (`/ja/about`), which Static Assets would answer before the Worker.
+/// languages (`/ja/about`), which Static Assets would answer before the Worker. Compares without building strings, as
+/// [`crate::fixed_file_refusal`] does: the language's prefix is taken off the file's path, and the rest is the page's.
 #[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &Pattern, langs: PageLangs, fixed_files: &[&str]) {
-    if fixed_files.is_empty() {
+    // A route with {param} is never at a file's path (fixed_file_refusal)
+    if fixed_files.is_empty() || langs == PageLangs::UNLOCALIZED || pattern.has_params() {
         return;
     }
-    let source = pattern.source();
+    let top = pattern.is_path("/");
     for index in 0..(hooks.count)() {
         let Some(prefix) = (hooks.prefix_at)(index) else { continue };
         if !langs.has(index) {
             continue;
         }
-        let at = if source == "/" { format!("/{prefix}") } else { format!("/{prefix}{source}") };
-        if let Some(problem) = crate::fixed_file_refusal("page", &Pattern::parse(&at), fixed_files) {
-            panic!("{problem} (the page {source} in a language)");
+        for file in fixed_files {
+            let Some(rest) = file.strip_prefix('/').and_then(|path| path.strip_prefix(prefix)) else { continue };
+            // The top page in a language is at /ja, with nothing after the prefix
+            let same = if top { rest.is_empty() } else { pattern.is_path(rest) };
+            if same {
+                panic!("{} (the page {} in a language)", crate::route::fixed_file_problem("page", file), pattern.source());
+            }
         }
     }
 }
@@ -13666,6 +13672,50 @@ mod tests {
         fn stopped(build: impl FnOnce() + std::panic::UnwindSafe) -> String {
             let panic = std::panic::catch_unwind(build).expect_err("the manifest stops");
             crate::prerender::panic_text(&panic)
+        }
+
+        /// A file in public/ at the exact path of a page in one of its languages stops the manifest, and no other file does
+        #[test]
+        fn a_file_at_the_path_of_a_page_in_a_language_is_refused() {
+            let site = |files: &'static [&'static str]| -> &'static crate::Generated {
+                Box::leak(Box::new(crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: files, public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] }))
+            };
+            let page = |path: &str| -> Page { Page::at(path, campaign).until_deploy() };
+            let refused = |file: &str, path: &str| format!("page path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page {path} in a language)");
+
+            // The languages in the order of Locale::ALL, whatever the order of the files. The page before the languages, too
+            for (files, path, file) in [
+                (&["/ja"] as &[&str], "/", "/ja"),
+                (&["/ja/robots.txt"], "/robots.txt", "/ja/robots.txt"),
+                (&["/ar/docs/about", "/icon.png", "/ja/docs/about"], "/docs/about", "/ja/docs/about"),
+            ] {
+                assert_eq!(stopped(|| drop(App::new(site(files)).locales::<Lang>().page(page(path)))), refused(file, path));
+                assert_eq!(stopped(|| drop(App::new(site(files)).page(page(path)).locales::<Lang>())), refused(file, path));
+            }
+            // The default language, when it has a prefix
+            assert_eq!(stopped(|| drop(App::new(site(&["/en/about"])).locales::<Prefixed>().page(Page::at("/about", campaign).until_deploy()))), refused("/en/about", "/about"));
+
+            // A trailing slash, more or less of the path, another case, a prefix that only starts the same, and a
+            // {param}, which the file answers for (as at a path without a language)
+            for (file, path) in [
+                ("/ja/", "/"),
+                ("/japan", "/"),
+                ("/ja/robots.txt", "/"),
+                ("/ja", "/robots.txt"),
+                ("/ja/robots.txt.bak", "/robots.txt"),
+                ("/ja/robots.txt/x", "/robots.txt"),
+                ("/JA/robots.txt", "/robots.txt"),
+                ("/japan/robots.txt", "/robots.txt"),
+                ("/jarobots.txt", "/robots.txt"),
+                ("/ja-jp/robots.txt", "/robots.txt"),
+                ("/fr/robots.txt", "/robots.txt"),
+                ("/ja/icons/app.png", "/icons/{file}"),
+            ] {
+                let _ = App::new(site(Box::leak(Box::new([file.to_string().leak() as &str])))).locales::<Lang>().page(page(path));
+            }
+            // A page that is not in the language of the file
+            let _ = App::new(site(&["/ja/robots.txt"])).locales::<Lang>().page(page("/robots.txt").unlocalized());
+            let _ = App::new(site(&["/ja/robots.txt"])).locales::<Lang>().page(page("/robots.txt").only_in([Lang::En, Lang::Ar]));
         }
 
         #[test]
