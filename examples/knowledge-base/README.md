@@ -189,7 +189,7 @@ CI runs the first two of the writing checks and `tests/only-for.py` in its manua
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
 database; `tests/reading.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
-posting pages were not in that build (`/posts/new` was 404, for GET and for POST); they are in the demo's build now
+posting pages were not in that build (`/posts/new` was 404, for GET and for POST); the default build includes them
 (see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the
 deploy of 13a129f, when six pages were compared before and after and differed by those lines alone.
