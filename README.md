@@ -4,14 +4,14 @@
 
 Hermet is an SSR/Islands framework for Cloudflare Workers, written in Rust.
 
-Hermet separates shared page HTML from visitor-specific content. A page can share one version across visitors or one per member type. The site chooses whether to cache it at the edge. The parts that differ per user are Server Islands, and the parts that run only in the browser are Client Islands. A page's Load is not given the session: it receives the path parameters and a read-only handle for the site's shared data (and the member type, on a page rendered once per member type), so the HTML it makes cannot depend on which visitor asked. That is enforced by types, the manifest, and the delivery architecture, not by developer discipline. Which tables a Load reads is the site's code to decide.
+Hermet separates shared page HTML from visitor-specific content. A page can share one version across visitors or one per member type. The site chooses whether to cache it at the edge. The parts that differ per user are Server Islands, and the parts that run only in the browser are Client Islands. A page's Load receives the path parameters and read-only access to the site's shared data. On a page rendered once per member type, it also receives the member type. It has no access to the visitor's session. Hermet uses types, the manifest, and the delivery architecture to keep these parts separate. Which tables a Load reads is the site's code to decide.
 
 > **Hermet is under active development.** Hermet depends directly on commits from two unmerged workers-rs pull requests ([#1078](https://github.com/cloudflare/workers-rs/pull/1078), [#1079](https://github.com/cloudflare/workers-rs/pull/1079)). The API will change. Only the `hermet` command is released on crates.io (`hermet-cli`, with `hermet-build`, `hermet-config` and `hermet-syntax`, from 0.2.1). The runtime is not: the crates named `hermet` and `hermet-macros` there are placeholders (0.0.1) that hold the names and have no code, so a site depends on this repository at a tag, as `hermet new` writes. Before deploying to production, review the safeguards and limits described in this README against your site's requirements. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Contents
 
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
-- [Design philosophy](#design-philosophy): the eight principles behind Hermet
+- [Design philosophy](#design-philosophy) and the questions we keep in mind
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
 - [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
@@ -47,9 +47,9 @@ Because Hermet targets Cloudflare only, application code (the Gate) can sit in f
 
 ### Where does your data belong?
 
-- **Shared HTML**: data everyone can share. Render public content once and share it across requests. Product descriptions, blog posts, navigation, public information.
-- **Server Islands**: personal data and authoritative state. Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Logged-in user information, shopping cart contents, account balances, order status.
-- **Client Islands**: local and ephemeral UI state. Keep temporary UI state in `data-*` attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.
+- **Shared HTML**: data everyone can share. Public content can be rendered once and shared across requests. Product descriptions, blog posts, navigation, public information.
+- **Server Islands**: personal data and authoritative state. Server Islands render personalized content and stream it to the browser separately from the shared HTML. Logged-in user information, shopping cart contents, account balances, order status.
+- **Client Islands**: local and ephemeral UI state. Client Islands can keep temporary UI state in `data-*` attributes on custom elements and use JavaScript for interaction. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.
 
 | The data | Where it goes | Where it is kept, and how the browser gets it |
 |---|---|---|
@@ -63,13 +63,7 @@ A page can also have one shared version per member type (`.only_for(…)` with `
 
 A `data-*` attribute of a Client Island can be changed in the browser. Always check a value that a decision rests on (a price, a permission, a balance) on the server.
 
-> Share public content.<br>
-> Stream personalized content.<br>
-> Keep ephemeral state in the DOM.
-
-Keep authoritative data on the server. Use custom elements and `data-*` attributes for local UI state.
-
-### Where state lives (why most sites need no client-side store)
+### Where state lives
 
 What a Hermet site usually does without is a client-side store: application state kept in the browser and kept in sync with the server (Redux, Zustand, React Context, a client-side fetch cache). Hermet puts together what each page needs on the server, on every request.
 
@@ -77,8 +71,8 @@ The result of a form lives on the server too: the handler checks the input, chan
 
 Why that is enough:
 
-- **Every navigation is a new page from the server** (a multi-page site). Nothing in browser memory survives from one page to the next, so there is nothing to carry over or to throw away when it goes stale.
-- **The data has one copy, on the server.** A form that changed the data answers with a 303 (Post/Redirect/Get), so there is no browser copy to patch afterwards. (A form that changed nothing because it did not accept the input may answer with the page instead: `Reject::Invalid`, [Forms, APIs, and cache purge](#forms-apis-and-cache-purge).) If the change affects cached shared HTML, the handler purges it; if the purge is rate-limited, that HTML stays until its TTL. Server Islands are rendered per request and always show the data as it is.
+- **Pages are usually loaded from the server.** A new page gets its own HTML, so the browser usually has little application state to carry over.
+- **The server holds the application's data.** A form that changed the data answers with a 303 (Post/Redirect/Get), so there is no browser copy to patch afterwards. (A form that changed nothing because it did not accept the input may answer with the page instead: `Reject::Invalid`, [Forms, APIs, and cache purge](#forms-apis-and-cache-purge).) If the change affects cached shared HTML, the handler purges it; if the purge is rate-limited, that HTML stays until its TTL. Server Islands read the data when they render each response.
 - **Per-user parts are rendered on the server.** A cached page is personalized by its Server Islands, not by fetching user data in the browser and keeping it in state.
 - **When a Client Island updates without reloading, the value comes from the server's response.** "Add to cart" in `examples/shop` calls the API, announces the returned count with a DOM event (`cart:changed`), and each Island that shows the count updates itself. Nothing keeps the count in the browser.
 
@@ -92,16 +86,11 @@ What is still the browser's:
 
 ## Design philosophy
 
-Eight principles guide what Hermet does and what it leaves out. The first three say what comes first when goals compete, and the other five show what follows from them. They are what Hermet aims for, not a list of guarantees. The guide has an example of each one and says where it stops: [Design philosophy](https://hermet.build/guide/philosophy).
+We want the code to be easy to follow, whether a person or an AI agent wrote it. That's why we put each page's caching choice next to its route. To keep a visitor's cart out of the shared cache, we render it separately in a Server Island.
 
-1. **Readability over brevity.** Code should say what it does, even if that takes a few more words.
-2. **Built for people and AI agents, with people in control.** Hermet checks what it can, so that people can spend more time on ideas, design and decisions that require human judgment. What an agent wrote should be easy for a person to understand, verify and change.
-3. **Security comes first.** When security and convenience conflict, Hermet chooses security.
-4. **Separate shared and personal content.** Each part of a page should receive only the data it needs.
-5. **Catch errors as early as possible.** Hermet aims to catch mistakes at the earliest stage where they can be detected.
-6. **Keep authoritative state on the server.** The browser should hold only what the site can afford to lose.
-7. **Use what the web already has.** Links, forms, HTML and CSS come first. JavaScript is added where it makes the page clearly better.
-8. **Optional features stay optional.** Features should impose as little cost as possible on sites that do not use them.
+We try to catch mistakes early, while the change is still fresh in our minds. We build on HTML forms and links, so the server can keep track of changes without a second copy of the data in the browser. When we add a feature, we also consider what it costs a small site that leaves it off.
+
+The guide explains [why we made these choices](https://hermet.build/guide/philosophy) and [what we ask ourselves when considering a change](https://hermet.build/guide/philosophy#proposing-a-change).
 
 ## Getting started
 
@@ -1048,7 +1037,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 **Why templates are `.html` files bound with `hermet::template!`.**
 
 - Editors and GitHub treat them as HTML: highlighting, Emmet, and highlighting inside `<style>` and `<script>` work without a plugin.
-- The syntax is plain HTML plus `{field}` and `{hermet:head}` (no `if` or `for`), so it never breaks HTML's grammar. Templates live under `src/`; what is served is written to `.hermet/public/`.
+- Templates use plain HTML with `{field}` and `{hermet:head}` placeholders. There are no `if` or `for` expressions. Templates live under `src/`; what is served is written to `.hermet/public/`.
 - `hermet::template!(View, "pages/home.html", …)` turns the file into `&'static str` pieces and `self.field` references at compile time, so a misspelled field or a non-`Url` value in `href` is a compile error and no template engine ships in the Wasm. It uses `include_str!`, so editing the HTML triggers a rebuild. The macro uses only the standard `proc_macro`; the HTML is parsed by Hermet's own `hermet-syntax`.
 - The path relative to `src/` (`"pages/home.html"`) is hashed with the same string by the macro (HTML) and the build (CSS), so the CSS scope names always match. One `.rs` can bind several `.html` files.
 - The macro generates escaping for each field's type and position. A template with `<head>` and `</head>` followed by a `<body>` start tag also implements `DocumentTemplate`, which is how registering a page tells a whole document from a fragment. Hand-written `Template` and `DocumentTemplate` impls stop the build.
@@ -1166,7 +1155,7 @@ public/
 - Names follow the rules of `static/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there), and no path may start with `_worker.js` (the upload of public files stops on it). Symbolic links are not allowed, including `public/` itself. At most 30 files.
 - When to use which: a file referenced only from your own pages goes in `static/` (the content-hashed name lets browsers keep it for a year). `public/` is for files whose URL someone else decides.
 - The build copies each file to `.hermet/public/` under its own name. There is no long cache: the name does not change with the content, so the browser asks again each time and Static Assets answers 304 when nothing changed. Every file is served with `X-Content-Type-Options: nosniff`. A `.txt` is also served as `text/plain; charset=utf-8`: the build writes that type into the file's rule, because Static Assets otherwise answers `text/plain` without a charset, and plain text has no way to name its encoding inside the file. A `.txt` that is not UTF-8 stops the build, with its path.
-- The CSP follows what the folder holds, with no declaration: `img-src 'self'` when it holds images, `manifest-src 'self'` when it holds a `.webmanifest`. Writing the `<link rel="icon">` or `<link rel="manifest">` in your pages is your job.
+- The CSP follows what the folder holds, with no declaration: `img-src 'self'` when it holds images, `manifest-src 'self'` when it holds a `.webmanifest`. The page template can include a `<link rel="icon">` or `<link rel="manifest">` to reference these files.
 - SVGs get the same `/*.svg` rule as in `static/`. XML gets a rule of the same kind, because XML opened directly is also a document that can run script (`<script xmlns="http://www.w3.org/1999/xhtml">`). Crawlers and feed readers do not apply a CSP, so a sitemap or a feed is read as before. The public-directory check verifies it for every XML file (`public.xml`), as it does for SVGs.
   ```
   /*.xml
@@ -1205,7 +1194,7 @@ images = ["self"]
 
 - The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever `static/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
 - Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
-- Placing the files and writing the `<link>` are your job. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
+- The site supplies the files and the corresponding `<link>` elements. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
 - **When the manifest's URL needs a login to be fetched** (the site is behind Cloudflare Access, for one), write `crossorigin="use-credentials"` on the link, although the manifest is on the page's own origin:
 
   ```html
@@ -1238,7 +1227,7 @@ pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
   ctx.purge(&[Purge::Tag("articles".into())]).await?;
   ```
   `bindings()` refuses five things only: the session KV (use `ctx.sessions()`), Hermet's session signing keys (`HERMET_SESSION_KEY_*`), webhook signing secrets, the secret of a login flow (`EmailLogin::secret`), and Hermet's own Durable Object bindings of the WebSocket routes.
-- **What Hermet guards here, and what it leaves to the site.** A page's Load receives no session and can only `SELECT`: one visitor's data cannot get into HTML that is cached for everyone, and nothing is written while a page renders. Which tables a Load reads, and which entry points may write which data, are the site's code to decide and its tests to check, as in any application. (Until 2026-11-28 `bindings()` refused a declared D1 or KV, "so that code that handles user input cannot write data served to everyone", and only the scheduled job could write them. That forced two databases on every site, no transaction across them, and publishing through a job, to prevent what a site decides for itself. A site that wants its public data in a database of its own can still have two.)
+- **Access to shared data.** A page's Load has no access to the visitor's session and can only run `SELECT` queries. The queries determine which data appears in the shared HTML. For example, a shop can read product descriptions from a database that also holds customers' orders.
 
 A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
 
@@ -3723,7 +3712,7 @@ CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB             # applies db/migration
 - `--check` is `--plan` with an exit status: 1 while a file is not applied yet, 0 when none is. A deploy job runs it before `hermet deploy` and stops, so that a Worker is not deployed before the table it reads exists (`deploy-knowledge-base.yml`, `deploy-status.yml`). It writes nothing: applying stays a decision someone makes. A migration that must follow the deploy (one that drops a table the Worker deployed now still uses) is the exception: those workflows have an input to pass over the check.
 - A local-only D1 ID (one that is not a UUID, such as a `local-checks` mode's) is refused before any API call. The checks are those of `hermet check --deploy` for the mode.
 - A database that already has Wrangler's history (`d1_migrations`) and not Hermet's is refused by the ordinary command and by `--check`: its files would run twice. `--mark-applied` (next item) is the way onto it.
-- **A database whose tables were made some other way** (by hand, with `wrangler d1 execute`) from the same SQL: `hermet d1 migrate <BINDING> --mark-applied` records the files as applied **without running them**. Before it writes a record it compares every `CREATE TABLE` and `CREATE INDEX` of the files with the database's own definitions (`sqlite_master`; whitespace outside quotes, comments, `IF NOT EXISTS` and quotes around the name are not differences, anything else is: a default `'a, b'` is not `'a,b'`). A table that refers to a table or a column that a later statement renames is compared with those names as the rename leaves them, because SQLite rewrites its `REFERENCES` (`REFERENCES authors(id)` becomes `REFERENCES "people"(id)`; a rename away and back leaves the name in quotes). A view, a trigger and a virtual table (`CREATE VIEW`, `CREATE TRIGGER`, `CREATE VIRTUAL TABLE`) are looked for by name, as what they are (a trigger goes with the table or view it is on); their text is not compared, so one dropped and made again with another text is not told apart. One that is missing or different stops everything, and nothing is written. The database is compared as it is now, which is what all the files leave. Every file is compared, the ones recorded already too: what a later file does to a table is checked from the file that made it. What a later statement drops (a table, an index, the indexes of a dropped table) must be gone, and so must every name a table had before a rename, unless a later statement makes the name again. A table that a later statement alters must still be in the database, under its last name if it was renamed, with each column the later statements add or rename to and without each column they drop; only its definition is not compared (a table that is only renamed is compared under its new name; an index whose table or column is renamed is looked for, not compared, because SQLite rewrites it). So a database on which the files were only partly run gets nothing recorded: the test runs the comparison against what a real SQLite holds after every prefix of 42 sets of files, the samples' own among them. A `DROP` of something no file makes (a table made by hand) is checked too: it must be gone. What is not checked, and is reported so: the rows a file inserts or changes, and an `ALTER` of a table that no file makes. That those ran is yours to know. `--mark-applied --plan` shows the comparison and writes nothing (`--check` with `--mark-applied` is refused). It is also the way onto a database that has Wrangler's migration history (`d1_migrations`) and none of Hermet's, where the ordinary command and `--check` stop: nothing is run, and Wrangler's table is left as it is. The shop and the law sample were brought over this way (their tables predate `hermet d1 migrate`).
+- **A database whose tables were made some other way** (by hand, with `wrangler d1 execute`) from the same SQL: `hermet d1 migrate <BINDING> --mark-applied` records the files as applied **without running them**. Before it writes a record it compares every `CREATE TABLE` and `CREATE INDEX` of the files with the database's own definitions (`sqlite_master`; whitespace outside quotes, comments, `IF NOT EXISTS` and quotes around the name are not differences, anything else is: a default `'a, b'` is not `'a,b'`). A table that refers to a table or a column that a later statement renames is compared with those names as the rename leaves them, because SQLite rewrites its `REFERENCES` (`REFERENCES authors(id)` becomes `REFERENCES "people"(id)`; a rename away and back leaves the name in quotes). A view, a trigger and a virtual table (`CREATE VIEW`, `CREATE TRIGGER`, `CREATE VIRTUAL TABLE`) are looked for by name, as what they are (a trigger goes with the table or view it is on); their text is not compared, so one dropped and made again with another text is not told apart. One that is missing or different stops everything, and nothing is written. The database is compared as it is now, which is what all the files leave. Every file is compared, the ones recorded already too: what a later file does to a table is checked from the file that made it. What a later statement drops (a table, an index, the indexes of a dropped table) must be gone, and so must every name a table had before a rename, unless a later statement makes the name again. A table that a later statement alters must still be in the database, under its last name if it was renamed, with each column the later statements add or rename to and without each column they drop; only its definition is not compared (a table that is only renamed is compared under its new name; an index whose table or column is renamed is looked for, not compared, because SQLite rewrites it). So a database on which the files were only partly run gets nothing recorded: the test runs the comparison against what a real SQLite holds after every prefix of 42 sets of files, the samples' own among them. A `DROP` of something no file makes (a table made by hand) is checked too: it must be gone. What is not checked, and is reported so: the rows a file inserts or changes, and an `ALTER` of a table that no file makes. These changes need to be checked separately before using `--mark-applied`. `--mark-applied --plan` shows the comparison and writes nothing (`--check` with `--mark-applied` is refused). It is also the way onto a database that has Wrangler's migration history (`d1_migrations`) and none of Hermet's, where the ordinary command and `--check` stop: nothing is run, and Wrangler's table is left as it is. The shop and the law sample were brought over this way (their tables predate `hermet d1 migrate`).
 - The token needs D1 edit permission. The account is chosen as for `hermet deploy`.
 - `examples/status`, `examples/knowledge-base`, `examples/shop` and `examples/law` keep their tables this way (`db/migrations/<BINDING>/`), and their deploy workflows run `--check` first.
 
