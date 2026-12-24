@@ -327,12 +327,9 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // The pages are finished: each keeps the scripts of the elements it has now and the scoped stylesheets whose
     // local classes it renders, the ones the assembly put in included (Issue #75). No file: the render program is
     // built with a hermet that does not write one, and took them out itself
-    if let Ok(list) = fs::read_to_string(&scripts_list) {
-        drop_unused_scripts(&out, &list).map_err(at(Step::Assemble))?;
-    }
-    if let Ok(list) = fs::read_to_string(&styles_list) {
-        drop_unused_styles(&out, &list).map_err(at(Step::Assemble))?;
-    }
+    let scripts_text = fs::read_to_string(&scripts_list).ok();
+    let styles_text = fs::read_to_string(&styles_list).ok();
+    drop_unused_scripts_and_styles(&out, scripts_text.as_deref(), styles_text.as_deref()).map_err(at(Step::Assemble))?;
 
     // The JS a render package wrote with its pages (Issue #125) is served as the JS the site's build writes
     assets_rule(&out, public).map_err(at(Step::Assemble))?;
@@ -452,15 +449,15 @@ fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
     fs::write(out.join("_headers"), format!("{staged}{sep}{ASSETS_RULE}")).map_err(|e| format!("cannot write _headers: {e}"))
 }
 
-/// Takes out of every HTML file under `out` the scripts of `list` whose elements the page does not have: the scripts
-/// of the site ([`hermet_syntax::page_scripts_list`]), and the scripts a page has beside them, listed with its file
-/// ([`hermet_syntax::page_scripts_lines`]: the JS of a folder of Markdown's `layout.html`). A file that is not UTF-8 is
-/// left for the checks to report.
-fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
-    if list.is_empty() {
+/// Takes out of every HTML file under `out` unused scripts ([`hermet_syntax::ScriptsList`]) and unused scoped
+/// stylesheets ([`hermet_syntax::StylesList`]) in a single directory walk and read/write pass. A file that is not
+/// UTF-8 is left for the checks to report; unchanged files are not rewritten.
+fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles_list: Option<&str>) -> Result<(), String> {
+    let scripts = scripts_list.filter(|s| !s.is_empty()).map(hermet_syntax::ScriptsList::read);
+    let styles = styles_list.filter(|s| !s.is_empty()).map(hermet_syntax::StylesList::read);
+    if scripts.is_none() && styles.is_none() {
         return Ok(());
     }
-    let listed = hermet_syntax::ScriptsList::read(list);
     // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
     let mut files = Vec::new();
     if walk(out, out, &mut files).is_err() {
@@ -469,31 +466,30 @@ fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
     for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
         let file = out.join(rel);
         let Ok(html) = fs::read_to_string(&file) else { continue };
-        if let Some(page) = listed.drop_unused(rel, &html) {
+        let after_scripts = scripts.as_ref().and_then(|listed| listed.drop_unused(rel, &html));
+        let current = after_scripts.as_deref().unwrap_or(&html);
+        let after_styles = styles.as_ref().and_then(|listed| listed.drop_unused(current));
+        if let Some(page) = after_styles.or(after_scripts) {
             fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
     Ok(())
 }
 
+/// Takes out of every HTML file under `out` the scripts of `list` whose elements the page does not have: the scripts
+/// of the site ([`hermet_syntax::page_scripts_list`]), and the scripts a page has beside them, listed with its file
+/// ([`hermet_syntax::page_scripts_lines`]: the JS of a folder of Markdown's `layout.html`). A file that is not UTF-8 is
+/// left for the checks to report.
+#[cfg(test)]
+fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
+    drop_unused_scripts_and_styles(out, Some(list), None)
+}
+
 /// Takes out of every HTML file under `out` the scoped stylesheets of `list` ([`hermet_syntax::page_styles_list`])
 /// whose renamed local classes the page does not use. A file that is not UTF-8 is left for the checks to report.
+#[cfg(test)]
 fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
-    if list.is_empty() {
-        return Ok(());
-    }
-    let mut files = Vec::new();
-    if walk(out, out, &mut files).is_err() {
-        return Ok(());
-    }
-    for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
-        let file = out.join(rel);
-        let Ok(html) = fs::read_to_string(&file) else { continue };
-        if let Some(page) = hermet_syntax::drop_listed_styles(&html, list) {
-            fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        }
-    }
-    Ok(())
+    drop_unused_scripts_and_styles(out, None, Some(list))
 }
 
 /// Copy of the public directory and record from before generation (`.hermet/previous`, containing `public/` and the record; no `public/` if there was no public directory).
@@ -2117,6 +2113,122 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    #[test]
+    fn single_pass_prunes_scripts_and_styles_without_touching_unchanged_files() {
+        use hermet_syntax::{module_script, page_scripts_list, page_styles_list, stylesheet_link, ElementScript, PageStyle};
+        let out = tmp("scripts-and-styles-one-pass");
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let chart_tag = module_script(chart.src, chart.integrity);
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
+        let hero_tag = "<style>.hero_abcdef{color:red}</style>";
+
+        let scripts_list = page_scripts_list(&[chart]);
+        let styles_list = page_styles_list(&[
+            PageStyle { classes: &["card_123456"], tag: &card_tag },
+            PageStyle { classes: &["hero_abcdef"], tag: hero_tag },
+        ]);
+        let page = |body: &str| format!("<!doctype html><html><head>{base}{chart_tag}{card_tag}{hero_tag}</head><body>{body}</body></html>\n");
+
+        write(&out.join("both-kept.html"), &page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>"));
+        write(&out.join("script-only.html"), &page("<x-chart></x-chart>"));
+        write(&out.join("style-only.html"), &page("<div class=\"card_123456\"></div>"));
+        write(&out.join("plain.html"), &page("<p>plain</p>"));
+        // Non-UTF-8 HTML file must be skipped cleanly
+        fs::write(out.join("invalid-utf8.html"), [0xff, 0xfe, 0xfd]).unwrap();
+
+        let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let unchanged_path = out.join("both-kept.html");
+        fs::OpenOptions::new().write(true).open(&unchanged_path).unwrap().set_modified(past).unwrap();
+        let mtime_before = fs::metadata(&unchanged_path).unwrap().modified().unwrap();
+
+        drop_unused_scripts_and_styles(&out, Some(&scripts_list), Some(&styles_list)).unwrap();
+
+        // Unchanged file was not rewritten
+        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
+        assert_eq!(fs::read_to_string(&unchanged_path).unwrap(), page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>"));
+
+        let script_only = fs::read_to_string(out.join("script-only.html")).unwrap();
+        assert!(script_only.contains(&chart_tag) && !script_only.contains(&card_tag) && !script_only.contains(hero_tag), "{script_only}");
+
+        let style_only = fs::read_to_string(out.join("style-only.html")).unwrap();
+        assert!(!style_only.contains(&chart_tag) && style_only.contains(&card_tag) && !style_only.contains(hero_tag), "{style_only}");
+
+        let plain = fs::read_to_string(out.join("plain.html")).unwrap();
+        assert!(plain.contains(&base) && !plain.contains(&chart_tag) && !plain.contains(&card_tag) && !plain.contains(hero_tag), "{plain}");
+
+        // Non-UTF-8 file left intact for reflect_inner
+        assert_eq!(fs::read(out.join("invalid-utf8.html")).unwrap(), vec![0xff, 0xfe, 0xfd]);
+
+        // Missing/empty lists are no-ops
+        drop_unused_scripts_and_styles(&out, None, None).unwrap();
+        drop_unused_scripts_and_styles(&out, Some(""), Some("")).unwrap();
+        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
+
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn single_pass_prunes_lazy_head_with_scripts_and_styles() {
+        use hermet_syntax::{
+            module_script, page_scripts_list_with_lazy, page_styles_list, stylesheet_link, ElementScript, LazyHead, PageStyle,
+        };
+        let out = tmp("lazy-scripts-and-styles-one-pass");
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let chart_tag = module_script(chart.src, chart.integrity);
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
+        let import_map = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
+        let loader = "<script>(()=>{/*lazy-loader*/})()</script>";
+        let lazy = LazyHead {
+            elements: &["x-stage"],
+            loader_tag: loader,
+            prunable_import_map_tag: Some(import_map),
+        };
+
+        let scripts_list = page_scripts_list_with_lazy(&[chart], Some(lazy));
+        let styles_list = page_styles_list(&[PageStyle { classes: &["card_123456"], tag: &card_tag }]);
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{base}{import_map}{loader}{chart_tag}{card_tag}</head><body>{body}</body></html>\n")
+        };
+
+        // Page that can drop the loader, import map, element script, and unused scoped stylesheet
+        write(&out.join("plain.html"), &page("<p>static</p>"));
+        // Page that still needs the loader (via lazy element) and drops unused chart script + card style
+        write(&out.join("lazy-only.html"), &page("<x-stage></x-stage>"));
+        // Page that needs everything (must not be rewritten)
+        write(&out.join("all-kept.html"), &page("<x-stage></x-stage><x-chart class=\"card_123456\"></x-chart>"));
+
+        let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let unchanged_path = out.join("all-kept.html");
+        fs::OpenOptions::new().write(true).open(&unchanged_path).unwrap().set_modified(past).unwrap();
+        let mtime_before = fs::metadata(&unchanged_path).unwrap().modified().unwrap();
+
+        drop_unused_scripts_and_styles(&out, Some(&scripts_list), Some(&styles_list)).unwrap();
+
+        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
+        let plain = fs::read_to_string(out.join("plain.html")).unwrap();
+        assert!(
+            plain.contains(&base)
+                && !plain.contains(loader)
+                && !plain.contains(import_map)
+                && !plain.contains(&chart_tag)
+                && !plain.contains(&card_tag),
+            "{plain}"
+        );
+        let lazy_only = fs::read_to_string(out.join("lazy-only.html")).unwrap();
+        assert!(
+            lazy_only.contains(&base)
+                && lazy_only.contains(loader)
+                && lazy_only.contains(import_map)
+                && !lazy_only.contains(&chart_tag)
+                && !lazy_only.contains(&card_tag),
+            "{lazy_only}"
+        );
+
+        let _ = fs::remove_dir_all(&out);
+    }
+
     /// After the assembly, a page loses the scripts whose elements it does not have: the site's, listed for every page,
     /// and the one of its folder of Markdown, listed for the page's file. Two folders with the same JS share the file:
     /// a page of the folder that loads it for an element loses it, and a page of the folder that loads it always
@@ -2136,7 +2248,7 @@ mod tests {
         // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
         // the pages were written: the site's first, or a folder's
         let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
-        for list in [format!("{}{own}", page_scripts_list(&[chart], None)), format!("{own}{}", page_scripts_list(&[chart], None))] {
+        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
             for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
                 write(&out.join(file), &page(body));
             }
@@ -2155,7 +2267,7 @@ mod tests {
     /// data-island placeholders, or retained module scripts.
     #[test]
     fn post_assemble_prunes_lazy_head_per_page() {
-        use hermet_syntax::{module_script, page_scripts_list, ElementScript, LazyHead};
+        use hermet_syntax::{module_script, page_scripts_list_with_lazy, ElementScript, LazyHead};
 
         let out = tmp("lazy-head-post-assemble");
         let style = "<style>body{}</style>";
@@ -2185,7 +2297,7 @@ mod tests {
         ] {
             write(&out.join(file), &page(import_map, extra_head, body));
         }
-        let list = page_scripts_list(&[for_chart], Some(lazy_prunable));
+        let list = page_scripts_list_with_lazy(&[for_chart], Some(lazy_prunable));
         drop_unused_scripts(&out, &list).unwrap();
         let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
         let guide = read("guide.html");
@@ -2204,7 +2316,7 @@ mod tests {
             prunable_import_map_tag: None,
         };
         write(&out.join("faq.html"), &page(import_map_mod, &chart_head, "<p>faq</p>"));
-        drop_unused_scripts(&out, &page_scripts_list(&[for_chart], Some(lazy_keep_map))).unwrap();
+        drop_unused_scripts(&out, &page_scripts_list_with_lazy(&[for_chart], Some(lazy_keep_map))).unwrap();
         let faq = read("faq.html");
         assert!(!faq.contains(loader) && faq.contains(import_map_mod) && !faq.contains(&chart_head) && faq.contains(style), "{faq}");
     }

@@ -340,7 +340,8 @@ impl<'a> PrerenderWriter<'a> {
         let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
         let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
         let lazy_head = if self.scripts_list.is_some() { None } else { generated.lazy_head };
-        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
+        let body = hermet_syntax::postprocess_rendered_html_with_lazy(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
+            .map(|out| out.html)
             .map_err(|why| format!("{path}: {why}"))?;
         let body = match alternates {
             [] => body,
@@ -360,7 +361,7 @@ impl<'a> PrerenderWriter<'a> {
                     let empty = listed.metadata().map_err(io)?.len() == 0;
                     let mut writer = std::io::BufWriter::new(listed);
                     if empty {
-                        writer.write_all(hermet_syntax::page_scripts_list(generated.page_scripts, generated.lazy_head).as_bytes()).map_err(io)?;
+                        writer.write_all(hermet_syntax::page_scripts_list_with_lazy(generated.page_scripts, generated.lazy_head).as_bytes()).map_err(io)?;
                     }
                     self.scripts.insert(writer)
                 }

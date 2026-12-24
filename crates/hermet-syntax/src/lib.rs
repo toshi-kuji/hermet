@@ -367,16 +367,30 @@ pub fn postprocess_rendered_html<'a>(
     head: &str,
     scripts: &[ElementScript],
     styles: &[PageStyle],
-    lazy_head: Option<LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
-    postprocess_rendered_html_with_styles(html, registered, head, scripts, styles, lazy_head, canonical).map(|out| out.html)
+    postprocess_rendered_html_with_lazy(html, registered, head, scripts, styles, None, canonical).map(|out| out.html)
 }
 
 /// Like [`postprocess_rendered_html`], and also returns the lowercase hex bitset of [`PageStyle`] entries
 /// actually retained in `{hermet:head}` (empty when none are retained) so the Gate can deduplicate
 /// streamed Server Island stylesheets without a second scan of `<head>`.
 pub fn postprocess_rendered_html_with_styles<'a>(
+    html: &'a str,
+    registered: &[&str],
+    head: &str,
+    scripts: &[ElementScript],
+    styles: &[PageStyle],
+    canonical: Option<&str>,
+) -> Result<PostprocessedHtml<'a>, String> {
+    postprocess_rendered_html_with_lazy(html, registered, head, scripts, styles, None, canonical)
+}
+
+/// Like [`postprocess_rendered_html_with_styles`], and also prunes unused [`LazyHead`] tags (the inline
+/// lazy-island loader and, when `prunable_import_map_tag` is `Some`, `<script type="importmap">`) from
+/// `{hermet:head}` when the page has no lazy custom elements, no `data-island` placeholders, and no
+/// retained `<script type="module">` tags before `</body>`.
+pub fn postprocess_rendered_html_with_lazy<'a>(
     html: &'a str,
     registered: &[&str],
     head: &str,
@@ -1161,11 +1175,16 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
 /// into a page counts (Issue #75). Without it (a render program run by hand), the render program takes them out itself.
 pub const PAGE_SCRIPTS_ENV: &str = "HERMET_PRERENDER_SCRIPTS";
 
-/// The [`ElementScript`]s (and optional [`LazyHead`]) as text, one a line: for each element script, the URL, the
-/// integrity and the element names, separated by tabs (the names by spaces); for [`LazyHead`], a `lazy` line with the
-/// space-separated lazy element names, the escaped inline loader tag, and the escaped prunable import map tag (empty
-/// when the import map must be retained). Read back by [`ScriptsList`] and [`drop_listed_scripts`].
-pub fn page_scripts_list(scripts: &[ElementScript], lazy_head: Option<LazyHead<'_>>) -> String {
+/// The [`ElementScript`]s as text, one a line: the URL, the integrity and the element names, separated by tabs (the
+/// names by spaces). Read back by [`ScriptsList`] and [`drop_listed_scripts`].
+pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
+    page_scripts_list_with_lazy(scripts, None)
+}
+
+/// Like [`page_scripts_list`], and when `lazy_head` is `Some`, appends a `lazy` line with the space-separated lazy
+/// element names, the escaped inline loader tag, and the escaped prunable import map tag (empty when the import map
+/// must be retained). Read back by [`ScriptsList`] and [`drop_listed_scripts`].
+pub fn page_scripts_list_with_lazy(scripts: &[ElementScript], lazy_head: Option<LazyHead<'_>>) -> String {
     let mut out: String = scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect();
     if let Some(lazy) = lazy_head {
         let escaped_loader = escape_list_field(lazy.loader_tag);
@@ -1588,7 +1607,7 @@ fn unescape_list_field(s: &str) -> String {
 }
 
 /// Serializes [`PageStyle`]s as text, one per line: space-separated renamed local classes, a tab, and the escaped tag.
-/// Read back by [`drop_listed_styles`].
+/// Read back by [`StylesList`] and [`drop_listed_styles`].
 pub fn page_styles_list(styles: &[PageStyle]) -> String {
     styles
         .iter()
@@ -1596,23 +1615,91 @@ pub fn page_styles_list(styles: &[PageStyle]) -> String {
         .collect()
 }
 
+/// Pre-parsed entry from a styles list: its space-separated non-empty renamed local class names and unescaped HTML tag.
+struct ListedStyle {
+    classes: String,
+    tag: String,
+}
+
+/// A styles list read back from [`page_styles_list`]. Pre-parses and unescapes each stylesheet entry once so
+/// [`StylesList::drop_unused`] can prune many pages without re-parsing the list or copying HTML per dropped tag.
+pub struct StylesList {
+    styles: Vec<ListedStyle>,
+}
+
+impl StylesList {
+    /// Reads `list` (written by [`page_styles_list`]). Malformed lines without a tab separator and entries with an
+    /// empty tag are skipped; empty class names are filtered out.
+    pub fn read(list: &str) -> StylesList {
+        let mut styles = Vec::new();
+        for line in list.lines() {
+            let Some((raw_classes, escaped_tag)) = line.split_once('\t') else { continue };
+            let tag = unescape_list_field(escaped_tag);
+            if tag.is_empty() {
+                continue;
+            }
+            let mut classes = String::new();
+            for name in raw_classes.split(' ').filter(|name| !name.is_empty()) {
+                if !classes.is_empty() {
+                    classes.push(' ');
+                }
+                classes.push_str(name);
+            }
+            styles.push(ListedStyle { classes, tag });
+        }
+        StylesList { styles }
+    }
+
+    /// Drops each listed scoped stylesheet tag whose renamed local classes do not appear in `html`, rebuilding the
+    /// HTML in a single allocation using non-overlapping sorted byte ranges. Returns `None` when nothing is dropped
+    /// (and avoids scanning `html` for class tokens when no listed tag is present).
+    pub fn drop_unused(&self, html: &str) -> Option<String> {
+        let mut used = None;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for entry in &self.styles {
+            let Some(first_pos) = html.find(&entry.tag) else { continue };
+            let used = used.get_or_insert_with(|| used_class_tokens(html));
+            if !entry.classes.is_empty() && entry.classes.split(' ').any(|name| used.contains(name)) {
+                continue;
+            }
+            let len = entry.tag.len();
+            let mut search_from = first_pos;
+            loop {
+                let pos = if search_from == first_pos {
+                    first_pos
+                } else {
+                    let Some(rel) = html[search_from..].find(&entry.tag) else { break };
+                    search_from + rel
+                };
+                let end = pos + len;
+                if let Some(&(_, overlap_end)) = ranges.iter().find(|&&(s, e)| pos < e && s < end) {
+                    search_from = overlap_end;
+                    continue;
+                }
+                ranges.push((pos, end));
+                break;
+            }
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        ranges.sort_unstable_by_key(|&(start, _)| start);
+        let removed: usize = ranges.iter().map(|&(start, end)| end - start).sum();
+        let mut out = String::with_capacity(html.len() - removed);
+        let mut cursor = 0;
+        for (start, end) in ranges {
+            out.push_str(&html[cursor..start]);
+            cursor = end;
+        }
+        out.push_str(&html[cursor..]);
+        Some(out)
+    }
+}
+
 /// For a finished page and a list written by [`page_styles_list`], drops each listed scoped
 /// stylesheet tag whose renamed local classes do not appear in `html`. Returns `None` when nothing is dropped.
 pub fn drop_listed_styles(html: &str, list: &str) -> Option<String> {
-    let mut used = None;
-    let mut page = None::<String>;
-    for line in list.lines() {
-        let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
-        let tag = unescape_list_field(escaped_tag);
-        if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
-            continue;
-        }
-        let used = used.get_or_insert_with(|| used_class_tokens(html));
-        if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
-            page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
-        }
-    }
-    page
+    StylesList::read(list).drop_unused(html)
 }
 
 /// The scoped stylesheets a Server Island's fragment needs: the [`PageStyle`]s whose renamed local classes appear
@@ -3723,7 +3810,7 @@ mod tests {
         // The same choice for a finished page, from the list static generation is given (Issue #75): the same result as
         // drop_unused_scripts for every body above, and None when nothing is taken out
         use super::{drop_listed_scripts, page_scripts_list};
-        let list = page_scripts_list(&scripts, None);
+        let list = page_scripts_list(&scripts);
         assert_eq!(list, "/assets/chart.1.js\tAAA=\tx-chart\n/assets/menu.2.js\tBBB=\tx-menu x-menu-item\n");
         for body in ["<p>plain</p>", "<x-chart data-x=\"1\"></x-chart>", "<ul><x-menu-item>a</x-menu-item></ul>", "<template><x-chart></x-chart></template>", "<p>&lt;x-chart&gt;</p><!-- <x-menu> -->"] {
             let html = page(body);
@@ -3781,7 +3868,7 @@ mod tests {
         let extra = ElementScript { elements: &["x-modal", "x-dialog"], src: "/assets/modal.4.js", integrity: "DDD=" };
         let three_scripts = [chart, menu, extra];
         let three_head = format!("<style>p{{}}</style>{always}{}{}{}", extra.head_tag(), chart.head_tag(), menu.head_tag());
-        let three_list = page_scripts_list(&three_scripts, None);
+        let three_list = page_scripts_list(&three_scripts);
         let three_scripts_list = ScriptsList::read(&three_list);
         let three_page = |body: &str| format!("<!doctype html><html><head>{three_head}</head><body>{body}");
 
@@ -3870,7 +3957,7 @@ mod tests {
     #[test]
     fn lazy_head_is_pruned_per_page_in_postprocess_and_scripts_list() {
         use super::{
-            drop_listed_scripts, module_script, page_scripts_list, postprocess_rendered_html_with_styles,
+            drop_listed_scripts, module_script, page_scripts_list_with_lazy, postprocess_rendered_html_with_lazy,
             ElementScript, LazyHead, ScriptsList,
         };
 
@@ -3901,14 +3988,14 @@ mod tests {
             &head_no_modules,
             "<p>static docs</p><!-- <x-stage></x-stage><script type=\"module\"></script> --><template><script type=\"module\"></script></template><script>const s = '<x-outline>';</script>",
         );
-        let res = postprocess_rendered_html_with_styles(&plain_no_mod, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res = postprocess_rendered_html_with_lazy(&plain_no_mod, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(!res.html.contains(loader_tag), "{}", res.html);
         assert!(!res.html.contains(import_map_empty_modules), "{}", res.html);
         assert!(!res.html.contains(&for_chart.head_tag()), "{}", res.html);
 
         // 2. Static page with non-empty modules drops only loader and retains import map
         let plain_with_mod = doc(&head_with_modules, "<p>static docs</p>");
-        let res_mod = postprocess_rendered_html_with_styles(&plain_with_mod, &[], &head_with_modules, &[for_chart], &[], Some(lazy_with_modules), None).unwrap();
+        let res_mod = postprocess_rendered_html_with_lazy(&plain_with_mod, &[], &head_with_modules, &[for_chart], &[], Some(lazy_with_modules), None).unwrap();
         assert!(!res_mod.html.contains(loader_tag), "{}", res_mod.html);
         assert!(res_mod.html.contains(import_map_with_modules), "{}", res_mod.html);
         assert!(!res_mod.html.contains(&for_chart.head_tag()), "{}", res_mod.html);
@@ -3916,21 +4003,21 @@ mod tests {
         // 3. Page with a retained ElementScript (<x-chart>) or an always-on <script type="module"> retains loader and import map
         //    (an eager module script may dynamically insert a lazy custom element into the DOM or a shadow root)
         let chart_page = doc(&head_no_modules, "<x-chart></x-chart>");
-        let res_chart = postprocess_rendered_html_with_styles(&chart_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_chart = postprocess_rendered_html_with_lazy(&chart_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(matches!(res_chart.html, std::borrow::Cow::Borrowed(_)));
         assert!(res_chart.html.contains(loader_tag) && res_chart.html.contains(import_map_empty_modules), "{}", res_chart.html);
 
         let eager_page = doc(&head_with_eager, "<p>has eager theme script</p>");
-        let res_eager = postprocess_rendered_html_with_styles(&eager_page, &[], &head_with_eager, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_eager = postprocess_rendered_html_with_lazy(&eager_page, &[], &head_with_eager, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(res_eager.html.contains(loader_tag) && res_eager.html.contains(import_map_empty_modules) && res_eager.html.contains(&eager) && !res_eager.html.contains(&for_chart.head_tag()), "{}", res_eager.html);
 
         let body_module_page = doc(&head_no_modules, "<p>inline</p><script type=\"module\">console.log(1)</script>");
-        let res_body_mod = postprocess_rendered_html_with_styles(&body_module_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_body_mod = postprocess_rendered_html_with_lazy(&body_module_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(res_body_mod.html.contains(loader_tag) && res_body_mod.html.contains(import_map_empty_modules) && !res_body_mod.html.contains(&for_chart.head_tag()), "{}", res_body_mod.html);
 
         // 4. Page with data-island placeholder retains both loader and import map
         let with_island = doc(&head_no_modules, "<div data-island=\"cart\">loading</div><x-chart></x-chart>");
-        let res_island = postprocess_rendered_html_with_styles(&with_island, &["cart"], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_island = postprocess_rendered_html_with_lazy(&with_island, &["cart"], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(matches!(res_island.html, std::borrow::Cow::Borrowed(_)));
         assert!(res_island.html.contains(loader_tag) && res_island.html.contains(import_map_empty_modules), "{}", res_island.html);
 
@@ -3941,24 +4028,24 @@ mod tests {
             "<template><x-stage></x-stage></template><x-chart></x-chart>",
         ] {
             let page = doc(&head_no_modules, body);
-            let res_lazy = postprocess_rendered_html_with_styles(&page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+            let res_lazy = postprocess_rendered_html_with_lazy(&page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
             assert!(matches!(res_lazy.html, std::borrow::Cow::Borrowed(_)), "{body}");
             assert!(res_lazy.html.contains(loader_tag) && res_lazy.html.contains(import_map_empty_modules), "{body}: {}", res_lazy.html);
         }
 
         // Lazy element or module script only after </body> (cut tail) must NOT retain loader or import map
         let trailing_lazy = format!("<!doctype html><html><head>{head_no_modules}</head><body><p>plain</p></body><x-stage></x-stage><script type=\"module\"></script></html>");
-        let res_trailing = postprocess_rendered_html_with_styles(&trailing_lazy, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_trailing = postprocess_rendered_html_with_lazy(&trailing_lazy, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(!res_trailing.html.contains(loader_tag) && !res_trailing.html.contains(import_map_empty_modules), "{}", res_trailing.html);
 
-        // 6. Same cases via page_scripts_list + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
-        let list_no_mod = page_scripts_list(&[for_chart], Some(lazy_no_modules));
+        // 6. Same cases via page_scripts_list_with_lazy + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
+        let list_no_mod = page_scripts_list_with_lazy(&[for_chart], Some(lazy_no_modules));
         let parsed_no_mod = ScriptsList::read(&list_no_mod);
         let dropped = parsed_no_mod.drop_unused("guide.html", &plain_no_mod).unwrap();
         assert!(!dropped.contains(loader_tag) && !dropped.contains(import_map_empty_modules) && !dropped.contains(&for_chart.head_tag()), "{dropped}");
         assert_eq!(drop_listed_scripts(&plain_no_mod, &list_no_mod).as_deref(), Some(dropped.as_str()));
 
-        let list_with_mod = page_scripts_list(&[for_chart], Some(lazy_with_modules));
+        let list_with_mod = page_scripts_list_with_lazy(&[for_chart], Some(lazy_with_modules));
         let parsed_with_mod = ScriptsList::read(&list_with_mod);
         let dropped_mod = parsed_with_mod.drop_unused("guide.html", &plain_with_mod).unwrap();
         assert!(!dropped_mod.contains(loader_tag) && dropped_mod.contains(import_map_with_modules) && !dropped_mod.contains(&for_chart.head_tag()), "{dropped_mod}");
@@ -3981,7 +4068,7 @@ mod tests {
         // Lazy-only list (no ElementScript entries at all) still prunes on static pages without module scripts
         let head_lazy_only = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}");
         let plain_lazy_only = doc(&head_lazy_only, "<p>static docs</p>");
-        let lazy_only_list = page_scripts_list(&[], Some(lazy_no_modules));
+        let lazy_only_list = page_scripts_list_with_lazy(&[], Some(lazy_no_modules));
         let parsed_lazy_only = ScriptsList::read(&lazy_only_list);
         let dropped_lazy_only = parsed_lazy_only.drop_unused("faq.html", &plain_lazy_only).unwrap();
         assert!(!dropped_lazy_only.contains(loader_tag) && !dropped_lazy_only.contains(import_map_empty_modules), "{dropped_lazy_only}");
@@ -4005,7 +4092,7 @@ mod tests {
 
         // Plain page keeps only base stylesheet
         let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
-        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None, None).unwrap();
+        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
         let pruned_plain = res_plain.html;
         assert!(pruned_plain.contains(&base), "{pruned_plain}");
         assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
@@ -4014,7 +4101,7 @@ mod tests {
 
         // Page using card class (even inside <template>) keeps base + card, drops hero
         let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
-        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None, None).unwrap();
+        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None).unwrap();
         let pruned_card = res_card.html;
         assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
         let mask_card = res_card.styles_mask;
@@ -4022,7 +4109,7 @@ mod tests {
 
         // Page using both returns Cow::Borrowed on zero-edit fast path
         let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
-        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None, None).unwrap();
+        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None).unwrap();
         let kept_both = res_both.html;
         assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
         assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
@@ -4030,13 +4117,13 @@ mod tests {
 
         // Commented </head> before {hermet:head} must not stop detection of real links retained in <head>
         let commented_head_close = format!("<!doctype html><html><head><!-- </head> -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None, None).unwrap();
+        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None).unwrap();
         assert!(res_comment_close.html.contains(&card_tag) && !res_comment_close.html.contains(&hero_tag));
         assert_eq!(decode_styles_mask(&res_comment_close.styles_mask, styles.len()), vec![true, false]);
 
         // Commented stylesheet <link> in <head> must not be counted as present when pruned from {hermet:head}
         let commented_link = format!("<!doctype html><html><head><!-- {hero_tag} -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None, None).unwrap();
+        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None).unwrap();
         assert_eq!(decode_styles_mask(&res_comment_link.styles_mask, styles.len()), vec![true, false]);
 
         // Deferred prerender list round-trips
@@ -4068,6 +4155,94 @@ mod tests {
         let mut fresh = vec![false; styles.len()];
         assert_eq!(dedup_fragment_styles(&patch2, &styles, &mut fresh), None);
         assert_eq!(fresh, vec![false, true]);
+    }
+
+    #[test]
+    fn styles_list_handles_edge_cases_and_matches_drop_listed_styles() {
+        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+
+        // Reference implementation matching the original per-line unescape + replacen behavior
+        let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
+            let mut used = None;
+            let mut page = None::<String>;
+            for line in list.lines() {
+                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let tag = unescape_list_field(escaped_tag);
+                if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
+                    continue;
+                }
+                let used = used.get_or_insert_with(|| used_class_tokens(html));
+                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                    page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+                }
+            }
+            page
+        };
+
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
+        let inline_tag = "<style>@layer pages {\n\t.hero_abcdef{content:\"a\\\\b\"}\r\n}\n</style>";
+        let footer_tag = stylesheet_link("/assets/footer.3333333333333333.css", "FOOT=");
+
+        let styles = [
+            PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag },
+            PageStyle { classes: &["hero_abcdef"], tag: inline_tag },
+            PageStyle { classes: &["footer_fedcba"], tag: &footer_tag },
+        ];
+        // Include malformed lines, empty tags, empty classes, extra spaces
+        let raw_list = format!(
+            "{}malformed_no_tab\nempty_tag_class\t\n  card_123456   \t\n\t<style>.no-classes{{}}</style>\n",
+            page_styles_list(&styles),
+        );
+        let parsed = StylesList::read(&raw_list);
+
+        let head = format!("{base}{card_tag}{inline_tag}{footer_tag}<style>.no-classes{{}}</style>");
+        let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+
+        let bodies = [
+            "<p>plain</p>",
+            "<div class=\"card_123456\"></div>",
+            "<div class=\"card_title_789abc hero_abcdef\"></div>",
+            "<template><span class='footer_fedcba'></span></template>",
+            "<div class=\"card_123456 hero_abcdef footer_fedcba\"></div>",
+            "<!-- <div class=\"card_123456\"> --><script>const s = 'class=\"hero_abcdef\"';</script>",
+        ];
+        for body in bodies {
+            let html = page(body);
+            let expected = legacy_drop_listed_styles(&html, &raw_list);
+            assert_eq!(parsed.drop_unused(&html), expected, "StylesList::drop_unused mismatch on {body:?}");
+            assert_eq!(drop_listed_styles(&html, &raw_list), expected, "drop_listed_styles mismatch on {body:?}");
+        }
+
+        // No listed stylesheet tag present in HTML returns None without dropping anything
+        let no_tags = "<!doctype html><html><head><title>x</title></head><body><p>hi</p></body></html>";
+        assert_eq!(parsed.drop_unused(no_tags), None);
+        assert_eq!(drop_listed_styles(no_tags, &raw_list), None);
+
+        // Empty list returns None
+        assert_eq!(StylesList::read("").drop_unused(&page("<p>plain</p>")), None);
+
+        // Duplicate lines in list: single tag in HTML (removed once, no overlap panic)
+        let dup_list = format!("{0}{0}", page_styles_list(&styles));
+        let plain = page("<p>plain</p>");
+        assert_eq!(StylesList::read(&dup_list).drop_unused(&plain), legacy_drop_listed_styles(&plain, &dup_list));
+        assert_eq!(drop_listed_styles(&plain, &dup_list), legacy_drop_listed_styles(&plain, &dup_list));
+
+        // Duplicate lines in list: tag appears twice in HTML (both occurrences removed)
+        let double_tag_html = format!("<!doctype html><html><head>{card_tag}{inline_tag}{card_tag}</head><body><p>plain</p></body></html>");
+        assert_eq!(StylesList::read(&dup_list).drop_unused(&double_tag_html), legacy_drop_listed_styles(&double_tag_html, &dup_list));
+
+        // Duplicate lines where one line's class is used and the other line's class is unused
+        let conflicting_dup = format!("card_123456\t{card_tag}\nunused_cls\t{card_tag}\n");
+        let with_card = page("<div class=\"card_123456\"></div>");
+        assert_eq!(StylesList::read(&conflicting_dup).drop_unused(&with_card), legacy_drop_listed_styles(&with_card, &conflicting_dup));
+
+        // Overlapping tags (one tag is a substring of another): safely skips overlapping range without panicking
+        let overlap_list = "a_cls\t<style>.outer{color:red}</style>\nb_cls\t.outer{color:red}\n";
+        let overlap_html = "<!doctype html><html><head><style>.outer{color:red}</style></head><body><p>plain</p></body></html>";
+        let overlap_out = StylesList::read(overlap_list).drop_unused(overlap_html).unwrap();
+        assert_eq!(overlap_out, "<!doctype html><html><head></head><body><p>plain</p></body></html>");
+        assert_eq!(overlap_out, legacy_drop_listed_styles(overlap_html, overlap_list).unwrap());
     }
 
     #[test]
@@ -5063,7 +5238,7 @@ mod tests {
         canonical: Option<&str>,
     ) {
         let legacy = legacy_postprocess(html, registered, head, scripts, canonical);
-        let single = postprocess_rendered_html(html, registered, head, scripts, &[], None, canonical).map(|c| c.into_owned());
+        let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical).map(|c| c.into_owned());
         assert_eq!(single, legacy, "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}");
     }
 
@@ -5202,7 +5377,7 @@ mod tests {
 
         // Zero-edit fast path returns Cow::Borrowed directly without allocating
         let no_edit = format!("<!doctype html><html><head>{head}</head><body><x-chart></x-chart><x-menu></x-menu></body></html>");
-        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None, None).unwrap();
+        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None).unwrap();
         assert!(matches!(res, std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed when no edits apply");
         assert_eq!(&*res, &no_edit[..no_edit.find("</body>").unwrap()]);
     }
@@ -5225,7 +5400,7 @@ mod tests {
             let page = build_representative_page(target, &head);
             // Verify parity before timing
             let expected = legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap();
-            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], None, canonical).unwrap();
+            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap();
             assert_eq!(actual.as_ref(), expected.as_str());
 
             let t_legacy = std::time::Instant::now();
@@ -5236,7 +5411,7 @@ mod tests {
 
             let t_single = std::time::Instant::now();
             for _ in 0..iters {
-                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], None, canonical).unwrap());
+                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap());
             }
             let single_us = t_single.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
 
@@ -5335,7 +5510,7 @@ mod tests {
                 .zip(&elem_slices)
                 .map(|((src, integrity, _), els)| ElementScript { elements: els, src, integrity })
                 .collect();
-            let list = page_scripts_list(&scripts, None);
+            let list = page_scripts_list(&scripts);
             let parsed_list = ScriptsList::read(&list);
 
             let mut head = String::from("<style>body{margin:0}</style>");
@@ -5394,6 +5569,94 @@ mod tests {
                 let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
                 println!(
                     "drop_listed_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | ScriptsList={pre_us:.1} us ({:.2}x)",
+                    page.len(),
+                    leg_us / listed_us,
+                    leg_us / pre_us,
+                );
+            }
+        }
+    }
+
+    /// Compares legacy per-line `unescape_list_field` + `replacen` stylesheet pruning against `drop_listed_styles`
+    /// and pre-parsed `StylesList::drop_unused` across 10 and 30 stylesheets on 16 KB and 64 KB pages
+    /// (run by hand: cargo test --release -p hermet-syntax styles_pruning_bench -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn styles_pruning_bench() {
+        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+
+        let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
+            let mut used = None;
+            let mut page = None::<String>;
+            for line in list.lines() {
+                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let tag = unescape_list_field(escaped_tag);
+                if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
+                    continue;
+                }
+                let used = used.get_or_insert_with(|| used_class_tokens(html));
+                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                    page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+                }
+            }
+            page
+        };
+
+        for style_count in [10usize, 30usize] {
+            let owned: Vec<(Vec<String>, String)> = (0..style_count)
+                .map(|i| {
+                    let classes = vec![format!("comp_{i}_a1b2c3"), format!("comp_{i}_title_d4e5f6")];
+                    let tag = if i % 2 == 0 {
+                        stylesheet_link(&format!("/assets/style-comp-{i}.deadbeef{i:02}.css"), &format!("HASH{i:02}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="))
+                    } else {
+                        format!("<style>@layer components {{\n.comp_{i}_a1b2c3{{display:grid;gap:1rem}}\n.comp_{i}_title_d4e5f6{{font-weight:700}}\n}}\n</style>")
+                    };
+                    (classes, tag)
+                })
+                .collect();
+            let class_slices: Vec<Vec<&str>> = owned.iter().map(|(cls, _)| cls.iter().map(String::as_str).collect()).collect();
+            let styles: Vec<PageStyle<'_>> = owned
+                .iter()
+                .zip(&class_slices)
+                .map(|((_, tag), cls)| PageStyle { classes: cls, tag })
+                .collect();
+            let list = page_styles_list(&styles);
+            let parsed_list = StylesList::read(&list);
+
+            let mut head = String::from("<link rel=\"stylesheet\" href=\"/assets/base.0000000000000000.css\" integrity=\"sha256-BASE=\">");
+            for s in &styles {
+                head.push_str(s.head_tag());
+            }
+
+            for (label, target, iters) in [("16 KB", 16_000, 400), ("64 KB", 64_000, 150)] {
+                let mut page = build_representative_page(target, &head);
+                // Keep two stylesheets so most listed stylesheets are dropped
+                page.insert_str(page.find("</body>").unwrap(), "<div class=\"comp_0_a1b2c3\"><h2 class=\"comp_5_title_d4e5f6\">Hi</h2></div>");
+
+                let expected = legacy_drop_listed_styles(&page, &list);
+                assert_eq!(drop_listed_styles(&page, &list), expected);
+                assert_eq!(parsed_list.drop_unused(&page), expected);
+
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(legacy_drop_listed_styles(&page, &list));
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                let t_listed = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(drop_listed_styles(&page, &list));
+                }
+                let listed_us = t_listed.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                let t_pre = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(parsed_list.drop_unused(&page));
+                }
+                let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                println!(
+                    "drop_listed_styles ({style_count} styles, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | StylesList={pre_us:.1} us ({:.2}x)",
                     page.len(),
                     leg_us / listed_us,
                     leg_us / pre_us,

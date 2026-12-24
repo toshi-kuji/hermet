@@ -9921,7 +9921,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     }
 }
 
-/// Runs [`hermet_syntax::postprocess_rendered_html_with_styles`] on an owned HTML buffer, reusing its allocation
+/// Runs [`hermet_syntax::postprocess_rendered_html_with_lazy`] on an owned HTML buffer, reusing its allocation
 /// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
 /// Returns `(html, styles_mask)` where `styles_mask` is the hex bitset of `styles` retained in `{hermet:head}`.
 fn postprocess_owned_html(
@@ -9934,7 +9934,7 @@ fn postprocess_owned_html(
     canonical: Option<&str>,
 ) -> std::result::Result<(String, String), String> {
     let (owned_or_len, styles_mask) = {
-        let out = hermet_syntax::postprocess_rendered_html_with_styles(&html, registered, head, scripts, styles, lazy_head, canonical)?;
+        let out = hermet_syntax::postprocess_rendered_html_with_lazy(&html, registered, head, scripts, styles, lazy_head, canonical)?;
         let owned_or_len = match out.html {
             std::borrow::Cow::Borrowed(borrowed) => {
                 debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
