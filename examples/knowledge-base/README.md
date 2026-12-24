@@ -59,7 +59,7 @@ back; a guest and a writer) were byte for byte the same before and after, apart 
 
 ## Posting, review and publishing (stage 2)
 
-In the public demo too: the site is one Worker. Anyone who logs in under a name of their own is a writer and can send
+The site is one Worker. Anyone who logs in under a name of their own is a writer and can send
 posts; a post stays `submitted`, on no public page, until the editor approves it. (Until 2026-11-28 this part was built
 only for a second Worker, `hermet-knowledge-base-dev`, with its own database: it was there to try posting without
 touching the demo, and is gone.)
@@ -146,15 +146,15 @@ hermet build                                   # the Worker
 hermet-check-public                            # its public files (the Client Islands' JS)
 ```
 
-The checks that only read run on the deployed demo (they log in, and write nothing else):
+The checks that only read run on a deployed site (they log in, and write nothing else):
 
 ```sh
-python3 tests/reading.py [base URL]      # curl: pages, search API, CSV (logs in as the demo users)
-node tests/browser.cjs [base URL]     # Chromium (Playwright): the search Island, the CSV download, JS off
+python3 tests/reading.py <base URL>      # curl: pages, search API, CSV (logs in as the demo users)
+node tests/browser.cjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
 ```
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
-reaches the demo's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
+reaches a deployed site's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
 workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (Of the checks
 themselves, `tests/posting-browser.cjs` runs on Node.js with Playwright; the others are Python.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
@@ -189,7 +189,7 @@ CI runs the first two of the writing checks and `tests/only-for.py` in its manua
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
 database; `tests/reading.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
-posting pages were not in that build (`/posts/new` was 404, for GET and for POST); they are in the demo's build now
+posting pages were not in that build (`/posts/new` was 404, for GET and for POST); the default build includes them
 (see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the
 deploy of 13a129f, when six pages were compared before and after and differed by those lines alone.
