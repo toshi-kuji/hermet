@@ -294,6 +294,49 @@ const isVisibleSkipLink = (state, href, text) =>
         await page.close();
       }
     }
+    // Wide generated Book diagrams must be keyboard-focusable scrollable regions with localized labels.
+    for (const [path, labelPattern] of [
+      ["/book/appendices/c/", /^Figure /],
+      ["/ja/book/appendices/c/", /^図/],
+    ]) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      try {
+        await page.goto(base + path);
+        await page.locator(".bk-body .md-figure").first().waitFor({ state: "visible", timeout: 5000 });
+        const targetIndex = await page.evaluate(() => {
+          const figs = [...document.querySelectorAll(".bk-body .md-figure")];
+          const overflow = figs.findIndex((el) => el.scrollWidth > el.clientWidth);
+          return overflow >= 0 ? overflow : 0;
+        });
+        const figure = page.locator(".bk-body .md-figure").nth(targetIndex);
+        const meta = await figure.evaluate((el) => {
+          const img = el.querySelector("img");
+          return {
+            role: el.getAttribute("role"),
+            tabindex: el.getAttribute("tabindex"),
+            label: el.getAttribute("aria-label") || "",
+            alt: img ? img.getAttribute("alt") || "" : "",
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+          };
+        });
+        check(`${path} .md-figure exposes region role, tabindex=0, localized aria-label, and inner img alt`, meta.role === "region" && meta.tabindex === "0" && labelPattern.test(meta.label) && meta.alt.trim().length > 0, meta);
+        for (let i = 0; i < 60 && !(await figure.evaluate((el) => el === document.activeElement)); i++) {
+          await page.keyboard.press("Tab");
+        }
+        check(`${path} Tab reaches the figure region`, await figure.evaluate((el) => el === document.activeElement));
+        if (meta.scrollWidth > meta.clientWidth) {
+          await page.keyboard.press("ArrowRight");
+          await page.waitForFunction(
+            (idx) => document.querySelectorAll(".bk-body .md-figure")[idx].scrollLeft > 0,
+            targetIndex,
+            { timeout: 3000 },
+          );
+        }
+      } finally {
+        await page.close();
+      }
+    }
   } finally {
     await browser.close();
   }

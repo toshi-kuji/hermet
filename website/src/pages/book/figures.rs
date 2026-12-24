@@ -47,17 +47,18 @@ impl Figures {
                 continue;
             };
             let name = format!("{lang}-{id}");
+            let label = format!("{prefix}{id}");
             let (images, svg) = if let Some(alt) = illustration(lang, id) {
                 (
                     format!(
-                        "![{alt}](/figures/{name}-wide.svg)![{alt}](/figures/{name}-small.svg)"
+                        "![{alt}](/figures/{name}-wide.svg \"{label}\")![{alt}](/figures/{name}-small.svg \"{label}\")"
                     ),
                     None,
                 )
             } else {
                 let alt = alternative(source);
                 (
-                    format!("![{alt}](/figures/{name}.svg)"),
+                    format!("![{alt}](/figures/{name}.svg \"{label}\")"),
                     Some(draw(source, lang)),
                 )
             };
@@ -333,10 +334,15 @@ plain text
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
         let page = figures.illustrate(ja, "ja").unwrap();
-        assert!(page.contains(r"![本A → \[注文\]](/figures/ja-1-3.svg)"));
+        assert!(page.contains(r#"![本A → \[注文\]](/figures/ja-1-3.svg "図1-3")"#));
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
         let page = figures.illustrate(en, "en").unwrap();
+        assert!(page.contains(r#"![A → \<form\> \& B](/figures/en-1-3.svg "Figure 1-3")"#));
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
+        let illustrated_en = "```text\nedge\n```\n\nFigure 1-11  Cache\n";
+        let page = figures.illustrate(illustrated_en, "en").unwrap();
+        assert!(page.contains(r#"/figures/en-1-11-wide.svg "Figure 1-11")"#));
+        assert!(page.contains(r#"/figures/en-1-11-small.svg "Figure 1-11")"#));
         let svg = figures.files["en-1-3"].as_ref().unwrap();
         assert!(svg.contains("&lt;form&gt; &amp; B"));
         assert!(!svg.contains('→'));

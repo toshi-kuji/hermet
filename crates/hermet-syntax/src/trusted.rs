@@ -516,6 +516,7 @@ mod tests {
             "<pre class=\"highlight\"><code class=\"language-toml\"><span class=\"s2\">&#34;tcp-socket&#34;</span></code></pre>",
             "<pre tabindex=\"0\"><code>fn main() {}</code></pre>",
             "<div class=\"md-table\" role=\"region\" aria-label=\"a\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
+            "<div class=\"md-figure\" role=\"region\" aria-label=\"Figure 4-3\" tabindex=\"0\"><img src=\"/figures/en-4-3.svg\" alt=\"diagram\" title=\"Figure 4-3\"></div>",
             "<p title=\"a &#34;b&#34;\">x</p>",
         ];
         for h in ok {

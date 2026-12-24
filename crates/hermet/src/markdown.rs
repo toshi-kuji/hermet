@@ -1861,7 +1861,7 @@ mod read {
         let mut w = Writer { out: vec![String::new()], ..Writer::default() };
         let mut headings = source.ids.iter();
         let mut in_html_block = false;
-        for (event, range) in &source.events {
+        for (idx, (event, range)) in source.events.iter().enumerate() {
             let line = line_of(range.start);
             // The parser can also produce controls from character references. Check decoded text
             // before escaping it, while the source position is still available.
@@ -1885,7 +1885,18 @@ mod read {
             }
             match event {
                 Event::Start(tag) => match tag {
-                    Tag::Paragraph => w.push("<p>"),
+                    Tag::Paragraph => {
+                        if let Some(label) = standalone_image_paragraph(&source.events[idx + 1..]) {
+                            w.in_figure = true;
+                            let mut open = String::from("<div class=\"md-figure\" role=\"region\" aria-label=\"");
+                            crate::escape_attr(&label, &mut open);
+                            open.push_str("\" tabindex=\"0\">");
+                            w.push(&open);
+                        } else {
+                            w.in_figure = false;
+                            w.push("<p>");
+                        }
+                    }
                     Tag::Heading { level, .. } => {
                         let id = headings.next().cloned().unwrap_or_default();
                         w.push(&format!("<{level} id=\"c-{id}\">"));
@@ -1988,7 +1999,14 @@ mod read {
                     other => problems.push((line, format!("{other:?} is not read here"))),
                 },
                 Event::End(end) => match end {
-                    TagEnd::Paragraph => w.push("</p>\n"),
+                    TagEnd::Paragraph => {
+                        if w.in_figure {
+                            w.in_figure = false;
+                            w.push("</div>\n");
+                        } else {
+                            w.push("</p>\n");
+                        }
+                    }
                     TagEnd::Heading(level) => w.push(&format!("</{level}>\n")),
                     TagEnd::BlockQuote(_) => w.push("</blockquote>\n"),
                     TagEnd::CodeBlock => w.push("</code></pre>\n"),
@@ -2151,6 +2169,46 @@ mod read {
         body_open: bool,
         table_head_buffered: bool,
         table_headers: Vec<String>,
+        in_figure: bool,
+    }
+
+    /// Returns the accessible name if a paragraph contains only one or more standalone image nodes
+    /// (separated only by optional whitespace or soft breaks), or `None` for regular paragraphs.
+    fn standalone_image_paragraph(events: &[(Event<'static>, Range<usize>)]) -> Option<String> {
+        let mut image_depth = 0usize;
+        let mut image_count = 0usize;
+        let mut first_title: Option<String> = None;
+        for (event, _) in events {
+            if image_depth > 0 {
+                match event {
+                    Event::Start(Tag::Image { .. }) => image_depth += 1,
+                    Event::End(TagEnd::Image) => image_depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            match event {
+                Event::End(TagEnd::Paragraph) => break,
+                Event::Start(Tag::Image { title, .. }) => {
+                    image_depth = 1;
+                    image_count += 1;
+                    if first_title.is_none() {
+                        let normalized: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !normalized.is_empty() {
+                            first_title = Some(normalized);
+                        }
+                    }
+                }
+                Event::Text(t) if t.chars().all(char::is_whitespace) => {}
+                Event::SoftBreak => {}
+                _ => return None,
+            }
+        }
+        if image_count == 0 {
+            None
+        } else {
+            Some(first_title.unwrap_or_else(|| "Figure".to_string()))
+        }
     }
 
     /// Accessible name for a wrapped Markdown table region (`<div class="md-table" role="region" aria-label="…">`):
@@ -2418,7 +2476,7 @@ mod tests {
                 "<div class=\"md-table\" role=\"region\" aria-label=\"a, b, c\" tabindex=\"0\"><table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
-                "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
+                "<div class=\"md-figure\" role=\"region\" aria-label=\"Figure\" tabindex=\"0\"><img src=\"/images/cat.png\" alt=\"A cat\"></div>\n",
                 "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></span>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
         );
@@ -2443,6 +2501,48 @@ mod tests {
         assert!(
             html.contains("<div class=\"md-table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n"),
             "{html}"
+        );
+    }
+
+    #[test]
+    fn standalone_images_become_focusable_figure_regions() {
+        // Single image with a title uses the title as aria-label and passes TrustedHtml.
+        let html = ok("# T\n\n![Architecture diagram](/figures/en-4-3.svg \"Figure 4-3\")\n");
+        assert_eq!(
+            html,
+            "<h1 id=\"c-t\">T</h1>\n<div class=\"md-figure\" role=\"region\" aria-label=\"Figure 4-3\" tabindex=\"0\"><img src=\"/figures/en-4-3.svg\" alt=\"Architecture diagram\" title=\"Figure 4-3\"></div>\n"
+        );
+        // Localized Japanese title and special characters are escaped in aria-label.
+        let html = ok("# 図\n\n![構成図](/figures/ja-4-3.svg \"図4-3\")\n\n![Special](/figures/a.svg \"A & \\\"B\\\" <C>\")\n");
+        assert!(
+            html.contains("<div class=\"md-figure\" role=\"region\" aria-label=\"図4-3\" tabindex=\"0\"><img src=\"/figures/ja-4-3.svg\" alt=\"構成図\" title=\"図4-3\"></div>\n"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div class=\"md-figure\" role=\"region\" aria-label=\"A &amp; &quot;B&quot; &lt;C&gt;\" tabindex=\"0\">"),
+            "{html}"
+        );
+        // Dual images (wide + small illustrated figure) share one focusable figure region.
+        let html = ok("# T\n\n![Flow](/figures/en-1-11-wide.svg \"Figure 1-11\")![Flow](/figures/en-1-11-small.svg \"Figure 1-11\")\n");
+        assert_eq!(
+            html,
+            "<h1 id=\"c-t\">T</h1>\n<div class=\"md-figure\" role=\"region\" aria-label=\"Figure 1-11\" tabindex=\"0\"><img src=\"/figures/en-1-11-wide.svg\" alt=\"Flow\" title=\"Figure 1-11\"><img src=\"/figures/en-1-11-small.svg\" alt=\"Flow\" title=\"Figure 1-11\"></div>\n"
+        );
+        // Missing or blank title falls back to "Figure".
+        let html = ok("# T\n\n![No title](/figures/a.svg)\n\n![Blank](/figures/b.svg \"   \")\n");
+        assert!(
+            html.contains("<div class=\"md-figure\" role=\"region\" aria-label=\"Figure\" tabindex=\"0\"><img src=\"/figures/a.svg\" alt=\"No title\"></div>\n"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div class=\"md-figure\" role=\"region\" aria-label=\"Figure\" tabindex=\"0\"><img src=\"/figures/b.svg\" alt=\"Blank\" title=\"   \"></div>\n"),
+            "{html}"
+        );
+        // Inline images mixed with text stay inside <p>.
+        let html = ok("# T\n\nSee ![icon](/icon.svg \"Icon\") here.\n");
+        assert_eq!(
+            html,
+            "<h1 id=\"c-t\">T</h1>\n<p>See <img src=\"/icon.svg\" alt=\"icon\" title=\"Icon\"> here.</p>\n"
         );
     }
 
@@ -2529,7 +2629,7 @@ mod tests {
         assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<p><img src=\"/outer.png\" alt=\"outer inner tail link c\" title=\"T\"> after</p>\n");
         // Two levels
         let html = ok("# A\n\n![a ![b ![c](/c.png)](/b.png)](/a.png)\n");
-        assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<p><img src=\"/a.png\" alt=\"a b c\"></p>\n");
+        assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<div class=\"md-figure\" role=\"region\" aria-label=\"Figure\" tabindex=\"0\"><img src=\"/a.png\" alt=\"a b c\"></div>\n");
     }
 
     #[test]
