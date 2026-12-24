@@ -1,13 +1,13 @@
-// Regression check for split CSS and Book stylesheet isolation across prerendered website pages.
+// Regression check for stylesheet links, SRI integrity, and Book stylesheet isolation across prerendered website pages.
 // Inspects website/.hermet/public/ after `hermet build` and verifies that:
-//  - /assets/site.<hash>.css, /assets/markdown.<hash>.css, and /assets/style-*.<hash>.css are emitted
+//  - /assets/site.<hash>.css and /assets/markdown.<hash>.css are emitted
 //  - every generated HTML page links existing stylesheets with valid SRI integrity hashes
 //  - both main site pages and Book pages are covered
 //  - Book styles (/assets/markdown.<hash>.css) appear on all Book pages and never on non-Book pages
 // Exits with status 1 if any check fails.
 //
 // Usage, in website/ after hermet build:
-//   node tests/split-css.cjs
+//   node tests/stylesheets.cjs
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -24,11 +24,9 @@ const check = (name, ok, detail) => {
 const cssAssets = fs.readdirSync(assetsDir).filter((f) => f.endsWith(".css")).sort();
 const siteCss = cssAssets.filter((f) => /^site\.[0-9a-f]+\.css$/.test(f));
 const markdownCss = cssAssets.filter((f) => /^markdown\.[0-9a-f]+\.css$/.test(f));
-const splitCss = cssAssets.filter((f) => /^style-[a-z0-9_-]+\.[0-9a-f]+\.css$/.test(f));
 
 check("emitted exactly one /assets/site.<hash>.css", siteCss.length === 1, siteCss);
 check("emitted exactly one /assets/markdown.<hash>.css", markdownCss.length === 1, markdownCss);
-check("emitted per-template /assets/style-*.<hash>.css files", splitCss.length > 0, splitCss.length);
 
 const htmlFiles = [];
 const walk = (dir) => {
