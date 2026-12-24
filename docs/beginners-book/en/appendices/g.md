@@ -48,7 +48,7 @@ In this book, the `hermet` folder and the sites from the individual chapters sit
 hermet check --dir publication
 ```
 
-If you leave off `--mode`, commands such as `build` and `dev` use `default`. The table below shows how `check` differs. Some sites have no mode named `local`. We used `--mode local` with `signin` in Chapter 25 because we’d set up a configuration by that name for that store.
+If you leave off `--mode`, commands such as `build` and `dev` use `default`. The table below shows how `check` differs. Some sites have no mode named `local`. We used `--mode local` with `login` in Chapter 25 because we’d set up a configuration by that name for that store.
 
 Naming a mode `local` won’t restrict a command to your computer. Look at the word before the mode name. Whether you wrote `dev` or `deploy` is what determines which operation you’re about to perform.
 
@@ -128,7 +128,7 @@ During an automatic build, there’s a stretch of time when you may still see th
 | The scheduled time has passed and nothing has run. | `dev` doesn’t automatically run tasks on schedule. Use `dev cron` below to try one run. |
 | Startup says `port 8787 on 127.0.0.1 is in use`. | Look for `Ready:` for the same site in another terminal. If you find it, open that URL. Change the number with `--port` only if another program is using the port (2-8). |
 
-The sign-in example makes the storage difference easy to see. If you’re picking up `signin` where Chapter 25 left off, you used `--mode local` both to start the server and to check counts in the other terminal. The practice key for this example is in `fn local` in `cloudflare.rs`. If you use a `.dev.vars` file, as in Chapter 32, put it at the root of the site. Keep it out of the individual modes’ `state` folders.
+The sign-in example makes the storage difference easy to see. If you’re picking up `login` where Chapter 25 left off, you used `--mode local` both to start the server and to check counts in the other terminal. The practice key for this example is in `fn local` in `cloudflare.rs`. If you use a `.dev.vars` file, as in Chapter 32, put it at the root of the site. Keep it out of the individual modes’ `state` folders.
 
 Adding `--fresh` recreates that mode’s folder under `.hermet/dev/`. You lose both the local data and the record of email received in that mode. If all you want to see is a change on screen, first see whether a reload or a normal startup will do.
 

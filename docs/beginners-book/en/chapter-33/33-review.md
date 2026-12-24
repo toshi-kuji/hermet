@@ -110,6 +110,6 @@ The old Service Worker and its cache remain in existing visitors’ browsers. In
 
 Because the Chapter 33 manual consisted entirely of public information shared by all users, pages, assets, and the search index could be precached as a single unit.
 
-In Chapter 34, we build the Hidamari Books mini e-commerce site itself. A product page mixes shared book data (title, cover, price) with per-user data (signed-in member name, cart count) and client-side UI state (selected quantity). We design and implement the boundaries between shared data, per-user data, and browser state within a single page.
+In Chapter 34, we build the Hidamari Books mini e-commerce site itself. A product page mixes shared book data (title, cover, price) with per-user data (logged-in member name, cart count) and client-side UI state (selected quantity). We design and implement the boundaries between shared data, per-user data, and browser state within a single page.
 
 Next up — Chapter 34 — Building a small online store

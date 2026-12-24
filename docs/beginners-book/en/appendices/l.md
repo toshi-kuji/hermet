@@ -63,7 +63,7 @@ To investigate at the same commit as this book, look in your local `bookshop/her
 | Show stars only to the owner of the shelf | `server.html` | `mine` in `src/pages/shelf.rs` |
 | Let only members use a form | `members.html` and `forms.html` | The `.only_for` on the submission destination in `src/manifest.rs` |
 
-For the fine print, go back to `hermet/README.md` and `hermet/examples` at the same version. When you say “I’m having trouble with the shelf,” for instance, tell the agent which example you’re working on. There’s no `shelf.rs` in `publication`. We built the shelf in `signin`.
+For the fine print, go back to `hermet/README.md` and `hermet/examples` at the same version. When you say “I’m having trouble with the shelf,” for instance, tell the agent which example you’re working on. There’s no `shelf.rs` in `publication`. We built the shelf in `login`.
 
 ### Where should the notes go?
 
