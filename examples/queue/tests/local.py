@@ -56,6 +56,8 @@ html = page()
 check("the page shows both, the latest first",
       re.findall(r'<tr data-state="([^"]*)"><td>(\d+)</td><td>(\w+)</td><td><span class="state">([^<]*)</span></td><td>(\d+)</td></tr>', html)
       == [("given up", "2", "fails", "Given up", "3"), ("done", "1", "succeeds", "Done", "1")])
+check("the jobs table wrapper is a focusable named region",
+      '<div class="card" role="region" aria-label="Latest jobs" tabindex="0">' in html)
 
 # 2. What the form does not send
 s, _ = post("all")

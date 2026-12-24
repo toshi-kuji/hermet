@@ -1,7 +1,7 @@
 ## 第26章のふり返り　お気に入りから始まった一日
 
 ログアウト済みの田中さんがお気に入りから `/account` を開くと、会員レコードが `members` に残っていても `/login?next=/account` へ誘導されました。
-その後、2人目の鈴木さんが登録されたあとも、同じ `/club` 上で共通の開催時刻（`x-hermet-renderer-cache: HIT`）とそれぞれの表示名・メールアドレスが混ざらずに表示されました。
+その後、2人目の鈴木さんが登録されたあとも、同じ `/club` 上で共通の開催時刻（`x-hermet-shared-renderer-cache: HIT`）とそれぞれの表示名・メールアドレスが混ざらずに表示されました。
 会員限定ページの制御は「テーブルの行数」や「経由したリンク」ではなく、リクエストごとのセッションとGateの認可ルールで決まります。
 
 ### 確認対象と参照先の4点整理
@@ -10,8 +10,8 @@
 | --- | --- |
 | どの会員ID・ロールでログインさせたか | `src/members.rs` の `of` が返す `User` とロール定数 |
 | どのロールにそのページ・フォームを許可しているか | `src/manifest.rs` の `.only_for([...])` と `.sessions` の `.members([...])` |
-| 画面に表示する個人情報の取得元 | `src/pages/account.rs` の `who` が受け取る `session` |
-| 共通HTMLがキャッシュ再利用されたか | 開発者ツール「Network」の `x-hermet-renderer-cache`（ブラウザ向け `Cache-Control` は常に `private, no-store`） |
+| 画面に表示する個人情報の取得元 | `src/pages/account.rs` の `who` で呼ぶ `ctx.session()` |
+| 共通HTMLがキャッシュ再利用されたか | 開発者ツール「Network」の `x-hermet-shared-renderer-cache`（ブラウザ向け `Cache-Control` は常に `private, no-store`） |
 
 アクセスが拒否された場合は、まず画面のメッセージとステータスコード（`302`・`401`・`403`・`500`）を切り分けることで原因箇所を特定できます。
 
@@ -52,14 +52,14 @@
 
 ### 次章に向けた片づけ
 
-次章では `bookshop/signin` を使ってユーザーごとのお気に入り（星）機能を実装します。差分を明確にするため、サーバーを停止した状態で本章の読書会用コード4か所を元に戻します（本章の完成形は `samples/chapter-26/signin` で参照できます）。
+次章では `bookshop/login` を使ってユーザーごとのお気に入り（星）機能を実装します。差分を明確にするため、サーバーを停止した状態で本章の読書会用コード4か所を元に戻します。
 
 - `src/pages/home.html` から「読書会の案内を見る」の `<form>` 3行を削除する。
 - `src/manifest.rs` から `/club` と `/visit` の登録行を削除する（`/account` と `/logout` は残す）。
 - `src/members.rs` の末尾に追加した `visit` 関数（直上の `#[cfg(target_arch = "wasm32")]` を含む）を削除する（`/visit` を先に削除しておくことでコンパイルエラーを防ぐ）。
-- `src/pages/account.html` を前章サンプル `samples/chapter-25/signin/src/pages/account.html` の内容に戻す（`lang`・`title`・`h1`・`h2`・`h2` 下の説明の5か所。`who` の挨拶は維持）。
+- `src/pages/account.html` を前章サンプル `samples/chapter-25/login/src/pages/account.html` の内容に戻す（`lang`・`title`・`h1`・`h2`・`h2` 下の説明の5か所。`who` の挨拶は維持）。
 
-作業後、`signin` で `hermet check --full --mode local` が通ることを確認します。`members` テーブルやローカルデータ（田中さん・鈴木さんの2行）は削除せず、次章でもそのまま使用します。
+作業後、`login` で `hermet check --full --mode local` が通ることを確認します。`members` テーブルやローカルデータ（田中さん・鈴木さんの2行）は削除せず、次章でもそのまま使用します。
 
 ### 次の章へ
 

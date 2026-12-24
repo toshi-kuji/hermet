@@ -164,7 +164,7 @@ jobs:
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
-      - name: Build and serve the Beginner’s Book practice site (Section 2-7)
+      - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
           # Reuse the dependencies just built for the website.
@@ -201,6 +201,9 @@ jobs:
       - name: WCAG 1.4.12 text spacing in Chromium (tests/text-spacing.cjs)
         working-directory: website
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/text-spacing.cjs http://127.0.0.1:8787
+      - name: WCAG 2.5.8 book cover route link targets in Chromium (tests/book-route-targets.cjs)
+        working-directory: website
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/book-route-targets.cjs http://127.0.0.1:8787
       # .hermet/public starts with a dot, which upload-artifact leaves out unless told otherwise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

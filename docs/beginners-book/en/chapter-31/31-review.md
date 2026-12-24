@@ -10,7 +10,7 @@ During the reading group, Tanaka’s browser (profile A) never polled the server
 | Gate | Verified Origin, member authentication, and rate limit, then routed both into the same room `(talk, rust)` via `choose` |
 | B’s browser | Confirmed `readyState === WebSocket.OPEN`, encoded the message with `JSON.stringify`, and sent it |
 | Room (server) | `share` validated the message against the allowlist and attached a nickname from `sender.user()` |
-| Room (server) | Broadcast the JSON string to every connection in the room via `room.send_to_room` |
+| Room (server) | Broadcast the JSON string to every connection in the room via `ctx.send_to_room` |
 | Both browsers | Decoded `JSON.parse(event.data)` in the `message` listener and appended it to `<ol>` |
 
 If a message fails to appear on A, check in order: (1) both browsers are in the same book room, (2) both showed “Connected.” before clicking, and (3) whether the message reached sender B. If B immediately switches to “Connection closed” upon clicking, the server rejected the outbound frame—check for a missing `JSON.stringify` (close code `1008`).
@@ -35,14 +35,14 @@ Chapters 19 and 30 persist state on the server but require other screens to relo
 3. Which two names have to match for people to end up in the same room to discuss a book?
 4. The words on the button don’t include the speaker’s name. Where did we add the “Squirrel” you saw on the screen, and what did we base it on?
 5. Both screens have just gained the same message. But it’s line two on the left and line one on the right. Did we send it to the wrong place?
-6. Explain the difference between reloading after clicking “Leave room” and reloading after signing out in another tab.
+6. Explain the difference between reloading after clicking “Leave room” and reloading after logging out in another tab.
 7. After connecting to an endpoint with `.limit(Limit::brake(BRAKE).per_client())`, you click the message button 100 times. Will you get turned away with a 429?
 
 ### Answers and explanations
 
 #### 1 Independent authentication on page and WebSocket
 
-Fetching the HTML page and initiating the WebSocket handshake are separate requests. To block direct URL connections and connections attempted after sign-out, the Gate must verify the member session again on the WebSocket endpoint.
+Fetching the HTML page and initiating the WebSocket handshake are separate requests. To block direct URL connections and connections attempted after logout, the Gate must verify the member session again on the WebSocket endpoint.
 
 #### 2 Blocking cross-site connections via Origin check
 
@@ -60,13 +60,13 @@ On the server, `meeting::share` reads the connection’s user ID via `sender.use
 
 No delivery error occurred. If the reader on the right joined after the reader on the left sent a message, the right screen has one fewer line because the room does not backfill past messages.
 
-#### 6 Leaving the room vs. signing out
+#### 6 Leaving the room vs. logging out
 
-“Leave room” closes only that WebSocket connection (`event.code: 1000` locally), leaving the session valid so reloading reconnects to the room. Signing out in another tab ends the session and closes bound connections (`event.code: 4401` locally), so reloading redirects to the sign-in page.
+“Leave room” closes only that WebSocket connection (`event.code: 1000` locally), leaving the session valid so reloading reconnects to the room. Logging out in another tab ends the session and closes bound connections (`event.code: 4401` locally), so reloading redirects to the login page.
 
 #### 7 What rate limiting counts
 
-No. WebSocket `.limit` counts only handshakes, not messages sent after connecting. A `429` occurs only when repeatedly reloading and reconnecting.
+No. WebSocket `.limit` counts only handshakes, not messages sent after connecting. A `429` occurs only when repeatedly reloading and reconnecting (connections to different rooms of the same route are counted together).
 
 ### Key terms
 
@@ -91,7 +91,7 @@ No. WebSocket `.limit` counts only handshakes, not messages sent after connectin
 | 31-2 | WebSocketRoute | Type pairing an endpoint ID with the three directional message types |
 | 31-2 | .websocket() | Registers a single WebSocket endpoint on the app |
 | 31-2 | hermet::websocket_route! | Macro binding a `WebSocketRoute` constant, URL path, and room-selection function |
-| 31-2 | .limit() for WebSocket | Caps handshake attempts at the endpoint (does not count messages) |
+| 31-2 | .limit() for WebSocket | Caps handshake attempts, counted for the whole route and not for each room (does not count messages) |
 | 31-2 | .message() for WebSocket | Sets the handler called whenever a message arrives from a browser |
 
 #### Room separation and templates
@@ -108,7 +108,7 @@ No. WebSocket `.limit` counts only handshakes, not messages sent after connectin
 
 | First seen | Term | Memory aid |
 |---|---|---|
-| 31-4 | RoomDeps | Handle providing room-wide operations such as broadcasting |
+| 31-4 | context::Room | Type of the context received by a room’s handlers, with room-wide operations such as broadcasting |
 | 31-4 | Connection | Handle representing a single sender connection for identity lookup or direct reply |
 | 31-4 | .user() | Returns the authenticated user ID from the handshake as `Option<&str>` |
 | 31-4 | .send_to_room() | Broadcasts a message to all connections in the current room |

@@ -61,7 +61,7 @@ Halving CPU time brings it to 18 million milliseconds—within the 30-million-mi
 
 #### 7. `Cache::Ttl` behavior after deployment
 
-The Renderer cache starts empty after every deployment. Even though the one-day TTL has not elapsed, the first request after deployment reassembles the page—unless the page explicitly uses `.keep_across_deploys(version)`.
+The Shared Renderer cache starts empty after every deployment. Even though the one-day TTL has not elapsed, the first request after deployment reassembles the page—unless the page explicitly uses `.keep_across_deploys(version)`.
 
 #### 8. Worker rollback vs. D1 data restoration
 
@@ -115,7 +115,7 @@ The four ongoing concerns of service operations were each practiced as far as lo
 
 Every exercise in this volume ran locally with `--mode local` and fictional members; nothing was deployed to Cloudflare. As flagged in Chapter 28 and the start of Chapter 29, review these boundaries before launching a site that handles real customer data:
 
-- **Early prototype status**: The README marks this pinned commit of Hermet as an early prototype whose APIs will continue to change. It has not undergone an independent security audit, and its assurances go no further than the protections documented in the README and checked by Hermet’s own test suite. Review it yourself before production use.
+- **The state of Hermet**: The README says that Hermet is under active development and that its API will change. According to `SECURITY.md`, it has not undergone an independent security audit, and its assurances go no further than the protections documented in the README and checked by Hermet’s own test suite. Review it yourself before production use.
 - **Out-of-scope responsibilities**: Application-level authorization—such as scoping queries with `WHERE member_id = ?1` in Chapter 28—is the site’s own responsibility and is not verified by Hermet’s checks. `SECURITY.md` explicitly excludes site-specific code as well as the looser local substitutes used by `hermet dev`.
 - **Maintenance policy and current docs**: Fixes apply only to the latest tagged release and will not reach the commit pinned in this book. Cloudflare pricing and Workers Logs behavior reflect the dates checked in the text; re-read current official documentation before going live.
 
@@ -135,13 +135,13 @@ A public URL, by contrast, lets any visitor open the same book page:
 https://hidamari.example/books/1
 ```
 
-On that page, the title, cover, and price are identical for everyone, the greeting, cart count, and sign-in link vary per user, and the quantity `+` button operates entirely in the browser. Chapter 1 captured these boundaries in three questions:
+On that page, the title, cover, and price are identical for everyone, the greeting, cart count, and login link vary per user, and the quantity `+` button operates entirely in the browser. Chapter 1 captured these boundaries in three questions:
 
 - **Sharing** (same for everyone?) → Shared HTML (`.prerender()`, `Cache::Ttl`, etc.)
 - **Personalization** (varies per visitor?) → Server Island
 - **In the browser** (handled locally without the server?) → Client Island
 
-The `/account` bookmark in Chapter 40 follows the exact same architecture: the printed URL and `/login` screen are shared, while the pickup preference after sign-in is per-member. Across all 40 chapters, those three design questions have stayed constant while the tooling and operational discipline to verify and maintain them have grown. Start every new site by classifying its UI elements against these three questions.
+The `/account` bookmark in Chapter 40 follows the exact same architecture: the printed URL and `/login` screen are shared, while the pickup preference after login is per-member. Across all 40 chapters, those three design questions have stayed constant while the tooling and operational discipline to verify and maintain them have grown. Start every new site by classifying its UI elements against these three questions.
 
 ### On to the appendices
 

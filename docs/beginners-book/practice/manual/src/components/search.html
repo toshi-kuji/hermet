@@ -1,0 +1,47 @@
+<x-search class="search">
+  <label>{label} <input type="search" autocomplete="off"></label>
+  <p role="status">保存を確認しています</p>
+  <ul></ul>
+</x-search>
+<style>
+  .search { display: block; margin: 24px 0; }
+</style>
+<script type="module">
+customElements.define("x-search", class extends HTMLElement {
+  connectedCallback() {
+    this.showSaved(this.querySelector("p"));
+
+    // The index is a module that src/bin/render.rs makes from the articles. It is loaded at the first input
+    const input = this.querySelector("input"), list = this.querySelector("ul");
+    let pages = null;
+    input.addEventListener("input", async () => {
+      if (!pages) ({ pages } = await import("search-index"));
+      const word = input.value.trim().toLowerCase();
+      const found = word ? pages.filter((page) => page.text.includes(word)) : [];
+      list.replaceChildren(...found.map((page) => {
+        const item = document.createElement("li"), link = document.createElement("a");
+        link.href = page.url;
+        link.textContent = page.title;
+        item.append(link);
+        return item;
+      }));
+    });
+  }
+
+  // Hermet registers the Service Worker. This only reports how far it is
+  async showSaved(status) {
+    if (!navigator.serviceWorker) {
+      status.textContent = "この環境では保存できません";
+      return;
+    }
+    const registration = await navigator.serviceWorker.ready;
+    const show = () => {
+      status.textContent = registration.waiting ? "新版が待っています" : "保存した版があります";
+    };
+    const follow = () => registration.installing?.addEventListener("statechange", show);
+    registration.addEventListener("updatefound", follow);
+    follow();
+    show();
+  }
+});
+</script>

@@ -480,14 +480,14 @@ fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles
 /// of the site ([`hermet_syntax::page_scripts_list`]), and the scripts a page has beside them, listed with its file
 /// ([`hermet_syntax::page_scripts_lines`]: the JS of a folder of Markdown's `layout.html`). A file that is not UTF-8 is
 /// left for the checks to report.
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
     drop_unused_scripts_and_styles(out, Some(list), None)
 }
 
 /// Takes out of every HTML file under `out` the scoped stylesheets of `list` ([`hermet_syntax::page_styles_list`])
 /// whose renamed local classes the page does not use. A file that is not UTF-8 is left for the checks to report.
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
     drop_unused_scripts_and_styles(out, None, Some(list))
 }
@@ -2168,6 +2168,38 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    /// After the assembly, a page loses the scripts whose elements it does not have: the site's, listed for every page,
+    /// and the one of its folder of Markdown, listed for the page's file. Two folders with the same JS share the file:
+    /// a page of the folder that loads it for an element loses it, and a page of the folder that loads it always
+    /// keeps it (Issue #350)
+    #[test]
+    fn a_page_loses_the_scripts_listed_for_it_alone() {
+        use hermet_syntax::{module_script, page_scripts_lines, page_scripts_list, ElementScript};
+        let out = tmp("scripts-of-pages");
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let (path, integrity) = hermet_syntax::folder_script_asset("customElements.define(\"x-menu\", class extends HTMLElement {});");
+        let menu = ElementScript { elements: &["x-menu"], src: &path, integrity: &integrity };
+        let (site, folder) = (module_script(chart.src, chart.integrity), module_script(menu.src, menu.integrity));
+        let page = |body: &str| format!("<!doctype html><html><head>{site}{folder}</head><body>{body}</body></html>\n");
+        for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+            write(&out.join(file), &page(body));
+        }
+        // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
+        // the pages were written: the site's first, or a folder's
+        let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
+        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
+            for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+                write(&out.join(file), &page(body));
+            }
+            drop_unused_scripts(&out, &list).unwrap();
+            let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
+            assert_eq!(read("index.html"), page("<x-chart></x-chart>"));
+            assert_eq!(read("blog/index.html"), page("<p>blog</p>").replace(&site, "").replace(&folder, ""));
+            assert_eq!(read("blog/with/index.html"), page("<x-menu></x-menu>").replace(&site, ""));
+            assert_eq!(read("docs/index.html"), page("<p>docs</p>").replace(&site, ""));
+        }
+    }
+
     #[test]
     fn single_pass_prunes_lazy_head_with_scripts_and_styles() {
         use hermet_syntax::{
@@ -2227,38 +2259,6 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&out);
-    }
-
-    /// After the assembly, a page loses the scripts whose elements it does not have: the site's, listed for every page,
-    /// and the one of its folder of Markdown, listed for the page's file. Two folders with the same JS share the file:
-    /// a page of the folder that loads it for an element loses it, and a page of the folder that loads it always
-    /// keeps it (Issue #350)
-    #[test]
-    fn a_page_loses_the_scripts_listed_for_it_alone() {
-        use hermet_syntax::{module_script, page_scripts_lines, page_scripts_list, ElementScript};
-        let out = tmp("scripts-of-pages");
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let (path, integrity) = hermet_syntax::folder_script_asset("customElements.define(\"x-menu\", class extends HTMLElement {});");
-        let menu = ElementScript { elements: &["x-menu"], src: &path, integrity: &integrity };
-        let (site, folder) = (module_script(chart.src, chart.integrity), module_script(menu.src, menu.integrity));
-        let page = |body: &str| format!("<!doctype html><html><head>{site}{folder}</head><body>{body}</body></html>\n");
-        for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
-            write(&out.join(file), &page(body));
-        }
-        // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
-        // the pages were written: the site's first, or a folder's
-        let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
-        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
-            for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
-                write(&out.join(file), &page(body));
-            }
-            drop_unused_scripts(&out, &list).unwrap();
-            let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
-            assert_eq!(read("index.html"), page("<x-chart></x-chart>"));
-            assert_eq!(read("blog/index.html"), page("<p>blog</p>").replace(&site, "").replace(&folder, ""));
-            assert_eq!(read("blog/with/index.html"), page("<x-menu></x-menu>").replace(&site, ""));
-            assert_eq!(read("docs/index.html"), page("<p>docs</p>").replace(&site, ""));
-        }
     }
 
     /// Post-assemble static pruning drops the lazy-island loader (and prunable import map when modules is empty)

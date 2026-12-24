@@ -54,7 +54,7 @@ Use a queue when **the requester can move on to their next task without waiting 
 
 #### 1 Wait only for queue enqueue confirmation
 
-`order` awaits only `deps.queue(JOBS)?.send(&slip).await?`. It never awaits Consumer completion. Furthermore, `/received` is static HTML accessible directly by URL, so displaying it alone does not prove a specific job was enqueued.
+`order` awaits only `ctx.queue(JOBS)?.send(&slip).await?`. It never awaits Consumer completion. Furthermore, `/received` is static HTML accessible directly by URL, so displaying it alone does not prove a specific job was enqueued.
 
 #### 2 Two deliveries total (1 initial + 1 retry)
 
@@ -86,13 +86,13 @@ Above the final line, the Rust compiler emits `warning: unused implementer of Fu
 | 29-1 | Producer | The side that enqueues messages |
 | 29-1 | Consumer | The side that receives and processes messages |
 | 29-2 | `Queue` | Binding type for sending messages to a queue |
-| 29-2 | `Deps::queue` | Method to obtain a queue sender from a configured Binding |
+| 29-2 | `ctx.queue(...)` | Method to obtain a queue sender from a configured Binding |
 | 29-2 | `send` | Method to enqueue one message |
 | 29-2 | Retry | Automatic redelivery of a failed message |
 | 29-3 | `Consumer` | Trigger identifier type for receiving from a queue (not a Binding) |
 | 29-3 | `triggers::queue` | Function configuring queue-to-Consumer delivery |
 | 29-3 | `max_retries` | Maximum number of retries after the initial delivery |
-| 29-3 | `QueueDeps` | Dependency container giving a Consumer access to Bindings such as D1 |
+| 29-3 | `context::Queue` | Type of the context received by a Consumer (`ctx.bindings()` gives access to D1 and others) |
 | 29-3 | `Retry` | Error type returned by a Consumer to request redelivery |
 | 29-3 | Batch | A group of messages delivered together from a queue |
 | 29-3 | `#[event(queue)]` | Worker entry point attribute for queue deliveries |

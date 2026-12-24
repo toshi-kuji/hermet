@@ -28,15 +28,15 @@
 
 #### 1　見出しとタブの定義元の違い
 
-見出しは `src/pages/home.rs` の `message` フィールドの値が `src/pages/home.html` の `{message}` に展開されています。一方、タブのタイトルは全ページ共通の `src/components/layout.html` の `<title>` に直接記述されているため、見出しを変更してもタブは変わりません。
+見出しは `src/pages/home.rs` の `message` フィールドの値が `src/pages/home.html` の `{message}` に展開されています。一方、タブのタイトルは `src/manifest.rs` の `layout("hidamari")` から共通の `src/components/layout.html` の `<title>{title}</title>` に渡されているため、見出しを変更してもタブは変わりません。
 
 #### 2　「営業時間を見る」リンクの href を確認する
 
 `src/pages/home.html` の「営業時間を見る」の `href` 属性が `/hours` になっているか確認します。`/hours` への直接アクセスで営業時間が見えているため、マニフェスト登録は正常であり、リンク先の誤記に絞り込めます（直接 `/hours` を開いてもAboutが出る場合は `src/manifest.rs` の右辺ファイル指定を確認します）。
 
-#### 3　マニフェストの .layout(layout) 指定
+#### 3　マニフェストの .layout(layout("...")) 指定
 
-`src/manifest.rs` の `/hours` 登録行にある `.layout(layout)` によって、`src/pages/hours.html` の本文が共通レイアウト（フッターの「Home」「About」を含む）に組み込まれています。
+`src/manifest.rs` の `/hours` 登録行にある `.layout(layout("営業時間 | hidamari"))` によって、`src/pages/hours.html` の本文が共通レイアウト（フッターの「Home」「About」を含む）に組み込まれています。
 
 #### 4　hermet::template! を起点に構造体フィールドとプレースホルダを比較する
 

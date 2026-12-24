@@ -31,7 +31,7 @@ hermet agents
 The first line checks the version of the CLI you can run right now. The second displays the notes in English. In the version we use in this book, they begin with these two lines.
 
 ```text
-<!-- hermet agents, 0.13.0 -->
+<!-- hermet agents, 0.14.0 -->
 # Working on a Hermet site
 ```
 
@@ -63,7 +63,7 @@ To investigate at the same commit as this book, look in your local `bookshop/her
 | Show stars only to the owner of the shelf | `server.html` | `mine` in `src/pages/shelf.rs` |
 | Let only members use a form | `members.html` and `forms.html` | The `.only_for` on the submission destination in `src/manifest.rs` |
 
-For the fine print, go back to `hermet/README.md` and `hermet/examples` at the same version. When you say “I’m having trouble with the shelf,” for instance, tell the agent which example you’re working on. There’s no `shelf.rs` in `publication`. We built the shelf in `signin`.
+For the fine print, go back to `hermet/README.md` and `hermet/examples` at the same version. When you say “I’m having trouble with the shelf,” for instance, tell the agent which example you’re working on. There’s no `shelf.rs` in `publication`. We built the shelf in `login`.
 
 ### Where should the notes go?
 
@@ -102,13 +102,13 @@ Perhaps you’ve already put the bookstore’s guidelines in a file with another
 hermet agents >> CLAUDE.md
 ```
 
-Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.13.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
+Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.14.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
 
 Which files an agent reads automatically varies from tool to tool. If you’ve put `AGENTS.md` in place and you’re unsure whether the agent read it, include a line in your first request. “Read `bookshop/publication/AGENTS.md` and tell me which parts apply to this change.” If the agent can’t read files directly, give it just the excerpts it needs.
 
 ### Add your store’s own guidelines
 
-Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.13.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
+Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.14.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
 
 The text between those two HTML comments came from the CLI. The SHA-256 hash at the end lets the CLI check whether anyone has changed the text between the markers since then.
 

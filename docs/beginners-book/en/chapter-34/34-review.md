@@ -25,7 +25,7 @@ As a design exercise, consider a request from Aki to display the updated descrip
 
 1. On the same book page, Tanaka’s cart count is 2 and the quantity field says 1. Tanaka types 5 in the quantity field. If a friend opens the same address before Tanaka presses the button, will the friend’s cart go to five copies too?
 2. Tanaka has two copies of *Rust for Beginners* in the cart. For that same product, Tanaka now enters a quantity of 3 and submits it. How many copies of this book will there be? Which setting decided that?
-3. Suzuki pressed “Add to cart” while signed out, entered the six digits, and came back to the book page. Why isn’t the new count in the table?
+3. Suzuki pressed “Add to cart” while logged out, entered the six digits, and came back to the book page. Why isn’t the new count in the table?
 4. Both people get a `HIT` at the same `/books/1`, yet the cart counts differ. What did we use in common, and what did we prepare each time?
 5. We’ve decided to show only Aki the link to the edit page. Can we remove `only_for([EDITOR])` from the submission destination?
 6. This time Aki wants to change just the price tag of book 1. Which table would we update and which cache entry would we purge to get the new price tag to both the product page and the cart?
@@ -34,7 +34,7 @@ As a design exercise, consider a request from Aki to display the updated descrip
 
 1. No. Before submission, `5` exists only in Tanaka’s browser (in-browser state). Even after submission, the server updates only the row belonging to the owner of the verified session.
 2. Three copies. Because `ON CONFLICT` specifies `SET qty = excluded.qty`, the newly submitted quantity replaces the existing count rather than adding to the previous two.
-3. The signed-out visitor was stopped at the form write boundary. Completing 6-digit authentication does not automatically replay the prior POST request; the member’s row is created only when they submit the quantity again after signing in.
+3. The logged-out visitor was stopped at the form write boundary. Completing 6-digit authentication does not automatically replay the prior POST request; the member’s row is created only when they submit the quantity again after logging in.
 4. The shared HTML containing the title, price, description, and quantity field was reused from cache. The member’s name and cart count were rendered per request at Gate by `cart::summary` using the session and rows from `cart::items`.
 5. No. `/manage/save` is itself a write endpoint. Hiding the UI link does not stop someone who knows the URL from sending a direct POST request, so `only_for([EDITOR])` must remain on the form handler.
 6. After adding an owner-only price-editing feature, update book 1 in `CATALOG`’s `books` table and purge `/books/1`. The cart details fetch the latest price via `book::find` on the next visit, and the home page list does not display prices. (Recording historical prices at checkout time is outside the scope of this store.)
@@ -55,9 +55,9 @@ As a design exercise, consider a request from Aki to display the updated descrip
 | 34-5 | max | The attribute giving the upper limit for input |
 | 34-6 | Tuple | A way to group several values in a particular order |
 | 34-7 | Slice | A view of all or part of a sequence of values in one continuous stretch |
-| 34-7 | .login_url() | A method that gives you a sign-in destination leading back to the original page, if available |
+| 34-7 | .login_url() | A method that gives you a login destination leading back to the original page, if available |
 | 34-7 | .clone() | A method that keeps the original value and makes a copy in the way defined for that value |
-| 34-7 | GetDeps::shared | A method that gives you a Shared for reading shared data |
+| 34-7 | ctx.shared() | A method that lets a Server Island borrow the Shared for reading shared data |
 
 ### On to the next chapter
 

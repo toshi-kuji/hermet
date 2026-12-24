@@ -28,7 +28,7 @@ SQL is a language for describing what you want to read from tables or what you w
 
 ### The two tables we’ll use
 
-We made the catalog table in the `catalog` site in Chapter 18 and the table of stars in the `signin` site in Chapter 27. Both sites do work for Hidamari Books, but they’re separate projects. To lay the tables side by side as we would on paper, we’ll put them together in a practice database. We’ll leave D1 in your existing projects alone.
+We made the catalog table in the `catalog` site in Chapter 18 and the table of stars in the `login` site in Chapter 27. Both sites do work for Hidamari Books, but they’re separate projects. To lay the tables side by side as we would on paper, we’ll put them together in a practice database. We’ll leave D1 in your existing projects alone.
 
 The third book in the catalog is *Reading Picture Books Aloud*, the one we added for story time in Chapter 18. It’ll come in handy when we want to find the least expensive book or a book without a single star.
 

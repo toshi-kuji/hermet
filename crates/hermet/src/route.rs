@@ -137,11 +137,16 @@ pub fn reserved_path(path: &str) -> bool {
 /// Compares without building strings (the manifest may be built per request).
 pub fn fixed_file_refusal(kind: &str, pattern: &Pattern, fixed_files: &[&str]) -> Option<String> {
     let file = fixed_files.iter().find(|file| pattern.is_path(file))?;
+    Some(fixed_file_problem(kind, file))
+}
+
+/// Why a route cannot be written at the URL of `file`, one of the site's fixed files.
+pub(crate) fn fixed_file_problem(kind: &str, file: &str) -> String {
     // public/ takes no JS: /sw.js in the list is the Service Worker the site declares (Config::service_worker), which the build writes
-    if *file == "/sw.js" {
-        return Some(format!("{kind} path {file} is also the site's Service Worker, which Hermet writes at that URL (Config::service_worker in cloudflare.rs; Static Assets serves the file before the Worker runs, so the route would never be reached). Remove one of them"));
+    if file == "/sw.js" {
+        return format!("{kind} path {file} is also the site's Service Worker, which Hermet writes at that URL (Config::service_worker in cloudflare.rs; Static Assets serves the file before the Worker runs, so the route would never be reached). Remove one of them");
     }
-    Some(format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them"))
+    format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them")
 }
 
 impl Pattern {

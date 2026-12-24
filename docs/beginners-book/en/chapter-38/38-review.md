@@ -2,13 +2,13 @@
 
 ### Security checklist and local inspection points
 
-All the unregistered seventh member did was sign in normally and pick a book. Even when HTTPS/TLS and session handling work properly, authentication alone cannot enforce “only the six who signed up” without explicit authorization. The table below maps each security boundary reviewed in this chapter to its local inspection point:
+All the unregistered seventh member did was log in normally and pick a book. Even when HTTPS/TLS and session handling work properly, authentication alone cannot enforce “only the six who signed up” without explicit authorization. The table below maps each security boundary reviewed in this chapter to its local inspection point:
 
 | Security concern | Where to inspect locally |
 |---|---|
 | Allowed message inputs | `share` in `src/meeting.rs` |
 | Authentication and room routing | `.only_for` in `src/manifest.rs` and `choose` in `src/meeting.rs` |
-| Signed-out rejection on pages and WebSockets | 38-7 Steps 1–2 and both `.only_for` entries |
+| Logged-out rejection on pages and WebSockets | 38-7 Steps 1–2 and both `.only_for` entries |
 | Text-only rendering against XSS | `textContent` in `src/components/panel.html` |
 | Browser execution, connection, and framing limits | Live CSP header (`script-src`, Trusted Types lines, `frame-ancestors`, etc.) |
 | Session lifetime and post-logout behavior | `ttl_days` in `src/manifest.rs`, post-logout checks, closing tabs |
@@ -16,13 +16,13 @@ All the unregistered seventh member did was sign in normally and pick a book. Ev
 | Secrets management | Config names in code, local vs. prod separation, `hermet secret put` |
 | Public URL surface | `.domains`, `.workers_dev`, `.preview_urls` in `cloudflare.rs` (Wrangler defaults if unset) |
 
-This table reflects local checks on `bookshop/chat` only; production certificates, real email delivery, multi-region behavior, old version URLs, and operational handovers require separate verification. Additionally, this version of Hermet is an early prototype with no independent security audit, and fixes apply only to the latest tagged release.
+This table reflects local checks on `bookshop/chat` only; production certificates, real email delivery, multi-region behavior, old version URLs, and operational handovers require separate verification. Additionally, this version of Hermet is under active development with no independent security audit, and fixes apply only to the latest tagged release.
 
 ### Check your understanding
 
 1. The browser connected to the real store over HTTPS. Does that guarantee the displayed book price has no typo?
 2. Incoming messages are rendered with `textContent`. Does that alone ensure messages reach only the six registered attendees?
-3. JavaScript cannot read an `HttpOnly` session cookie directly. Why could a signed-in member still send reading-group messages?
+3. JavaScript cannot read an `HttpOnly` session cookie directly. Why could a logged-in member still send reading-group messages?
 4. Will changing `BRAKE` to `6` restrict tomorrow’s meeting to the six members who signed up?
 5. Which belongs in source code—a secret’s name or its value? If a secret leaks, why is deleting it from source code not enough?
 6. Suzuki’s `/account` page visibly displayed only Suzuki’s address. How do you verify one step further that Tanaka’s address was never sent?

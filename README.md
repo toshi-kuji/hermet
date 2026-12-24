@@ -3845,7 +3845,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/shop`: a shop (product list, product pages, cart, members-only pages, offers by member type, login)
 
-[examples/shop/README.md](examples/shop/README.md). Production: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
+[examples/shop/README.md](examples/shop/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3864,7 +3864,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/law`: a statute reader (shared data, favorites, audio, public text, webhooks, fonts)
 
-[examples/law/README.md](examples/law/README.md). Production: [hermet-law.zushi323.workers.dev](https://hermet-law.zushi323.workers.dev)
+[examples/law/README.md](examples/law/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3889,7 +3889,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
-[examples/min-form/README.md](examples/min-form/README.md). Production: [hermet-min-form.zushi323.workers.dev](https://hermet-min-form.zushi323.workers.dev)
+[examples/min-form/README.md](examples/min-form/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3992,7 +3992,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 #### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)
 
-[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev)
+[examples/knowledge-base/README.md](examples/knowledge-base/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
