@@ -1359,7 +1359,7 @@ fn unescape_list_field(s: &str) -> String {
 }
 
 /// Serializes [`PageStyle`]s as text, one per line: space-separated renamed local classes, a tab, and the escaped tag.
-/// Read back by [`drop_listed_styles`].
+/// Read back by [`StylesList`] and [`drop_listed_styles`].
 pub fn page_styles_list(styles: &[PageStyle]) -> String {
     styles
         .iter()
@@ -1367,23 +1367,91 @@ pub fn page_styles_list(styles: &[PageStyle]) -> String {
         .collect()
 }
 
+/// Pre-parsed entry from a styles list: its space-separated non-empty renamed local class names and unescaped HTML tag.
+struct ListedStyle {
+    classes: String,
+    tag: String,
+}
+
+/// A styles list read back from [`page_styles_list`]. Pre-parses and unescapes each stylesheet entry once so
+/// [`StylesList::drop_unused`] can prune many pages without re-parsing the list or copying HTML per dropped tag.
+pub struct StylesList {
+    styles: Vec<ListedStyle>,
+}
+
+impl StylesList {
+    /// Reads `list` (written by [`page_styles_list`]). Malformed lines without a tab separator and entries with an
+    /// empty tag are skipped; empty class names are filtered out.
+    pub fn read(list: &str) -> StylesList {
+        let mut styles = Vec::new();
+        for line in list.lines() {
+            let Some((raw_classes, escaped_tag)) = line.split_once('\t') else { continue };
+            let tag = unescape_list_field(escaped_tag);
+            if tag.is_empty() {
+                continue;
+            }
+            let mut classes = String::new();
+            for name in raw_classes.split(' ').filter(|name| !name.is_empty()) {
+                if !classes.is_empty() {
+                    classes.push(' ');
+                }
+                classes.push_str(name);
+            }
+            styles.push(ListedStyle { classes, tag });
+        }
+        StylesList { styles }
+    }
+
+    /// Drops each listed scoped stylesheet tag whose renamed local classes do not appear in `html`, rebuilding the
+    /// HTML in a single allocation using non-overlapping sorted byte ranges. Returns `None` when nothing is dropped
+    /// (and avoids scanning `html` for class tokens when no listed tag is present).
+    pub fn drop_unused(&self, html: &str) -> Option<String> {
+        let mut used = None;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for entry in &self.styles {
+            let Some(first_pos) = html.find(&entry.tag) else { continue };
+            let used = used.get_or_insert_with(|| used_class_tokens(html));
+            if !entry.classes.is_empty() && entry.classes.split(' ').any(|name| used.contains(name)) {
+                continue;
+            }
+            let len = entry.tag.len();
+            let mut search_from = first_pos;
+            loop {
+                let pos = if search_from == first_pos {
+                    first_pos
+                } else {
+                    let Some(rel) = html[search_from..].find(&entry.tag) else { break };
+                    search_from + rel
+                };
+                let end = pos + len;
+                if let Some(&(_, overlap_end)) = ranges.iter().find(|&&(s, e)| pos < e && s < end) {
+                    search_from = overlap_end;
+                    continue;
+                }
+                ranges.push((pos, end));
+                break;
+            }
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        ranges.sort_unstable_by_key(|&(start, _)| start);
+        let removed: usize = ranges.iter().map(|&(start, end)| end - start).sum();
+        let mut out = String::with_capacity(html.len() - removed);
+        let mut cursor = 0;
+        for (start, end) in ranges {
+            out.push_str(&html[cursor..start]);
+            cursor = end;
+        }
+        out.push_str(&html[cursor..]);
+        Some(out)
+    }
+}
+
 /// For a finished page and a list written by [`page_styles_list`], drops each listed scoped
 /// stylesheet tag whose renamed local classes do not appear in `html`. Returns `None` when nothing is dropped.
 pub fn drop_listed_styles(html: &str, list: &str) -> Option<String> {
-    let mut used = None;
-    let mut page = None::<String>;
-    for line in list.lines() {
-        let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
-        let tag = unescape_list_field(escaped_tag);
-        if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
-            continue;
-        }
-        let used = used.get_or_insert_with(|| used_class_tokens(html));
-        if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
-            page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
-        }
-    }
-    page
+    StylesList::read(list).drop_unused(html)
 }
 
 /// The scoped stylesheets a Server Island's fragment needs: the [`PageStyle`]s whose renamed local classes appear
@@ -3722,6 +3790,94 @@ mod tests {
     }
 
     #[test]
+    fn styles_list_handles_edge_cases_and_matches_drop_listed_styles() {
+        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+
+        // Reference implementation matching the original per-line unescape + replacen behavior
+        let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
+            let mut used = None;
+            let mut page = None::<String>;
+            for line in list.lines() {
+                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let tag = unescape_list_field(escaped_tag);
+                if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
+                    continue;
+                }
+                let used = used.get_or_insert_with(|| used_class_tokens(html));
+                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                    page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+                }
+            }
+            page
+        };
+
+        let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
+        let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
+        let inline_tag = "<style>@layer pages {\n\t.hero_abcdef{content:\"a\\\\b\"}\r\n}\n</style>";
+        let footer_tag = stylesheet_link("/assets/footer.3333333333333333.css", "FOOT=");
+
+        let styles = [
+            PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag },
+            PageStyle { classes: &["hero_abcdef"], tag: inline_tag },
+            PageStyle { classes: &["footer_fedcba"], tag: &footer_tag },
+        ];
+        // Include malformed lines, empty tags, empty classes, extra spaces
+        let raw_list = format!(
+            "{}malformed_no_tab\nempty_tag_class\t\n  card_123456   \t\n\t<style>.no-classes{{}}</style>\n",
+            page_styles_list(&styles),
+        );
+        let parsed = StylesList::read(&raw_list);
+
+        let head = format!("{base}{card_tag}{inline_tag}{footer_tag}<style>.no-classes{{}}</style>");
+        let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+
+        let bodies = [
+            "<p>plain</p>",
+            "<div class=\"card_123456\"></div>",
+            "<div class=\"card_title_789abc hero_abcdef\"></div>",
+            "<template><span class='footer_fedcba'></span></template>",
+            "<div class=\"card_123456 hero_abcdef footer_fedcba\"></div>",
+            "<!-- <div class=\"card_123456\"> --><script>const s = 'class=\"hero_abcdef\"';</script>",
+        ];
+        for body in bodies {
+            let html = page(body);
+            let expected = legacy_drop_listed_styles(&html, &raw_list);
+            assert_eq!(parsed.drop_unused(&html), expected, "StylesList::drop_unused mismatch on {body:?}");
+            assert_eq!(drop_listed_styles(&html, &raw_list), expected, "drop_listed_styles mismatch on {body:?}");
+        }
+
+        // No listed stylesheet tag present in HTML returns None without dropping anything
+        let no_tags = "<!doctype html><html><head><title>x</title></head><body><p>hi</p></body></html>";
+        assert_eq!(parsed.drop_unused(no_tags), None);
+        assert_eq!(drop_listed_styles(no_tags, &raw_list), None);
+
+        // Empty list returns None
+        assert_eq!(StylesList::read("").drop_unused(&page("<p>plain</p>")), None);
+
+        // Duplicate lines in list: single tag in HTML (removed once, no overlap panic)
+        let dup_list = format!("{0}{0}", page_styles_list(&styles));
+        let plain = page("<p>plain</p>");
+        assert_eq!(StylesList::read(&dup_list).drop_unused(&plain), legacy_drop_listed_styles(&plain, &dup_list));
+        assert_eq!(drop_listed_styles(&plain, &dup_list), legacy_drop_listed_styles(&plain, &dup_list));
+
+        // Duplicate lines in list: tag appears twice in HTML (both occurrences removed)
+        let double_tag_html = format!("<!doctype html><html><head>{card_tag}{inline_tag}{card_tag}</head><body><p>plain</p></body></html>");
+        assert_eq!(StylesList::read(&dup_list).drop_unused(&double_tag_html), legacy_drop_listed_styles(&double_tag_html, &dup_list));
+
+        // Duplicate lines where one line's class is used and the other line's class is unused
+        let conflicting_dup = format!("card_123456\t{card_tag}\nunused_cls\t{card_tag}\n");
+        let with_card = page("<div class=\"card_123456\"></div>");
+        assert_eq!(StylesList::read(&conflicting_dup).drop_unused(&with_card), legacy_drop_listed_styles(&with_card, &conflicting_dup));
+
+        // Overlapping tags (one tag is a substring of another): safely skips overlapping range without panicking
+        let overlap_list = "a_cls\t<style>.outer{color:red}</style>\nb_cls\t.outer{color:red}\n";
+        let overlap_html = "<!doctype html><html><head><style>.outer{color:red}</style></head><body><p>plain</p></body></html>";
+        let overlap_out = StylesList::read(overlap_list).drop_unused(overlap_html).unwrap();
+        assert_eq!(overlap_out, "<!doctype html><html><head></head><body><p>plain</p></body></html>");
+        assert_eq!(overlap_out, legacy_drop_listed_styles(overlap_html, overlap_list).unwrap());
+    }
+
+    #[test]
     fn canonical_goes_last_in_head_once() {
         let page = "<!doctype html><html><head><title>a</title></head><body><p>x</p>";
         assert_eq!(insert_canonical(page, "https://example.com/a?b=1&c=\"2\"").unwrap(), "<!doctype html><html><head><title>a</title><link rel=\"canonical\" href=\"https://example.com/a?b=1&amp;c=&quot;2&quot;\"></head><body><p>x</p>");
@@ -5045,6 +5201,94 @@ mod tests {
                 let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
                 println!(
                     "drop_listed_scripts ({script_count} scripts, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | ScriptsList={pre_us:.1} us ({:.2}x)",
+                    page.len(),
+                    leg_us / listed_us,
+                    leg_us / pre_us,
+                );
+            }
+        }
+    }
+
+    /// Compares legacy per-line `unescape_list_field` + `replacen` stylesheet pruning against `drop_listed_styles`
+    /// and pre-parsed `StylesList::drop_unused` across 10 and 30 stylesheets on 16 KB and 64 KB pages
+    /// (run by hand: cargo test --release -p hermet-syntax styles_pruning_bench -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn styles_pruning_bench() {
+        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+
+        let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
+            let mut used = None;
+            let mut page = None::<String>;
+            for line in list.lines() {
+                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let tag = unescape_list_field(escaped_tag);
+                if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
+                    continue;
+                }
+                let used = used.get_or_insert_with(|| used_class_tokens(html));
+                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                    page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+                }
+            }
+            page
+        };
+
+        for style_count in [10usize, 30usize] {
+            let owned: Vec<(Vec<String>, String)> = (0..style_count)
+                .map(|i| {
+                    let classes = vec![format!("comp_{i}_a1b2c3"), format!("comp_{i}_title_d4e5f6")];
+                    let tag = if i % 2 == 0 {
+                        stylesheet_link(&format!("/assets/style-comp-{i}.deadbeef{i:02}.css"), &format!("HASH{i:02}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="))
+                    } else {
+                        format!("<style>@layer components {{\n.comp_{i}_a1b2c3{{display:grid;gap:1rem}}\n.comp_{i}_title_d4e5f6{{font-weight:700}}\n}}\n</style>")
+                    };
+                    (classes, tag)
+                })
+                .collect();
+            let class_slices: Vec<Vec<&str>> = owned.iter().map(|(cls, _)| cls.iter().map(String::as_str).collect()).collect();
+            let styles: Vec<PageStyle<'_>> = owned
+                .iter()
+                .zip(&class_slices)
+                .map(|((_, tag), cls)| PageStyle { classes: cls, tag })
+                .collect();
+            let list = page_styles_list(&styles);
+            let parsed_list = StylesList::read(&list);
+
+            let mut head = String::from("<link rel=\"stylesheet\" href=\"/assets/base.0000000000000000.css\" integrity=\"sha256-BASE=\">");
+            for s in &styles {
+                head.push_str(s.head_tag());
+            }
+
+            for (label, target, iters) in [("16 KB", 16_000, 400), ("64 KB", 64_000, 150)] {
+                let mut page = build_representative_page(target, &head);
+                // Keep two stylesheets so most listed stylesheets are dropped
+                page.insert_str(page.find("</body>").unwrap(), "<div class=\"comp_0_a1b2c3\"><h2 class=\"comp_5_title_d4e5f6\">Hi</h2></div>");
+
+                let expected = legacy_drop_listed_styles(&page, &list);
+                assert_eq!(drop_listed_styles(&page, &list), expected);
+                assert_eq!(parsed_list.drop_unused(&page), expected);
+
+                let t_leg = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(legacy_drop_listed_styles(&page, &list));
+                }
+                let leg_us = t_leg.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                let t_listed = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(drop_listed_styles(&page, &list));
+                }
+                let listed_us = t_listed.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                let t_pre = std::time::Instant::now();
+                for _ in 0..iters {
+                    std::hint::black_box(parsed_list.drop_unused(&page));
+                }
+                let pre_us = t_pre.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                println!(
+                    "drop_listed_styles ({style_count} styles, {label}, {} B): legacy={leg_us:.1} us -> drop_listed={listed_us:.1} us ({:.2}x) | StylesList={pre_us:.1} us ({:.2}x)",
                     page.len(),
                     leg_us / listed_us,
                     leg_us / pre_us,
