@@ -137,7 +137,8 @@ export async function ask(base, path, token, { body, headers = {} } = {}) {
 export function parts(html) {
   const said = {};
   const shared = html.replace(/<hermet-patch for="([^"]+)"[^>]*>(.*?)<hermet-end><\/hermet-end><\/hermet-patch>\n?/gs, (_, name, part) => { said[name] = /Person: ([^<]*)/.exec(part)?.[1] ?? part; return ""; });
-  return { shared, said: [said.who, said["who-late"]] };
+  // Which render of the page this is: the site counts them
+  return { shared, copy: Number(/Rendered copy (\d+)/.exec(shared)?.[1]), said: [said.who, said["who-late"]] };
 }
 
 let passed = 0, failed = 0;

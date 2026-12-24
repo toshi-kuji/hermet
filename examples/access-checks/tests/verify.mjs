@@ -102,7 +102,8 @@ try {
   is("the shared HTML names no one", names(copy.shared), []);
   const guest = await get("/staff/desk");
   is("the page without a token, with the copy there", [guest.status, guest.text], [403, "Forbidden"]);
-  // All at once: on the copy there is, and on none (the time goes past the five minutes it is kept)
+  // All at once: on the copy there is, and on none (the time goes past the five minutes it is kept). The number of the
+  // render says which it was. With no copy yet, several of them may render the page: none waits for another
   for (const [what, later] of [["on a kept copy", 0], ["with no copy yet", 301]]) {
     if (later) await w.later(later);
     const now = w.now(), fresh = await Promise.all(others.map(async (who) => ({ token: await sign(a, "a", who, { now }), said: `${who.sub} ${who.email}` })));
@@ -110,6 +111,11 @@ try {
     const seen = await Promise.all(asks.map((who) => desk(who)));
     is(`30 at once ${what}: each sees themselves`, seen.filter((s, i) => s.status !== 200 || JSON.stringify(s.said) !== JSON.stringify(itself(asks[i]))).map((s) => s.said), []);
     is(`30 at once ${what}: the shared HTML names no one`, seen.flatMap((s) => names(s.shared)), []);
+    if (later) {
+      is("the copy that is too old is given to no one", seen.filter((s) => !(s.copy > copy.copy)).map((s) => s.copy), []);
+      const after = [await desk(fresh[0]), await desk(fresh[1])];
+      is("and one of the new renders is the copy from then on", [seen.some((s) => s.copy === after[0].copy), after[1].copy === after[0].copy], [true, true]);
+    } else is("a kept copy is given to all of them, with no new render", seen.filter((s) => s.copy !== copy.copy).map((s) => s.copy), []);
     people.splice(0, 3, ...fresh);
   }
   const owner = { token: await sign(a, "a", { ...others[1], aud: [OWNERS] }, { now: w.now() }), said: people[1].said };
