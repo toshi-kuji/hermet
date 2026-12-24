@@ -59,7 +59,7 @@ back; a guest and a writer) were byte for byte the same before and after, apart 
 
 ## Posting, review and publishing (stage 2)
 
-In the public demo too: the site is one Worker. Anyone who logs in under a name of their own is a writer and can send
+The site is one Worker. Anyone who logs in under a name of their own is a writer and can send
 posts; a post stays `submitted`, on no public page, until the editor approves it. (Until 2026-11-28 this part was built
 only for a second Worker, `hermet-knowledge-base-dev`, with its own database: it was there to try posting without
 touching the demo, and is gone.)
@@ -146,15 +146,15 @@ hermet build                                   # the Worker
 hermet-check-public                            # its public files (the Client Islands' JS)
 ```
 
-The checks that only read run on the deployed demo (they log in, and write nothing else):
+The checks that only read run on a deployed site (they log in, and write nothing else):
 
 ```sh
-python3 tests/reading.py [base URL]      # curl: pages, search API, CSV (logs in as the demo users)
-node tests/browser.cjs [base URL]     # Chromium (Playwright): the search Island, the CSV download, JS off
+python3 tests/reading.py <base URL>      # curl: pages, search API, CSV (logs in as the demo users)
+node tests/browser.cjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
 ```
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
-reaches the demo's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
+reaches a deployed site's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
 workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (Of the checks
 themselves, `tests/posting-browser.cjs` runs on Node.js with Playwright; the others are Python.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
