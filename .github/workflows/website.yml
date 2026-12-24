@@ -164,7 +164,7 @@ jobs:
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
-      - name: Build and serve the Beginner’s Book practice site (Section 2-7)
+      - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
           # Reuse the dependencies just built for the website.

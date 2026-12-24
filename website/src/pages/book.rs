@@ -403,16 +403,16 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
             Event::Start(Tag::Link { dest_url, .. }) if !heading => {
-                let path = match dest_url.strip_prefix("../../../../") {
-                    Some(path) if path.starts_with("examples/") => path,
-                    _ if dest_url.as_ref() == "../../practice/src" => "docs/beginners-book/practice/src",
+                let path = match (dest_url.strip_prefix("../../../../"), dest_url.strip_prefix("../../practice/")) {
+                    (Some(path), _) if path.starts_with("examples/") => path.to_string(),
+                    (_, Some(path)) => format!("docs/beginners-book/practice/{path}"),
                     _ => continue,
                 };
                 // Only rewrite inline links of the form [label](path).
                 let Some(label) = body[range.clone()].strip_suffix(&format!("({dest_url})")) else {
                     continue;
                 };
-                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
+                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&path);
                 let metadata = source.metadata().map_err(|err| {
                     std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
                 })?;
@@ -477,10 +477,12 @@ mod tests {
         let example = format!("`{link}`\n\n```md\n{link}\n```\n");
         assert_eq!(adapt_body(&example).unwrap(), example);
         let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            adapt_body("[files](../../practice/src)").unwrap(),
-            format!("[files](https://github.com/toshi-kuji/hermet/tree/{revision}/docs/beginners-book/practice/src)"),
-        );
+        for folder in ["src", "manual"] {
+            assert_eq!(
+                adapt_body(&format!("[files](../../practice/{folder})")).unwrap(),
+                format!("[files](https://github.com/toshi-kuji/hermet/tree/{revision}/docs/beginners-book/practice/{folder})"),
+            );
+        }
     }
 
     #[test]
