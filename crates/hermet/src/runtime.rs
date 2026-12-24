@@ -8679,6 +8679,7 @@ async fn invalid_response(
         crate::head(),
         app.core.generated.page_scripts,
         app.core.generated.page_styles,
+        app.core.generated.lazy_head,
         None,
     ) {
         // As on a page from the Shared Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
@@ -9898,6 +9899,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
                 crate::head(),
                 app.core.generated.page_scripts,
                 app.core.generated.page_styles,
+                app.core.generated.lazy_head,
                 canonical.as_deref(),
             ) {
                 Ok(out) => out,
@@ -9925,7 +9927,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     }
 }
 
-/// Runs [`hermet_syntax::postprocess_rendered_html_with_styles`] on an owned HTML buffer, reusing its allocation
+/// Runs [`hermet_syntax::postprocess_rendered_html_with_lazy`] on an owned HTML buffer, reusing its allocation
 /// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
 /// Returns `(html, styles_mask)` where `styles_mask` is the hex bitset of `styles` retained in `{hermet:head}`.
 fn postprocess_owned_html(
@@ -9934,10 +9936,11 @@ fn postprocess_owned_html(
     head: &str,
     scripts: &[hermet_syntax::ElementScript],
     styles: &[hermet_syntax::PageStyle],
+    lazy_head: Option<hermet_syntax::LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> std::result::Result<(String, String), String> {
     let (owned_or_len, styles_mask) = {
-        let out = hermet_syntax::postprocess_rendered_html_with_styles(&html, registered, head, scripts, styles, canonical)?;
+        let out = hermet_syntax::postprocess_rendered_html_with_lazy(&html, registered, head, scripts, styles, lazy_head, canonical)?;
         let owned_or_len = match out.html {
             std::borrow::Cow::Borrowed(borrowed) => {
                 debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
@@ -10001,7 +10004,7 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
     /// The Shared Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
     /// reads it by, with the version of the check; the check's path is one the Gate never serves (it starts with `/__hermet/`,
@@ -10150,7 +10153,7 @@ mod tests {
     #[test]
     fn the_two_classes_tell_the_record_without_a_route() {
         static WITH_CLASSES: crate::Generated =
-            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES), page_styles: &[] };
+            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES), page_styles: &[], lazy_head: None };
         assert!(App::new(&WITH_CLASSES).core.websocket_hooks.is_some());
         assert!(App::new(&GENERATED).core.websocket_hooks.is_none());
     }
@@ -10752,14 +10755,14 @@ mod tests {
         let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
         let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
         let original_ptr = original.as_ptr();
-        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None).unwrap();
+        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None, None).unwrap();
         assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
         assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
         assert!(mask.is_empty());
 
         // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
         let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
-        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], Some("https://example.com/")).unwrap();
+        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], None, Some("https://example.com/")).unwrap();
         assert_eq!(
             out,
             format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
@@ -10768,7 +10771,58 @@ mod tests {
 
         // Validation errors are propagated
         let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
-        assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None).is_err());
+        assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None, None).is_err());
+    }
+
+    #[test]
+    fn postprocess_owned_html_prunes_lazy_head_for_ssr() {
+        const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
+        const LOADER: &str = "<script>(()=>{/*lazy*/})()</script>";
+        const STYLE: &str = "<style>body{}</style>";
+        const EAGER: &str = "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
+        let head = format!("{STYLE}{MAP}{LOADER}");
+        let head_with_eager = format!("{STYLE}{MAP}{LOADER}{EAGER}");
+
+        let lazy_prunable = hermet_syntax::LazyHead {
+            elements: &["x-stage"],
+            loader_tag: LOADER,
+            prunable_import_map_tag: Some(MAP),
+        };
+        let lazy_keep_map = hermet_syntax::LazyHead {
+            elements: &["x-stage"],
+            loader_tag: LOADER,
+            prunable_import_map_tag: None,
+        };
+
+        // Static page with empty modules drops both loader and import map
+        let plain = format!("<!doctype html><html><head>{head}</head><body><p>docs</p></body></html>");
+        let (out, _) = postprocess_owned_html(plain.clone(), &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        assert!(!out.contains(LOADER) && !out.contains(MAP) && out.contains(STYLE), "{out}");
+
+        // Static page with non-empty modules drops only loader and retains import map
+        let (out_mod, _) = postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None).unwrap();
+        assert!(!out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(STYLE), "{out_mod}");
+
+        // Page with an eager <script type="module"> retains both loader and import map (reusing owned buffer)
+        let with_eager = format!("<!doctype html><html><head>{head_with_eager}</head><body><p>docs</p></body></html>");
+        let ptr_eager = with_eager.as_ptr();
+        let (out_eager, _) = postprocess_owned_html(with_eager, &[], &head_with_eager, &[], &[], Some(lazy_prunable), None).unwrap();
+        assert_eq!(out_eager.as_ptr(), ptr_eager);
+        assert!(out_eager.contains(LOADER) && out_eager.contains(MAP) && out_eager.contains(EAGER), "{out_eager}");
+
+        // Page with data-island retains both loader and import map (reusing owned buffer)
+        let with_island = format!("<!doctype html><html><head>{head}</head><body><div data-island=\"cart\"></div></body></html>");
+        let ptr = with_island.as_ptr();
+        let (out_island, _) = postprocess_owned_html(with_island, &["cart"], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        assert_eq!(out_island.as_ptr(), ptr);
+        assert!(out_island.contains(LOADER) && out_island.contains(MAP), "{out_island}");
+
+        // Page with lazy custom element retains both loader and import map (reusing owned buffer)
+        let with_lazy = format!("<!doctype html><html><head>{head}</head><body><x-stage></x-stage></body></html>");
+        let ptr_lazy = with_lazy.as_ptr();
+        let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        assert_eq!(out_lazy.as_ptr(), ptr_lazy);
+        assert!(out_lazy.contains(LOADER) && out_lazy.contains(MAP), "{out_lazy}");
     }
 
     #[test]
@@ -10884,7 +10938,7 @@ mod tests {
         let raw_shell = format!(
             "<!doctype html><html><head>{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
+        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
         assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
 
         // Shared Renderer encodes which styles remained in <head> (card=0, hero=2).
@@ -10924,7 +10978,7 @@ mod tests {
         let commented_shell = format!(
             "<!doctype html><html><head><!-- </head> --><!-- {BADGE} -->{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None).unwrap();
+        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
         let seen2 = hermet_syntax::decode_styles_mask(&mask2, STYLES.len());
         assert_eq!(seen2, vec![true, false, true]);
         let raw_patches2: PatchStream = Box::pin(stream::iter(vec![
@@ -12696,7 +12750,7 @@ mod tests {
         /// load reads and its template writes. The default language without a prefix needs no record
         #[test]
         fn a_generated_page_is_written_in_the_language_of_each_url() {
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
             let out = out_dir("written");
             let record = out.join("record.bin");
             let app = __erase_app(
@@ -12745,7 +12799,7 @@ mod tests {
         }
 
         static WITH_ORIGIN: crate::Generated =
-            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
         /// A generated page names the languages it is written in (#382), itself among them, and no other: never a guess
         #[test]
@@ -12981,7 +13035,7 @@ mod tests {
             crate::locale::set_record(None);
             assert_eq!((app.core.locales.expect("a site with languages has its hooks").route)(&app, "/docs/none", Some("ja")), crate::locale::Routed::Path("/docs/none", None));
             // Per-language labels via .labels(|lang| match lang { ... }) with hermet::markdown::page
-            static WITH_STYLE_CSP: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; style-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+            static WITH_STYLE_CSP: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; style-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
             let app = __erase_app(App::new(&WITH_STYLE_CSP).locales::<Lang>().markdown(
                 crate::Markdown::__folder(content, "content").at("/docs/").labels(|lang| match lang {
                     Lang::En => crate::markdown::Labels::ENGLISH,
@@ -13017,7 +13071,7 @@ mod tests {
             let why = written("/ja/", "out-ja").unwrap_err();
             assert!(why.starts_with("/ja/: a page of the Markdown of content (en/index.md), and it is at /ja, the path of the language ja"), "{why}");
             // The sitemap has each page in each language it is in, and no URL of a page missing in a language or a draft there
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
             let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
             let hooks = app.core.locales.expect("a site with languages has its hooks");
             let out = dir.join("out-sitemap");
@@ -13649,7 +13703,7 @@ mod tests {
 
         #[test]
         fn the_key_of_a_kept_page_holds_the_declaration() {
-            static KEYED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "0123456789abcdef0123456789abcdef", websocket_classes: None, page_styles: &[] };
+            static KEYED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "0123456789abcdef0123456789abcdef", websocket_classes: None, page_styles: &[], lazy_head: None };
             let without = App::new(&KEYED);
             let with = App::new(&KEYED).locales::<Lang>();
             assert_eq!(without.core.html_key, "0123456789abcdef0123456789abcdef");
@@ -13678,7 +13732,7 @@ mod tests {
         #[test]
         fn a_file_at_the_path_of_a_page_in_a_language_is_refused() {
             let site = |files: &'static [&'static str]| -> &'static crate::Generated {
-                Box::leak(Box::new(crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: files, public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] }))
+                Box::leak(Box::new(crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: files, public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None }))
             };
             let page = |path: &str| -> Page { Page::at(path, campaign).until_deploy() };
             let refused = |file: &str, path: &str| format!("page path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page {path} in a language)");

@@ -4,7 +4,7 @@
 
 use hermet::{context, App, Cache, Generated, Page, PageMain, PageMarkup, Result, Template, TrustedHtml};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
 struct Frame {
     main: PageMarkup,

@@ -27,6 +27,7 @@ static GENERATED: Generated = Generated {
     html_key: "bench-html-key",
     websocket_classes: None,
     page_styles: &[],
+    lazy_head: None,
 };
 
 struct Doc;

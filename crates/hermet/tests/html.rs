@@ -5,7 +5,7 @@
 
 use hermet::{App, Cache, Generated, Page, PageMain, PageMarkup, Template};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
 /// The site's layout, bound in the usual way
 struct Frame {
