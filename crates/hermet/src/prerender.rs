@@ -139,6 +139,12 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
     if csp.len() > hermet_syntax::CSP_LIMIT {
         return Err(format!("the CSP header is {} bytes with these modules, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
     }
+    let lazy_head = generated.lazy_head.map(|mut lazy| {
+        if !modules.is_empty() {
+            lazy.prunable_import_map_tag = None;
+        }
+        lazy
+    });
     // A render program runs once and ends: the values live as long as it does
     Ok(Box::leak(Box::new(crate::Generated {
         head: head.leak(),
@@ -151,6 +157,7 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
         page_styles: generated.page_styles,
+        lazy_head,
     })))
 }
 
@@ -184,12 +191,14 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
         }
     }
     let mut own = None;
+    let mut folder_has_lazy = false;
     if let Some(script) = script {
         let (path, integrity) = hermet_syntax::folder_script_asset(&script.body);
         let (path, integrity): (&'static str, &'static str) = (path.leak(), integrity.leak());
         let later = script.loading.when.clone().map(|when| {
             loader(&[Later { elements: script.loading.elements.clone(), when, path: path.to_string(), integrity: integrity.to_string(), body: String::new() }])
         });
+        folder_has_lazy = later.is_some();
         (head, csp) = hermet_syntax::add_folder_script(&head, &csp, path, integrity, later.as_deref()).map_err(|why| format!("the JS: {why}"))?;
         // for="x-…" without load: on the pages of the folder that have the element
         if later.is_none() && !script.loading.elements.is_empty() {
@@ -201,6 +210,12 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
     if csp.len() > hermet_syntax::CSP_LIMIT {
         return Err(format!("the CSP header is {} bytes with them, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
     }
+    let lazy_head = generated.lazy_head.map(|mut lazy| {
+        if folder_has_lazy {
+            lazy.prunable_import_map_tag = None;
+        }
+        lazy
+    });
     // A render program runs once and ends: the values live as long as it does
     let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated {
         head: head.leak(),
@@ -213,6 +228,7 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
         page_styles: generated.page_styles,
+        lazy_head,
     }));
     Ok((generated, own))
 }
@@ -323,7 +339,8 @@ impl<'a> PrerenderWriter<'a> {
         // insert the canonical URL, and append the closing tags the Gate streams
         let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
         let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
-        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, page_styles, canonical)
+        let lazy_head = if self.scripts_list.is_some() { None } else { generated.lazy_head };
+        let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
             .map_err(|why| format!("{path}: {why}"))?;
         let body = match alternates {
             [] => body,
@@ -343,7 +360,7 @@ impl<'a> PrerenderWriter<'a> {
                     let empty = listed.metadata().map_err(io)?.len() == 0;
                     let mut writer = std::io::BufWriter::new(listed);
                     if empty {
-                        writer.write_all(hermet_syntax::page_scripts_list(generated.page_scripts).as_bytes()).map_err(io)?;
+                        writer.write_all(hermet_syntax::page_scripts_list(generated.page_scripts, generated.lazy_head).as_bytes()).map_err(io)?;
                     }
                     self.scripts.insert(writer)
                 }
@@ -686,7 +703,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-field-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
         let why = write_prerendered(&out, &generated, "/contact", &WithField).unwrap_err();
         assert!(why.starts_with("/contact: a template writes {hermet:lang-field} where no page's language is known"), "{why}");
         assert!(!out.join("contact.html").exists());
@@ -711,7 +728,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -730,7 +747,7 @@ mod tests {
         // Under static generation (Issue #75): the list of the scripts that are for certain elements goes to the file it
         // named, for the step after the assembly, and the page is written whole
         static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
-        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
         let list = out.join("page-scripts");
         write_html_with(&out, &with_scripts, &[], "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
@@ -759,11 +776,70 @@ mod tests {
     /// when its pages load it (Issue #350): one loads it for an element (`for`), the other always. Whichever folder is
     /// written first, static generation takes the `<script>` out of the pages of the first folder that do not have the
     /// element, and leaves it in the pages of the second
+    #[test]
+    fn prerender_writer_prunes_lazy_head_and_emits_lazy_list_entry() {
+        const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
+        const LOADER: &str = "<script>(()=>{/*lazy*/})()</script>";
+        const EAGER: &str = "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
+        const HEAD: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script><script>(()=>{/*lazy*/})()</script><script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
+        const LAZY: crate::LazyHead<'static> = crate::LazyHead {
+            elements: &["x-stage"],
+            loader_tag: LOADER,
+            prunable_import_map_tag: Some(MAP),
+        };
+        let generated = crate::Generated {
+            head: HEAD,
+            csp: "default-src 'none'; script-src 'sha256-M' 'sha256-L' 'sha256-T='; trusted-types 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: Some(LAZY),
+        };
+
+        // Direct prerender (scripts_list = None) prunes lazy head on non-lazy pages and keeps it on lazy pages
+        let out_direct = out_dir("lazy-direct");
+        crate::with_head(Some(HEAD), || {
+            let mut writer = PrerenderWriter::with_scripts_list(&out_direct, None);
+            writer.write_html(&generated, &[], "/plain", &format!("<!doctype html><html><head>{HEAD}</head><body><p>plain</p></body></html>"), None).unwrap();
+            writer.write_html(&generated, &[], "/lazy", &format!("<!doctype html><html><head>{HEAD}</head><body><x-stage></x-stage></body></html>"), None).unwrap();
+            writer.finish().unwrap();
+        });
+        let plain_html = std::fs::read_to_string(out_direct.join("plain.html")).unwrap();
+        let lazy_html = std::fs::read_to_string(out_direct.join("lazy.html")).unwrap();
+        assert!(!plain_html.contains(LOADER) && !plain_html.contains(MAP) && plain_html.contains(EAGER), "{plain_html}");
+        assert!(lazy_html.contains(LOADER) && lazy_html.contains(MAP) && lazy_html.contains(EAGER), "{lazy_html}");
+        let _ = std::fs::remove_dir_all(&out_direct);
+
+        // Deferred prerender (scripts_list = Some) keeps full head and writes lazy line to scripts_list
+        let out_deferred = out_dir("lazy-deferred");
+        let list = out_deferred.join("page-scripts");
+        crate::with_head(Some(HEAD), || {
+            let mut writer = PrerenderWriter::with_scripts_list(&out_deferred, Some(list.clone()));
+            writer.write_html(&generated, &[], "/plain", &format!("<!doctype html><html><head>{HEAD}</head><body><p>plain</p></body></html>"), None).unwrap();
+            writer.finish().unwrap();
+        });
+        let raw_plain = std::fs::read_to_string(out_deferred.join("plain.html")).unwrap();
+        assert!(raw_plain.contains(LOADER) && raw_plain.contains(MAP), "{raw_plain}");
+        let listed = hermet_syntax::ScriptsList::read(&std::fs::read_to_string(&list).unwrap());
+        let pruned = listed.drop_unused("plain.html", &raw_plain).unwrap();
+        assert!(!pruned.contains(LOADER) && !pruned.contains(MAP) && pruned.contains(EAGER), "{pruned}");
+        let _ = std::fs::remove_dir_all(&out_deferred);
+
+        // built_modules marks the import map non-prunable when modules are added
+        let with_mod = built_modules(&generated, &[("search", "export const ok = 1;")]).unwrap();
+        assert_eq!(with_mod.lazy_head.unwrap().prunable_import_map_tag, None);
+    }
+
     #[cfg(feature = "markdown")]
     #[test]
     fn two_folders_with_the_same_js_each_keep_their_own_loading() {
         use hermet_syntax::client::Loading;
-        static SITE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+        static SITE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
         let body = "customElements.define(\"x-menu\", class extends HTMLElement {});";
         let script = |elements: &[&str]| crate::markdown::FolderScript { body: body.to_string(), loading: Loading { elements: elements.iter().map(|name| name.to_string()).collect(), when: None } };
         let (path, integrity) = hermet_syntax::folder_script_asset(body);
@@ -816,7 +892,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         const HEAD: &str = "<script type=\"module\" src=\"/assets/search.0123456789abcdef.js\" integrity=\"sha256-S\"></script>";
-        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "", websocket_classes: None, page_styles: &[] };
+        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
         let index = "export const pages = [\"a\"];";
         let with = built_modules(&generated, &[("search-index", index)]).unwrap();
         let (path, integrity) = hermet_syntax::module_asset("search-index", index);
@@ -861,7 +937,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -908,7 +984,7 @@ mod tests {
         }
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
     /// .prerender_each_dated(paths): a URL with .modified(date) has <lastmod> in sitemap.xml, one without has none, as
     /// the URLs of .prerender() and .prerender_each(paths). A date in another form stops the generation, also where
@@ -1377,6 +1453,7 @@ mod tests {
             files: &ASSETS,
             html_key: "",
             websocket_classes: None,
+            lazy_head: None,
         };
         fn paths() -> Vec<String> {
             (0..PAGES).map(|i| format!("/p/{i}/")).collect()
@@ -1417,6 +1494,7 @@ mod tests {
             files: &ASSETS,
             html_key: "",
             websocket_classes: None,
+            lazy_head: None,
         };
         let own_script = crate::ElementScript { elements: &["x-toc"], src: "/assets/hermet/markdown.5.js", integrity: "BBB=" };
         let session_out = out_dir("session-scripts");
@@ -1471,6 +1549,7 @@ mod tests {
             files: &[("/assets/shared.js", "export const v = 1;")],
             html_key: "",
             websocket_classes: None,
+            lazy_head: None,
         };
         static FOLDER_B: crate::Generated = crate::Generated {
             head: "",
@@ -1483,6 +1562,7 @@ mod tests {
             files: &[("/assets/shared.js", "export const v = 2;")],
             html_key: "",
             websocket_classes: None,
+            lazy_head: None,
         };
         static FOLDER_B_NO_SLASH: crate::Generated = crate::Generated {
             head: "",
@@ -1495,6 +1575,7 @@ mod tests {
             files: &[("assets/shared.js", "export const v = 2;")],
             html_key: "",
             websocket_classes: None,
+            lazy_head: None,
         };
 
         // Two folders/Generated values with conflicting bodies for the same asset path in one session

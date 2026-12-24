@@ -367,9 +367,10 @@ pub fn postprocess_rendered_html<'a>(
     head: &str,
     scripts: &[ElementScript],
     styles: &[PageStyle],
+    lazy_head: Option<LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
-    postprocess_rendered_html_with_styles(html, registered, head, scripts, styles, canonical).map(|out| out.html)
+    postprocess_rendered_html_with_styles(html, registered, head, scripts, styles, lazy_head, canonical).map(|out| out.html)
 }
 
 /// Like [`postprocess_rendered_html`], and also returns the lowercase hex bitset of [`PageStyle`] entries
@@ -381,6 +382,7 @@ pub fn postprocess_rendered_html_with_styles<'a>(
     head: &str,
     scripts: &[ElementScript],
     styles: &[PageStyle],
+    lazy_head: Option<LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> Result<PostprocessedHtml<'a>, String> {
     use std::borrow::Cow;
@@ -418,6 +420,11 @@ pub fn postprocess_rendered_html_with_styles<'a>(
     let track_styles = !head.is_empty() && !styles.is_empty();
     let mut style_first_used_pos: Vec<usize> = if track_styles { vec![usize::MAX; styles.len()] } else { Vec::new() };
     let mut remaining_styles = if track_styles { styles.len() } else { 0 };
+
+    // Track whether any lazy custom element start tag or any data-island placeholder appears in the page.
+    let track_lazy = !head.is_empty() && lazy_head.is_some();
+    let mut lazy_first_used_pos = usize::MAX;
+    let mut data_island_first_pos = usize::MAX;
 
     let mut cur_tag_start = 0usize;
     let mut want_data_island = false;
@@ -477,6 +484,13 @@ pub fn postprocess_rendered_html_with_styles<'a>(
                             }
                         }
                     }
+                    if track_lazy && lazy_first_used_pos == usize::MAX {
+                        if let Some(lazy) = lazy_head {
+                            if lazy.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                                lazy_first_used_pos = pos;
+                            }
+                        }
+                    }
                 }
                 cur_tag_start = pos;
                 want_data_island = template_depth == 0;
@@ -491,6 +505,9 @@ pub fn postprocess_rendered_html_with_styles<'a>(
             }
             HtmlEvent::Attr { name, value } => match value {
                 None => {
+                    if want_data_island && data_island_first_pos == usize::MAX && name.eq_ignore_ascii_case("data-island") {
+                        data_island_first_pos = cur_tag_start;
+                    }
                     if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
                         seen_rel = true;
                     }
@@ -510,6 +527,9 @@ pub fn postprocess_rendered_html_with_styles<'a>(
                         }
                     }
                     if want_data_island && name.eq_ignore_ascii_case("data-island") {
+                        if data_island_first_pos == usize::MAX {
+                            data_island_first_pos = cur_tag_start;
+                        }
                         islands.push((cur_tag_start, &html[val.clone()]));
                     }
                     if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
@@ -608,10 +628,10 @@ pub fn postprocess_rendered_html_with_styles<'a>(
         None => None,
     };
 
-    // 4. Prune unused ElementScript and PageStyle tags from {hermet:head} and record retained PageStyle links
+    // 4. Prune unused ElementScript, PageStyle, and LazyHead tags from {hermet:head} and record retained PageStyle links
     let mut pruned_head: Option<String> = None;
     let mut retained_style_bytes: Vec<u8> = Vec::new();
-    if head_pos.is_some() && (track_scripts || track_styles) {
+    if head_pos.is_some() && (track_scripts || track_styles || track_lazy) {
         if track_scripts {
             for (idx, script) in scripts.iter().enumerate() {
                 if first_used_pos[idx] >= cut_end {
@@ -636,6 +656,23 @@ pub fn postprocess_rendered_html_with_styles<'a>(
                         retained_style_bytes.resize(styles.len().div_ceil(8), 0u8);
                     }
                     retained_style_bytes[idx / 8] |= 1 << (idx % 8);
+                }
+            }
+        }
+        if let Some(lazy) = lazy_head.filter(|_| track_lazy) {
+            let lazy_used = lazy_first_used_pos < cut_end || data_island_first_pos < cut_end;
+            if !lazy_used {
+                if !lazy.loader_tag.is_empty() {
+                    let current = pruned_head.get_or_insert_with(|| head.to_string());
+                    if let Some(pos) = current.find(lazy.loader_tag) {
+                        current.replace_range(pos..pos + lazy.loader_tag.len(), "");
+                    }
+                }
+                if let Some(map_tag) = lazy.prunable_import_map_tag.filter(|t| !t.is_empty()) {
+                    let current = pruned_head.get_or_insert_with(|| head.to_string());
+                    if let Some(pos) = current.find(map_tag) {
+                        current.replace_range(pos..pos + map_tag.len(), "");
+                    }
                 }
             }
         }
@@ -803,6 +840,22 @@ impl ElementScript<'_> {
 /// A Client Island's `<script>` in `{hermet:head}`: a module at a hashed URL, with the integrity the policy allows.
 pub fn module_script(src: &str, integrity: &str) -> String {
     format!("<script type=\"module\" src=\"{src}\" integrity=\"sha256-{integrity}\"></script>")
+}
+
+/// Site-wide lazy-island head metadata (`load="hover"`, `load="visible"`, `load="media …"`):
+/// the custom element names that trigger lazy loading, the exact inline loader `<script>` tag,
+/// and optionally the exact `<script type="importmap">…</script>` tag when it is safe to prune
+/// (i.e. the site has no `src/modules/` entries).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LazyHead<'a> {
+    /// Lowercase custom element names declared with `load="…"`.
+    pub elements: &'a [&'a str],
+    /// Exact inline loader `<script>…</script>` tag emitted into `{hermet:head}`.
+    pub loader_tag: &'a str,
+    /// Exact `<script type="importmap">…</script>` tag when the site has no `src/modules/` entries
+    /// and the import map can therefore be omitted on pages without lazy elements or `data-island`.
+    /// `None` when the site has `src/modules/` (eager Client Islands may call `import("<name>")`).
+    pub prunable_import_map_tag: Option<&'a str>,
 }
 
 /// Events emitted by [`scan_html`] during a single zero-copy forward pass over HTML.
@@ -1062,16 +1115,27 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
 /// into a page counts (Issue #75). Without it (a render program run by hand), the render program takes them out itself.
 pub const PAGE_SCRIPTS_ENV: &str = "HERMET_PRERENDER_SCRIPTS";
 
-/// The [`ElementScript`]s as text, one a line: the URL, the integrity and the element names, separated by tabs (the
-/// names by spaces). None of them can hold a tab or a newline. Read back by [`drop_listed_scripts`].
-pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
-    scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
+/// The [`ElementScript`]s (and optional [`LazyHead`]) as text, one a line: for each element script, the URL, the
+/// integrity and the element names, separated by tabs (the names by spaces); for [`LazyHead`], a `lazy` line with the
+/// space-separated lazy element names, the escaped inline loader tag, and the escaped prunable import map tag (empty
+/// when the import map must be retained). Read back by [`ScriptsList`] and [`drop_listed_scripts`].
+pub fn page_scripts_list(scripts: &[ElementScript], lazy_head: Option<LazyHead<'_>>) -> String {
+    let mut out: String = scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect();
+    if let Some(lazy) = lazy_head {
+        let escaped_loader = escape_list_field(lazy.loader_tag);
+        let escaped_map = lazy.prunable_import_map_tag.map(escape_list_field).unwrap_or_default();
+        out.push_str(&format!("{LAZY_LINE}\t{}\t{escaped_loader}\t{escaped_map}\n", lazy.elements.join(" ")));
+    }
+    out
 }
 
 /// The first field of a line of the scripts list that is for one page alone ([`page_scripts_lines`]). The lines for
 /// every page start with the URL of a file (`/assets/…`), so the two cannot be taken for one another; a `hermet` from
 /// before these lines reads one as a file that no page has, and leaves it.
 const PAGE_LINE: &str = "page";
+
+/// The first field of the optional site-wide lazy-island line in [`page_scripts_list`].
+const LAZY_LINE: &str = "lazy";
 
 /// The lines of the scripts list for the [`ElementScript`]s that one page has beside the site's: the JS of a folder of
 /// Markdown's `layout.html` with `for` (Issue #350). One a line: the word `page`, the page's file (relative to the
@@ -1099,6 +1163,26 @@ fn parse_listed_script(line: &str) -> Option<ListedScript> {
     Some(ListedScript { tag: module_script(src, integrity), elements: elements.to_string() })
 }
 
+/// Pre-parsed lazy-head entry from a scripts list.
+struct ListedLazyHead {
+    elements: String,
+    loader_tag: String,
+    prunable_import_map_tag: Option<String>,
+}
+
+fn parse_listed_lazy_head(rest: &str) -> Option<ListedLazyHead> {
+    let mut fields = rest.split('\t');
+    let (Some(elements), Some(escaped_loader), Some(escaped_map)) = (fields.next(), fields.next(), fields.next()) else {
+        return None;
+    };
+    let loader_tag = unescape_list_field(escaped_loader);
+    let prunable_import_map_tag = (!escaped_map.is_empty()).then(|| unescape_list_field(escaped_map));
+    if loader_tag.is_empty() && prunable_import_map_tag.is_none() {
+        return None;
+    }
+    Some(ListedLazyHead { elements: elements.to_string(), loader_tag, prunable_import_map_tag })
+}
+
 struct ScriptCandidate<'a> {
     tag: std::borrow::Cow<'a, str>,
     first_pos: usize,
@@ -1106,10 +1190,18 @@ struct ScriptCandidate<'a> {
     used: bool,
 }
 
-/// Scans `html` once via [`scan_html`] for real start tags matching `candidates`, then removes all unused candidate
-/// script tags in a single allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
-fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) -> Option<String> {
-    if candidates.is_empty() {
+struct LazyCandidate<'a> {
+    elements: &'a str,
+    loader: Option<(&'a str, usize)>,
+    import_map: Option<(&'a str, usize)>,
+    used: bool,
+}
+
+/// Scans `html` once via [`scan_html`] for real start tags matching `candidates` (and, when `lazy` is `Some`,
+/// for lazy element start tags or `data-island` attributes outside `<template>`), then removes all unused candidate
+/// tags in a single allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
+fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mut lazy: Option<LazyCandidate<'_>>) -> Option<String> {
+    if candidates.is_empty() && lazy.is_none() {
         return None;
     }
     let mut prefilter = TagPrefilter::new();
@@ -1124,35 +1216,69 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) ->
             remaining += 1;
         }
     }
-    if remaining > 0 {
+    if let Some(l) = &lazy {
+        for name in l.elements.split(' ').filter(|name| !name.is_empty()) {
+            prefilter.insert(name);
+        }
+    }
+    if remaining > 0 || lazy.as_ref().is_some_and(|l| !l.used) {
+        let mut template_depth = 0usize;
         scan_html(html, |ev| {
-            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
-                return std::ops::ControlFlow::Continue(());
-            };
-            if !prefilter.may_match(name) {
-                return std::ops::ControlFlow::Continue(());
-            }
-            for candidate in candidates.iter_mut() {
-                if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
-                    candidate.used = true;
-                    remaining -= 1;
-                    if remaining == 0 {
-                        return std::ops::ControlFlow::Break(());
+            match ev {
+                HtmlEvent::StartTag { name, ended: true, .. } => {
+                    if prefilter.may_match(name) {
+                        if remaining > 0 {
+                            for candidate in candidates.iter_mut() {
+                                if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
+                                    candidate.used = true;
+                                    remaining -= 1;
+                                }
+                            }
+                        }
+                        if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
+                            if l.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
+                                l.used = true;
+                            }
+                        }
+                        if remaining == 0 && lazy.as_ref().is_none_or(|l| l.used) {
+                            return std::ops::ControlFlow::Break(());
+                        }
                     }
                 }
+                HtmlEvent::StartTagEnd { name, .. } => {
+                    if name.eq_ignore_ascii_case("template") {
+                        template_depth += 1;
+                    }
+                }
+                HtmlEvent::EndTag { name, ended: true, .. } => {
+                    if name.eq_ignore_ascii_case("template") {
+                        template_depth = template_depth.saturating_sub(1);
+                    }
+                }
+                HtmlEvent::Attr { name, .. } => {
+                    if template_depth == 0 && name.eq_ignore_ascii_case("data-island") {
+                        if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
+                            l.used = true;
+                            if remaining == 0 {
+                                return std::ops::ControlFlow::Break(());
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             std::ops::ControlFlow::Continue(())
         });
     }
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for candidate in candidates.iter().filter(|c| !c.used) {
-        let len = candidate.tag.len();
-        let mut search_from = candidate.first_pos;
+    let push_tag = |ranges: &mut Vec<(usize, usize)>, tag: &str, first_pos: usize| {
+        let len = tag.len();
+        let mut search_from = first_pos;
         loop {
-            let pos = if search_from == candidate.first_pos {
-                candidate.first_pos
+            let pos = if search_from == first_pos {
+                first_pos
             } else {
-                let Some(rel) = html[search_from..].find(candidate.tag.as_ref()) else { break };
+                let Some(rel) = html[search_from..].find(tag) else { break };
                 search_from + rel
             };
             let end = pos + len;
@@ -1162,6 +1288,17 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) ->
             }
             ranges.push((pos, end));
             break;
+        }
+    };
+    for candidate in candidates.iter().filter(|c| !c.used) {
+        push_tag(&mut ranges, candidate.tag.as_ref(), candidate.first_pos);
+    }
+    if let Some(l) = lazy.as_ref().filter(|l| !l.used) {
+        if let Some((tag, pos)) = l.loader {
+            push_tag(&mut ranges, tag, pos);
+        }
+        if let Some((tag, pos)) = l.import_map {
+            push_tag(&mut ranges, tag, pos);
         }
     }
     if ranges.is_empty() {
@@ -1179,6 +1316,15 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>]) ->
     Some(out)
 }
 
+fn lazy_candidate<'a>(html: &str, lazy: &'a ListedLazyHead) -> Option<LazyCandidate<'a>> {
+    let loader = (!lazy.loader_tag.is_empty()).then(|| html.find(&lazy.loader_tag).map(|pos| (lazy.loader_tag.as_str(), pos))).flatten();
+    let import_map = lazy.prunable_import_map_tag.as_deref().filter(|t| !t.is_empty()).and_then(|t| html.find(t).map(|pos| (t, pos)));
+    if loader.is_none() && import_map.is_none() {
+        return None;
+    }
+    Some(LazyCandidate { elements: &lazy.elements, loader, import_map, used: false })
+}
+
 /// A scripts list read back: what [`page_scripts_list`] wrote for every page, and what [`page_scripts_lines`] wrote
 /// for single pages.
 pub struct ScriptsList {
@@ -1186,32 +1332,34 @@ pub struct ScriptsList {
     every: Vec<ListedScript>,
     /// Pre-parsed entries for one page, by its file
     pages: std::collections::HashMap<String, Vec<ListedScript>>,
+    /// Pre-parsed site-wide lazy-head entry, if present
+    lazy: Option<ListedLazyHead>,
 }
 
 impl ScriptsList {
     /// Reads `list`. A line for a page that does not have its five fields is skipped.
     pub fn read(list: &str) -> ScriptsList {
-        let mut read = ScriptsList { every: Vec::new(), pages: std::collections::HashMap::new() };
+        let mut read = ScriptsList { every: Vec::new(), pages: std::collections::HashMap::new(), lazy: None };
         for line in list.lines() {
-            match line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
-                Some(rest) => {
-                    let Some((file, script)) = rest.split_once('\t') else { continue };
-                    let Some(parsed) = parse_listed_script(script) else { continue };
-                    read.pages.entry(file.to_string()).or_default().push(parsed);
+            if let Some(rest) = line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+                let Some((file, script)) = rest.split_once('\t') else { continue };
+                let Some(parsed) = parse_listed_script(script) else { continue };
+                read.pages.entry(file.to_string()).or_default().push(parsed);
+            } else if let Some(rest) = line.strip_prefix(LAZY_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+                if let Some(parsed) = parse_listed_lazy_head(rest) {
+                    read.lazy = Some(parsed);
                 }
-                None => {
-                    if let Some(parsed) = parse_listed_script(line) {
-                        read.every.push(parsed);
-                    }
-                }
+            } else if let Some(parsed) = parse_listed_script(line) {
+                read.every.push(parsed);
             }
         }
         read
     }
 
     /// [`drop_listed_scripts`] for the finished page at `file` (relative to the output folder, with `/` between its
-    /// parts): with the lines for every page, and the lines for this page. `None` when nothing is taken out. A page
-    /// that is not at the file it was written to has no line of its own, and keeps the scripts of its folder.
+    /// parts): with the lines for every page, the optional lazy-head line, and the lines for this page. `None` when
+    /// nothing is taken out. A page that is not at the file it was written to has no line of its own, and keeps the
+    /// scripts of its folder.
     pub fn drop_unused(&self, file: &str, html: &str) -> Option<String> {
         let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
         for entry in self.every.iter().chain(self.pages.get(file).into_iter().flatten()) {
@@ -1224,18 +1372,29 @@ impl ScriptsList {
                 });
             }
         }
-        drop_script_candidates(html, &mut candidates)
+        let lazy = self.lazy.as_ref().and_then(|l| lazy_candidate(html, l));
+        drop_script_candidates(html, &mut candidates, lazy)
     }
 }
 
 /// [`drop_unused_scripts`] for a finished page and a list written by [`page_scripts_list`]: takes out the `<script>` of
-/// each listed file whose elements the page does not have. The tag is the one the build wrote into `{hermet:head}`
-/// ([`module_script`]), found by its text: it names a hashed URL and the file's integrity. `None` when nothing is taken
-/// out. A line that does not have the three fields is skipped. A line for one page alone ([`page_scripts_lines`]) is
-/// not read here: [`ScriptsList`] reads the two kinds.
+/// each listed file whose elements the page does not have, and any unused site-wide lazy-head loader / prunable import
+/// map. The tag is the one the build wrote into `{hermet:head}` ([`module_script`]), found by its text: it names a
+/// hashed URL and the file's integrity. `None` when nothing is taken out. A line that does not have the three fields
+/// is skipped. A line for one page alone ([`page_scripts_lines`]) is not read here: [`ScriptsList`] reads the two kinds.
 pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
     let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
+    let mut lazy_owned: Option<ListedLazyHead> = None;
     for line in list.lines() {
+        if line.strip_prefix(PAGE_LINE).is_some_and(|rest| rest.starts_with('\t')) {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(LAZY_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+            if let Some(parsed) = parse_listed_lazy_head(rest) {
+                lazy_owned = Some(parsed);
+            }
+            continue;
+        }
         let mut fields = line.split('\t');
         let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
         let tag = module_script(src, integrity);
@@ -1243,7 +1402,8 @@ pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
             candidates.push(ScriptCandidate { tag: std::borrow::Cow::Owned(tag), first_pos, elements, used: false });
         }
     }
-    drop_script_candidates(html, &mut candidates)
+    let lazy = lazy_owned.as_ref().and_then(|l| lazy_candidate(html, l));
+    drop_script_candidates(html, &mut candidates, lazy)
 }
 
 /// The scripts a Server Island's fragment needs: the [`ElementScript`]s whose elements are in `html`, as `<script>` tags to
@@ -3494,7 +3654,7 @@ mod tests {
         // The same choice for a finished page, from the list static generation is given (Issue #75): the same result as
         // drop_unused_scripts for every body above, and None when nothing is taken out
         use super::{drop_listed_scripts, page_scripts_list};
-        let list = page_scripts_list(&scripts);
+        let list = page_scripts_list(&scripts, None);
         assert_eq!(list, "/assets/chart.1.js\tAAA=\tx-chart\n/assets/menu.2.js\tBBB=\tx-menu x-menu-item\n");
         for body in ["<p>plain</p>", "<x-chart data-x=\"1\"></x-chart>", "<ul><x-menu-item>a</x-menu-item></ul>", "<template><x-chart></x-chart></template>", "<p>&lt;x-chart&gt;</p><!-- <x-menu> -->"] {
             let html = page(body);
@@ -3552,7 +3712,7 @@ mod tests {
         let extra = ElementScript { elements: &["x-modal", "x-dialog"], src: "/assets/modal.4.js", integrity: "DDD=" };
         let three_scripts = [chart, menu, extra];
         let three_head = format!("<style>p{{}}</style>{always}{}{}{}", extra.head_tag(), chart.head_tag(), menu.head_tag());
-        let three_list = page_scripts_list(&three_scripts);
+        let three_list = page_scripts_list(&three_scripts, None);
         let three_scripts_list = ScriptsList::read(&three_list);
         let three_page = |body: &str| format!("<!doctype html><html><head>{three_head}</head><body>{body}");
 
@@ -3639,6 +3799,97 @@ mod tests {
     }
 
     #[test]
+    fn lazy_head_is_pruned_per_page_in_postprocess_and_scripts_list() {
+        use super::{
+            drop_listed_scripts, module_script, page_scripts_list, postprocess_rendered_html_with_styles,
+            ElementScript, LazyHead, ScriptsList,
+        };
+
+        let eager = module_script("/assets/theme.0.js", "THEME=");
+        let for_chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "CHART=" };
+        let import_map_empty_modules = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.2.js\":\"sha256-STAGE=\"}}</script>";
+        let import_map_with_modules = "<script type=\"importmap\">{\"imports\":{\"util\":\"/assets/util.3.js\"},\"integrity\":{\"/assets/util.3.js\":\"sha256-UTIL=\",\"/assets/stage.2.js\":\"sha256-STAGE=\"}}</script>";
+        let loader_tag = "<script>(()=>{/*loader*/})()</script>";
+
+        let lazy_no_modules = LazyHead {
+            elements: &["x-stage", "x-outline"],
+            loader_tag,
+            prunable_import_map_tag: Some(import_map_empty_modules),
+        };
+        let lazy_with_modules = LazyHead {
+            elements: &["x-stage", "x-outline"],
+            loader_tag,
+            prunable_import_map_tag: None,
+        };
+
+        let head_no_modules = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{eager}{}", for_chart.head_tag());
+        let head_with_modules = format!("<style>body{{}}</style>{import_map_with_modules}{loader_tag}{eager}{}", for_chart.head_tag());
+        let doc = |head: &str, body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+
+        // 1. Non-lazy page with empty modules drops both loader and import map (and unused for_chart)
+        let plain_no_mod = doc(&head_no_modules, "<p>static docs</p><!-- <x-stage></x-stage> --><script>const s = '<x-outline>';</script>");
+        let res = postprocess_rendered_html_with_styles(&plain_no_mod, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(!res.html.contains(loader_tag), "{}", res.html);
+        assert!(!res.html.contains(import_map_empty_modules), "{}", res.html);
+        assert!(res.html.contains(&eager) && !res.html.contains(&for_chart.head_tag()), "{}", res.html);
+
+        // 2. Non-lazy page with non-empty modules drops only loader and retains import map
+        let plain_with_mod = doc(&head_with_modules, "<p>static docs</p>");
+        let res_mod = postprocess_rendered_html_with_styles(&plain_with_mod, &[], &head_with_modules, &[for_chart], &[], Some(lazy_with_modules), None).unwrap();
+        assert!(!res_mod.html.contains(loader_tag), "{}", res_mod.html);
+        assert!(res_mod.html.contains(import_map_with_modules), "{}", res_mod.html);
+        assert!(res_mod.html.contains(&eager), "{}", res_mod.html);
+
+        // 3. Page with data-island placeholder retains both loader and import map
+        let with_island = doc(&head_no_modules, "<div data-island=\"cart\">loading</div><x-chart></x-chart>");
+        let res_island = postprocess_rendered_html_with_styles(&with_island, &["cart"], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(matches!(res_island.html, std::borrow::Cow::Borrowed(_)));
+        assert!(res_island.html.contains(loader_tag) && res_island.html.contains(import_map_empty_modules), "{}", res_island.html);
+
+        // 4. Page with a lazy custom element (normal, mixed-case, or inside <template>) retains both tags
+        for body in [
+            "<x-stage></x-stage><x-chart></x-chart>",
+            "<X-Outline></X-Outline><x-chart></x-chart>",
+            "<template><x-stage></x-stage></template><x-chart></x-chart>",
+        ] {
+            let page = doc(&head_no_modules, body);
+            let res_lazy = postprocess_rendered_html_with_styles(&page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+            assert!(matches!(res_lazy.html, std::borrow::Cow::Borrowed(_)), "{body}");
+            assert!(res_lazy.html.contains(loader_tag) && res_lazy.html.contains(import_map_empty_modules), "{body}: {}", res_lazy.html);
+        }
+
+        // Lazy element only after </body> (cut tail) must NOT retain loader or import map
+        let trailing_lazy = format!("<!doctype html><html><head>{head_no_modules}</head><body><p>plain</p></body><x-stage></x-stage></html>");
+        let res_trailing = postprocess_rendered_html_with_styles(&trailing_lazy, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(!res_trailing.html.contains(loader_tag) && !res_trailing.html.contains(import_map_empty_modules), "{}", res_trailing.html);
+
+        // 5. Same four cases via page_scripts_list + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
+        let list_no_mod = page_scripts_list(&[for_chart], Some(lazy_no_modules));
+        let parsed_no_mod = ScriptsList::read(&list_no_mod);
+        let dropped = parsed_no_mod.drop_unused("guide.html", &plain_no_mod).unwrap();
+        assert!(!dropped.contains(loader_tag) && !dropped.contains(import_map_empty_modules) && !dropped.contains(&for_chart.head_tag()) && dropped.contains(&eager), "{dropped}");
+        assert_eq!(drop_listed_scripts(&plain_no_mod, &list_no_mod).as_deref(), Some(dropped.as_str()));
+
+        let list_with_mod = page_scripts_list(&[], Some(lazy_with_modules));
+        let parsed_with_mod = ScriptsList::read(&list_with_mod);
+        let dropped_mod = parsed_with_mod.drop_unused("guide.html", &plain_with_mod).unwrap();
+        assert!(!dropped_mod.contains(loader_tag) && dropped_mod.contains(import_map_with_modules), "{dropped_mod}");
+        assert_eq!(drop_listed_scripts(&plain_with_mod, &list_with_mod).as_deref(), Some(dropped_mod.as_str()));
+
+        assert_eq!(parsed_no_mod.drop_unused("island.html", &with_island), None);
+        assert_eq!(drop_listed_scripts(&with_island, &list_no_mod), None);
+        let with_lazy = doc(&head_no_modules, "<x-stage></x-stage><x-chart></x-chart>");
+        assert_eq!(parsed_no_mod.drop_unused("index.html", &with_lazy), None);
+        assert_eq!(drop_listed_scripts(&with_lazy, &list_no_mod), None);
+
+        // Lazy-only list (no ElementScript entries at all) still prunes on non-lazy pages
+        let lazy_only_list = page_scripts_list(&[], Some(lazy_no_modules));
+        let parsed_lazy_only = ScriptsList::read(&lazy_only_list);
+        let dropped_lazy_only = parsed_lazy_only.drop_unused("faq.html", &plain_no_mod).unwrap();
+        assert!(!dropped_lazy_only.contains(loader_tag) && !dropped_lazy_only.contains(import_map_empty_modules), "{dropped_lazy_only}");
+    }
+
+    #[test]
     fn scoped_stylesheets_are_pruned_per_page_and_injected_for_fragments() {
         use super::{
             decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list,
@@ -3656,7 +3907,7 @@ mod tests {
 
         // Plain page keeps only base stylesheet
         let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
-        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
+        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None, None).unwrap();
         let pruned_plain = res_plain.html;
         assert!(pruned_plain.contains(&base), "{pruned_plain}");
         assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
@@ -3665,7 +3916,7 @@ mod tests {
 
         // Page using card class (even inside <template>) keeps base + card, drops hero
         let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
-        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None).unwrap();
+        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None, None).unwrap();
         let pruned_card = res_card.html;
         assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
         let mask_card = res_card.styles_mask;
@@ -3673,7 +3924,7 @@ mod tests {
 
         // Page using both returns Cow::Borrowed on zero-edit fast path
         let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
-        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None).unwrap();
+        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None, None).unwrap();
         let kept_both = res_both.html;
         assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
         assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
@@ -3681,13 +3932,13 @@ mod tests {
 
         // Commented </head> before {hermet:head} must not stop detection of real links retained in <head>
         let commented_head_close = format!("<!doctype html><html><head><!-- </head> -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None).unwrap();
+        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None, None).unwrap();
         assert!(res_comment_close.html.contains(&card_tag) && !res_comment_close.html.contains(&hero_tag));
         assert_eq!(decode_styles_mask(&res_comment_close.styles_mask, styles.len()), vec![true, false]);
 
         // Commented stylesheet <link> in <head> must not be counted as present when pruned from {hermet:head}
         let commented_link = format!("<!doctype html><html><head><!-- {hero_tag} -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None).unwrap();
+        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None, None).unwrap();
         assert_eq!(decode_styles_mask(&res_comment_link.styles_mask, styles.len()), vec![true, false]);
 
         // Deferred prerender list round-trips
@@ -4714,7 +4965,7 @@ mod tests {
         canonical: Option<&str>,
     ) {
         let legacy = legacy_postprocess(html, registered, head, scripts, canonical);
-        let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical).map(|c| c.into_owned());
+        let single = postprocess_rendered_html(html, registered, head, scripts, &[], None, canonical).map(|c| c.into_owned());
         assert_eq!(single, legacy, "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}");
     }
 
@@ -4853,7 +5104,7 @@ mod tests {
 
         // Zero-edit fast path returns Cow::Borrowed directly without allocating
         let no_edit = format!("<!doctype html><html><head>{head}</head><body><x-chart></x-chart><x-menu></x-menu></body></html>");
-        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None).unwrap();
+        let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None, None).unwrap();
         assert!(matches!(res, std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed when no edits apply");
         assert_eq!(&*res, &no_edit[..no_edit.find("</body>").unwrap()]);
     }
@@ -4876,7 +5127,7 @@ mod tests {
             let page = build_representative_page(target, &head);
             // Verify parity before timing
             let expected = legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap();
-            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap();
+            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], None, canonical).unwrap();
             assert_eq!(actual.as_ref(), expected.as_str());
 
             let t_legacy = std::time::Instant::now();
@@ -4887,7 +5138,7 @@ mod tests {
 
             let t_single = std::time::Instant::now();
             for _ in 0..iters {
-                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap());
+                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], None, canonical).unwrap());
             }
             let single_us = t_single.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
 
@@ -4986,7 +5237,7 @@ mod tests {
                 .zip(&elem_slices)
                 .map(|((src, integrity, _), els)| ElementScript { elements: els, src, integrity })
                 .collect();
-            let list = page_scripts_list(&scripts);
+            let list = page_scripts_list(&scripts, None);
             let parsed_list = ScriptsList::read(&list);
 
             let mut head = String::from("<style>body{margin:0}</style>");

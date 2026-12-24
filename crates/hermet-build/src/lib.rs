@@ -249,7 +249,7 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
-const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None, page_styles: &[] }";
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None, page_styles: &[], lazy_head: None }";
 
 /// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
 /// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
@@ -1642,17 +1642,21 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         client::import_map(&named, &later)
     });
     let loader = (!later.is_empty()).then(|| client::loader(&later));
+    let import_map_tag = import_map.as_ref().map(|map| format!("<script type=\"importmap\">{map}</script>"));
+    let loader_tag = loader.as_ref().map(|loader| {
+        assert!(!loader.contains("</"), "the loader containing </ cannot be written directly inside <script>");
+        format!("<script>{loader}</script>")
+    });
     // Whether the head carries any script: JS loaded with the page, or the import map (and the loader) of modules and of Client Island JS loaded later
     let has_js = assets.iter().any(|a| a.kind != Kind::Style) || import_map.is_some();
     let mut import_map_written = false;
     let mut write_import_map = |head: &mut String, script_src: &mut Vec<String>| {
-        if let (Some(map), false) = (&import_map, import_map_written) {
-            head.push_str(&format!("<script type=\"importmap\">{map}</script>"));
+        if let (Some(map), Some(map_tag), false) = (&import_map, &import_map_tag, import_map_written) {
+            head.push_str(map_tag);
             script_src.push(format!("'sha256-{}'", base64(&sha256(map.as_bytes()))));
             script_src.extend(modules.iter().map(|(_, m)| &m.integrity).chain(later.iter().map(|l| &l.integrity)).map(|integrity| format!("'sha256-{integrity}'")));
-            if let Some(loader) = &loader {
-                assert!(!loader.contains("</"), "the loader containing </ cannot be written directly inside <script>");
-                head.push_str(&format!("<script>{loader}</script>"));
+            if let (Some(loader), Some(tag)) = (&loader, &loader_tag) {
+                head.push_str(tag);
                 script_src.push(format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))));
             }
             import_map_written = true;
@@ -1771,6 +1775,22 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             format!("::hermet::PageStyle {{ classes: &{classes:?}, tag: {tag:?} }}")
         })
         .collect();
+    // Site-wide lazy-island head metadata: when a page has neither any lazy custom element nor any data-island
+    // placeholder, the Shared Renderer (or static generation after assemble) drops the inline loader, and also drops
+    // the import map when the site has no src/modules/ entries. The site-wide CSP is unchanged.
+    let lazy_head = if let Some(loader_tag) = &loader_tag {
+        let lazy_elements: Vec<&str> = later.iter().flat_map(|l| l.elements.iter().map(String::as_str)).collect();
+        let prunable_map = if modules.is_empty() {
+            import_map_tag.as_deref().map(|t| format!("Some({t:?})")).unwrap_or_else(|| "None".to_string())
+        } else {
+            "None".to_string()
+        };
+        format!(
+            "Some(::hermet::LazyHead {{ elements: &{lazy_elements:?}, loader_tag: {loader_tag:?}, prunable_import_map_tag: {prunable_map} }})"
+        )
+    } else {
+        "None".to_string()
+    };
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     // With css = "external" the site's CSS is one more file (/assets/site.<hash>.css)
@@ -1790,7 +1810,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         .collect();
     let html_key = html_key(&head, &csp, public_origin.as_deref(), served, template_hashes);
     let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {}, page_styles: &[{}] }}",
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {}, page_styles: &[{}], lazy_head: {lazy_head} }}",
         page_scripts.join(", "),
         carried.join(", "),
         // The reference is what puts the code that tells the record into the Worker: written only where the classes
@@ -3625,6 +3645,39 @@ binding = "HERMET_WORKER_VERSION"
         assert!(script_src.contains(&format!("'sha256-{chart_integrity}'")), "{script_src}");
         assert_eq!(script_src.contains(&format!("'sha256-{part_integrity}'")), cfg!(not(feature = "experimental-island-bundle")), "{script_src}");
         assert!(!script_src.contains("'self'") && !script_src.contains("strict-dynamic"), "{script_src}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Generated::lazy_head records lazy element names, the exact inline loader tag, and marks the import map
+    /// prunable only when src/modules/ is empty, without changing the site-wide hash-only CSP.
+    #[cfg(not(feature = "experimental-island-bundle"))]
+    #[test]
+    fn lazy_head_metadata_reflects_deferred_islands_and_modules() {
+        let root = std::env::temp_dir().join(format!("hermet-lazy-head-meta-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let stage = "customElements.define(\"x-stage\", class extends HTMLElement {});\n";
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-stage></x-stage></body></html>");
+        // Without load="...": lazy_head is None
+        let no_lazy = generate(&root);
+        assert!(no_lazy.contains("lazy_head: None"), "{no_lazy}");
+
+        // With load="visible" and no src/modules/: prunable_import_map_tag is Some(<script type="importmap">...)
+        put("src/components/stage.html", &format!("<script type=\"module\" for=\"x-stage\" load=\"visible\">{stage}</script>"));
+        let without_modules = generate(&root);
+        assert!(without_modules.contains("lazy_head: Some(::hermet::LazyHead { elements: &[\"x-stage\"], loader_tag: \"<script>"), "{without_modules}");
+        assert!(without_modules.contains("prunable_import_map_tag: Some(\"<script type=\\\"importmap\\\">"), "{without_modules}");
+
+        // With src/modules/helper.js: prunable_import_map_tag is None (eager islands may import("helper"))
+        put("src/modules/helper.js", "export const ok = 1;\n");
+        let with_modules = generate(&root);
+        assert!(with_modules.contains("lazy_head: Some(::hermet::LazyHead { elements: &[\"x-stage\"], loader_tag: \"<script>"), "{with_modules}");
+        assert!(with_modules.contains("prunable_import_map_tag: None })"), "{with_modules}");
         let _ = fs::remove_dir_all(&root);
     }
 

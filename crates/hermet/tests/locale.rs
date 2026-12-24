@@ -266,7 +266,7 @@ fn a_refused_path_is_an_error_of_a_load() {
 #[test]
 fn a_page_in_one_language_writes_the_default_one() {
     use hermet::{App, Generated, Page};
-    static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+    static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
     #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
     enum Site {
         Ar,

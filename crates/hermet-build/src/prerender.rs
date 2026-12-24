@@ -2136,7 +2136,7 @@ mod tests {
         // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
         // the pages were written: the site's first, or a folder's
         let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
-        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
+        for list in [format!("{}{own}", page_scripts_list(&[chart], None)), format!("{own}{}", page_scripts_list(&[chart], None))] {
             for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
                 write(&out.join(file), &page(body));
             }
@@ -2147,6 +2147,53 @@ mod tests {
             assert_eq!(read("blog/with/index.html"), page("<x-menu></x-menu>").replace(&site, ""));
             assert_eq!(read("docs/index.html"), page("<p>docs</p>").replace(&site, ""));
         }
+    }
+
+    /// Post-assemble static pruning drops the lazy-island loader (and prunable import map when modules is empty)
+    /// from non-lazy pages, retains the import map when modules is non-empty, and retains both on pages with
+    /// lazy custom elements or data-island placeholders.
+    #[test]
+    fn post_assemble_prunes_lazy_head_per_page() {
+        use hermet_syntax::{module_script, page_scripts_list, LazyHead};
+
+        let out = tmp("lazy-head-post-assemble");
+        let eager = module_script("/assets/theme.0.js", "THEME=");
+        let import_map = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
+        let import_map_mod = "<script type=\"importmap\">{\"imports\":{\"util\":\"/assets/util.2.js\"},\"integrity\":{\"/assets/util.2.js\":\"sha256-UTIL=\",\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
+        let loader = "<script>(()=>{/*lazy-loader*/})()</script>";
+        let page = |map: &str, body: &str| format!("<!doctype html><html><head>{map}{loader}{eager}</head><body>{body}</body></html>\n");
+
+        // 1. Empty modules: non-lazy page drops both loader and import map; lazy element and data-island retain both
+        let lazy_prunable = LazyHead {
+            elements: &["x-stage", "x-outline"],
+            loader_tag: loader,
+            prunable_import_map_tag: Some(import_map),
+        };
+        for (file, body) in [
+            ("guide.html", "<p>guide index</p>"),
+            ("index.html", "<x-stage></x-stage>"),
+            ("island.html", "<div data-island=\"cart\">loading</div>"),
+        ] {
+            write(&out.join(file), &page(import_map, body));
+        }
+        let list = page_scripts_list(&[], Some(lazy_prunable));
+        drop_unused_scripts(&out, &list).unwrap();
+        let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
+        let guide = read("guide.html");
+        assert!(!guide.contains(loader) && !guide.contains(import_map) && guide.contains(&eager), "{guide}");
+        assert_eq!(read("index.html"), page(import_map, "<x-stage></x-stage>"));
+        assert_eq!(read("island.html"), page(import_map, "<div data-island=\"cart\">loading</div>"));
+
+        // 2. Non-empty modules: non-lazy page drops only loader and retains import map
+        let lazy_keep_map = LazyHead {
+            elements: &["x-stage", "x-outline"],
+            loader_tag: loader,
+            prunable_import_map_tag: None,
+        };
+        write(&out.join("faq.html"), &page(import_map_mod, "<p>faq</p>"));
+        drop_unused_scripts(&out, &page_scripts_list(&[], Some(lazy_keep_map))).unwrap();
+        let faq = read("faq.html");
+        assert!(!faq.contains(loader) && faq.contains(import_map_mod) && faq.contains(&eager), "{faq}");
     }
 
     /// The JS a render package writes with its pages gets the rule the site's build writes for its own, once (Issue #125)

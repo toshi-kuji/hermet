@@ -6,7 +6,7 @@
 
 use hermet::{bundled, context, only_for, per_member, per_member_bundled, shared, logged_in, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template, Limit, Text};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[] };
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
 const REGULAR: Member = Member::new("regular");
 
