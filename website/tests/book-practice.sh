@@ -15,10 +15,12 @@ cp -R "$repo/docs/beginners-book/practice/src" src
 
 hermet check --full
 hermet build
-grep -Fq 'This page was rendered when the site was built.' .hermet/public/about.html || {
-    echo 'Missing the practice text in the prerendered /about page' >&2
-    exit 1
-}
+for expected in '<title>About | hidamari</title>' 'This page was rendered when the site was built.'; do
+    grep -Fq "$expected" .hermet/public/about.html || {
+        echo "Missing $expected in the prerendered /about page" >&2
+        exit 1
+    }
+done
 
 # Use the same build for both requests. The visit time changes on each request.
 sh "$repo/scripts/with-hermet-dev.sh" 8816 / default bash -eu <<'REQUESTS'
@@ -29,7 +31,7 @@ for path in / /about; do
         exit 1
     fi
     if [[ $path == / ]]; then
-        for expected in '<h1>hidamari</h1>' 'Running on Hermet.' '<x-counter'; do
+        for expected in '<title>hidamari</title>' '<h1>hidamari</h1>' 'Running on Hermet.' '<x-counter'; do
             if ! grep -Fq "$expected" ../response; then
                 echo "GET / is missing $expected" >&2
                 exit 1

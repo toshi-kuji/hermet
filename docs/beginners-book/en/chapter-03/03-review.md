@@ -28,15 +28,15 @@ Replacing “6 p.m.” with “7 p.m.” would mislead visitors on other days of
 
 #### 1. Different sources for heading and tab title
 
-The heading uses `{message}` in `src/pages/home.html`, populated from the `message` field in `src/pages/home.rs`. The tab title is hardcoded inside `<title>` in the shared `src/components/layout.html`, so changing the page heading does not affect the tab.
+The heading uses `{message}` in `src/pages/home.html`, populated from the `message` field in `src/pages/home.rs`. The tab title comes from `layout("hidamari")` in `src/manifest.rs`, rendered into `<title>{title}</title>` in the shared `src/components/layout.html`, so changing the page heading does not affect the tab.
 
 #### 2. Check the href attribute on the home page
 
 Inspect the “View business hours” link in `src/pages/home.html` and verify its `href` is `/hours`. Because opening `/hours` directly works, the manifest registration is correct and the issue is the link target (if direct `/hours` also showed About, you would check the template path in `src/manifest.rs`).
 
-#### 3. The .layout(layout) call in the manifest
+#### 3. The .layout(layout("...")) call in the manifest
 
-The `.layout(layout)` call on the `/hours` registration line in `src/manifest.rs` wraps `src/pages/hours.html` inside the shared layout, which includes the footer with “Home” and “About.”
+The `.layout(layout("Business hours | hidamari"))` call on the `/hours` registration line in `src/manifest.rs` wraps `src/pages/hours.html` inside the shared layout, which includes the footer with “Home” and “About.”
 
 #### 4. Compare the struct field and template placeholder via hermet::template!
 
