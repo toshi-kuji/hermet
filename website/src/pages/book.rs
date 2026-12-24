@@ -290,18 +290,12 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
                 label,
             }))
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let body = figures::enhance_html(p.body().as_str())
-            .and_then(hermet::built_html)
-            .expect("rewritten book figure HTML must pass trusted HTML check");
-        #[cfg(target_arch = "wasm32")]
-        let body = p.body();
         Markup::of(&Reading {
             chapter: chapter.into(),
             name: name.into(),
             title: title.into(),
             number: number.into(),
-            body,
+            body: p.body(),
             list: list(&entries[start..start + n]),
             home: url(&format!("{home}#contents")),
             contents,
@@ -367,7 +361,7 @@ pub fn prepare() -> std::io::Result<figures::Figures> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang)).map_err(|err| {
+            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang, name)).map_err(|err| {
                 std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
             })?;
             let path = out.join(name);

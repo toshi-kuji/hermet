@@ -706,22 +706,25 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
 }
 @media (max-width:370px) { .bk-tools {gap:8px} .bk-row {width:calc(100% - 24px)} .bk-tools a svg {display:none} }
 
-/* Illustrated figures in the book */
-.bk-body p:has(> img[src^="/figures/"], > picture > img[src^="/figures/"]) {
+/* Illustrated figures and diagrams in the book */
+.bk-body .bk-figure {
   margin: 28px 0 0;
   border: 1px solid var(--divider);
   border-radius: var(--radius-panel);
   background: var(--surface);
-  overflow-x: auto;
+  overflow: hidden;
 }
-.bk-body p > picture {display:block}
-.bk-body img[src^="/figures/"] {display:block; max-width:none; margin:auto; height:auto}
-.bk-body picture > img[src^="/figures/"],
-.bk-body img[src^="/figures/"]:is([src$="-wide.svg"],[src$="-small.svg"]) {width:100%}
-.bk-body p:has(> img[src^="/figures/"], > picture > img[src^="/figures/"]) + p {
+.bk-body .bk-diagram {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.bk-body .bk-figure > picture { display: block; }
+.bk-body .bk-figure img { display: block; max-width: none; margin: auto; height: auto; }
+.bk-body .bk-figure > picture > img { width: 100%; }
+.bk-body .bk-figure + p {
   text-wrap: pretty;
   margin: 12px 0 30px; font-size: 14px; line-height: 1.65; color: var(--muted);
 }
-.bk-body p:has(> img[src^="/figures/"], > picture > img[src^="/figures/"]) + p strong {
-  display: inline-block; margin-right: 10px; font: 500 13px/1.6 var(--font-mono); color:var(--accent-ink);
+.bk-body .bk-figure + p strong {
+  display: inline-block; margin-right: 10px; font: 500 13px/1.6 var(--font-mono); color: var(--accent-ink);
 }
