@@ -2474,6 +2474,7 @@ pub async fn set_price(ctx: context::AccessApiPost, body: ApiBody) -> Result<Jso
 - **The team's keys** are read from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` and kept for ten minutes. A new key is found when a token first names it, and a key the team has taken away is refused after ten minutes at the latest. When the keys cannot be read, the answer is 503: no one is let in with an old list.
 - **What a change in Access does to someone already let in** is Access's to decide: a token stays good until it expires (the session duration of the application), so a person taken out of a policy can go on until then.
 - `.limit(….per_client())` on such an API or form counts each person by `subject()`.
+- **Cloudflare's plan has limits**: each person who logs in through Access uses a [seat](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/), and the number of applications and policies has [a limit](https://developers.cloudflare.com/cloudflare-one/account-limits/).
 - **It cannot be used with static generation or `.keep_across_deploys(…)`.** A page with both stops the build. Cloudflare serves a generated page without calling the Gate.
 - **Not supported:** a WebSocket route cannot read `identity()` yet. A service token is refused with 403, since it is a program and not a person. Logging in with WARP or a one-time PIN has not been checked.
 
