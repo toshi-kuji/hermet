@@ -773,10 +773,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
-    /// Two folders of Markdown with the same JS in their `layout.html` share the file, and each keeps its own word on
-    /// when its pages load it (Issue #350): one loads it for an element (`for`), the other always. Whichever folder is
-    /// written first, static generation takes the `<script>` out of the pages of the first folder that do not have the
-    /// element, and leaves it in the pages of the second
     #[test]
     fn prerender_writer_prunes_lazy_head_and_emits_lazy_list_entry() {
         const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
@@ -836,6 +832,10 @@ mod tests {
         assert_eq!(with_mod.lazy_head.unwrap().prunable_import_map_tag, None);
     }
 
+    /// Two folders of Markdown with the same JS in their `layout.html` share the file, and each keeps its own word on
+    /// when its pages load it (Issue #350): one loads it for an element (`for`), the other always. Whichever folder is
+    /// written first, static generation takes the `<script>` out of the pages of the first folder that do not have the
+    /// element, and leaves it in the pages of the second
     #[cfg(feature = "markdown")]
     #[test]
     fn two_folders_with_the_same_js_each_keep_their_own_loading() {

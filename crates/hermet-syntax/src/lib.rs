@@ -913,7 +913,8 @@ pub struct LazyHead<'a> {
     /// Exact inline loader `<script>…</script>` tag emitted into `{hermet:head}`.
     pub loader_tag: &'a str,
     /// Exact `<script type="importmap">…</script>` tag when the site has no `src/modules/` entries
-    /// and the import map can therefore be omitted on pages without lazy elements or `data-island`.
+    /// and the import map can therefore be omitted on pages without lazy elements, `data-island`,
+    /// or a retained `<script type="module">`.
     /// `None` when the site has `src/modules/` (eager Client Islands may call `import("<name>")`).
     pub prunable_import_map_tag: Option<&'a str>,
 }

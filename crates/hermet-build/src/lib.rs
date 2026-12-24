@@ -1775,9 +1775,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             format!("::hermet::PageStyle {{ classes: &{classes:?}, tag: {tag:?} }}")
         })
         .collect();
-    // Site-wide lazy-island head metadata: when a page has neither any lazy custom element nor any data-island
-    // placeholder, the Shared Renderer (or static generation after assemble) drops the inline loader, and also drops
-    // the import map when the site has no src/modules/ entries. The site-wide CSP is unchanged.
+    // Site-wide lazy-island head metadata: when a page has no lazy custom element, no data-island placeholder, and
+    // no retained <script type="module">, the Shared Renderer (or static generation after assemble) drops the inline
+    // loader, and also drops the import map when the site has no src/modules/ entries. The site-wide CSP is unchanged.
     let lazy_head = if let Some(loader_tag) = &loader_tag {
         let lazy_elements: Vec<&str> = later.iter().flat_map(|l| l.elements.iter().map(String::as_str)).collect();
         let prunable_map = if modules.is_empty() {

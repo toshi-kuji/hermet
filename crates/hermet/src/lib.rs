@@ -117,10 +117,11 @@ pub struct Generated {
     /// Shared Renderer (or static generation after `assemble`) drops the others from a page's `<head>`, and the Gate
     /// prepends any needed by a streamed Server Island fragment. The shared base stylesheet is not listed here.
     pub page_styles: &'static [PageStyle<'static>],
-    /// Site-wide lazy-island head metadata (`load="hover"`, `load="visible"`, `load="media …"`): when a page has
-    /// neither any lazy custom element nor any `data-island` placeholder, the Shared Renderer (or static generation
-    /// after `assemble`) drops the inline loader, and also drops `<script type="importmap">` when the site has no
-    /// `src/modules/` entries. `None` when the site declares no deferred Client Island scripts.
+    /// Site-wide lazy-island head metadata (`load="hover"`, `load="visible"`, `load="media …"`): when a page has no
+    /// lazy custom element, no `data-island` placeholder, and no retained `<script type="module">`, the Shared
+    /// Renderer (or static generation after `assemble`) drops the inline loader, and also drops
+    /// `<script type="importmap">` when the site has no `src/modules/` entries. `None` when the site declares no
+    /// deferred Client Island scripts.
     pub lazy_head: Option<LazyHead<'static>>,
 }
 
