@@ -635,13 +635,6 @@ fn url_in<L: Locale>(index: usize, path: &str) -> String {
     }
 }
 
-/// Maximum comma-separated `Accept-Language` entries inspected per request.
-const MAX_ACCEPT_ENTRIES: usize = 32;
-/// Maximum byte length of a single `Accept-Language` language range.
-const MAX_ACCEPT_RANGE_BYTES: usize = 64;
-/// Maximum semicolon-separated parameters inspected per `Accept-Language` entry.
-const MAX_ACCEPT_PARAMS: usize = 8;
-
 /// The language a visitor is sent to, among the page's: the first in `Accept-Language`, by its weight, that is one of
 /// them (`ja-JP` matches `ja`, `zh-Hant-TW` matches `zh-Hant` before `zh-Hans`, and `pt` matches `pt-BR`), else the default language when the page is in it, else the
 /// page's first language in the order of the enum.
@@ -656,13 +649,13 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
     let mut best_index: Option<usize> = None;
     let mut best_weight = 0_u16;
 
-    for item in accept.unwrap_or("").split(',').take(MAX_ACCEPT_ENTRIES) {
+    for item in accept.unwrap_or("").split(',') {
         let mut parts = item.split(';');
         let Some(range) = parts.next().map(str::trim) else { continue };
-        if range.is_empty() || range == "*" || range.len() > MAX_ACCEPT_RANGE_BYTES {
+        if range.is_empty() || range == "*" {
             continue;
         }
-        let Some(weight) = parts.take(MAX_ACCEPT_PARAMS).find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality) else {
+        let Some(weight) = parts.find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality) else {
             continue;
         };
         if weight == 0 || weight <= best_weight {
@@ -685,9 +678,7 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
         // order of the enum
         let found = found.or_else(|| {
             let range_primary = primary(range);
-            (!range_primary.is_empty())
-                .then(|| (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()).eq_ignore_ascii_case(range_primary)))
-                .flatten()
+            (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()).eq_ignore_ascii_case(range_primary))
         });
         if let Some(i) = found {
             if weight == 1000 {
@@ -1118,29 +1109,36 @@ mod tests {
     }
 
     #[test]
-    fn accept_language_bounds_entry_count_and_range_length() {
+    fn accept_language_preserves_selection_across_long_headers_ranges_and_params() {
         let every = PageLangs::EVERY;
-        // Entry at position 32 (the cap) is still matched
-        let mut at_cap = "fr;q=0.9, ".repeat(MAX_ACCEPT_ENTRIES - 1);
-        at_cap.push_str("ja;q=0.5");
-        assert_eq!(choose::<L>(Some(&at_cap), every), Some(1));
-        // Entry past position 32 is ignored and falls back to default or first allowed
-        let mut past_cap = "fr;q=0.9, ".repeat(MAX_ACCEPT_ENTRIES);
-        past_cap.push_str("ja;q=0.5");
-        assert_eq!(choose::<L>(Some(&past_cap), every), Some(0));
-        assert_eq!(choose::<L>(Some(&past_cap), PageLangs::only(1 << 2)), Some(2));
 
-        // A range over MAX_ACCEPT_RANGE_BYTES (e.g. deeply hyphenated) is skipped
-        let mut deep = String::from("ja");
-        while deep.len() <= MAX_ACCEPT_RANGE_BYTES {
-            deep.push_str("-a");
-        }
-        assert!(deep.len() > MAX_ACCEPT_RANGE_BYTES);
-        assert_eq!(choose::<L>(Some(&deep), every), Some(0));
-        // A range within MAX_ACCEPT_RANGE_BYTES still matches via RFC 4647 fallback
-        let within = format!("zh-Hant{}", "-aa".repeat(15));
-        assert!(within.len() <= MAX_ACCEPT_RANGE_BYTES);
-        assert_eq!(choose::<Zh>(Some(&within), every), Some(2));
+        // Entry count around and beyond 32 entries: later matches are still selected
+        let at_32 = format!("{}ja", "fr,".repeat(31));
+        assert_eq!(choose::<L>(Some(&at_32), every), Some(1));
+        let past_32 = format!("{}ja", "fr,".repeat(32));
+        assert_eq!(choose::<L>(Some(&past_32), every), Some(1));
+        let past_32_weighted = format!("en;q=0.5, {}ja;q=0.8", "fr;q=0.9, ".repeat(32));
+        assert_eq!(choose::<L>(Some(&past_32_weighted), every), Some(1));
+        let past_32_lower = format!("en;q=0.8, {}ja;q=0.5", "fr;q=0.9, ".repeat(32));
+        assert_eq!(choose::<L>(Some(&past_32_lower), every), Some(0));
+
+        // Range length around and beyond 64 bytes: RFC 4647 fallback still matches
+        let within_64 = format!("zh-Hant{}", "-aa".repeat(15));
+        assert!(within_64.len() <= 64);
+        assert_eq!(choose::<Zh>(Some(&within_64), every), Some(2));
+        let over_64_ja = format!("ja{}", "-a".repeat(32));
+        assert!(over_64_ja.len() > 64);
+        assert_eq!(choose::<L>(Some(&over_64_ja), every), Some(1));
+        let over_64_zh = format!("zh-Hant{}", "-aa".repeat(25));
+        assert!(over_64_zh.len() > 64);
+        assert_eq!(choose::<Zh>(Some(&over_64_zh), every), Some(2));
+
+        // Parameter count around and beyond 8 parameters: q= is still respected
+        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;q=0,en;q=0.7"), every), Some(0));
+        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0,en;q=0.7"), every), Some(0));
+        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0.5,en;q=0.7"), every), Some(0));
+        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=2,en;q=0.7"), every), Some(0));
+        assert_eq!(choose::<L>(Some("en;q=0.5,ja;x;x;x;x;x;x;x;x;q=0.8"), every), Some(1));
     }
 
     #[test]
