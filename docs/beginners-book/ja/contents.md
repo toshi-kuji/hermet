@@ -1,6 +1,6 @@
 # RustではじめるWeb開発入門
 
-**Hermet v0.13.0 対応**　2-7では、まず `hermet new` で作った1ページのサイトを動かし、続いて[書店の教材](../practice/src)を使います。`practice` フォルダは英語版・日本語版で共通です。
+**Hermet v0.14.0 対応**　2-7では、まず `hermet new` で作った1ページのサイトを動かし、続いて[書店の教材](../practice/src)を使います。`practice` フォルダは英語版・日本語版で共通です。
 
 本書では、RustとCloudflareを使ったWeb開発を基礎から順に学びます。
 
@@ -561,6 +561,6 @@ MVP 31　オフラインマニュアル
 - [H　cloudflare.rs設定リファレンス](appendices/h.md)
 - [I　Cloudflareサービスの選び方](appendices/i.md)
 - [J　コンパイルエラーの読み方](appendices/j.md)
-- [K　Builder・Gate・Renderer・Patcher](appendices/k.md)
+- [K　Builder・Gate・Shared Renderer・Patcher](appendices/k.md)
 - [L　AIとhermet agentsの活用](appendices/l.md)
 - [M　書店のページを英語と日本語で作る](appendices/m.md)

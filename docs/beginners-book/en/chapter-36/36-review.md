@@ -62,7 +62,7 @@ Local and production environments differ in both file serving and network routes
 | 36-4 | HERMET_PRERENDER_OUT | An environment variable Hermet uses to tell us which folder temporarily holds the generated pages |
 | 36-4 | preload | An attribute giving our preference for how much to load before playback |
 | 36-4 | Range request | A request for just a range within a file, letting you read from partway through |
-| 36-4 | Download::public_file | A way to serve an R2 file to everyone alike. Honors Range (first seen in Chapter 22) |
+| 36-4 | Api::get(shared(...)) | A registration that can also serve an R2 file to everyone alike. Honors Range (first seen in Chapter 22) |
 | 36-5 | navigator.serviceWorker.ready | Lets us wait for a Service Worker for the current page to become active |
 | 36-5 | Network-First | Try the network first and look for the saved copy if that fails |
 | 36-6 | performance | Access to records such as timings measured by the browser |

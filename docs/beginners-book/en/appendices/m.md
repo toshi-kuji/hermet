@@ -150,6 +150,6 @@ You can come back to this section after Chapters 14 and 25. Open [`examples/lang
 2. Look for `Form::with_context` and the handler named `send`. If the field is missing, empty, repeated, or names an undeclared language, Hermet returns 400 before calling the handler. A visitor can change the field to another declared language. Use it for display only. Check membership and permissions separately.
 3. Find `state.worded(wording(ctx.locale()))`. The site supplies the words for each error. With `ctx.invalid_page`, the visitor sees the form again in that language, with status 422.
 
-Now search the same Rust file for `.with_locale::<Lang>()`. The email login uses the language of the address form for the email. If sign-in began on a members’ page, a validated `next` takes the reader back to that page, even if the language of the code form changed.
+Now search the same Rust file for `.with_locale::<Lang>()`. The email login uses the language of the address form for the email. If login began on a members’ page, a validated `next` takes the reader back to that page, even if the language of the code form changed.
 
 **Does reading one translation put the other in the cache?** For a page rendered on demand, each language has its own URL. Reading the English version alone leaves the Japanese version unrequested. `Lang::purges(&path)` lets you ask to remove the cached copies across languages. The Markdown pages you made here are static files. To update them, edit the article and rebuild, then deploy the new files when you’re ready to publish.

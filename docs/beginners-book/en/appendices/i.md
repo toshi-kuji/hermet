@@ -80,9 +80,9 @@ Choosing D1 still leaves a question. Should the same function read both the cata
 | Pickup instructions | Chapter 23’s `.shared_kv(crate::bindings::NOTICES)` | Register the namespace the page reads. Leave out `FEED`, where reports arrive before we check them. |
 | Covers we can give everyone | Chapter 22’s `.shared_r2(crate::bindings::COVERS, "shared/")` | Register a bucket and key prefix together for public files. |
 | My own stars | Chapter 27’s `/shelf` and `.only_for([MEMBER])` | Limit who can open the page. Read the stars in a Server Island and narrow them down by member ID. |
-| A CSV of my shelf | Chapter 28’s `Download::private` and `.only_for([MEMBER])` | Check the member on every download and select the rows to give that person. |
+| A CSV of my shelf | Chapter 28’s `Api::get(only_for([MEMBER], …), …)` | Check the member on every download and select the rows to give that person. |
 
-You pass an entire database to `.shared_d1`. Hermet can’t automatically tell that a particular column is for members only. Check both what the Renderer building the shared HTML can access and which columns the SQL actually selects. Keeping just the shared data in a separate store can limit how much member information a mistaken query could reach.
+You pass an entire database to `.shared_d1`. Hermet can’t automatically tell that a particular column is for members only. Check both what the Shared Renderer building the shared HTML can access and which columns the SQL actually selects. Keeping just the shared data in a separate store can limit how much member information a mistaken query could reach.
 
 Handle work that depends on the session on the Gate side, dividing it among Server Islands, forms, APIs, and other parts as needed. Even with `.only_for` restricting access to members, Tanaka and Suzuki are both members. To choose the rows, you need the individual ID verified through the session. This version of Hermet won’t let you register the KV namespace used for sessions with `.shared_kv` as well.
 
@@ -133,15 +133,15 @@ When you estimate costs, take “How many people visit in a day?” one step fur
 
 #### How many keys do you read in one visit?
 
-When estimating usage as in Section 40-7, include work that happens before rendering. On a site using v0.13.0 sessions, a cookie issued by this version must pass the MAC and expiry checks before Hermet consults the session store. A lookup reads these three KV keys.
+When estimating usage as in Section 40-7, include work that happens before rendering. On a site using v0.14.0 sessions, a cookie issued by this version must pass the MAC and expiry checks before Hermet consults the session store. A lookup reads these three KV keys.
 
 | What we check | Keys read |
 | --- | --- |
 | What’s in this session? | 1 |
-| Has someone signed out of this session? | 1 |
+| Has someone logged out of this session? | 1 |
 | Is there a marker invalidating earlier sessions for this user? | 1 |
 
-Even in parallel, these are three key reads. If 100 requests reach session lookup in a day, budget 300 reads for this step. A request without a session cookie or with a v0.13.0 cookie that fails verification or has expired adds no session lookup reads.
+Even in parallel, these are three key reads. If 100 requests reach session lookup in a day, budget 300 reads for this step. A request without a session cookie or with a v0.14.0 cookie that fails verification or has expired adds no session lookup reads.
 
 Next, add what visitors actually opened. In Figure I-1, the numbers depend on whether fetching the images also reads D1, how many pictures we retrieve from R2, and whether the browser can reuse images it already has. Count work that starts even when nobody visits, such as scheduled tasks, separately from the lines you multiply by visitor numbers.
 
@@ -149,6 +149,6 @@ We’ve estimated these counts by looking at where the program reads data. Check
 
 ### Where to read more
 
-We chose the options in this appendix from the features we used in Hermet `v0.13.0`. Look up the names to use in your settings in Appendix H. We tested the store locally in the exercises. We didn’t sign up for a plan on a real account, deploy, send anything externally, incur charges, or measure performance around the world.
+We chose the options in this appendix from the features we used in Hermet `v0.14.0`. Look up the names to use in your settings in Appendix H. We tested the store locally in the exercises. We didn’t sign up for a plan on a real account, deploy, send anything externally, incur charges, or measure performance around the world.
 
 We checked each service against the official Cloudflare documentation linked from the first table on December 13, 2026. If you’re deciding where to store something, the [official guide to storage options](https://developers.cloudflare.com/workers/platform/storage-options/) is a good place to explore more choices. Prices and allowances change. Start at [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and follow the links to the current terms for the service you want.

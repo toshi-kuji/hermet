@@ -104,7 +104,7 @@ Across all three stages, the recurring design question is which rows and columns
 
 Every check in this volume ran with `--mode local` and two fictional accounts. Before deciding to deploy a site handling real customers’ emails and records, review the prerequisites noted in Chapter 1:
 
-- **Hermet maturity**: The version of Hermet used in this book is explicitly described at the top of its README as an early prototype whose APIs will continue to change. It has not undergone an independent security audit, and the README asks developers to review it themselves before production use.
+- **Hermet maturity**: The top of the README says that Hermet is under active development and that its API will change. It also asks you to review its safeguards and limits against your site’s requirements before deploying to production. `SECURITY.md` states that Hermet has not undergone an independent security audit.
 - **Boundary of responsibility**: Application-level row filtering such as `WHERE member_id = ?1` is outside Hermet’s checks and tests, and `SECURITY.md` explicitly excludes site-specific application code. Local substitutes used by `hermet dev` are also less strict than production Cloudflare services.
 
 We revisit pre-launch security reviews and ongoing operations in Chapter 38 (Security basics) and Chapter 40 (Deploying to production and ongoing operations).

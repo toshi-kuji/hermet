@@ -1,4 +1,4 @@
-## Appendix K — Builder, Gate, Renderer, and Patcher
+## Appendix K — Builder, Gate, Shared Renderer, and Patcher
 
 Tanaka’s screen says “Cart (2).” Suzuki’s says “Cart (5).” They both read the same title and price. Did they receive the same page?
 
@@ -6,16 +6,16 @@ It depends on where you make the comparison. The shared HTML containing the titl
 
 ### Look up the four names
 
-The **Builder** checks the site and prepares what it needs to run before you publish it or run it locally. The **Patcher** puts the contents of components that arrive later into their places in the browser. We first met the names Gate and Renderer in Section 4-2 and Patcher in Section 13-6.
+The **Builder** checks the site and prepares what it needs to run before you publish it or run it locally. The **Patcher** puts the contents of components that arrive later into their places in the browser. We first met the names Gate and Shared Renderer in Section 4-2 and Patcher in Section 13-6.
 
 | Name | When and where | What to look for in this book |
 | --- | --- | --- |
 | Builder | At build time, on a computer such as your development machine | `hermet build`, diagnostics during the build, the finished files |
-| Gate | Each time a request reaches the Worker | Sign-in, `only_for`, forms, personal files, Server Islands |
-| Renderer | In the Worker, for example when making a fresh copy of a shared page | The page’s `load`, shared HTML, the cache in front of the Renderer |
+| Gate | Each time a request reaches the Worker | Login, `only_for`, forms, personal files, Server Islands |
+| Shared Renderer | In the Worker, for example when making a fresh copy of a shared page | The page’s `load`, shared HTML, the cache in front of the Shared Renderer |
 | Patcher | In the browser, when it’s finished reading a component that arrived later. Hermet puts this small piece of JavaScript in the page’s `<head>`. | New content appears at a spot marked with `data-island`. |
 
-The four names help us divide up the work. You don’t need to rent four servers. The Gate and the Renderer are two ways of calling into the same Worker. There’s no URL a browser can use to call just the Renderer directly.
+The four names help us divide up the work. You don’t need to rent four servers. The Gate and the Shared Renderer are two ways of calling into the same Worker. There’s no URL a browser can use to call just the Shared Renderer directly.
 
 ### What we make at build time and what we make for each request
 
@@ -35,7 +35,7 @@ When you run `hermet build`, the build checks things like HTML placeholders, CSS
 
 When we prepare the HTML for the business hours page in advance, we can’t fill in the number of books in the cart of someone who hasn’t visited yet. How much do we already know at build time? That’s the first distinction to make.
 
-When a prepared file is served directly from static assets, the request skips the Gate. For a file whose readers we need to check one by one, keep it out of the folder of files anyone can receive. Give it an entry point that checks who’s asking. That’s one reason we served the shelf CSV through `Download::private`.
+When a prepared file is served directly from static assets, the request skips the Gate. For a file whose readers we need to check one by one, keep it out of the folder of files anyone can receive. Give it an entry point that checks who’s asking. That’s one reason we served the shelf CSV through `Api::get` with `only_for([MEMBER], …)`.
 
 #### Which way does a file travel?
 
@@ -44,8 +44,8 @@ When a page contains a link, there’s one request for the page with the link an
 | What you want | Where it’s prepared | What to look for when a request arrives |
 |---|---|---|
 | Business hours anyone can read | The Builder generates the HTML in advance. | Static assets can answer directly. |
-| A book description that may change but is the same for everyone | The Renderer makes it and it’s cached as specified. | The Gate is the way into the page. A usable cached copy saves us from rebuilding the description’s HTML. |
-| A CSV of the current member’s own shelf | The Gate checks the session and picks that member’s rows to make the file. | Look for the entry point registered with `Download::private`. No need to go through the steps for building a shared page. |
+| A book description that may change but is the same for everyone | The Shared Renderer makes it and it’s cached as specified. | The Gate is the way into the page. A usable cached copy saves us from rebuilding the description’s HTML. |
+| A CSV of the current member’s own shelf | The Gate checks the session and picks that member’s rows to make the file. | Look for the entry point registered with `Api::get(only_for([MEMBER], …), …)`. No need to go through the steps for building a shared page. |
 
 All three show up as requests in the browser’s `Network` panel. Their URLs start at the same bookstore, yet they take different routes. Clearing the shared HTML cache in hopes of fixing the contents of a CSV, for example, won’t change how we select the member’s rows. Look up the path in `src/manifest.rs` first to decide which route to investigate.
 
@@ -57,7 +57,7 @@ The browser requests a page
                    Gate
                     ├─ Get the shared HTML
                     │    ├─ HIT   → Use the cached copy
-                    │    └─ MISS  → The Renderer makes it
+                    │    └─ MISS  → The Shared Renderer makes it
                     │
                     └─ Prepare components for this visitor
                          For example, a Server Island reads the cart count
@@ -67,19 +67,19 @@ Figure K-2  Even with shared HTML ready, there’s work to do for the current vi
 
 A request that reaches the Gate can include cookies and a query string. They can give us a lead on a session or tell us which sort order someone wants. If we’ve restricted who can open a page, we check the required session before fetching the shared HTML.
 
-The Gate builds a fresh page request for the Renderer from the path. It leaves out the browser’s cookies, query string, and original request headers. That’s why the clock in Chapter 10 stayed at the same time even when we checked “Disable cache” in DevTools. The browser’s request to skip cached copies never made it into the request to the Renderer.
+The Gate builds a fresh page request for the Shared Renderer from the path. It leaves out the browser’s cookies, query string, and original request headers. That’s why the clock in Chapter 10 stayed at the same time even when we checked “Disable cache” in DevTools. The browser’s request to skip cached copies never made it into the request to the Shared Renderer.
 
 If we’ve specified separate shared HTML for different kinds of members, the Gate distinguishes the copy for each group. That still doesn’t give us permission to put Tanaka’s individual records on a page shared with all members of the same kind.
 
-A valid cached copy of the shared HTML in front of the Renderer gives us a `HIT`. The Renderer’s code for making the shared HTML doesn’t run that time. If there’s no usable copy and we get a `MISS`, the Renderer prepares the page. These values come from Cloudflare’s cache status, which the Gate copies into `x-hermet-renderer-cache` on the response. With `hermet dev` on your computer, you’ll mostly see `HIT` and `MISS`. In production you can see other values such as `EXPIRED`. Don’t expect one of those first two values on every response.
+A valid cached copy of the shared HTML in front of the Shared Renderer gives us a `HIT`. The Shared Renderer’s code for making the shared HTML doesn’t run that time. If there’s no usable copy and we get a `MISS`, the Shared Renderer prepares the page. These values come from Cloudflare’s cache status, which the Gate copies into `x-hermet-shared-renderer-cache` on the response. With `hermet dev` on your computer, you’ll mostly see `HIT` and `MISS`. In production you can see other values such as `EXPIRED`. Don’t expect one of those first two values on every response.
 
-Even pages that use `Cache::None` can have a cached copy. That setting asks the Renderer to check the copy again each time before it’s used. For pages with a number of seconds set by `Cache::Ttl` and for pages using `.until_deploy()`, the cache starts empty on deployment.
+Even pages that use `Cache::None` can have a cached copy. That setting asks the Shared Renderer to check the copy again each time before it’s used. For pages with a number of seconds set by `Cache::Ttl` and for pages using `.until_deploy()`, the cache starts empty on deployment.
 
 Meanwhile, the Server Island that looks up the cart count runs at the Gate. Even a `HIT` for the shared HTML containing the title and price leaves that job to do. How much can we share, and what do we make for each request? That’s the second distinction.
 
 ### What starts first and what arrives first
 
-On a page that uses both shared HTML and a Server Island, does one job have to wait for the other to finish? If we always had to wait for the Renderer to finish before starting on the component, we could spend quite a while waiting to look up a member’s cart even after we’d checked who they were.
+On a page that uses both shared HTML and a Server Island, does one job have to wait for the other to finish? If we always had to wait for the Shared Renderer to finish before starting on the component, we could spend quite a while waiting to look up a member’s cart even after we’d checked who they were.
 
 In the version we use in this book, the order in which work can start depends on whether choosing the page requires a session.
 
@@ -89,7 +89,7 @@ In the version we use in this book, the order in which work can start depends on
 | Each membership category has its own shared HTML. | Read the session to decide which category to serve. | As we start fetching the shared HTML for that category |
 | We don’t use a session to choose the page. | Fetch the shared HTML and read the session concurrently. | When we finish reading the session |
 
-For example, when we added a greeting to the members-only reading group notice, the first decision was whether a regular member could come in. For someone who got through, `who` could prepare their display name while we fetched the shared HTML containing the time. If we send someone to sign in because they can’t open the page, we never get as far as preparing their greeting.
+For example, when we added a greeting to the members-only reading group notice, the first decision was whether a regular member could come in. For someone who got through, `who` could prepare their display name while we fetched the shared HTML containing the time. If we send someone to log in because they can’t open the page, we never get as far as preparing their greeting.
 
 Even if a component finishes first, we won’t send it to the browser on its own. When the page gets a 200, we send the shared HTML first, followed by the contents of the components that are ready. If the shared page comes back with a 404 or another error, we don’t follow it with components intended for that page.
 
@@ -156,7 +156,7 @@ When we opened the second URL, the shared first page came first, followed by the
 | List visible in the browser | Page 2 | Page 1 |
 | Did the wrapper for the list remain in the DOM? | No | Yes |
 
-Both responses had `HIT` in `x-hermet-renderer-cache`. Even without JavaScript, we can read the first page we put in the shared HTML at the start. We still don’t get to read the second page in oldest-first order as we asked. Did the component’s contents arrive, and did they make it to a place where we could read them? That’s the third distinction.
+Both responses had `HIT` in `x-hermet-shared-renderer-cache`. Even without JavaScript, we can read the first page we put in the shared HTML at the start. We still don’t get to read the second page in oldest-first order as we asked. Did the component’s contents arrive, and did they make it to a place where we could read them? That’s the third distinction.
 
 The first page is readable here because the bookstore put something useful in `{listing}`. Remember what we put in the equivalent spot on the Favorites shelf? Just one line, “Checking your stars.” We can hardly show everyone’s stars up front in case JavaScript doesn’t run. Choose words that still tell readers the check is incomplete if the initial display is all they ever see.
 
@@ -180,13 +180,13 @@ Two visitors opening the same URL can use identical files and shared HTML up to 
 | --- | --- | --- |
 | The build fails. | Diagnostics in the terminal | Does the registered component name match the `data-island` in the HTML? |
 | I’m a member but I get a 403. | The entry point at the Gate | Does the current membership category allow access to both the page and the submission destination? |
-| The store notice stays out of date after I reload. | The D1 or KV value and `x-hermet-renderer-cache` | Have you checked reading the value separately from reusing previously built HTML? |
+| The store notice stays out of date after I reload. | The D1 or KV value and `x-hermet-shared-renderer-cache` | Have you checked reading the value separately from reusing previously built HTML? |
 | I see a `HIT`, yet the access time alone is new. | The location of the Server Island | Which time did you decide to share, and which to generate each time? |
 | The message stays there and the list below never changes. | The response you received and the DOM | Did the contents arrive? If so, is there a matching name, and did the Patcher run? |
 | A component says `Could not load.` | `data-ms` on `hermet-patch` | Did the Server Island exceed the default five-second limit or hit an error along the way? The server terminal log tells you which. The two numbers in `data-ms` are milliseconds from when the Gate received the request until the work started and until it ended (11-6, 11-7). |
 | I can see other people’s records too. | The conditions used to read the table and the shared HTML | Did you select only the current member’s rows? Did any end up in the shared part? |
 
-You can see `cache-control: private, no-store` and `x-hermet-renderer-cache: HIT` together and have both be correct. The first applies to the response sent to this person. The Gate always adds it to Hermet page responses. The second records what happened to the shared part used inside that response. Look at the second header to see whether that part came from a cached copy.
+You can see `cache-control: private, no-store` and `x-hermet-shared-renderer-cache: HIT` together and have both be correct. The first applies to the response sent to this person. The Gate always adds it to Hermet page responses. The second records what happened to the shared part used inside that response. Look at the second header to see whether that part came from a cached copy.
 
 When you get stuck, add one question to “Which page is it?” Are you looking into a prepared file, shared HTML, a component for this person, or the display after it’s all in place? Even at the same URL, you can choose where to look by first choosing the part you want to understand.
 

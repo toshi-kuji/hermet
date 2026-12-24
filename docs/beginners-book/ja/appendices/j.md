@@ -16,7 +16,7 @@
 | `E0277`　`couldn't convert the error` | `?` の前後のエラーの型と `From` | エラーの理由を文字列で受け取り、数で返そうとした |
 | `E0308`　`found future` | 待つ前の仕事か、待ったあとの値か | D1の呼び出しの末尾に `.await?` がない |
 | `E0277`　`impl Future` と `?` | `?` を付ける前に結果を受け取ったか | `.await` を忘れ、`?` だけ付けた |
-| `E0631`　`function arguments` | `manifest.rs` からフォームの関数へ | 第三引数を `FormData` から `String` に変えた |
+| `E0631`　`function arguments` | `manifest.rs` からフォームの関数へ | 第二引数を `FormData` から `String` に変えた |
 | `E0277`　`cannot be registered as a page` | `Page::at` に渡した `load` の一行目 | ページが受け取れない種類の引数を増やした |
 
 一つの番号に一つの直し方が対応するわけではありません。たとえば `E0308` は、渡すものが違ったときにも、返すものが違ったときにも出てきます。その二つを見分けるために、まず、短い見本を一つだけ使います。
@@ -180,7 +180,7 @@ the trait `From<&str>` is not implemented for `u32`
 第23章の `src/pages/arrivals.rs` で、手元の版を使って二通り試しました。入荷の有無を受け取る正しい形は次の一行です。付録Dの図D-1と見比べられます。
 
 ```rust
-    let latest: Option<Record> = shared.first(DB, sql, &[]).await?;
+    let latest: Option<Record> = ctx.shared().first(DB, sql, &[]).await?;
 ```
 
 | 右端に残したもの | 手元で出た表示の一部 | 何を確かめるか |
@@ -202,19 +202,19 @@ error[E0631]: type mismatch in function arguments
 **シグネチャ**は、ここでは関数がどんな引数をどの順番で受け取り、どんな型の値を返すかを表すものです。表示の下の `expected function signature` と `found function signature` を探すと、手元では次の二つが続けて出ました。`_` はここで詳しい型の表示を省いているところです。
 
 ```text
-fn(Deps, Option<_>, hermet::FormData) -> _
-fn(Deps, Option<_>, std::string::String) -> _
+fn(Form, hermet::FormData) -> _
+fn(Form, std::string::String) -> _
 ```
 
-第三引数を上下に見比べると、渡される `FormData` と、こちらが受け取ると書いた `String` があります。直したのは `home::add` の定義の `_form: String` を `_form: FormData` に戻したところだけです。`help` にはクロージャで包む方法も出ましたが、元のフォームの引数を戻せば、登録そのものは変えずに済みました。
+第二引数を上下に見比べると、渡される `FormData` と、こちらが受け取ると書いた `String` があります。直したのは `home::add` の定義の `_form: String` を `_form: FormData` に戻したところだけです。`help` にはクロージャで包む方法も出ましたが、元のフォームの引数を戻せば、登録そのものは変えずに済みました。
 
 #### ページのほうに矢印が出たとき
 
 同じカウンターで、`home::load` に `String` 型の引数をひとつ足すと、今度は `.page` の中で `Page::at` に渡した関数を指されました。`E0277` に続いて `cannot be registered as a page` とあります。こういうときは、`note` の行にある `load` を探してください。
 
-この版の説明には、`Shared`、`RouteParams`、`Member` の順で必要な引数を受け取れることや、戻り値に使える形が書かれていました。本の番号がほしいなら、パスの一部を取り出す `RouteParams` を検討できます。カウンターの共通部分を作る仕事にはそもそも引数が要らず、`load()` に戻すと通りました。
+この版の説明には、`load` が受け取れるのは `ctx: context::Page` のようなコンテキスト一つか、何もなしのどちらかであることや、戻り値に使える形が書かれていました。本の番号がほしいなら、`ctx: context::Page` を受け取り、`ctx.params()` でパスの一部を取り出せます。カウンターの共通部分を作る仕事にはそもそも引数が要らず、`load()` に戻すと通りました。
 
-`note` の中にはレイアウトの説明も出ます。いま変えたのが引数か、返すビューかを思い出すと、読む行を選べます。`Page::at` の右に置いた関数の一行目に戻り、書き換えたものが、Hermetからそのまま渡されるものか、関数の中で取り出すものかを見てみましょう。
+`note` の中にはレイアウトの説明も出ます。いま変えたのが引数か、返すビューかを思い出すと、読む行を選べます。`Page::at` の右に置いた関数の一行目に戻り、書き換えたものが、Hermetからそのまま渡されるものか、コンテキストから取り出すものかを見てみましょう。
 
 ### いくつも表示が出たときの帰り道
 

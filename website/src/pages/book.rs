@@ -240,7 +240,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             route1_desc: tr("Run your site locally and learn how to prepare for deployment.", "手元でサイトを動かし、公開前の確認をします。"),
             route2_label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
             route2_title: tr("Build a web app", "Webアプリを作る"),
-            route2_desc: tr("Add forms, store data, and let members sign in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
+            route2_desc: tr("Add forms, store data, and let members log in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
             route3_label: tr("For experienced Rust web developers", "RustでのWeb開発経験がある方へ"),
             route3_title: tr("Understand how Hermet works", "Hermetの仕組みを知る"),
             route3_k: tr("Appendix K", "付録K"),
@@ -386,7 +386,7 @@ fn book_source_ref(site_version: &str) -> &'static str {
     if site_version.starts_with("0.12.") {
         "82b4394580755cfeab1a8d6c4958af5a321e04d4"
     } else {
-        "v0.13.0"
+        "v0.14.0"
     }
 }
 
@@ -486,8 +486,8 @@ mod tests {
     #[test]
     fn book_sources_stay_pinned_after_release() {
         assert_eq!(book_source_ref("0.12.0"), "82b4394580755cfeab1a8d6c4958af5a321e04d4");
-        assert_eq!(book_source_ref("0.13.0"), "v0.13.0");
-        assert_eq!(book_source_ref("0.14.0"), "v0.13.0");
+        assert_eq!(book_source_ref("0.14.0"), "v0.14.0");
+        assert_eq!(book_source_ref("0.15.0"), "v0.14.0");
     }
 
     #[test]

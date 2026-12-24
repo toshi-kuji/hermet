@@ -2,7 +2,7 @@
 
 To check one row of book data in the store running on your computer, use `hermet dev d1`. You’ll also see `d1` in `hermet d1 migrate`. That command works with the database on Cloudflare.
 
-This list covers Hermet 0.13.0. These two lines tell you which version you have and which options it supports.
+This list covers Hermet 0.14.0. These two lines tell you which version you have and which options it supports.
 
 ```sh
 hermet --version
@@ -66,7 +66,7 @@ Naming a mode `local` won’t restrict a command to your computer. Look at the w
 
 The versions of `workerd` and `worker-build` in the two lines below the Hermet version in `hermet --version` are the versions the CLI specifies for use. If you’ve configured separate executables, the command doesn’t run those executables to find out their versions.
 
-The reference point for `hermet update` is the CLI you’re running. The CLI itself stays at its current version. The command targets the dependency specifications that `new` normally writes. For sites such as ours that point to a local folder with `--hermet-path`, it stops because it can’t update that specification as it stands.
+The reference point for `hermet update` is the CLI you’re running. The CLI itself stays at its current version. The command targets the dependency specifications that `new` normally writes. For sites such as ours that point to a local folder with `--hermet-path`, it stops because it can’t update that specification as it stands. In your site’s Rust code, it changes only the name of the entrypoint in `src/lib.rs`, from `Renderer` to `SharedRenderer`.
 
 ### Choose between checking and building
 
@@ -115,6 +115,7 @@ Run `hermet dev` to build the site and start the local server. Look for the URL 
 | `--no-build` | Start with an existing build. This also turns off watching for changes. |
 | `--fresh` | Clear local storage for this mode at startup. Leave this off if you want to keep your local members or books. |
 | `--allow-host` and a hostname | Accept an additional hostname when opening the site locally. Public DNS settings stay as they are. |
+| `--access-email` and an email address | Open pages, forms and APIs that have `cloudflare_access` as that person. This is a local stand-in for Cloudflare Access; without it they answer `403`. The bookstore in this book doesn’t use it. |
 
 During an automatic build, there’s a stretch of time when you may still see the old page. If the build fails, the terminal shows a line starting with `Failed:` and the message `The version from before is still served`. The browser keeps getting the last successful version (3-7). An unchanged screen doesn’t tell you whether the build accepted your edits. If the words you saved are missing, look for the change notification and a new `Ready:` after it, then reload.
 
@@ -128,7 +129,7 @@ During an automatic build, there’s a stretch of time when you may still see th
 | The scheduled time has passed and nothing has run. | `dev` doesn’t automatically run tasks on schedule. Use `dev cron` below to try one run. |
 | Startup says `port 8787 on 127.0.0.1 is in use`. | Look for `Ready:` for the same site in another terminal. If you find it, open that URL. Change the number with `--port` only if another program is using the port (2-8). |
 
-The sign-in example makes the storage difference easy to see. If you’re picking up `login` where Chapter 25 left off, you used `--mode local` both to start the server and to check counts in the other terminal. The practice key for this example is in `fn local` in `cloudflare.rs`. If you use a `.dev.vars` file, as in Chapter 32, put it at the root of the site. Keep it out of the individual modes’ `state` folders.
+The login example makes the storage difference easy to see. If you’re picking up `login` where Chapter 25 left off, you used `--mode local` both to start the server and to check counts in the other terminal. The practice key for this example is in `fn local` in `cloudflare.rs`. If you use a `.dev.vars` file, as in Chapter 32, put it at the root of the site. Keep it out of the individual modes’ `state` folders.
 
 Adding `--fresh` recreates that mode’s folder under `.hermet/dev/`. You lose both the local data and the record of email received in that mode. If all you want to see is a change on screen, first see whether a reload or a normal startup will do.
 
@@ -141,7 +142,7 @@ Use the next five commands while `hermet dev` is running for the same site in th
 | 18-6, table of books | `hermet dev d1 DB "SELECT id, title, author, price_yen FROM books WHERE id = 1"` | Reads book 1. |
 | 21-3, notice | `hermet dev kv NOTICES get banner` | Reads a value from local KV. |
 | Chapter 22, covers | `hermet dev r2 COVERS list --prefix shared/` | Lists keys starting with `shared/`. |
-| 25-8, sign-in | `hermet dev cron --mode local` | Triggers a scheduled task once. In this bookstore it clears out expired requests. |
+| 25-8, login | `hermet dev cron --mode local` | Triggers a scheduled task once. In this bookstore it clears out expired requests. |
 | 29-4, print desk | `hermet dev queue RUN '{"ticket":7}'` | Passes one practice item to the consumer `RUN` and waits for the result. |
 
 Some of these just let you look at what’s there. Others actually change local records. Even for local changes, check which site you have open and what you’re trying to do so you don’t lose records you’ll need in a later chapter.
