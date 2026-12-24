@@ -90,12 +90,8 @@ pub fn xml_rule() -> String {
     format_rule(XML_RULE_URL, &[("Content-Security-Policy".into(), XML_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
 }
 
-/// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
-/// `:name` (starts with a letter, followed by alphanumerics and `_`) matches one segment without `/`). Patterns starting with `https://` (with a host) are treated as not matching here.
-pub fn rule_matches(pattern: &str, path: &str) -> bool {
-    if !pattern.starts_with('/') {
-        return false;
-    }
+/// Matches a normalized path or segment against a pattern (`*` matches any characters, `:name` matches one non-empty segment without `/`).
+fn wildcard_matches(pattern: &str, path: &str) -> bool {
     if pattern.is_ascii() && path.is_ascii() {
         fn go_ascii(p: &[u8], s: &[u8]) -> bool {
             match p.first() {
@@ -124,6 +120,12 @@ pub fn rule_matches(pattern: &str, path: &str) -> bool {
         }
     }
     go(&pattern.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+}
+
+/// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
+/// `:name` (starts with a letter, followed by alphanumerics and `_`) matches one segment without `/`). Patterns starting with `https://` (with a host) are treated as not matching here.
+pub fn rule_matches(pattern: &str, path: &str) -> bool {
+    pattern.starts_with('/') && wildcard_matches(pattern, path)
 }
 
 /// Whether a normalized rule path contains a `*` wildcard or `:name` parameter segment.
@@ -319,23 +321,159 @@ struct IndexedRule<'a> {
     block: &'a HeaderBlock,
 }
 
+/// Classification of a single `/`-delimited segment in a non-`*` parameter pattern.
+enum SegmentKind {
+    Literal,
+    PureParam,
+    PartialParam,
+}
+
+fn classify_segment(seg: &str) -> SegmentKind {
+    let b = seg.as_bytes();
+    if b.first() == Some(&b':')
+        && b.get(1).is_some_and(u8::is_ascii_alphabetic)
+        && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        return SegmentKind::PureParam;
+    }
+    if b.windows(2).any(|w| w[0] == b':' && w[1].is_ascii_alphabetic()) {
+        SegmentKind::PartialParam
+    } else {
+        SegmentKind::Literal
+    }
+}
+
+/// Segment trie node for indexing non-`*` parameter patterns (such as `:p` and `:folder/:page`).
+#[derive(Default)]
+struct ParamTrieNode<'a> {
+    literal: HashMap<&'a str, usize>,
+    param: Option<usize>,
+    partial: Vec<(&'a str, usize)>,
+    rules: Vec<usize>,
+}
+
+/// Segment trie indexing non-`*` parameter patterns by `/`-separated path segments.
+#[derive(Default)]
+struct ParamTrie<'a> {
+    nodes: Vec<ParamTrieNode<'a>>,
+}
+
+impl<'a> ParamTrie<'a> {
+    fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    fn insert(&mut self, path: &'a str, rule_idx: usize) {
+        let Some(rest) = path.strip_prefix('/') else { return };
+        if self.nodes.is_empty() {
+            self.nodes.push(ParamTrieNode::default());
+        }
+        let mut node = 0;
+        for seg in rest.split('/') {
+            let next = match classify_segment(seg) {
+                SegmentKind::Literal => {
+                    if let Some(&child) = self.nodes[node].literal.get(seg) {
+                        child
+                    } else {
+                        let child = self.nodes.len();
+                        self.nodes.push(ParamTrieNode::default());
+                        self.nodes[node].literal.insert(seg, child);
+                        child
+                    }
+                }
+                SegmentKind::PureParam => {
+                    if let Some(child) = self.nodes[node].param {
+                        child
+                    } else {
+                        let child = self.nodes.len();
+                        self.nodes.push(ParamTrieNode::default());
+                        self.nodes[node].param = Some(child);
+                        child
+                    }
+                }
+                SegmentKind::PartialParam => {
+                    if let Some(&(_, child)) = self.nodes[node].partial.iter().find(|(p, _)| *p == seg) {
+                        child
+                    } else {
+                        let child = self.nodes.len();
+                        self.nodes.push(ParamTrieNode::default());
+                        self.nodes[node].partial.push((seg, child));
+                        child
+                    }
+                }
+            };
+            node = next;
+        }
+        self.nodes[node].rules.push(rule_idx);
+    }
+
+    fn collect_matches(&self, rest: &str, rules: &[IndexedRule<'a>], scope: &HostScope, matched: &mut Vec<usize>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        fn go<'a>(
+            nodes: &[ParamTrieNode<'a>],
+            node_idx: usize,
+            rest: Option<&str>,
+            rules: &[IndexedRule<'a>],
+            scope: &HostScope,
+            matched: &mut Vec<usize>,
+        ) {
+            let node = &nodes[node_idx];
+            let Some(rem) = rest else {
+                for &idx in &node.rules {
+                    if scope.matches_host(rules[idx].host) {
+                        matched.push(idx);
+                    }
+                }
+                return;
+            };
+            let (seg, next) = match rem.split_once('/') {
+                Some((s, tail)) => (s, Some(tail)),
+                None => (rem, None),
+            };
+            if let Some(&child) = node.literal.get(seg) {
+                go(nodes, child, next, rules, scope, matched);
+            }
+            if !seg.is_empty() {
+                if let Some(child) = node.param {
+                    go(nodes, child, next, rules, scope, matched);
+                }
+            }
+            for &(p_seg, child) in &node.partial {
+                if wildcard_matches(p_seg, seg) {
+                    go(nodes, child, next, rules, scope, matched);
+                }
+            }
+        }
+        go(&self.nodes, 0, Some(rest), rules, scope, matched);
+    }
+}
+
 /// Indexed view of the rules Wrangler passes to Cloudflare (normalized URL and its rule).
 /// Invalid rules and rules without headers are excluded. A later rule with the same normalized URL
-/// replaces an earlier one at its first-seen slot. Rules are partitioned into an exact-path map
-/// and a compact pattern list so request lookups run in O(1 + W log W) time.
+/// replaces an earlier one at its first-seen slot. Rules are partitioned into an exact-path map,
+/// a segment trie for non-`*` parameter patterns, and a fallback list for `*` wildcards.
 struct ConfiguredRules<'a> {
     rules: Vec<IndexedRule<'a>>,
     exact: HashMap<&'a str, Vec<usize>>,
-    patterns: Vec<usize>,
+    param_trie: ParamTrie<'a>,
+    wildcards: Vec<usize>,
 }
 
 impl<'a> ConfiguredRules<'a> {
     fn from_blocks(blocks: &'a [HeaderBlock]) -> Self {
+        Self::from_block_slices(blocks, &[])
+    }
+
+    fn from_block_slices(first: &'a [HeaderBlock], second: &'a [HeaderBlock]) -> Self {
+        let total = first.len() + second.len();
         let mut rules: Vec<IndexedRule<'a>> = Vec::new();
-        let mut by_key: HashMap<&'a str, usize> = HashMap::with_capacity(blocks.len());
+        let mut by_key: HashMap<&'a str, usize> = HashMap::with_capacity(total);
         let mut exact: HashMap<&'a str, Vec<usize>> = HashMap::new();
-        let mut patterns: Vec<usize> = Vec::new();
-        for b in blocks {
+        let mut param_trie = ParamTrie::default();
+        let mut wildcards: Vec<usize> = Vec::new();
+        for b in first.iter().chain(second.iter()) {
             let Some(key) = b.key.as_deref() else { continue };
             if b.set.is_empty() && b.unset.is_empty() {
                 continue;
@@ -348,14 +486,16 @@ impl<'a> ConfiguredRules<'a> {
                 let path = host_rule_path(key).unwrap_or(key);
                 by_key.insert(key, idx);
                 rules.push(IndexedRule { host, path, block: b });
-                if is_pattern_path(path) {
-                    patterns.push(idx);
-                } else {
+                if !is_pattern_path(path) {
                     exact.entry(path).or_default().push(idx);
+                } else if path.contains('*') {
+                    wildcards.push(idx);
+                } else {
+                    param_trie.insert(path, idx);
                 }
             }
         }
-        Self { rules, exact, patterns }
+        Self { rules, exact, param_trie, wildcards }
     }
 
     /// All cases to check: no host's rules match, for each host only that host's rules match, and all match.
@@ -391,14 +531,18 @@ impl<'a> ConfiguredRules<'a> {
                 }
             }
         }
-        let exact_len = matched.len();
-        for &idx in &self.patterns {
+        if !self.param_trie.is_empty() {
+            if let Some(rest) = req.strip_prefix('/') {
+                self.param_trie.collect_matches(rest, &self.rules, scope, &mut matched);
+            }
+        }
+        for &idx in &self.wildcards {
             let r = &self.rules[idx];
             if scope.matches_host(r.host) && rule_matches(r.path, req) {
                 matched.push(idx);
             }
         }
-        if exact_len > 0 && matched.len() > exact_len {
+        if matched.len() > 1 {
             matched.sort_unstable();
         }
         apply_matched_blocks(matched.into_iter().map(|idx| self.rules[idx].block))
@@ -859,28 +1003,80 @@ struct Fold<'a> {
     remove: Vec<String>,
 }
 
+/// Builds the parsed [`HeaderBlock`] equivalent of `read_blocks(&format_rule(pattern, headers), usize::MAX)`,
+/// dropping any line exceeding [`HEADERS_MAX_LINE`] UTF-16 code units just as Wrangler does.
+fn folded_block(pattern: &str, headers: &[(String, String)]) -> HeaderBlock {
+    let url = pattern.trim();
+    if url.encode_utf16().count() > HEADERS_MAX_LINE {
+        return HeaderBlock {
+            url: url.to_string(),
+            lines: 0..0,
+            key: None,
+            set: Vec::new(),
+            unset: Vec::new(),
+            detach_any: Vec::new(),
+        };
+    }
+    let key = rule_key(url);
+    let set = if key.is_some() {
+        headers
+            .iter()
+            .filter(|(k, v)| k.encode_utf16().count() + 2 + v.encode_utf16().count() <= HEADERS_MAX_LINE)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    HeaderBlock {
+        url: url.to_string(),
+        lines: 0..0,
+        key,
+        set,
+        unset: Vec::new(),
+        detach_any: Vec::new(),
+    }
+}
+
+/// Serializes all accepted folds of a pass into `result` in one pass, keeping `#` comments and formatting intact.
+fn apply_accepted_folds_to_text(result: &mut String, accepted: &[&Fold<'_>]) {
+    if accepted.is_empty() {
+        return;
+    }
+    let remove: HashSet<&str> = accepted.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
+    *result = remove_blocks(result, &remove);
+    if !result.is_empty() && !result.ends_with('\n') {
+        result.push('\n');
+    }
+    for f in accepted {
+        result.push_str(&format_rule(&f.pattern, f.headers));
+    }
+}
+
 // Within a pass the candidates replace disjoint sets of rules. Check the
-// complete result once. If it differs, split the batch to isolate failures.
-// Each trial includes all earlier successes and compares against the original.
-fn apply_folds(
-    result: &mut String,
-    batch: &[Fold<'_>],
-    equivalent: &impl Fn(&str) -> bool,
-    record: &mut impl FnMut(&Fold<'_>, bool),
+// complete result once on pre-parsed HeaderBlocks. If it differs, split the
+// batch to isolate failures. Each trial includes all earlier successes and
+// compares against the original.
+fn apply_folds<'a>(
+    staged_blocks: &mut Vec<HeaderBlock>,
+    batch: &'a [Fold<'a>],
+    equivalent: &impl Fn(&[HeaderBlock]) -> bool,
+    record: &mut impl FnMut(&'a Fold<'a>, bool),
 ) {
     if batch.is_empty() {
         return;
     }
-    let remove = batch.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
-    let mut trial = remove_blocks(result, &remove);
-    if !trial.is_empty() && !trial.ends_with('\n') {
-        trial.push('\n');
+    let remove: HashSet<&str> = batch.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
+    let mut trial: Vec<HeaderBlock> = Vec::with_capacity(staged_blocks.len().saturating_sub(remove.len()) + batch.len());
+    for b in staged_blocks.iter() {
+        if !remove.contains(b.url.as_str()) {
+            trial.push(b.clone());
+        }
     }
     for f in batch {
-        trial.push_str(&format_rule(&f.pattern, f.headers));
+        trial.push(folded_block(&f.pattern, f.headers));
     }
     if equivalent(&trial) {
-        *result = trial;
+        *staged_blocks = trial;
         for f in batch {
             record(f, true);
         }
@@ -888,9 +1084,19 @@ fn apply_folds(
         record(&batch[0], false);
     } else {
         let (left, right) = batch.split_at(batch.len() / 2);
-        apply_folds(result, left, equivalent, record);
-        apply_folds(result, right, equivalent, record);
+        apply_folds(staged_blocks, left, equivalent, record);
+        apply_folds(staged_blocks, right, equivalent, record);
     }
+}
+
+/// The 1-level parent prefix of a request path matching `{parent}:p/` (non-empty final segment followed by `/`).
+fn one_level_parent(req: &str) -> Option<&str> {
+    let body = req.strip_suffix('/')?;
+    let slash = body.rfind('/')?;
+    if body[slash + 1..].is_empty() {
+        return None;
+    }
+    Some(&body[..=slash])
 }
 
 fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, siblings: bool) -> (String, Vec<String>) {
@@ -916,8 +1122,21 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             requests.push((req, page.clone()));
         }
     }
+    // Pre-index expanded request paths by 1-level parent prefix and 2-level grandparent prefix in one linear pass.
+    let mut requests_by_parent: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut requests_by_grandparent: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, (req, _)) in requests.iter().enumerate() {
+        if let Some(p1) = one_level_parent(req) {
+            requests_by_parent.entry(p1).or_default().push(idx);
+            if let Some(p2) = one_level_parent(p1) {
+                requests_by_grandparent.entry(p2).or_default().push(idx);
+            }
+        }
+    }
     let before_text = join(current, staged);
     let before = read_blocks(&before_text, usize::MAX);
+    let current_len = read_blocks(current, usize::MAX).len();
+    let current_blocks = &before[..current_len];
     // Index all valid rule keys in `before` (preserving order and duplicate keys) so per-page overlap checks run in O(V + W)
     let mut before_exact: HashMap<&str, Vec<(usize, &str)>> = HashMap::with_capacity(before.len());
     let mut before_patterns: Vec<(usize, &str, &str)> = Vec::new();
@@ -941,6 +1160,7 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     }
     let mut folders: Vec<(String, Folder)> = Vec::new();
     let mut folder_idx: HashMap<String, usize> = HashMap::new();
+    let mut noted_urls: HashSet<String> = HashSet::new();
     fn folder<'a>(folders: &'a mut Vec<(String, Folder)>, folder_idx: &mut HashMap<String, usize>, parent: &str) -> &'a mut Folder {
         if let Some(&i) = folder_idx.get(parent) {
             return &mut folders[i].1;
@@ -950,7 +1170,7 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         folders.push((parent.to_string(), Folder { rules: 0, notes: Vec::new() }));
         &mut folders[i].1
     }
-    fn note(folders: &mut Vec<(String, Folder)>, folder_idx: &mut HashMap<String, usize>, parent: &str, what: String, url: &str) {
+    fn note(folders: &mut Vec<(String, Folder)>, folder_idx: &mut HashMap<String, usize>, noted_urls: &mut HashSet<String>, parent: &str, what: String, url: &str) {
         let f = folder(folders, folder_idx, parent);
         match f.notes.iter_mut().find(|(w, _)| *w == what) {
             Some((_, urls)) => {
@@ -960,18 +1180,21 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             }
             None => f.notes.push((what, vec![url.to_string()])),
         }
+        if !url.is_empty() {
+            noted_urls.insert(url.to_string());
+        }
     }
     // Group candidates by (parent folder, set of headers)
     type Headers = Vec<(String, String)>;
     let mut buckets: Vec<(String, Headers, Vec<String>)> = Vec::new();
     let mut bucket_idx: HashMap<(String, Headers), usize> = HashMap::new();
-    let staged_blocks = read_blocks(staged, usize::MAX);
-    let mut staged_url_counts: HashMap<&str, usize> = HashMap::with_capacity(staged_blocks.len());
-    for o in &staged_blocks {
+    let mut active_staged: Vec<HeaderBlock> = before[current_len..].to_vec();
+    let mut staged_url_counts: HashMap<&str, usize> = HashMap::with_capacity(active_staged.len());
+    for o in &active_staged {
         *staged_url_counts.entry(o.url.as_str()).or_insert(0) += 1;
     }
     let mut matching: Vec<(usize, &str)> = Vec::new();
-    for b in &staged_blocks {
+    for b in &active_staged {
         let url = &b.url;
         let plain = b.key.as_deref() == Some(url.as_str()) && !url.contains(['*', ':']) && url.ends_with('/') && url != "/" && pages.contains(url);
         if !plain {
@@ -989,11 +1212,11 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             } else {
                 "no header".to_string()
             };
-            note(&mut folders, &mut folder_idx, &parent, format!("has {what}"), url);
+            note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, format!("has {what}"), url);
             continue;
         }
         if staged_url_counts.get(url.as_str()).copied().unwrap_or(0) > 1 {
-            note(&mut folders, &mut folder_idx, &parent, "has more than one rule".to_string(), url);
+            note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, "has more than one rule".to_string(), url);
             continue;
         }
         let variants = requests_by_page.get(url).map(Vec::as_slice).unwrap_or(&[]);
@@ -1014,8 +1237,8 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         }
         if matching.len() != 1 {
             match matching.iter().find(|(_, k)| *k != url.as_str()) {
-                Some((_, k)) => note(&mut folders, &mut folder_idx, &parent, format!("is also matched by the rule {k} (the page or a URL that redirects to it)"), url),
-                None => note(&mut folders, &mut folder_idx, &parent, "is matched by no rule or by its own rule twice".to_string(), url),
+                Some((_, k)) => note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, format!("is also matched by the rule {k} (the page or a URL that redirects to it)"), url),
+                None => note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, "is matched by no rule or by its own rule twice".to_string(), url),
             }
             continue;
         }
@@ -1037,7 +1260,9 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     }
     // In each folder, the group with the most pages (the first of equals): the other pages are said to differ from it, not it from them
     let mut best_for_folder: HashMap<&str, (usize, usize)> = HashMap::with_capacity(folders.len());
+    let mut buckets_by_parent: HashMap<&str, Vec<usize>> = HashMap::with_capacity(folders.len());
     for (i, (d, _, us)) in buckets.iter().enumerate() {
+        buckets_by_parent.entry(d.as_str()).or_default().push(i);
         best_for_folder
             .entry(d.as_str())
             .and_modify(|best| {
@@ -1051,10 +1276,11 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     // Compare response headers for every URL Static Assets answers, before and after folding
     let before_index = ConfiguredRules::from_blocks(&before);
     let scopes = before_index.host_scopes();
-    let served_all = |index: &ConfiguredRules<'_>| -> Vec<Vec<(String, String)>> {
-        requests.iter().flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc))).map(|(r, sc)| index.served_headers_at(r, sc)).collect()
-    };
-    let original = served_all(&before_index);
+    let original: Vec<Vec<(String, String)>> = requests
+        .iter()
+        .flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc)))
+        .map(|(r, sc)| before_index.served_headers_at(r, sc))
+        .collect();
     // Static Assets replaces each named segment wherever its text occurs in a
     // header value (even :p in :path). The comparison below sees literal values.
     fn placeholder_conflict(pattern: &str, set: &Headers) -> Option<String> {
@@ -1065,9 +1291,17 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         }
         None
     }
-    let equivalent = |trial: &str| {
-        let blocks = read_blocks(&join(current, trial), usize::MAX);
-        served_all(&ConfiguredRules::from_blocks(&blocks)) == original
+    let equivalent = |trial: &[HeaderBlock]| {
+        let index = ConfiguredRules::from_block_slices(current_blocks, trial);
+        let mut orig = original.iter();
+        for (r, _) in &requests {
+            for sc in &scopes {
+                if index.served_headers_at(r, sc) != *orig.next().unwrap() {
+                    return false;
+                }
+            }
+        }
+        true
     };
     let mut result = staged.to_string();
     let mut folded: HashSet<String> = HashSet::new();
@@ -1076,8 +1310,8 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         if urls.len() < 2 {
             // A page alone with its headers: said where the folder's largest group names it, or here when every page of the folder is alone
             if largest[i] {
-                if let Some((_, other, _)) = buckets.iter().find(|(d, s, _)| d == parent && s != set) {
-                    note(&mut folders, &mut folder_idx, parent, format!("No two of the pages carry the same headers ({} differs)", differ(set, other)), "");
+                if let Some(other_idx) = buckets_by_parent.get(parent.as_str()).and_then(|bs| bs.iter().copied().find(|&j| &buckets[j].1 != set)) {
+                    note(&mut folders, &mut folder_idx, &mut noted_urls, parent, format!("No two of the pages carry the same headers ({} differs)", differ(set, &buckets[other_idx].1)), "");
                 }
             }
             continue;
@@ -1085,50 +1319,63 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         let pattern = format!("{parent}:p/");
         let url_set: HashSet<&str> = urls.iter().map(String::as_str).collect();
         // The only URLs Static Assets answers that this wildcard matches are this group's pages
-        let outside: Vec<&(String, Option<String>)> = requests.iter().filter(|(r, _)| rule_matches(&pattern, r)).filter(|(_, p)| !p.as_ref().is_some_and(|p| url_set.contains(p.as_str()))).collect();
+        let outside: Vec<&(String, Option<String>)> = requests_by_parent
+            .get(parent.as_str())
+            .into_iter()
+            .flat_map(|idxs| idxs.iter().map(|&idx| &requests[idx]))
+            .filter(|(_, p)| !p.as_ref().is_some_and(|p| url_set.contains(p.as_str())))
+            .collect();
         if !outside.is_empty() {
             if largest[i] {
                 for (r, page) in outside {
                     match page {
-                        Some(p) => match buckets.iter().find(|(d, s, us)| d == parent && s != set && us.contains(p)) {
-                            Some((_, other, _)) => note(&mut folders, &mut folder_idx, parent, format!("differs from the other pages in {}", differ(set, other)), p),
+                        Some(p) => match buckets_by_parent
+                            .get(parent.as_str())
+                            .and_then(|bs| bs.iter().copied().find(|&j| &buckets[j].1 != set && buckets[j].2.contains(p)))
+                        {
+                            Some(other_idx) => note(&mut folders, &mut folder_idx, &mut noted_urls, parent, format!("differs from the other pages in {}", differ(set, &buckets[other_idx].1)), p),
                             // A page left out above has its reason already
-                            None if folders.iter().any(|(_, f)| f.notes.iter().any(|(_, us)| us.contains(p))) => {}
+                            None if noted_urls.contains(p.as_str()) => {}
                             // A page from name.html: its rule, if it has one, is never folded, and the URL with / is a redirect to it
-                            None if !p.ends_with('/') => note(&mut folders, &mut folder_idx, parent, format!("is a page whose URL does not end with / (a file name.html, not name/index.html), and {pattern} would also match the redirect to it"), p),
-                            None => note(&mut folders, &mut folder_idx, parent, "is a page without a rule of this run".to_string(), p),
+                            None if !p.ends_with('/') => note(&mut folders, &mut folder_idx, &mut noted_urls, parent, format!("is a page whose URL does not end with / (a file name.html, not name/index.html), and {pattern} would also match the redirect to it"), p),
+                            None => note(&mut folders, &mut folder_idx, &mut noted_urls, parent, "is a page without a rule of this run".to_string(), p),
                         },
-                        None => note(&mut folders, &mut folder_idx, parent, "is a source in _redirects".to_string(), r),
+                        None => note(&mut folders, &mut folder_idx, &mut noted_urls, parent, "is a source in _redirects".to_string(), r),
                     }
                 }
             }
             continue;
         }
         if let Some(reason) = placeholder_conflict(&pattern, set) {
-            note(&mut folders, &mut folder_idx, parent, reason, "");
+            note(&mut folders, &mut folder_idx, &mut noted_urls, parent, reason, "");
             continue;
         }
         candidates.push(Fold { pattern, headers: set, parents: vec![parent], remove: urls.clone() });
     }
-    apply_folds(&mut result, &candidates, &equivalent, &mut |f, accepted| {
+    let mut accepted_pass1: Vec<&Fold<'_>> = Vec::new();
+    apply_folds(&mut active_staged, &candidates, &equivalent, &mut |f, accepted| {
         let parent = f.parents[0];
         if accepted {
             folded.insert(parent.to_string());
+            accepted_pass1.push(f);
         } else {
-            note(&mut folders, &mut folder_idx, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &f.pattern);
+            note(&mut folders, &mut folder_idx, &mut noted_urls, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &f.pattern);
         }
     });
-    let sibling_notes = if siblings && header_blocks(&join(current, &result)).len() > HEADERS_MAX_RULES {
-        fold_siblings(&mut result, &buckets, &mut folded, &requests, &equivalent)
+    apply_accepted_folds_to_text(&mut result, &accepted_pass1);
+    let sibling_notes = if siblings && current_blocks.len() + active_staged.len() > HEADERS_MAX_RULES {
+        fold_siblings(&mut result, &mut active_staged, &buckets, &mut folded, &requests, &requests_by_grandparent, &equivalent)
     } else {
         Vec::new()
     };
     fn fold_siblings(
         result: &mut String,
+        active_staged: &mut Vec<HeaderBlock>,
         buckets: &[(String, Headers, Vec<String>)],
         folded: &mut HashSet<String>,
         requests: &[(String, Option<String>)],
-        equivalent: &impl Fn(&str) -> bool,
+        requests_by_grandparent: &HashMap<&str, Vec<usize>>,
+        equivalent: &impl Fn(&[HeaderBlock]) -> bool,
     ) -> Vec<String> {
         // Keep reasons in prefix order, including failures found by the final comparison.
         let mut sibling_notes = std::collections::BTreeMap::new();
@@ -1162,10 +1409,13 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                 sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: {reason} for {}.", example[0]));
                 continue;
             }
-            let pages: HashSet<_> = group.iter().flat_map(|(_, _, urls)| urls.iter()).collect();
-            if let Some((path, _)) = requests.iter().find(|(r, p)| {
-                rule_matches(&pattern, r) && !p.as_ref().is_some_and(|page| pages.contains(page))
-            }) {
+            let pages: HashSet<&str> = group.iter().flat_map(|(_, _, urls)| urls.iter().map(String::as_str)).collect();
+            if let Some((path, _)) = requests_by_grandparent
+                .get(prefix.as_str())
+                .into_iter()
+                .flat_map(|idxs| idxs.iter().map(|&idx| &requests[idx]))
+                .find(|(_, p)| !p.as_ref().is_some_and(|page| pages.contains(page.as_str())))
+            {
                 sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: it also matches {path} outside this group."));
                 continue;
             }
@@ -1183,14 +1433,17 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             }
             candidates.push(Fold { pattern, headers: common, parents, remove });
         }
-        apply_folds(result, &candidates, equivalent, &mut |f, accepted| {
+        let mut accepted_pass2: Vec<&Fold<'_>> = Vec::new();
+        apply_folds(active_staged, &candidates, equivalent, &mut |f, accepted| {
             if accepted {
                 // A conflict with :p alone no longer matters after a successful second pass.
                 folded.extend(f.parents.iter().map(|p| p.to_string()));
+                accepted_pass2.push(f);
             } else {
                 sibling_notes.insert(parent_of(f.parents[0]), format!("Cannot fold into {}: the served headers would change.", f.pattern));
             }
         });
+        apply_accepted_folds_to_text(result, &accepted_pass2);
         sibling_notes.into_values().collect()
     }
     let mut left: Vec<(String, Folder)> = folders.into_iter().filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d)).collect();
@@ -1914,10 +2167,16 @@ mod tests {
             batch.push(Fold { pattern: format!("/{i}/:folder/:page/"), headers: &headers, parents: vec![], remove });
         }
         let checks = std::cell::Cell::new(0);
-        apply_folds(&mut result, &batch, &|trial| {
+        let mut staged_blocks = read_blocks(&result, usize::MAX);
+        let mut accepted = Vec::new();
+        apply_folds(&mut staged_blocks, &batch, &|trial| {
             checks.set(checks.get() + 1);
-            parse_headers(trial).len() == 400
-        }, &mut |_, accepted| assert!(accepted));
+            trial.len() == 400
+        }, &mut |f, ok| {
+            assert!(ok);
+            accepted.push(f);
+        });
+        apply_accepted_folds_to_text(&mut result, &accepted);
         assert_eq!(checks.get(), 1);
         assert_eq!(result.matches("/:folder/:page/\n").count(), 400);
     }
@@ -2703,6 +2962,179 @@ https://one.example/detach/host-only.svg
         let rule_count = parse_headers(&format!("{current}{folded}")).len();
         assert!(rule_count <= HEADERS_MAX_RULES, "expected <= {HEADERS_MAX_RULES} rules after folding, got {rule_count}");
         assert!(elapsed < std::time::Duration::from_secs(5), "folding 350 pages took {elapsed:?}, possible algorithmic regression");
+    }
+
+    /// Differential test verifying `ConfiguredRules` (exact map, parameter segment trie, and `*` wildcard fallback)
+    /// matches `ref_served_headers_at` on exact, pure `:name`, multi-segment `:folder/:page`, partial `:file.svg`,
+    /// `*` wildcards, duplicate keys, host scopes, and rule application order.
+    #[test]
+    fn configured_rules_param_trie_matches_reference_order_and_patterns() {
+        let headers = "\
+/:a/:b/
+  X-Order: root-two-param
+/docs/:p/
+  X-Order: docs-one-param
+  X-Docs: 1
+/docs/special/
+  X-Order: docs-exact
+/docs/*
+  X-Order: docs-star
+  X-Star: yes
+/docs/v:ver/item/
+  X-Order: partial-ver
+/docs/:folder/:page/
+  X-Order: docs-two-param
+https://one.example/docs/:p/
+  ! X-Docs
+  X-Order: host-one-param
+https://two.example/docs/v:ver/:file.html
+  X-Order: host-two-partial
+/docs/:p/
+  X-Order: docs-one-param-replaced
+  X-Docs: 2
+/:123/literal/
+  X-Order: numeric-colon-literal
+";
+        let blocks = read_blocks(headers, usize::MAX);
+        let index = ConfiguredRules::from_blocks(&blocks);
+        let scopes = index.host_scopes();
+        assert_eq!(scopes, ref_host_scopes(&blocks));
+
+        let paths = [
+            "/",
+            "//",
+            "/a/b/",
+            "/a/b",
+            "/a//",
+            "/docs/a/",
+            "/docs/special/",
+            "/docs/v2/item/",
+            "/docs/v2/other/",
+            "/docs/v2/index.html",
+            "/docs/v/item/",
+            "/docs//item/",
+            "/docs/a/b/",
+            "/docs/a/b/c/",
+            "/:123/literal/",
+            "/999/literal/",
+            "/non-ascii/日本/",
+        ];
+        for path in paths {
+            let req = served_pathname(path);
+            for scope in &scopes {
+                assert_eq!(
+                    index.served_headers_at(&req, scope),
+                    ref_served_headers_at(&blocks, &req, scope),
+                    "mismatch for path={path:?} scope={scope:?}"
+                );
+            }
+        }
+    }
+
+    /// Covers both pass 1 (`:p`) and pass 2 (`:folder/:page`) folding with mixed exact rules, `*` wildcards,
+    /// host-scoped rules, `#` comments, and batch-split failures in both passes.
+    #[test]
+    fn fold_pass1_and_pass2_with_mixed_rules_hosts_and_batch_splits() {
+        let long = format!("  Cache-Control: {}\n", "x".repeat(1100)).repeat(2);
+        let current = format!(
+            "# site rules\n/assets/*\n  Cache-Control: public, max-age=31536000\nhttps://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/:file\n  X-Cdn: 1\n{}",
+            svg_rule()
+        );
+        let mut files: Vec<String> = vec!["assets/app.js".into(), "favicon.svg".into(), "static/logo.png".into()];
+        let mut staged = String::from("# generated page rules\n");
+        // 60 groups x 2 folders x 2 pages = 240 pages (> 100 after pass 1, triggering pass 2).
+        // Group 30 has a combined >2000-char Cache-Control header, causing batch-split isolation in both passes.
+        for g in 0..60 {
+            for f in 0..2 {
+                for p in 0..2 {
+                    let path = format!("/g{g:02}/f{f}/p{p}/");
+                    files.push(output_file(&path).unwrap());
+                    if g == 30 && f == 0 && p == 0 {
+                        staged.push_str("# keep this comment\n");
+                    }
+                    staged.push_str(&format!("{path}\n"));
+                    if g == 30 {
+                        staged.push_str(&long);
+                    } else {
+                        staged.push_str("  Content-Security-Policy: default-src 'none'\n  Cache-Control: no-cache\n");
+                    }
+                }
+            }
+        }
+        // Pass 1 differential check against brute-force reference on a subset (groups 29..32)
+        let small_files: Vec<String> = files
+            .iter()
+            .filter(|f| !f.starts_with('g') || f.starts_with("g29/") || f.starts_with("g30/") || f.starts_with("g31/"))
+            .cloned()
+            .collect();
+        let mut small_staged = String::from("# generated page rules\n");
+        for g in 29..=31 {
+            for f in 0..2 {
+                for p in 0..2 {
+                    let path = format!("/g{g:02}/f{f}/p{p}/");
+                    small_staged.push_str(&format!("{path}\n"));
+                    if g == 30 {
+                        small_staged.push_str(&long);
+                    } else {
+                        small_staged.push_str("  Content-Security-Policy: default-src 'none'\n  Cache-Control: no-cache\n");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            fold_page_rules_why(&current, &small_staged, &small_files, ""),
+            ref_fold_page_rules_why(&current, &small_staged, &small_files, "")
+        );
+
+        // Full pass 1 + pass 2 with batch splits
+        let (folded, why) = fold_page_rules_for_build(&current, &staged, &files, "");
+        assert!(folded.contains("# generated page rules\n"));
+        assert!(folded.contains("# keep this comment\n"));
+        assert_eq!(folded.matches("/:folder/:page/\n").count(), 59);
+        assert!(!folded.contains("/g30/:folder/:page/\n"));
+        assert!(folded.contains("/g30/f0/p0/\n") && folded.contains("/g30/f1/p1/\n"));
+        assert!(why.iter().any(|m| m.contains("/g30/:folder/:page/") && m.contains("served headers would change")), "{why:?}");
+
+        // Verify served headers match original for all pages across all host scopes
+        let before_blocks = read_blocks(&format!("{current}{staged}"), usize::MAX);
+        let after_blocks = read_blocks(&format!("{current}{folded}"), usize::MAX);
+        let before_idx = ConfiguredRules::from_blocks(&before_blocks);
+        let after_idx = ConfiguredRules::from_blocks(&after_blocks);
+        for scope in before_idx.host_scopes() {
+            for path in ["/g00/f0/p0/", "/g30/f0/p0/", "/g59/f1/p1/", "/assets/app.js", "/favicon.svg", "/static/logo.png"] {
+                assert_eq!(before_idx.served_headers(path, &scope), after_idx.served_headers(path, &scope), "{path} {scope:?}");
+            }
+        }
+    }
+
+    /// Scaling regression test for `fold_page_rules_for_build` exercising both pass 1 (`:p`) and pass 2 (`:folder/:page`)
+    /// with 600 pages across 150 directories and host-scoped site rules.
+    #[test]
+    fn fold_page_rules_for_build_scales_both_passes() {
+        let current = format!(
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\nhttps://preview.example/assets/*\n  X-Robots-Tag: noindex\n{}{}",
+            svg_rule(),
+            xml_rule()
+        );
+        let mut files: Vec<String> = vec!["assets/app.js".into(), "favicon.svg".into(), "sitemap.xml".into()];
+        let mut staged = String::new();
+        for g in 0..50 {
+            for f in 0..3 {
+                for p in 0..4 {
+                    let path = format!("/g{g:02}/f{f}/p{p}/");
+                    files.push(output_file(&path).unwrap());
+                    staged.push_str(&format!(
+                        "{path}\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cache-Control: private, no-store\n"
+                    ));
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let (folded, why) = fold_page_rules_for_build(&current, &staged, &files, "/legacy/old/ /g00/f0/p0/ 301\n");
+        let elapsed = start.elapsed();
+        assert!(why.is_empty(), "expected all groups to fold: {why:?}");
+        assert_eq!(parse_headers(&folded).len(), 50);
+        assert!(elapsed < std::time::Duration::from_secs(5), "folding 600 pages across 150 dirs took {elapsed:?}");
     }
 
     /// Reproducible release benchmark comparing reference brute-force vs indexed `fold_page_rules_why` and `served_rules`
