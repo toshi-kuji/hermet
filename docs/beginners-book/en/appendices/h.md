@@ -2,7 +2,7 @@
 
 “I want to load a cover, but I can’t remember which file I wrote the name in.” Open `cloudflare.rs` in the project where you built the page with the covers and look for `COVERS`. Once you’ve found the name, use this appendix to see what to compare it with next.
 
-This book pins Hermet to `v0.13.0`. Use the method names and short expressions in the tables as landmarks when you’re looking for the corresponding settings.
+This book pins Hermet to `v0.14.0`. Use the method names and short expressions in the tables as landmarks when you’re looking for the corresponding settings.
 
 ### Choose a file
 
@@ -158,7 +158,7 @@ Suppose you want to avoid running the Worker every time someone opens the busine
 | `Worker` | **`Worker::assets`** | A method for configuring how to handle static asset URLs and missing files. |
 | `Worker` | `.domains` | The full list of custom domains to associate with this Worker. Include existing ones you intend to keep. |
 
-One setting is missing from the table. Even if you write nothing about Workers Caching in `cloudflare.rs`, this version of Hermet adds settings to enable it during the build. It’s enabled for the Worker overall and for the Renderer entry point that builds shared HTML, and disabled for the Gate entry point that first receives the request (4-2, Appendix K). You won’t find it here because the site doesn’t control that setting. For the implications for billing, the sidebar in Section 4-2 covers what we could confirm from the official documentation.
+One setting is missing from the table. Even if you write nothing about Workers Caching in `cloudflare.rs`, this version of Hermet adds settings to enable it during the build. It’s enabled for the Worker overall and for the Shared Renderer entry point that builds shared HTML, and disabled for the Gate entry point that first receives the request (4-2, Appendix K). You won’t find it here because the site doesn’t control that setting. For the implications for billing, the sidebar in Section 4-2 covers what we could confirm from the official documentation.
 
 #### An old notice lingers in the browser
 

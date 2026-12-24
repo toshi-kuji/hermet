@@ -15,7 +15,7 @@ for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"])
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
 // A manually published 0.12 site predates the book's release tag.
 const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
-const bookRef = /^version = "0\.12\./m.test(manifest) ? "82b4394580755cfeab1a8d6c4958af5a321e04d4" : "v0.13.0";
+const bookRef = /^version = "0\.12\./m.test(manifest) ? "82b4394580755cfeab1a8d6c4958af5a321e04d4" : "v0.14.0";
 // Each example mentioned in prose needs a link on that page. Repeated paths
 // and paths in commands do not each need their own link.
 function checkExamples(html, ref, page) {

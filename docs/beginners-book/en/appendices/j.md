@@ -16,7 +16,7 @@ When you’re faced with line after line of `error` messages, look for one that 
 | `E0277` and `couldn't convert the error` | The error types on either side of `?`, and `From` | We received a reason as text and tried to return it as a number. |
 | `E0308` and `found future` | Do you have the work you’re about to wait for or the value after the wait? | We left `.await?` off the end of a D1 call. |
 | `E0277` with `impl Future` and `?` | Did you get the result before applying `?`? | We forgot `.await` and wrote just `?`. |
-| `E0631` and `function arguments` | Follow the registration in `manifest.rs` to the form function. | We changed the third argument from `FormData` to `String`. |
+| `E0631` and `function arguments` | Follow the registration in `manifest.rs` to the form function. | We changed the second argument from `FormData` to `String`. |
 | `E0277` and `cannot be registered as a page` | The first line of the `load` you passed to `Page::at` | We added an argument of a type a page can’t receive. |
 
 A single error number can have several fixes. For instance, you can see `E0308` when you pass the wrong thing in or when you return the wrong thing. Let’s use one short example to see how to tell the two apart.
@@ -182,7 +182,7 @@ You can fix the error type and leave the title as text. In Appendix C, going bac
 We tried two variations in our local copy of `src/pages/arrivals.rs` from Chapter 23. Here’s the correct line to find out whether we have an arrival report. Compare it with Figure D-1 in Appendix D.
 
 ```rust
-    let latest: Option<Record> = shared.first(DB, sql, &[]).await?;
+    let latest: Option<Record> = ctx.shared().first(DB, sql, &[]).await?;
 ```
 
 | What we left at the right end | Part of the message we saw | What to check |
@@ -204,19 +204,19 @@ error[E0631]: type mismatch in function arguments
 Here, a function’s **signature** describes which arguments it takes, in what order, and what type of value it returns. Look for `expected function signature` and `found function signature` farther down the message. We saw the following two lines together. The `_` stands in for type details left out here.
 
 ```text
-fn(Deps, Option<_>, hermet::FormData) -> _
-fn(Deps, Option<_>, std::string::String) -> _
+fn(Form, hermet::FormData) -> _
+fn(Form, std::string::String) -> _
 ```
 
-Compare the third argument on each line. The form will supply `FormData`, while we said we’d take a `String`. All we changed was `_form: String` back to `_form: FormData` in the definition of `home::add`. The `help` also suggested wrapping the function in a closure. Restoring the form’s original argument let us leave the registration alone.
+Compare the second argument on each line. The form will supply `FormData`, while we said we’d take a `String`. All we changed was `_form: String` back to `_form: FormData` in the definition of `home::add`. The `help` also suggested wrapping the function in a closure. Restoring the form’s original argument let us leave the registration alone.
 
 #### When the arrow points to a page
 
 On the same counter, we added one `String` argument to `home::load`. This time the arrow pointed to the function we passed to `Page::at` inside `.page`. After `E0277` came `cannot be registered as a page`. When you see that, look for `load` in the `note` lines.
 
-The explanation in this version described how to take the arguments you need in the order `Shared`, `RouteParams`, `Member`, and which forms of return value you can use. If you need a book number, consider `RouteParams` to extract part of the path. Building the shared part of the counter needed no arguments at all, so going back to `load()` passed the check.
+The explanation in this version said that `load` takes either one context, such as `ctx: context::Page`, or nothing. It also listed the forms of return value you can use. If you need a book number, take `ctx: context::Page` and extract part of the path with `ctx.params()`. Building the shared part of the counter needed no arguments at all, so going back to `load()` passed the check.
 
-The `note` also mentions layouts. Think back to what you changed, an argument or the view you returned, to choose which lines to read. Go back to the first line of the function you put after the path in `Page::at`. Is the thing you changed something Hermet hands you directly or something you need to get inside the function?
+The `note` also mentions layouts. Think back to what you changed, an argument or the view you returned, to choose which lines to read. Go back to the first line of the function you put after the path in `Page::at`. Is the thing you changed something Hermet hands you directly or something you get from the context?
 
 ### Finding your way back through a long list of messages
 

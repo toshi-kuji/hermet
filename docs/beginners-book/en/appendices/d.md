@@ -20,23 +20,23 @@ In Rust, put `.await` to the right of the work you want to wait for. In JavaScri
 Here’s a line from the expected arrivals page in Chapter 23, in `src/pages/arrivals.rs` in the `dashboard` site. The arrivals board in Chapter 32, in the site called `arrivals`, has a different file.
 
 ```rust
-    let latest: Option<Record> = shared.first(DB, sql, &[]).await?;
+    let latest: Option<Record> = ctx.shared().first(DB, sql, &[]).await?;
 ```
 
 You get an `Option<Record>` only once you’ve read all the way to the end of the line. Somewhere in the middle, we go from waiting for the answer to having it in hand. Stop there for a moment.
 
 ```text
-shared.first(DB, sql, &[])      Read the first row from D1
+ctx.shared().first(DB, sql, &[])  Read the first row from D1
              ↓
-           .await               Wait for the result
+           .await                 Wait for the result
              ↓
-    Result<Option<Record>>      Success or error?
+    Result<Option<Record>>        Success or error?
              ↓
-             ? ─── Err          Return an error from load
+             ? ─── Err            Return an error from load
              ↓
-        Option<Record>          We’ve finished looking
-          ├─ Some(row)          We found a report
-          └─ None               No reports yet
+        Option<Record>            We’ve finished looking
+          ├─ Some(row)            We found a report
+          └─ None                 No reports yet
 ```
 
 Figure D-1  Where we wait for a query and where we decide what to do with the result
@@ -196,7 +196,7 @@ In JavaScript, a **Promise** lets you receive the value of a successful operatio
 On the expected arrivals page in Chapter 23, another `.await?` follows the D1 query from Figure D-1. It reads a notice about pickup options from KV. Does that second operation have to wait for the first to finish?
 
 ```rust
-    let note = match shared.kv_text(NOTICES, "note").await? {
+    let note = match ctx.shared().kv_text(NOTICES, "note").await? {
         Some(value) => value,
         None => String::from("Please ask at the store about pickup options."),
     };

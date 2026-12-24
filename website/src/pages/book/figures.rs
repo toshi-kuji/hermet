@@ -124,7 +124,7 @@ fn illustration(lang: &str, id: &str) -> Option<&'static str> {
         ("en", "13-3") => "Rust for Beginners has a count of 2 and Introduction to Cloudflare has 1. Each pair of add and reset buttons controls only its own book’s count.",
         ("en", "29-9") => "The print handler writes ticket 7 to D1 and stops before it can confirm completion. The row remains and the queue delivers ticket 7 again.",
         ("en", "33-3") => "The Service Worker in Aki’s browser can use local Cache Storage or reach the store over the network. Cloudflare Workers run on the store side when needed.",
-        ("en", "34-1") => "Everyone sees the same book and price at /books/1. The header shows Tanaka a cart count of 2, Suzuki a count of 5 and a new visitor a sign-in link.",
+        ("en", "34-1") => "Everyone sees the same book and price at /books/1. The header shows Tanaka a cart count of 2, Suzuki a count of 5 and a new visitor a login link.",
         _ => return None,
     })
 }
