@@ -1,0 +1,27 @@
+name: Dependency audit
+
+# Once a week, cargo audit compares the crates in the lock files with the RustSec list of known vulnerabilities
+# (https://rustsec.org). A known vulnerability fails the run. Warnings, such as a crate that is no longer maintained, are
+# printed and do not.
+on:
+  schedule:
+    - cron: "23 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+      - if: ${{ !cancelled() }}
+        run: cargo audit --file crates/hermet-cli/Cargo.lock
+      - if: ${{ !cancelled() }}
+        run: cargo audit --file website/Cargo.lock
