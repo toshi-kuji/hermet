@@ -9,6 +9,7 @@ them by path), so the site always uses the Hermet it describes.
 | `/guide` | Getting started: what the guide is, and its contents |
 | `/guide/{chapter}` | One chapter of the guide per page (22 chapters) |
 | `/faq` | Questions and answers: one heading per question, and a list of links to them at the top |
+| `/security` | What Hermet protects, how it is tested, and what is left to the site |
 | `/book/`, `/ja/book/` | The Beginner’s Book in English and Japanese, with the contents on each cover |
 
 Every page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
@@ -37,6 +38,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `cloudflare.rs` | The configuration: a static generation site, no storage. `.public_origin("https://hermet.build")` puts a canonical URL on every page and makes static generation write `sitemap.xml` |
 | `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
 | `src/pages/faq.rs`, `faq.html` | Questions and answers: the questions, their answers and the list of links at the top are the page's HTML |
+| `src/pages/security.rs`, `security.html` | What Hermet protects and what is left to the site: the text is the page's HTML |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
 | `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |
@@ -78,7 +80,7 @@ For example, `chapter-01/01-01.md` becomes `/book/chapter-01/01-01/` and `/ja/bo
 The render program prepares a temporary Markdown folder in `.hermet/book/` with titles and ordering from the
 manuscripts. Hermet’s Markdown renderer converts it at build time. The page function in `src/pages/book.rs`
 uses the language of the page for the contents and navigation, and `url_in` for the other edition.
-The landing page, guide and FAQ use `.unlocalized()` and keep their original URLs.
+The landing page, guide, FAQ and security page use `.unlocalized()` and keep their original URLs.
 
 The book keeps the text diagrams in the manuscripts so readers can also follow them on GitHub.
 For the website, the render program draws the diagrams listed in `src/pages/book/diagrams.txt` as SVG.
