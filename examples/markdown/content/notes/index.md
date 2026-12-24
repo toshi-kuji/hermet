@@ -19,4 +19,3 @@ link, and its pages are under it: [layers](topics/layers.md) and [the order of t
 | What a page is made of | a page function of its own |
 
 ![Sample diagram](/images/plain.svg)
-

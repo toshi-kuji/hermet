@@ -35,4 +35,3 @@ The build checks every link[^links], and reads no HTML.[^html]
 ![Architecture overview](/images/diagram-wide.svg)
 
 ![Plain icon](/images/plain.svg)
-

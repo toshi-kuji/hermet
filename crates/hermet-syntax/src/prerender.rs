@@ -1720,7 +1720,6 @@ mod tests {
         assert_eq!(rule_key("/a/*/b/*"), None);
     }
 
-    /// The page CSP check also uses the rules actually in effect (if replaced by a later rule with the same URL, there is no CSP)
     #[test]
     fn responsive_images_check_local_candidates_including_the_small_source() {
         let rules = served_rules("/a/\n  Content-Security-Policy: default-src 'none'\n", &["/a/".to_string()]);
@@ -1736,6 +1735,7 @@ mod tests {
         assert!(problems[0].contains("medium.png") && problems[1].contains("large.png"));
     }
 
+    /// The page CSP check also uses the rules actually in effect (if replaced by a later rule with the same URL, there is no CSP)
     #[test]
     fn page_csp_comes_from_the_rule_that_is_served() {
         let exists = |_: &str| true;
