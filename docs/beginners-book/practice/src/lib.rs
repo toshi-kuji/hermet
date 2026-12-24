@@ -10,7 +10,7 @@ pub mod components;
 pub mod manifest;
 pub mod pages;
 
-/// Gate: cache disabled. Runs on every request and calls the Shared Renderer.
+/// Gate: cache disabled. Runs on every request handled by the Worker.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
