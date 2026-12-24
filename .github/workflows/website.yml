@@ -173,6 +173,9 @@ jobs:
       - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
         working-directory: website
         run: node tests/island-scripts.cjs
+      - name: Stylesheet links, integrity and Book CSS isolation on prerendered pages (tests/stylesheets.cjs)
+        working-directory: website
+        run: node tests/stylesheets.cjs
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
