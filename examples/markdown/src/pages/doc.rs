@@ -2,13 +2,13 @@
 //! and the description in `<head>`, a navigation made from the folder's list of pages, the converted body, and links
 //! to the pages before and after.
 
-use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+use hermet::{MarkdownEntry, MarkdownPage, Markup, Url};
 
 pub struct Doc {
     title: String,
     description: String,
     nav: Markup,
-    body: TrustedHtml,
+    body: Markup,
     turn: Markup,
 }
 hermet::template!(Doc, "pages/doc.html");
@@ -44,7 +44,15 @@ pub fn page(page: &MarkdownPage) -> Doc {
         title: page.title().to_string(),
         description: page.description().unwrap_or("A page of the Hermet Markdown sample").to_string(),
         nav,
-        body: page.body(),
+        body: page
+            .body_with_images(|src| {
+                (src == "/images/diagram-wide.svg").then(|| {
+                    hermet::markdown::Image::new(800, 400)
+                        .small(640, "/images/diagram-small.svg", 320, 200)
+                        .lazy()
+                })
+            })
+            .expect("valid sample image dimensions and sources"),
         turn: Markup::each(turn),
     }
 }
