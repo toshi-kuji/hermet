@@ -712,9 +712,9 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
   border: 1px solid var(--divider);
   border-radius: var(--radius-panel);
   background: var(--surface);
-  overflow-x: auto;
+  overflow: hidden;
 }
-.bk-body img[src^="/figures/"] {display:block; max-width:none; margin:auto; height:auto}
+.bk-body img[src^="/figures/"] {display:block; max-width:100%; margin:auto; height:auto}
 .bk-body img[src^="/figures/"]:is([src$="-wide.svg"],[src$="-small.svg"]) {width:100%}
 .bk-body p:has(> img[src^="/figures/"]) + p {
   text-wrap: pretty;
