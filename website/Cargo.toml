@@ -17,9 +17,9 @@ path = "src/bin/render.rs"
 # The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
 test = false
 
-# Serve the site's combined CSS as a single hashed file (/assets/site.<hash>.css) cached across all pages
+# Serve shared site CSS (/assets/site.<hash>.css) plus per-template stylesheets (/assets/style-<slug>.<hash>.css) pruned per page
 [package.metadata.hermet]
-css = "external"
+css = "split"
 
 # Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
 [package.metadata.hermet.prerender]
