@@ -4,30 +4,17 @@
 // module into the Worker, only when the site's render program wrote a record. The form is in hermet-syntax
 // (langs_record.rs): "HMLR", the version, the languages, the bytes of a mask, a zero byte, the number of entries, the
 // offset of each entry, then the entries in the order of their paths' bytes (u16 length, the path, the mask). All
-// little-endian. The record is checked when it is placed (hermet-syntax's read: also that each path is UTF-8 and each
-// mask names only the site's languages); here, again, when the isolate starts, for what the lookup depends on: the
-// header, that each entry is where the one before it ends and inside the record, and that each path comes after the
-// one before it in the order of their bytes (no path twice), which the binary search needs. A record that cannot be
-// read is an error at each lookup and never an answer. Each lookup is given the site's number of languages, and a
-// record written for another number is an error too, whether the path is in it or not. A mask is checked when it is
-// found (locale/serve.rs).
+// little-endian. The full record (header, offsets, entries, UTF-8 paths, masks, strict byte order, and no trailing
+// bytes) is checked when it is placed at build time (hermet-syntax's read). Here, when the isolate starts, only the
+// header and offset-table length are checked in O(1) time, and each probed entry's offset and slice bounds are checked
+// during binary search. A record that cannot be read is an error at lookup and never an answer. Each lookup is given
+// the site's number of languages, and a record written for another number is an error too, whether the path is in it or
+// not. A mask is checked when it is found (locale/serve.rs).
 import data from "./hermet-langs.bin";
 
 const bytes = new Uint8Array(data);
 const view = new DataView(data);
 const encoder = new TextEncoder();
-
-// The order of the paths of the entries at `a` and `b`: below 0 when a's comes first
-function compareEntries(a, b) {
-  const la = view.getUint16(a, true);
-  const lb = view.getUint16(b, true);
-  const n = Math.min(la, lb);
-  for (let i = 0; i < n; i++) {
-    const d = bytes[a + 2 + i] - bytes[b + 2 + i];
-    if (d !== 0) return d;
-  }
-  return la - lb;
-}
 
 function check() {
   if (bytes.length < 12 || bytes[0] !== 0x48 || bytes[1] !== 0x4d || bytes[2] !== 0x4c || bytes[3] !== 0x52) return "it does not start with HMLR";
@@ -35,28 +22,16 @@ function check() {
   const languages = bytes[5];
   if (languages < 1 || languages > 64 || bytes[6] !== Math.ceil(languages / 8) || bytes[7] !== 0) return "its header does not describe 1 to 64 languages";
   const count = view.getUint32(8, true);
-  let expected = 12 + 4 * count;
-  if (expected > bytes.length) return "its offsets go past its end";
-  let before = -1;
-  for (let i = 0; i < count; i++) {
-    if (view.getUint32(12 + 4 * i, true) !== expected) return `entry ${i} is not where the one before it ends`;
-    if (expected + 2 > bytes.length) return `entry ${i} goes past its end`;
-    const at = expected;
-    expected += 2 + view.getUint16(at, true) + bytes[6];
-    if (expected > bytes.length) return `entry ${i} goes past its end`;
-    if (before >= 0 && compareEntries(before, at) >= 0) return `entry ${i} is not after the one before it in the order of the paths`;
-    before = at;
-  }
-  if (expected !== bytes.length) return "there are bytes after its last entry";
+  if (12 + 4 * count > bytes.length) return "its offsets go past its end";
   return null;
 }
 
 const broken = check();
 const width = broken ? 0 : bytes[6];
 const count = broken ? 0 : view.getUint32(8, true);
+const entriesStart = 12 + 4 * count;
 
-function compareAt(at, key) {
-  const len = view.getUint16(at, true);
+function compareAt(at, len, key) {
   const n = Math.min(len, key.length);
   for (let i = 0; i < n; i++) {
     const d = bytes[at + 2 + i] - key[i];
@@ -77,9 +52,13 @@ globalThis.__hermetLangsOf = (path, languages) => {
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
     const at = view.getUint32(12 + 4 * mid, true);
-    const c = compareAt(at, key);
+    if (at < entriesStart) throw new Error(`the record of languages is broken: entry ${mid} starts before the entries`);
+    if (at + 2 > bytes.length) throw new Error(`the record of languages is broken: entry ${mid} goes past its end`);
+    const len = view.getUint16(at, true);
+    if (at + 2 + len + width > bytes.length) throw new Error(`the record of languages is broken: entry ${mid} goes past its end`);
+    const c = compareAt(at, len, key);
     if (c === 0) {
-      const start = at + 2 + view.getUint16(at, true);
+      const start = at + 2 + len;
       return bytes.slice(start, start + width);
     }
     if (c < 0) lo = mid + 1;
