@@ -45,9 +45,12 @@ use std::{
     collections::BTreeMap,
     fs,
     hash::{BuildHasher, Hasher},
+    io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    process::{Child, ExitCode},
+    process::{Child, ExitCode, Stdio},
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -57,7 +60,7 @@ use crate::{
     assets, d1,
     deploy::{self, Built},
     json::Json,
-    workerd, Args,
+    manifest_check, workerd, Args,
 };
 
 const ENTRY_JS: &str = include_str!("dev/entry.js");
@@ -220,6 +223,8 @@ pub(crate) struct Plan {
     pub(crate) classes: Vec<(String, bool)>,
     /// The Durable Object bindings: the binding's name and the class's
     pub(crate) objects: Vec<(String, String)>,
+    /// Per-run random token when verifying the built Worker's manifest inside this workerd (`None` on `--no-build`)
+    pub(crate) manifest_check: Option<String>,
 }
 
 /// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
@@ -269,12 +274,19 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
     let consumer_names = format!("[{}]", plan.consumers.iter().map(|(c, _)| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
     admin_bindings.push_str(&format!("    (name = \"CONSUMERS\", json = {}),\n", q(&consumer_names)));
+    if plan.manifest_check.is_some() {
+        admin_bindings.push_str(&format!(
+            "    (name = \"MANIFEST_CHECK\", service = (name = \"site\", entrypoint = \"SharedRenderer\")),\n    (name = \"MANIFEST_CHECK_PATH\", text = {}),\n",
+            q(hermet_syntax::MANIFEST_CHECK_PATH)
+        ));
+    }
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
     // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
     site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(hermet_syntax::WORKER_VERSION_BINDING), q("{\"id\":\"hermet-dev\"}")));
-    // What the Shared Renderer answers the check of the manifest with: here it is asked for the applications of Cloudflare
-    // Access the site names (`HermetDevAccess` in entry.js)
-    site_bindings.push_str(&format!("    (name = {}, text = \"hermet-dev\"),\n", q(hermet_syntax::MANIFEST_CHECK_BINDING)));
+    // What the Shared Renderer answers the check of the manifest with: a per-run random token when verifying a fresh
+    // build, or "hermet-dev" on `--no-build` so `HermetDevAccess` in entry.js can read the Access applications.
+    let manifest_check_value = plan.manifest_check.as_deref().unwrap_or("hermet-dev");
+    site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(hermet_syntax::MANIFEST_CHECK_BINDING), q(manifest_check_value)));
     for (name, value) in &plan.text {
         site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(name), q(value)));
     }
@@ -495,6 +507,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
     if local_names.contains(&hermet_syntax::WORKER_VERSION_BINDING) {
         return Ok(Some(format!("{VARS_FILE} sets {}, which is the name of Hermet's own binding (the Worker reads its version from it); give the local value another name", hermet_syntax::WORKER_VERSION_BINDING)));
     }
+    // The binding Hermet uses to verify the manifest (and discover Access apps): a local value could collide with or spoof it
+    if local_names.contains(&hermet_syntax::MANIFEST_CHECK_BINDING) {
+        return Ok(Some(format!("{VARS_FILE} sets {}, which is the name of Hermet's own binding (used to check the manifest); give the local value another name", hermet_syntax::MANIFEST_CHECK_BINDING)));
+    }
     Ok(None)
 }
 
@@ -514,7 +530,21 @@ struct Admin {
     token: String,
 }
 
+enum ManifestAskError {
+    Timeout,
+    Other(String),
+}
+
 impl Admin {
+    fn new(port: u16, token: String) -> Result<Admin, String> {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
+        Ok(Admin { client, base: format!("http://127.0.0.1:{port}"), token })
+    }
+
     fn post(&self, path: &str, body: String) -> Result<(u16, String), String> {
         self.post_within(path, body, LONG_WAIT)
     }
@@ -524,6 +554,20 @@ impl Admin {
         let response = self.client.post(format!("{}{path}", self.base)).timeout(wait).header("x-hermet-dev-token", &self.token).header("content-type", "application/json").body(body).send().map_err(|e| crate::api::chain(&e))?;
         let status = response.status().as_u16();
         Ok((status, response.text().map_err(|e| crate::api::chain(&e))?))
+    }
+
+    /// Runs the manifest check through the authenticated admin door (never follows redirects).
+    fn manifest_check(&self, wait: Duration) -> Result<(u16, String), ManifestAskError> {
+        let response = self
+            .client
+            .post(format!("{}/manifest-check", self.base))
+            .timeout(wait)
+            .header("x-hermet-dev-token", &self.token)
+            .send()
+            .map_err(|e| if e.is_timeout() { ManifestAskError::Timeout } else { ManifestAskError::Other(crate::api::chain(&e)) })?;
+        let status = response.status().as_u16();
+        let body = response.text().map_err(|e| if e.is_timeout() { ManifestAskError::Timeout } else { ManifestAskError::Other(crate::api::chain(&e)) })?;
+        Ok((status, body))
     }
 
     /// Runs one statement on the local database of `binding`; its rows.
@@ -570,16 +614,67 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
     Ok((plan.pending.len(), plan.applied.len()))
 }
 
+/// Captures `workerd`'s stderr while forwarding it to this process's stderr until `/manifest-check` completes.
+struct StderrCapture {
+    buf: Arc<Mutex<Option<String>>>,
+    handle: JoinHandle<()>,
+}
+
+impl StderrCapture {
+    /// Stops buffering startup stderr; the background thread continues forwarding all further stderr to the terminal.
+    fn release(self) {
+        if let Ok(mut guard) = self.buf.lock() {
+            *guard = None;
+        }
+        drop(self.handle);
+    }
+
+    /// Waits for the reader thread to reach EOF (call after killing and waiting on `workerd`) and returns the captured log.
+    fn finish(self) -> String {
+        let _ = self.handle.join();
+        self.buf.lock().ok().and_then(|mut g| g.take()).unwrap_or_default()
+    }
+}
+
 /// Starts workerd in `folder`. On Linux it is told to stop when this process ends (so that stopping `hermet dev` in any
-/// way does not leave a server holding the port).
-fn start(bin: &Path, folder: &Path) -> Result<Child, String> {
+/// way does not leave a server holding the port). When `capture_stderr` is true, stderr is teed to this process's stderr
+/// and buffered in memory until released or finished so manifest panics can be diagnosed.
+fn start(bin: &Path, folder: &Path, capture_stderr: bool) -> Result<(Child, Option<StderrCapture>), String> {
     let mut command = credentials::command(bin);
     command.args(["serve", "config.capnp"]).current_dir(folder);
+    if capture_stderr {
+        command.stderr(Stdio::piped());
+    }
     stop_with_parent(&mut command);
-    let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
+    let mut child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
     #[cfg(unix)]
     stop_with_this_process(child.id());
-    Ok(child)
+    let capture = if capture_stderr {
+        let mut pipe = child.stderr.take().ok_or("cannot read workerd stderr")?;
+        let buf = Arc::new(Mutex::new(Some(String::new())));
+        let shared = Arc::clone(&buf);
+        let handle = std::thread::spawn(move || {
+            const MAX_CAPTURE: usize = 256 * 1024;
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let _ = std::io::stderr().write_all(&chunk[..n]);
+                if let Ok(mut guard) = shared.lock() {
+                    if let Some(ref mut log) = *guard {
+                        if log.len() < MAX_CAPTURE {
+                            log.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                        }
+                    }
+                }
+            }
+        });
+        Some(StderrCapture { buf, handle })
+    } else {
+        None
+    };
+    Ok((child, capture))
 }
 
 /// On Linux, the process `command` starts is told to stop (SIGTERM) when this process ends, however it ends. Elsewhere
@@ -1130,6 +1225,155 @@ struct Live {
     admin_file: AdminFile,
     /// What build this is (see `launch`): a rebuild with the same one does not restart workerd
     signature: u64,
+    /// Admin door parameters of this running workerd, kept so a watch-mode rollback can restart it
+    admin_port: u16,
+    token: String,
+    admin_text: String,
+}
+
+/// Snapshot of the previous server's files and admin metadata during a watch replacement, so a failed manifest check
+/// or startup restores the previous server.
+struct Backup {
+    folder: PathBuf,
+    saved_files: bool,
+    signature: u64,
+    admin_port: u16,
+    token: String,
+    admin_text: String,
+}
+
+const BACKUP_ENTRIES: [&str; 4] = ["worker", "public", "config.capnp", "entry.js"];
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+impl Backup {
+    fn from_live(folder: PathBuf, old: &Live) -> Backup {
+        Backup {
+            folder,
+            saved_files: false,
+            signature: old.signature,
+            admin_port: old.admin_port,
+            token: old.token.clone(),
+            admin_text: old.admin_text.clone(),
+        }
+    }
+
+    fn prev_path(&self, name: &str) -> PathBuf {
+        self.folder.join(format!("{name}.prev"))
+    }
+
+    fn save_files(&mut self) -> Result<(), String> {
+        let io = |what: String| move |e: std::io::Error| format!("{what} ({e})");
+        for name in BACKUP_ENTRIES {
+            let prev = self.prev_path(name);
+            remove_path(&prev).map_err(io(format!("cannot remove {}", prev.display())))?;
+            let current = self.folder.join(name);
+            if current.exists() {
+                fs::rename(&current, &prev).map_err(io(format!("cannot preserve {} at {}", current.display(), prev.display())))?;
+            }
+        }
+        self.saved_files = true;
+        Ok(())
+    }
+
+    fn cleanup(self) {
+        if !self.saved_files {
+            return;
+        }
+        for name in BACKUP_ENTRIES {
+            let _ = remove_path(&self.prev_path(name));
+        }
+    }
+
+    /// Restores the preserved files (if swapped) and restarts the previous `workerd`.
+    fn restore(self, bin: &Path, admin_file: AdminFile) -> Option<Live> {
+        if self.saved_files {
+            for name in BACKUP_ENTRIES {
+                let current = self.folder.join(name);
+                if let Err(e) = remove_path(&current) {
+                    println!("Failed: cannot remove {} while restoring the previous server ({e})", current.display());
+                    return None;
+                }
+                let prev = self.prev_path(name);
+                if prev.exists() {
+                    if let Err(e) = fs::rename(&prev, &current) {
+                        println!("Failed: cannot restore {} ({e})", current.display());
+                        return None;
+                    }
+                }
+            }
+        }
+        let Ok((mut child, _)) = start(bin, &self.folder, false) else {
+            println!("Failed: cannot restart the previous workerd");
+            return None;
+        };
+        let Ok(admin) = Admin::new(self.admin_port, self.token.clone()) else {
+            forget_child();
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        if wait_for_admin(&admin, &mut child, Duration::from_secs(30)).is_err() {
+            forget_child();
+            let _ = child.kill();
+            let _ = child.wait();
+            println!("Failed: the previous workerd did not answer when restored");
+            return None;
+        }
+        match admin.post_within("/ready", String::new(), SHORT_WAIT) {
+            Ok((200, _)) => {}
+            _ => {
+                forget_child();
+                let _ = child.kill();
+                let _ = child.wait();
+                println!("Failed: the previous workerd did not take the ready signal when restored");
+                return None;
+            }
+        }
+        if let Err(e) = write_private(&admin_file.0, &self.admin_text) {
+            forget_child();
+            let _ = child.kill();
+            let _ = child.wait();
+            println!("Failed: cannot write {} ({e})", admin_file.0.display());
+            return None;
+        }
+        Some(Live {
+            child,
+            admin_file,
+            signature: self.signature,
+            admin_port: self.admin_port,
+            token: self.token,
+            admin_text: self.admin_text,
+        })
+    }
+}
+
+enum AdminWaitError {
+    Exited(std::process::ExitStatus),
+    Timeout,
+    Io(String),
+}
+
+fn wait_for_admin(admin: &Admin, child: &mut Child, timeout: Duration) -> Result<(), AdminWaitError> {
+    let began = Instant::now();
+    // Each try gives up after 2 seconds: a port that takes the connection and never answers must not outlast the 30
+    while admin.post_within("/", String::new(), Duration::from_secs(2)).is_err() {
+        if let Some(status) = child.try_wait().map_err(|e| AdminWaitError::Io(format!("cannot watch workerd ({e})")))? {
+            return Err(AdminWaitError::Exited(status));
+        }
+        if began.elapsed() > timeout {
+            return Err(AdminWaitError::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// How long a stopping workerd is given after SIGTERM before SIGKILL.
@@ -1316,7 +1560,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Err(e) => return Err(format!("cannot read {} ({e})", vars_file.display())),
     };
     let local_names: Vec<&str> = local.iter().map(|(n, _)| n.as_str()).collect();
-    let Some(Built { me, mode, modules, main_module, public }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, |me, mode| unsupported(me, mode, &local_names))? else {
+    let Some(Built { me, mode, modules, main_module, public, record }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, |me, mode| unsupported(me, mode, &local_names))? else {
         return Ok(Launched::No);
     };
     const STOPPED: &str = "Nothing was started";
@@ -1326,11 +1570,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         return Ok(Launched::No);
     }
     // What this build is, for telling it from the one served now: the build record (configuration, Worker files,
-    // public files), the local secret values, and the migration files
+    // public files) computed once in built_for_dev, the local secret values, and the migration files
     let signature = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let record = crate::record::Record::of(&mode, &me, &modules, public.as_ref().map(|(entries, headers, redirects)| (entries.as_slice(), headers.as_deref(), redirects.as_deref())));
         format!("{record:?}").hash(&mut hasher);
         local.hash(&mut hasher);
         for (file, _) in snapshot(&[dir.join("db").join("migrations")]) {
@@ -1340,6 +1583,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         hasher.finish()
     };
     if live.as_ref().is_some_and(|running| running.signature == signature) {
+        // The live server already verified this exact build; refresh the build record that built_for_dev removed
+        if !no_build {
+            record.write(&dir)?;
+        }
         println!("Built: the same as what is served now (nothing a visitor or the Worker sees changed). It keeps running");
         return Ok(Launched::Same);
     }
@@ -1413,8 +1660,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if live.is_some() {
         stage()?;
     }
-    // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
+    // A new build takes the place of the version served until now: that one is stopped first (same port, same storage).
+    // Its metadata and on-disk files are preserved so a failed manifest check or startup restores the previous server.
     let replacing = live.is_some();
+    let mut backup = live.as_ref().map(|old| Backup::from_live(folder.clone(), old));
     if let Some(old) = live.take() {
         old.stop();
     }
@@ -1433,6 +1682,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
+    }
+    if let Some(ref mut b) = backup {
+        b.save_files()?;
     }
     let worker = folder.join("worker");
     if worker.exists() {
@@ -1478,6 +1730,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
     let token = token();
+    let manifest_check_token = if no_build { None } else { Some(manifest_check::value()?) };
     let plan = Plan {
         port,
         admin_port,
@@ -1501,6 +1754,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         consumers: consumers.clone(),
         classes: classes.iter().filter_map(|c| match &c.state { target::ObjectClassState::Live { storage } => Some((c.name.clone(), storage == "sqlite")), _ => None }).collect(),
         objects: objects.clone(),
+        manifest_check: manifest_check_token.clone(),
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
@@ -1509,34 +1763,88 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let _ = fs::remove_file(&admin_file.0);
     let admin_text = format!("{{\"port\":{admin_port},\"token\":{},\"pid\":{}}}\n", json_string(&plan.token), std::process::id());
 
-    let mut child = start(&bin, &folder)?;
-    let admin = Admin {
-        // The wait is set per request (post, post_within)
-        client: reqwest::blocking::Client::builder().no_proxy().build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?,
-        base: format!("http://127.0.0.1:{admin_port}"),
-        token,
+    let (mut child, mut stderr_capture) = start(&bin, &folder, manifest_check_token.is_some())?;
+    let admin = Admin::new(admin_port, token.clone())?;
+    let mut rollback = |backup: Option<Backup>, admin_file: AdminFile| {
+        if let Some(b) = backup {
+            *live = b.restore(&bin, admin_file);
+        }
     };
-    let stop = |child: &mut Child, why: String| {
+    let mut stop = |child: &mut Child, capture: Option<StderrCapture>, backup: Option<Backup>, admin_file: AdminFile, why: String| {
         // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
         forget_child();
         let _ = child.kill();
         let _ = child.wait();
+        if let Some(c) = capture {
+            let _ = c.finish();
+        }
         println!("Failed: {why}. The local server was stopped");
+        rollback(backup, admin_file);
         Ok(Launched::No)
     };
     // Up when the admin door answers (any answer: this request names no database)
-    let began = Instant::now();
-    // Each try gives up after 2 seconds: a port that takes the connection and never answers must not outlast the 30
-    while admin.post_within("/", String::new(), Duration::from_secs(2)).is_err() {
-        if let Some(status) = child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
+    match wait_for_admin(&admin, &mut child, Duration::from_secs(30)) {
+        Ok(()) => {}
+        Err(AdminWaitError::Exited(status)) => {
             forget_child();
-            println!("Failed: workerd stopped while starting ({status}); its message is above");
+            let log = stderr_capture.take().map(StderrCapture::finish).unwrap_or_default();
+            if let Some(msg) = manifest_check::panic_message(&log) {
+                deploy::report_manifest_outcome(manifest_check::Outcome::Stopped(msg), STOPPED);
+            } else {
+                println!("Failed: workerd stopped while starting ({status}); its message is above");
+            }
+            rollback(backup, admin_file);
             return Ok(Launched::No);
         }
-        if began.elapsed() > Duration::from_secs(30) {
-            return stop(&mut child, "workerd did not answer within 30 seconds".to_string());
+        Err(AdminWaitError::Timeout) => {
+            return stop(&mut child, stderr_capture.take(), backup, admin_file, "workerd did not answer within 30 seconds".to_string());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        Err(AdminWaitError::Io(e)) => {
+            forget_child();
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(c) = stderr_capture.take() {
+                let _ = c.finish();
+            }
+            rollback(backup, admin_file);
+            return Err(e);
+        }
+    }
+    // Verify the manifest inside this dev workerd before running migrations, opening traffic, or writing the build record
+    if let Some(expected) = manifest_check_token {
+        let answer = admin.manifest_check(manifest_check::TIMEOUT);
+        match answer {
+            Ok((200, body)) if body == expected => {
+                if let Some(c) = stderr_capture.take() {
+                    c.release();
+                }
+                deploy::report_manifest_outcome(manifest_check::Outcome::Passed, STOPPED);
+                record.write(&dir)?;
+            }
+            other => {
+                forget_child();
+                let _ = child.kill();
+                let ended = child.wait();
+                let log = stderr_capture.take().map(StderrCapture::finish).unwrap_or_default();
+                let outcome = if let Some(message) = manifest_check::panic_message(&log) {
+                    manifest_check::Outcome::Stopped(message)
+                } else {
+                    let why = match other {
+                        Ok((200, _)) => "the Worker answered the check with a value that is not the one this check gave it".to_string(),
+                        Ok((status, _)) => format!("the Worker answered the check with status {status}, not 200"),
+                        Err(ManifestAskError::Timeout) => format!("the Worker did not answer within {} seconds", manifest_check::TIMEOUT.as_secs()),
+                        Err(ManifestAskError::Other(e)) => match ended {
+                            Ok(status) => format!("workerd ended ({status}) before the Worker answered ({e})"),
+                            Err(_) => format!("the request to the Worker failed ({e})"),
+                        },
+                    };
+                    manifest_check::Outcome::Failed(manifest_check::with_log(why, &log))
+                };
+                deploy::report_manifest_outcome(outcome, STOPPED);
+                rollback(backup, admin_file);
+                return Ok(Launched::No);
+            }
+        }
     }
     let mut lines: BTreeMap<&str, String> = BTreeMap::new();
     for binding in &d1_names {
@@ -1544,7 +1852,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         let note = if from.is_dir() {
             match migrate(&admin, binding, &from) {
                 Ok((now, before)) => format!("{now} migration file(s) applied now, {before} before"),
-                Err(why) => return stop(&mut child, format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
+                Err(why) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
             }
         } else {
             format!("no folder db/migrations/{binding}: no tables were made")
@@ -1555,12 +1863,16 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // What the front made of _redirects comes back with the answer
     let redirect_note: Option<Json> = match admin.post_within("/ready", String::new(), SHORT_WAIT) {
         Ok((200, text)) => Json::parse(&text),
-        Ok((status, text)) => return stop(&mut child, format!("the local server did not take the ready signal ({status} {})", text.trim())),
-        Err(why) => return stop(&mut child, format!("the local server did not take the ready signal ({why})")),
+        Ok((status, text)) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("the local server did not take the ready signal ({status} {})", text.trim())),
+        Err(why) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("the local server did not take the ready signal ({why})")),
     };
     // Only now can hermet dev d1, kv, r2 and cron find this run: not while the tables were being made
     if let Err(e) = write_private(&admin_file.0, &admin_text) {
-        return stop(&mut child, format!("cannot write {} ({e})", admin_file.0.display()));
+        let why = format!("cannot write {} ({e})", admin_file.0.display());
+        return stop(&mut child, stderr_capture.take(), backup, admin_file, why);
+    }
+    if let Some(b) = backup {
+        b.cleanup();
     }
     println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
     for binding in &d1_names {
@@ -1632,7 +1944,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, admin_file, signature });
+    *live = Some(Live { child, admin_file, signature, admin_port, token, admin_text });
     Ok(Launched::New)
 }
 
@@ -1855,6 +2167,7 @@ mod tests {
             ],
             classes: vec![("Counter".to_string(), true), ("Legacy".to_string(), false)],
             objects: vec![("COUNTER".to_string(), "Counter".to_string())],
+            manifest_check: None,
         }
     }
 
@@ -1982,6 +2295,22 @@ mod tests {
         assert!(config(&Plan { modules: vec!["data.txt".to_string()], ..plan() }).unwrap_err().contains("data.txt"));
     }
 
+    #[test]
+    fn configuration_with_manifest_check_wires_admin_only() {
+        let without = config(&plan()).unwrap();
+        assert!(!without.contains("\"MANIFEST_CHECK\""));
+        assert!(!without.contains("MANIFEST_CHECK_PATH"));
+
+        let with = config(&Plan { manifest_check: Some("0123456789abcdef0123456789abcdef".to_string()), ..plan() }).unwrap();
+        let front = with.split("const front :Workerd.Worker").nth(1).unwrap().split("const admin :Workerd.Worker").next().unwrap();
+        let admin = with.split("const admin :Workerd.Worker").nth(1).unwrap().split("const site :Workerd.Worker").next().unwrap();
+        let site = with.split("const site :Workerd.Worker").nth(1).unwrap();
+        assert!(!front.contains("MANIFEST_CHECK"), "{front}");
+        assert!(admin.contains("(name = \"MANIFEST_CHECK\", service = (name = \"site\", entrypoint = \"SharedRenderer\"))"), "{admin}");
+        assert!(admin.contains(&format!("(name = \"MANIFEST_CHECK_PATH\", text = \"{}\")", hermet_syntax::MANIFEST_CHECK_PATH)), "{admin}");
+        assert!(site.contains("(name = \"HERMET_MANIFEST_CHECK\", text = \"0123456789abcdef0123456789abcdef\")"), "{site}");
+    }
+
     fn resolved(build: &str, extra: &str, assets: &str) -> target::Resolved {
         let text = format!(r#"{{"mode":"default","wrangler":{{"name":"x","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"{build}"}}{extra}}},"assets":{{{assets}}}}}"#);
         target::Resolved::from_config_json(&text, true).unwrap()
@@ -2020,6 +2349,8 @@ mod tests {
         }
         // The name of the binding Hermet adds (the Worker's version) is not for a local value either
         assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
+        // Nor is the binding Hermet uses for the manifest check
+        assert!(said(resolved(WORKER, "", ""), &["HERMET_MANIFEST_CHECK"]).unwrap().contains(".dev.vars sets HERMET_MANIFEST_CHECK, which is the name of Hermet's own binding"));
         // Static generation is served (2026-11-29): its pages are public files
         assert_eq!(said(resolved("hermet-prerender", "", ""), &[]), None);
         // Public-file options the front does not follow

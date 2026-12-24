@@ -168,34 +168,71 @@ if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; f
 ";
 
 const WORKERD: &str = r#"#!/usr/bin/env python3
-import os, re, socket, sys, time
+import http.server, os, re, socket, sys, time
 if sys.argv[1:] == ["--version"]:
     print("workerd 2026-12-07")
     sys.exit(0)
 config = open("config.capnp").read()
 value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
-# The check runs in a folder of its own in .hermet/manifest-check of the site
+# Both .hermet/manifest-check/<rand>/ and .hermet/dev/<mode>/ sit three levels below the site folder
 site = os.path.join("..", "..", "..")
-fd = int([a for a in sys.argv if a.startswith("--socket-fd=check=")][0].split("=")[2])
-s = socket.socket(fileno=fd)
-conn, _ = s.accept()
-req = b""
-while b"\r\n\r\n" not in req:
-    req += conn.recv(4096)
-status, body = 200, value
-if os.path.exists(os.path.join(site, "manifest-panics")):
-    print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a, declared earlier\n    at stack", file=sys.stderr, flush=True)
-    status, body = 500, "Internal Server Error"
-elif os.path.exists(os.path.join(site, "manifest-answers-wrong")):
-    body = "0" * 32
-elif os.path.exists(os.path.join(site, "manifest-redirects")):
-    status, body = 307, ""
-if os.path.exists(os.path.join(site, "files-change-during-the-check")):
-    open(os.path.join(site, "build", "index.js"), "a").write("// changed while the check ran\n")
-extra = "location: http://127.0.0.1:9/elsewhere\r\n" if status == 307 else ""
-conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
-conn.close()
-time.sleep(600)
+def manifest_answer():
+    status, body = 200, value
+    if os.path.exists(os.path.join(site, "manifest-panics")):
+        print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a, declared earlier\n    at stack", file=sys.stderr, flush=True)
+        status, body = 500, "Internal Server Error"
+    elif os.path.exists(os.path.join(site, "manifest-answers-wrong")):
+        body = "0" * 32
+    elif os.path.exists(os.path.join(site, "manifest-redirects")):
+        status, body = 307, ""
+    if os.path.exists(os.path.join(site, "files-change-during-the-check")):
+        open(os.path.join(site, "build", "index.js"), "a").write("// changed while the check ran\n")
+    return status, body
+
+check_fds = [a for a in sys.argv if a.startswith("--socket-fd=check=")]
+if check_fds:
+    fd = int(check_fds[0].split("=")[2])
+    s = socket.socket(fileno=fd)
+    conn, _ = s.accept()
+    req = b""
+    while b"\r\n\r\n" not in req:
+        req += conn.recv(4096)
+    status, body = manifest_answer()
+    extra = "location: http://127.0.0.1:9/elsewhere\r\n" if status == 307 else ""
+    conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
+    conn.close()
+    time.sleep(600)
+else:
+    port = int(re.search(r'name = "admin", address = "127\.0\.0\.1:(\d+)"', config).group(1))
+    token = re.search(r'name = "TOKEN", text = "([^"]+)"', config).group(1)
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            if self.headers.get("x-hermet-dev-token") != token:
+                self.send_response(403)
+                self.end_headers()
+                return
+            if self.path == "/manifest-check":
+                status, body = manifest_answer()
+                self.send_response(status)
+                if status == 307:
+                    self.send_header("location", "http://127.0.0.1:9/elsewhere")
+                data = body.encode()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            body = b"hermet dev\n" if self.path == "/whoami" else b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args):
+            pass
+    http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 "#;
 
 /// Writes the stand-in tools, once per test process (the tests run in parallel threads).
@@ -1744,20 +1781,32 @@ pub async fn never_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) 
     fs::write(&lib, &lib_text).unwrap();
     fs::write(&manifest, &manifest_text).unwrap();
 
-    // Through the Gate, with the check's binding set, the path is a 404 without the value
+    // HERMET_MANIFEST_CHECK is forbidden in .dev.vars, and through the Gate (with hermet dev's own check binding set),
+    // the check's path is a 404 that does not leak the binding value
     let value = "0123456789abcdef0123456789abcdef";
-    fs::write(site.join(".dev.vars"), format!("{}={value}\n", "HERMET_MANIFEST_CHECK")).unwrap();
+    fs::write(site.join(".dev.vars"), format!("HERMET_MANIFEST_CHECK={value}\n")).unwrap();
+    let (status, output) = run("hermet dev --no-watch", "dev-vars-refused.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(output.contains(".dev.vars sets HERMET_MANIFEST_CHECK"), "{output}");
+    fs::remove_file(site.join(".dev.vars")).unwrap();
+
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let log = base.join("gate.log");
     let mut child = shell(&format!("export CARGO_TERM_COLOR=never; hermet dev --no-watch --port {port}"), &site, &repo, &log);
     let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
     let check = home.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/2"));
+    let dev_config = fs::read_to_string(site.join(".hermet/dev/default/config.capnp")).unwrap_or_default();
     stop(child);
     let output = fs::read_to_string(&log).unwrap_or_default();
-    assert!(home.is_some() && output.contains(".dev.vars: HERMET_MANIFEST_CHECK"), "{output}");
+    assert!(home.is_some() && !check_folder.exists(), "{output}");
     let (status, body) = check.unwrap_or_else(|| panic!("no answer:\n{output}"));
-    assert!(status.contains(" 404") && !body.contains(value), "{status} {body}\n{output}");
-    fs::remove_file(site.join(".dev.vars")).unwrap();
+    let token = dev_config
+        .split("name = \"HERMET_MANIFEST_CHECK\", text = \"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_default();
+    assert!(!token.is_empty() && token != "hermet-dev", "{dev_config}");
+    assert!(status.contains(" 404") && !body.contains(token), "{status} {body}\n{output}");
 
     // Mistakes the manifest stops on. Only in the Worker's code: check --full passes them, the build names them
     let only_in_worker = |path: &str| format!("        .page(Page::at(if cfg!(target_arch = \"wasm32\") {{ \"{path}\" }} else {{ \"/elsewhere\" }}, home::load).layout(layout(\"X\")).until_deploy())\n");
