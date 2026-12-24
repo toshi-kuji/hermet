@@ -15,7 +15,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | [One visitor's data stays out of HTML that is shared](#shared-html) | Repeatable check, which is also run on Workers broken on purpose |
 | [The code of a shared page cannot ask who the visitor is](#shared-load) | Tests in CI |
 | [Who may open a page, a form or an API is decided first](#who-may-open) | Tests in CI |
-| [Another website cannot send a visitor's form](#other-sites) | Tests in CI |
+| [Another website cannot send a visitor's form or call the site's private APIs](#other-sites) | Tests in CI |
 | [Text from data stays text](#escaping) | Tests in CI |
 | [Only the scripts of the build run in a page](#page-scripts) | Tests in CI |
 | [Known vulnerabilities in dependencies](#dependencies) | **Not verified** |
@@ -40,8 +40,8 @@ The site's own code, the people who can deploy it, and Cloudflare are trusted. H
 | From | To | What passes |
 |---|---|---|
 | Browser | Gate | Every request the Worker handles arrives here, in front of the cache. The Gate decides who may have a page, a form or an API before the site's handler runs. |
-| Gate | Shared Renderer | The Gate makes a new request with the path alone: no query, headers or cookies. Beside it go only the names a copy is cached under, which are the Worker's version and, for a page rendered once per member type, that type. |
-| Shared Renderer | Shared cache | What the Shared Renderer returns is kept and given to everyone who may open the page. Server Islands are rendered in the Gate at each request, and are never in it. |
+| Gate | Shared Renderer | To have something rendered, the Gate makes a new request with the path alone: no query, headers or cookies. Only for a file that is the same for everyone (a `File` at `shared(…)`) does the `Range` of the request go with it. |
+| Shared Renderer | Shared cache | What the Shared Renderer returns is kept under its path and the Worker's version and, for a page rendered once per member type, that type. It is given to everyone who may open the page. A public page with `.keep_across_deploys(version)` has another key in place of the Worker's version: the site's files, policy and templates, the version the site gave the page, how long it is kept, and the names of its Server Islands. Server Islands are rendered in the Gate at each request, and what they show is never in the cache. |
 | Site's data | Page | The Shared Renderer reads only the databases and stores that the site names as shared data. Text from them is escaped where it goes into HTML. |
 
 ## Properties
@@ -86,7 +86,7 @@ The same command runs it on Workers that are broken on purpose, and fails if the
 **Not verified:**
 
 - The check runs the built Worker in workerd on one machine, with the stand-in for Cloudflare's cache that `hermet dev` uses. No automated check runs on Cloudflare.
-- The three people are told apart by Cloudflare Access. Pages for the site's own members (`only_for`) are tested in CI, but are not part of this check.
+- The three people are told apart by Cloudflare Access. Pages for the site's own members (`only_for`) are not part of this check.
 
 <a id="shared-load"></a>
 ### The code of a shared page cannot ask who the visitor is
@@ -140,7 +140,8 @@ Where the site writes `only_for`, `logged_in` or `cloudflare_access`, a visitor 
 **Tests:**
 
 - [`examples/knowledge-base/tests/only-for.py`](../examples/knowledge-base/tests/only-for.py): Guests, members of another type and members who are allowed call APIs; the handlers count how often they ran.
-- [`examples/shop/tests/members.cjs`](../examples/shop/tests/members.cjs): The same for pages, in a browser.
+- [`examples/shop/tests/direct.cjs`](../examples/shop/tests/direct.cjs): Pages for members: a guest is sent to the login page, and each member type gets its own page.
+- [`examples/shop/tests/islands.cjs`](../examples/shop/tests/islands.cjs): A member of another type gets 403 for a page, and its Server Islands do not run.
 - [`examples/access-checks/tests/verify.mjs`](../examples/access-checks/tests/verify.mjs): Tokens of Cloudflare Access that are missing, changed, expired, or for another application.
 
 **Not verified:**
@@ -148,11 +149,11 @@ Where the site writes `only_for`, `logged_in` or `cloudflare_access`, a visitor 
 - These tests run in CI on a local Worker, not on Cloudflare.
 
 <a id="other-sites"></a>
-### Another website cannot send a visitor's form
+### Another website cannot send a visitor's form or call the site's private APIs
 
 `other-sites` · Tests in CI
 
-A POST that a browser sends from a page of another site gets 403 before the handler runs. So does a request to an `Api::get` from another site.
+A POST that a browser sends to a form or an `Api::post` from a page of another site gets 403 before the handler runs. So does a request to an `Api::get` that is answered for each visitor: a path alone, `logged_in(…)`, `only_for(…)` and `cloudflare_access(…)`.
 
 **How.** The Gate reads `Sec-Fetch-Site`, or `Origin` where a browser does not send it. A body over 64 KiB is refused, also when the request does not say how long it is.
 
@@ -166,13 +167,18 @@ A POST that a browser sends from a page of another site gets 403 before the hand
 - Do not change data when a page or an `Api::get` is only read.
 - Webhooks are for other servers. They are accepted by their signature, and not by this rule.
 
+**Known limits:**
+
+- An `Api::get` at `shared(…)` or `bundled(…)` is public, like `robots.txt` or `sitemap.xml`. It answers requests from other sites too. Its answer is the same for everyone, and its handler has no session, cookie or query.
+
 **In the code:** [`crates/hermet/src/http.rs`](../crates/hermet/src/http.rs)
 
 **Tests:**
 
 - [`crates/hermet/src/http.rs`](../crates/hermet/src/http.rs): A table of methods, `Sec-Fetch-Site` and `Origin`, with who passes.
 - [`examples/shop/tests/forms.cjs`](../examples/shop/tests/forms.cjs): A page on another site sends the shop's form in a browser, and the cart does not grow.
-- [`examples/shop/tests/body-limit.cjs`](../examples/shop/tests/body-limit.cjs): Bodies over the limit, with a length and without one.
+- [`examples/knowledge-base/tests/only-for.py`](../examples/knowledge-base/tests/only-for.py): An `Api::post` and an `Api::get` at `only_for(…)`, called from another site with the cookie of a member who is allowed.
+- [`examples/shop/tests/body-limit.cjs`](../examples/shop/tests/body-limit.cjs): Bodies over the limit, with a length and without one. CI does not run it: it is run by hand.
 
 **Not verified:**
 
@@ -201,7 +207,7 @@ Text that a template puts into HTML cannot add a tag, an attribute or a script t
 
 - [`crates/hermet/tests/template.rs`](../crates/hermet/tests/template.rs): Values with tags and quotes in text and in attributes.
 - [`crates/hermet/tests/v11_browser.cjs`](../crates/hermet/tests/v11_browser.cjs): 20,000 generated cases, rendered with harmless and with hostile values: Chromium must build the same elements from both.
-- [`crates/hermet-syntax/tests/trusted_browser.cjs`](../crates/hermet-syntax/tests/trusted_browser.cjs): 60,000 generated pieces of HTML: Chromium must read what passed as the check did.
+- [`crates/hermet-syntax/tests/trusted_browser.cjs`](../crates/hermet-syntax/tests/trusted_browser.cjs): 60,000 generated pieces of HTML: Chromium must read what passed as the check did. CI does not run it: it is run by hand.
 
 **Not verified:**
 
@@ -235,7 +241,7 @@ A page is sent with a Content-Security-Policy that names each script and each st
 
 - [`examples/markdown/tests/browser.cjs`](../examples/markdown/tests/browser.cjs): Chromium stops a script that the policy of the page does not name.
 - [`crates/hermet-syntax/src/prerender.rs`](../crates/hermet-syntax/src/prerender.rs): A generated page is not published without its policy.
-- [`crates/hermet-build/tests/sw_policy_browser.cjs`](../crates/hermet-build/tests/sw_policy_browser.cjs): The one Trusted Types policy of a site with a Service Worker cannot be taken by another script.
+- [`crates/hermet-build/tests/sw_policy_browser.cjs`](../crates/hermet-build/tests/sw_policy_browser.cjs): On a site with a Service Worker, another script cannot take its Trusted Types policy, and `innerHTML` still refuses a string.
 
 **Not verified:**
 
