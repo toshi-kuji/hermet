@@ -63,7 +63,7 @@ hermet agents
 | 棚の持ち主だけに星を見せる | `server.html` | `src/pages/shelf.rs` の `mine` |
 | 会員だけにフォームを使ってもらう | `members.html` と `forms.html` | `src/manifest.rs` で送信先に付けた `.only_for` |
 
-細かな条件は、同じ版の `hermet/README.md` や `hermet/examples` に戻って確かめます。たとえば「棚の表示で困っています」と言うときには、どのサンプルの話かも添えましょう。`publication` に `shelf.rs` はありません。棚を作ったのは `signin` のほうです。
+細かな条件は、同じ版の `hermet/README.md` や `hermet/examples` に戻って確かめます。たとえば「棚の表示で困っています」と言うときには、どのサンプルの話かも添えましょう。`publication` に `shelf.rs` はありません。棚を作ったのは `login` のほうです。
 
 ### 案内をどこに置く？
 
