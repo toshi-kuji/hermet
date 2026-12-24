@@ -2,7 +2,7 @@
 //! same for everyone; what differs per user or per request (who is logged in, a cart) goes in a Server Island.
 //! `home.rs` wires `render` to the placeholder `data-island="visit"` in `home.html`.
 
-use hermet::{GetDeps, Result, RouteParams, Session};
+use hermet::{context, Result};
 
 pub struct VisitView {
     at: String,
@@ -10,8 +10,8 @@ pub struct VisitView {
 hermet::template!(VisitView, "components/visit.html");
 
 /// Called for each request of a page that has the placeholder.
-/// `deps` gives the storage the site connects to, and `session` is who is logged in (always `None` here: this site
-/// has no login yet). This one only reads the time.
-pub async fn render(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<VisitView> {
+/// `ctx.bindings()` gives the storage the site connects to, and `ctx.session()` is who is logged in (always `None` here:
+/// this site has no login yet). This one only reads the time.
+pub async fn render(_ctx: context::ServerIsland) -> Result<VisitView> {
     Ok(VisitView { at: worker::Date::now().to_string() })
 }

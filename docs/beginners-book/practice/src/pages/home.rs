@@ -2,7 +2,7 @@
 //! The Worker calls `load` when the page is first asked for, and the HTML is cached until the next deploy.
 //! This file has the view (what the HTML shows) and `load`, which makes it.
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{context, Markup, Result};
 
 use crate::components::{visit, Counter};
 
@@ -21,10 +21,11 @@ struct Step {
 }
 hermet::template!(Step, "pages/home/step.html");
 
-/// `load` takes only the parts of the path, so it can read only what is deployed with the code. To read a database,
-/// take `Shared` too and choose `.cache(…)` in the manifest.
+/// `context::BundledPage` gives only the parts of the path (`ctx.params()`), so `load` can read only what is deployed
+/// with the code. To read a database, take `context::Page` (it has `ctx.shared()` too) and choose `.cache(…)` in the
+/// manifest.
 /// `Ok(None)` would be a 404: for a page whose path has a part (`/posts/{id}`) and nothing by that name.
-pub async fn load(_params: RouteParams) -> Result<Option<HomeView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
     let steps = [
         "Change this page: src/pages/home.rs and src/pages/home.html.",
         "Add a page: src/manifest.rs.",
