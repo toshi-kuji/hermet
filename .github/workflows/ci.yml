@@ -251,6 +251,10 @@ jobs:
       - name: Shop - the body limit (tests/body-limit.cjs)
         working-directory: examples/shop
         run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/body-limit.cjs
+      # A session written back to KV after a logout stays refused; a shorter TTL applies to the sessions from before it
+      - name: Shop - a session after a logout and after a shorter TTL (tests/session-race.cjs, tests/session-ttl.cjs)
+        working-directory: examples/shop
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/session-race.cjs && node tests/session-ttl.cjs'
       - name: Shop - duplicate Islands and the forms of a page's load in the local-checks build
         working-directory: examples/shop
         env:
