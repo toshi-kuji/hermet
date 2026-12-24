@@ -1,5 +1,6 @@
 //! Native render program only. Keep the printable figures in the manuscripts.
 //! A caption alone is not enough: the book numbers tables and transcripts too.
+use hermet::markdown::Image;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use std::{collections::BTreeMap, fmt::Write, fs, io, path::Path};
 use unicode_width::UnicodeWidthChar;
@@ -10,6 +11,7 @@ const DIAGRAMS: &str = include_str!("diagrams.txt");
 pub struct Figures {
     // The illustrated figures have their own artwork in art/figures.
     files: BTreeMap<String, Option<String>>,
+    images: BTreeMap<String, Image>,
 }
 
 impl Figures {
@@ -47,32 +49,36 @@ impl Figures {
                 continue;
             };
             let name = format!("{lang}-{id}");
-            let (images, svg) = if let Some(alt) = illustration(lang, id) {
-                (
-                    format!(
-                        "![{alt}](/figures/{name}-wide.svg)![{alt}](/figures/{name}-small.svg)"
-                    ),
-                    None,
-                )
+            let (alt, file, image, svg) = if let Some(alt) = illustration(lang, id) {
+                let wide = format!("{name}-wide.svg");
+                let small = format!("{name}-small.svg");
+                let (w, h) = svg_dimensions(&wide).map_err(io::Error::other)?;
+                let (sw, sh) = svg_dimensions(&small).map_err(io::Error::other)?;
+                let image = Image::new(w, h).small(700, format!("/figures/{small}"), sw, sh);
+                (alt.to_owned(), wide, image, None)
             } else {
-                let alt = alternative(source);
-                (
-                    format!("![{alt}](/figures/{name}.svg)"),
-                    Some(draw(source, lang)),
-                )
+                let (svg, w, h) = draw(source, lang);
+                let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
+                (alternative(source), format!("{name}.svg"), image, Some(svg))
             };
+            let path = format!("/figures/{file}");
+            self.images.insert(path.clone(), image.lazy());
             if self.files.insert(name, svg).is_some() {
                 return Err(io::Error::other(format!("duplicate diagram {id}")));
             }
             out.push_str(&body[cursor..range.start]);
-            write!(out, "{images}\n\n**{prefix}{id}** ").unwrap();
+            write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
             cursor = body.len() - caption.len();
         }
         out.push_str(&body[cursor..]);
         Ok(out)
     }
 
-    pub fn write(self, root: &Path) -> io::Result<()> {
+    pub fn image(&self, path: &str) -> Option<Image> {
+        self.images.get(path).cloned()
+    }
+
+    pub fn write(&self, root: &Path) -> io::Result<()> {
         let artwork = Path::new(env!("CARGO_MANIFEST_DIR")).join("art/figures");
         let dir = root.join("figures");
         fs::create_dir_all(&dir)?;
@@ -95,6 +101,46 @@ impl Figures {
         }
         Ok(())
     }
+}
+
+fn parse_view_box(svg: &str) -> Result<(u32, u32), String> {
+    let start = svg.find("<svg").ok_or("missing <svg> start tag")?;
+    let end = svg[start..]
+        .find('>')
+        .map(|off| start + off)
+        .ok_or("unclosed <svg> start tag")?;
+    let tag = &svg[start..end];
+    let attr = tag
+        .find("viewBox=\"")
+        .ok_or("missing viewBox attribute on <svg>")?;
+    let val_start = attr + "viewBox=\"".len();
+    let val_len = tag[val_start..]
+        .find('"')
+        .ok_or("unclosed viewBox attribute")?;
+    let parts: Vec<&str> = tag[val_start..val_start + val_len]
+        .split_ascii_whitespace()
+        .collect();
+    if parts.len() != 4 {
+        return Err(format!("invalid viewBox: {:?}", &tag[val_start..val_start + val_len]));
+    }
+    let w: u32 = parts[2]
+        .parse()
+        .map_err(|_| format!("non-integer viewBox width: {:?}", parts[2]))?;
+    let h: u32 = parts[3]
+        .parse()
+        .map_err(|_| format!("non-integer viewBox height: {:?}", parts[3]))?;
+    if w == 0 || h == 0 || w > 9999 || h > 9999 {
+        return Err(format!("viewBox dimensions out of range: {w}x{h}"));
+    }
+    Ok((w, h))
+}
+
+fn svg_dimensions(file: &str) -> Result<(u32, u32), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("art/figures")
+        .join(file);
+    let svg = fs::read_to_string(&path).map_err(|e| format!("art/figures/{file}: {e}"))?;
+    parse_view_box(&svg).map_err(|e| format!("art/figures/{file}: {e}"))
 }
 
 fn illustration(lang: &str, id: &str) -> Option<&'static str> {
@@ -189,7 +235,7 @@ fn width(label: &str) -> usize {
         * CELL
 }
 
-fn draw(source: &str, lang: &str) -> String {
+fn draw(source: &str, lang: &str) -> (String, usize, usize) {
     let lines = source.lines().collect::<Vec<_>>();
     let w = lines.iter().map(|s| width(s.trim_end())).max().unwrap_or(0) + 2 * PAD;
     let h = lines.len() * ROW + 2 * PAD;
@@ -261,7 +307,7 @@ fn draw(source: &str, lang: &str) -> String {
         }
     }
     svg.push_str("</svg>");
-    svg
+    (svg, w, h)
 }
 
 // Coordinates start on the left edge, halfway down a 9 by 30 cell.
@@ -344,4 +390,16 @@ plain text
         assert_eq!(width("本A"), 3 * CELL);
         assert!(figures.illustrate(ja, "ja").is_err());
     }
+    #[test]
+    fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
+        assert_eq!(
+            parse_view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 468">"#),
+            Ok((740, 468)),
+        );
+        assert!(parse_view_box("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 740.5 468\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 0 468\"></svg>").is_err());
+        assert!(parse_view_box("<svg viewBox=\"0 0 10000 468\"></svg>").is_err());
+    }
+
 }

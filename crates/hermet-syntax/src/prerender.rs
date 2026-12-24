@@ -1522,7 +1522,7 @@ pub fn headers_problems(text: &str) -> Vec<String> {
 /// `exists` tells whether a file exists at a relative path in the public directory (`guide/a/index.html` etc.).
 /// - There is a rule for exactly `url`, and it attaches `content-security-policy`
 /// - The hashes of executed `<script>` (no `src`, JavaScript type) and `<style>` contents in the page are in the CSP `script-src` and `style-src`
-/// - Same-site files referenced by `<script src>`, `<link href>`, `<img src>`, `<source src>` exist. References are resolved against the page URL
+/// - Same-site files referenced by `<script src>`, `<link href>`, `<img src>`, `<source src>` and image candidates in `srcset` exist. References are resolved against the page URL
 ///   (`../` is allowed; it never goes outside the site and stops at `/`) and mapped to what Static Assets serves (the file, `.html`, `index.html`)
 ///
 /// Handles the HTML forms listed here, such as tag and attribute name case and quoting (names are case-insensitive, quotes are `"`, `'`, or none, comments are not read,
@@ -1573,15 +1573,54 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
             "link" => attr("href").map(|v| ("href", v)),
             _ => None,
         };
-        if let Some((name, value)) = reference {
+        let mut check = |name: &str, value: &str| {
             if let Some(rel) = resolve(url, value) {
                 if !servable(&rel, exists) {
                     out.push(format!("{url}: <{} {name}=\"{value}\"> refers to a file that does not exist (/{rel})", el.name));
                 }
             }
+        };
+        if let Some((name, value)) = reference {
+            check(name, value);
+        }
+        if matches!(el.name.as_str(), "img" | "source") {
+            if let Some(list) = attr("srcset") {
+                for candidate in srcset_urls(list) {
+                    check("srcset", candidate);
+                }
+            }
         }
     }
     out
+}
+
+/// Read candidate URLs without interpreting density or width descriptors. A comma may
+/// be part of a URL (including a data URL). Only trailing commas or commas after
+/// descriptors separate candidates. Keep commas inside parenthesized descriptors.
+fn srcset_urls(mut remaining: &str) -> impl Iterator<Item = &str> {
+    let space = |c: char| c.is_ascii_whitespace();
+    std::iter::from_fn(move || {
+        remaining = remaining.trim_start_matches(|c| c == ',' || space(c));
+        if remaining.is_empty() {
+            return None;
+        }
+        let end = remaining.find(space).unwrap_or(remaining.len());
+        let (token, rest) = remaining.split_at(end);
+        remaining = rest;
+        if !token.ends_with(',') {
+            let mut parens = false;
+            let separator = rest.find(|c| {
+                match c {
+                    '(' => parens = true,
+                    ')' => parens = false,
+                    _ => {}
+                }
+                c == ',' && !parens
+            });
+            remaining = separator.map_or("", |at| &rest[at + 1..]);
+        }
+        Some(token.trim_end_matches(','))
+    })
 }
 
 /// Whether a `<script>` is executed (no `type`, or a JavaScript MIME type, or `module`). Anything else (`application/json` etc.) is data and not subject to CSP.
@@ -1932,6 +1971,21 @@ mod tests {
         assert_eq!(rule_key("https://example.com:8443/a"), None);
         assert_eq!(rule_key("http://example.com/a"), None);
         assert_eq!(rule_key("/a/*/b/*"), None);
+    }
+
+    #[test]
+    fn responsive_images_check_local_candidates_including_the_small_source() {
+        let rules = served_rules("/a/\n  Content-Security-Policy: default-src 'none'\n", &["/a/".to_string()]);
+        let page = r#"<!doctype html><picture><source media="(max-width: 420px)" srcset="/images/nope.svg"><img src="/wide.svg" alt=""></picture>"#;
+        let problems = check_page("/a/", page, &rules, &|file| file == "wide.svg");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("srcset") && problems[0].contains("images/nope.svg"), "{problems:?}");
+        assert!(check_page("/a/", page, &rules, &|_| true).is_empty());
+        assert_eq!(srcset_urls(" /foo,bar.png, /b.png 2x, /c.png 3x").collect::<Vec<_>>(), ["/foo,bar.png", "/b.png", "/c.png"]);
+        let mixed = r#"<!doctype html><img src="/wide.svg" srcset="data:image/png;base64,AAAA 1x, ../medium.png?v=2 2x, https://example.com/a.png 3x, /large.png 4x" alt="">"#;
+        let problems = check_page("/a/", mixed, &rules, &|file| file == "wide.svg");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("medium.png") && problems[1].contains("large.png"));
     }
 
     /// The page CSP check also uses the rules actually in effect (if replaced by a later rule with the same URL, there is no CSP)

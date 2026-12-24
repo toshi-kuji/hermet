@@ -135,20 +135,60 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
       checkExamples(body, bookRef, url);
-      for (const [, file, alt] of body.matchAll(/<img src="\/figures\/([^"]+)" alt="([^"]*)"/g)) {
-        assert.ok(alt.trim(), url + " figure description");
+      const parseViewBox = (svg, file) => {
+        const match = svg.match(/<svg\b[^>]*\bviewBox="([^"]+)"/);
+        assert.ok(match, file + " viewBox");
+        const parts = match[1].trim().split(/\s+/);
+        assert.equal(parts.length, 4, file + " viewBox parts");
+        return [parts[2], parts[3]];
+      };
+      const checkSvg = (file, isArt) => {
         assert.ok(file.startsWith(lang + "-"), url + " " + file);
         assert.ok(!seen.has(file), "duplicate figure " + file);
         seen.add(file);
         const svg = read("figures/" + file);
-        if (/-(wide|small)\.svg$/.test(file)) {
+        if (isArt) {
           const source = fs.readFileSync(path.join(__dirname, "../art/figures", file), "utf8");
           assert.equal(svg, source, file + " artwork in the rendered site");
         }
         assert.ok(svg.includes(`lang="${lang}"`), file);
         assert.match(svg, /prefers-color-scheme:\s*dark/, file);
         assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bhref=/i, file);
+        return svg;
+      };
+      // No article may emit a standalone -small.svg <img> or two <img> tags for one illustrated figure.
+      assert.doesNotMatch(body, /<img\b[^>]*\bsrc="\/figures\/[^"]+-small\.svg"/, url + " must not emit -small.svg as <img>");
+      const picturePattern = /<div><picture><source media="\(max-width: 700px\)" srcset="\/figures\/([^"]+-small\.svg)" width="(\d+)" height="(\d+)"><img src="\/figures\/([^"]+-wide\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/picture><\/div>/g;
+      let pictureCount = 0;
+      for (const [, smallFile, smallW, smallH, wideFile, alt, wideW, wideH] of body.matchAll(picturePattern)) {
+        pictureCount += 1;
+        assert.ok(alt.trim(), url + " figure description");
+        assert.equal(
+          smallFile.slice(0, -"-small.svg".length),
+          wideFile.slice(0, -"-wide.svg".length),
+          url + " mismatched picture pair " + smallFile + " vs " + wideFile,
+        );
+        const smallSvg = checkSvg(smallFile, true);
+        const wideSvg = checkSvg(wideFile, true);
+        assert.deepEqual([smallW, smallH], parseViewBox(smallSvg, smallFile), smallFile + " dimensions");
+        assert.deepEqual([wideW, wideH], parseViewBox(wideSvg, wideFile), wideFile + " dimensions");
       }
+      const wideImgCount = Array.from(body.matchAll(/<img\b[^>]*\bsrc="\/figures\/[^"]+-wide\.svg"/g)).length;
+      assert.equal(wideImgCount, pictureCount, url + " every illustrated figure must be wrapped in <picture>");
+      const withoutPictures = body.replace(picturePattern, "");
+      assert.doesNotMatch(withoutPictures, /<picture\b/, url + " unexpected <picture> markup");
+      const diagramPattern = /<div role="region" aria-label="([^"]+)" tabindex="0"><img src="\/figures\/([^"]+\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/div>/g;
+      for (const [, label, file, alt, w, h] of withoutPictures.matchAll(diagramPattern)) {
+        assert.ok(alt.trim(), url + " figure description");
+        assert.doesNotMatch(file, /-(wide|small)\.svg$/, url + " standalone illustrated variant " + file);
+        const id = file.slice((lang + "-").length, -".svg".length);
+        const expectedLabel = lang === "ja" ? `図${id}` : `Figure ${id}`;
+        assert.equal(label, expectedLabel, url + " " + file + " localized region label");
+        const svg = checkSvg(file, false);
+        assert.deepEqual([w, h], parseViewBox(svg, file), file + " dimensions");
+      }
+      const withoutFigures = withoutPictures.replace(diagramPattern, "");
+      assert.doesNotMatch(withoutFigures, /<img\b[^>]*\bsrc="\/figures\//, url + " unexpected unwrapped figure <img>");
       // Numbered tables and annotated commands are still selectable text.
       if (page === "chapter-27/27-02/" || page === "chapter-27/27-05/") {
         assert.match(body, /<table>.*?<td>/s, url);

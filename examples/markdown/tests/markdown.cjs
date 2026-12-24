@@ -91,6 +91,17 @@ check("the pages before and after", writing.includes('<a href="/docs/" rel="prev
 check("a table, with the alignment of its columns as classes", writing.includes('<div class="md-table" role="region" aria-label="Column, Left, Center, Right" tabindex="0"><table>') && writing.includes('<th scope="col" class="align-right">Right</th>') && writing.includes('<td class="align-center">b</td>') && writing.includes('</table></div>'));
 check("a code block, with its language as the class and its text escaped", writing.includes('<pre tabindex="0"><code class="language-rust">fn main() {\n    println!("&lt;converted&gt; &amp; escaped");'));
 check("footnotes, each with a link back", writing.includes('<section class="footnotes" role="doc-endnotes" aria-labelledby="c-fn:label">\n<span id="c-fn:label" lang="en" aria-label="Footnotes" aria-hidden="true"></span>') && writing.includes('<sup id="c-fnref:2"><a href="#c-fn:2" role="doc-noteref">2</a></sup>') && writing.includes('<li id="c-fn:2">') && writing.includes('<a href="#c-fnref:2" role="doc-backlink" lang="en" aria-label="Back to reference 2"><span aria-hidden="true">\u21a9\ufe0e</span></a>'));
+check(
+  "body_with_images renders <picture> with dimensions and lazy loading for matched images and keeps unmatched images unchanged",
+  writing.includes('<div><picture><source media="(max-width: 640px)" srcset="/images/diagram-small.svg" width="320" height="200"><img src="/images/diagram-wide.svg" alt="Architecture overview" width="800" height="400" loading="lazy" decoding="async"></picture></div>') &&
+    writing.includes('<p><img src="/images/plain.svg" alt="Plain icon"></p>'),
+);
+check(
+  "a folder without body_with_images keeps ordinary Markdown images unchanged",
+  page("/notes/").includes('<p><img src="/images/plain.svg" alt="Sample diagram"></p>') &&
+    !page("/notes/").includes("<picture>") &&
+    !page("/notes/").includes("loading="),
+);
 
 // 2. Links
 check("a link to a file of the folder with a heading", home.includes('<a href="/docs/guide/links/#c-links-between-pages">links between pages</a>'));

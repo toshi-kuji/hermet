@@ -17,3 +17,5 @@ link, and its pages are under it: [layers](topics/layers.md) and [the order of t
 | How the pages look | `style.css` |
 | The HTML around the content | `layout.html` |
 | What a page is made of | a page function of its own |
+
+![Sample diagram](/images/plain.svg)

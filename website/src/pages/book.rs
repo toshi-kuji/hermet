@@ -3,10 +3,14 @@
 
 use crate::components::{FontPreload, ThemeToggle};
 use crate::manifest::Lang;
-use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+use hermet::{MarkdownEntry, MarkdownPage, Markup, Url};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod figures;
+
+// The native render program prepares the entire manuscript before rendering any page.
+#[cfg(not(target_arch = "wasm32"))]
+static FIGURES: std::sync::OnceLock<figures::Figures> = std::sync::OnceLock::new();
 
 pub struct Book {
     title: String,
@@ -100,7 +104,7 @@ struct Reading {
     name: String,
     title: String,
     number: String,
-    body: TrustedHtml,
+    body: Markup,
     list: Markup,
     prev: Markup,
     next: Markup,
@@ -311,7 +315,11 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             name: name.into(),
             title: title.into(),
             number: number.into(),
-            body: p.body(),
+            #[cfg(not(target_arch = "wasm32"))]
+            body: p.body_with_images(|path| FIGURES.get().expect("book prepared").image(path))
+                .expect("valid book image dimensions and sources"),
+            #[cfg(target_arch = "wasm32")]
+            body: Markup::empty(),
             list: list(&entries[start..start + n]),
             home: url(&format!("{home}#contents")),
             contents,
@@ -352,13 +360,15 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
 }
 // Adapt the print headings and reading order without changing the manuscripts.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn prepare() -> std::io::Result<figures::Figures> {
+pub fn prepare() -> std::io::Result<&'static figures::Figures> {
     use std::{fs, path::Path};
     let site = Path::new(env!("CARGO_MANIFEST_DIR"));
     let stage = site.join(".hermet/book");
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
+    fs::create_dir_all(&stage)?;
+    fs::copy(site.join("src/pages/figures.css"), stage.join("style.css"))?;
     let mut figures = figures::Figures::default();
     for lang in ["en", "ja"] {
         let root = site.join("../docs/beginners-book").join(lang);
@@ -389,7 +399,8 @@ pub fn prepare() -> std::io::Result<figures::Figures> {
             fs::write(path, manuscript(&title, i + 1, &body))?;
         }
     }
-    Ok(figures)
+    FIGURES.set(figures).map_err(|_| std::io::Error::other("book prepared twice"))?;
+    Ok(FIGURES.get().expect("book prepared"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

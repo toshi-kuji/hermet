@@ -29,3 +29,9 @@ The build checks every link[^links], and reads no HTML.[^html]
 [^links]: A link to a heading that no page has stops the build, with the file and the line.
 
 [^html]: Write it in Markdown, or make the page a page of the site's own.
+
+## Images
+
+![Architecture overview](/images/diagram-wide.svg)
+
+![Plain icon](/images/plain.svg)
