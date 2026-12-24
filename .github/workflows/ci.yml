@@ -247,6 +247,10 @@ jobs:
           BUILD: ${{ inputs.shop_islands_build || 'default' }}
           HERMET_DEV_MODE: default
         run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs
+      # A body over 64 KiB gets 413 with a length and without one (chunked)
+      - name: Shop - the body limit (tests/body-limit.cjs)
+        working-directory: examples/shop
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/body-limit.cjs
       - name: Shop - duplicate Islands and the forms of a page's load in the local-checks build
         working-directory: examples/shop
         env:
