@@ -633,6 +633,17 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
 .bk-section span {flex:none;width:65px;font-size:13px}
 .bk-reader {display:grid;grid-template-columns: 268px minmax(0,740px);gap:clamp(42px,6vw,92px);align-items:start;padding:56px 0 100px}
 .bk-reader aside {position:sticky;top:22px;max-height:calc(100vh - 44px);overflow:auto;scrollbar-width:thin}
+.bk-chapter-nav {display:none;margin-bottom:24px;border:1px solid var(--divider);border-radius:10px;background:var(--surface);overflow-wrap:anywhere}
+.bk-chapter-nav summary {display:flex;align-items:center;gap:12px;min-height:48px;padding:12px 16px;cursor:pointer;line-height:1.4;list-style:none;border-radius:9px}
+.bk-chapter-nav summary::-webkit-details-marker {display:none}
+.bk-chapter-nav summary:hover,.bk-chapter-nav[open] summary {color:var(--accent-ink)}
+.bk-chapter-nav-label {display:grid;gap:2px;min-width:0}
+.bk-chapter-nav summary strong {font-weight:600;font-size:16px;letter-spacing:-.015em}
+.bk-chapter-nav summary i {flex:none;margin-left:auto;font-style:normal;font-weight:400;font-size:22px;width:16px;text-align:center}
+.bk-chapter-nav summary i::after {content:"+"}
+.bk-chapter-nav[open] summary i::after {content:"−"}
+.bk-chapter-nav-body {padding:0 16px 16px;border-top:1px solid var(--divider)}
+.bk-chapter-nav-body .bk-back {display:inline-flex;align-items:center;min-height:44px;margin:6px 0 8px}
 .bk .bk-back,.bk .bk-top {font-size:15px;color:var(--muted)}
 .bk-reader aside .bk-kicker {margin:30px 0 6px}
 .bk-name {line-height:1.4;font-size:18px;font-weight:600;letter-spacing:-.015em;margin-bottom:18px}
@@ -674,6 +685,7 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
   .bk-part {grid-template-columns:26% 1fr;gap:28px}
   .bk-reader {display:block; max-width:730px;padding-top:36px}
   .bk-reader aside {display:none}
+  .bk-chapter-nav {display:block}
 }
 @media (max-width:720px) {
   .bk-brand img {width:85px}

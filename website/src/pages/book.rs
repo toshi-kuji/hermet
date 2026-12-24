@@ -18,6 +18,7 @@ pub struct Book {
     og_alt: &'static str,
     home: Url,
     contents: &'static str,
+    tools_label: &'static str,
     other: Url,
     code: &'static str,
     language: &'static str,
@@ -86,9 +87,14 @@ struct Section {
     url: Url,
     number: String,
     title: String,
-    current: &'static str,
 }
 hermet::template!(Section, "pages/section.html");
+struct CurrentSection {
+    url: Url,
+    number: String,
+    title: String,
+}
+hermet::template!(CurrentSection, "pages/section_current.html");
 struct Reading {
     chapter: String,
     name: String,
@@ -101,6 +107,9 @@ struct Reading {
     home: Url,
     contents: &'static str,
     top: &'static str,
+    sidebar_label: &'static str,
+    sections_label: &'static str,
+    pager_label: &'static str,
 }
 hermet::template!(Reading, "pages/reading.html");
 struct Turn {
@@ -161,11 +170,18 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
     let list = |group: &[MarkdownEntry]| {
         Markup::each(group.iter().map(|e| {
             let (number, title) = section(e, ja);
-            Section {
-                url: url(e.url()),
-                number: number.into(),
-                title: title.into(),
-                current: if e.url() == p.url() { "page" } else { "false" },
+            if e.url() == p.url() {
+                Markup::of(&CurrentSection {
+                    url: url(e.url()),
+                    number: number.into(),
+                    title: title.into(),
+                })
+            } else {
+                Markup::of(&Section {
+                    url: url(e.url()),
+                    number: number.into(),
+                    title: title.into(),
+                })
             }
         }))
     };
@@ -300,6 +316,9 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             home: url(&format!("{home}#contents")),
             contents,
             top: tr("Back to top", "ページ上部へ"),
+            sidebar_label: tr("Chapter sidebar", "章のサイドバー"),
+            sections_label: tr("Chapter sections", "この章の節一覧"),
+            pager_label: tr("Previous and next sections", "前後の節"),
             prev: turn(p.previous(), "prev", tr("← Previous", "← 前へ")),
             next: turn(p.next(), "next", tr("Next →", "次へ →")),
         })
@@ -317,6 +336,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         ),
         home: url(&format!("{home}#contents")),
         contents,
+        tools_label: tr("Book tools", "入門書ツール"),
         other: url(other),
         code: tr("ja", "en"),
         language: tr("日本語", "English"),

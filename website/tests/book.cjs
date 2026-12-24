@@ -97,7 +97,19 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.equal(meta.get("twitter:card"), "summary_large_image", url);
     assert.ok(sitemap.includes(`<loc>https://hermet.build${url}</loc>`), url);
     assert.ok(html.includes(`href="${root}#contents"`), url);
+    assert.ok(!html.includes('aria-current="false"'), url + ' has aria-current="false"');
+    const landmarks = Array.from(html.matchAll(/<(nav|aside)\b([^>]*)>/g), m => ({
+      tag: m[1],
+      label: m[2].match(/\baria-label="([^"]+)"/)?.[1] || "",
+      labelledby: m[2].match(/\baria-labelledby="([^"]+)"/)?.[1] || "",
+    }));
+    assert.ok(landmarks.length > 0, url + " landmarks");
+    for (const landmark of landmarks) {
+      assert.ok(landmark.label.trim() || landmark.labelledby.trim(), `${url} unnamed <${landmark.tag}>`);
+    }
     if (index === 0) {
+      const labels = landmarks.map(l => l.label || l.labelledby);
+      assert.equal(new Set(labels).size, labels.length, url + " duplicate landmark labels");
       assert.ok(html.includes('id="contents"'));
       // The regular contents already link to Appendix K.
       const routes = html.match(/<nav class="bk-routes"[^>]*>.*?<\/nav>/s)?.[0];
@@ -179,6 +191,16 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         assert.ok(read(target + "index.html").includes(`id="${id}"`), target + " deployment sidebar heading");
       }
       assert.ok(html.includes(`href="${url}" aria-current="page"`), url);
+      const aside = html.match(/<aside\b[^>]*>.*?<\/aside>/s)?.[0];
+      const disclosure = html.match(/<details class="bk-chapter-nav">.*?<\/details>/s)?.[0];
+      assert.ok(aside, url + " desktop sidebar");
+      assert.ok(disclosure, url + " mobile chapter disclosure");
+      assert.ok(aside.includes(`href="${url}" aria-current="page"`), url + " aside current section");
+      assert.ok(disclosure.includes(`href="${url}" aria-current="page"`), url + " disclosure current section");
+      assert.ok(disclosure.includes(`href="${root}#contents"`), url + " disclosure back-to-contents");
+      const desktopLabels = landmarks.filter((_, i) => i !== 3).map(l => l.label || l.labelledby);
+      assert.equal(desktopLabels.length, 4, url + " desktop landmark count");
+      assert.equal(new Set(desktopLabels).size, desktopLabels.length, url + " duplicate desktop landmark labels");
       for (const [rel, target] of [["prev", urls[index - 1]], ["next", urls[index + 1]]]) {
         const link = html.match(new RegExp(`href="([^"]+)" rel="${rel}"`));
         assert.equal(link?.[1], target, url + " " + rel);
