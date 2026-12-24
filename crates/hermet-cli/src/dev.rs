@@ -1,7 +1,7 @@
 //! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--access-email <address>] [--dir <site folder>]` (2026-11-29).
 //!
 //! While it runs, a change in the site folder is built and, when the build passes, served in place of the version from
-//! before (`run`'s loop, `snapshot`, `launch`); `--no-watch` and `--no-build` turn that off.
+//! before (`run`'s loop, `FileWatcher`, `launch`); `--no-watch` and `--no-build` turn that off.
 //!
 //! Runs a site on this machine with `workerd` alone: no Node.js, no Wrangler, nothing sent to Cloudflare.
 //!
@@ -9,8 +9,8 @@
 //! 2. `workerd` is the pinned one ([`crate::workerd`]).
 //! 3. `.hermet/dev/<mode>/` gets the Worker's files, a workerd configuration (`config.capnp`) and small JavaScript
 //!    stand-ins (`src/dev/*.js`) for what Cloudflare provides around a Worker:
-//!    - public files (a copy of `.hermet/public` made at each start, the pages of static generation included; the next
-//!      build rewrites the folder while this version still answers), answered before the Worker as Static
+//!    - public files (staged from `.hermet/public` at each start, hardlinking unchanged files from the currently served
+//!      directory and copying only new or modified files so the next build cannot mutate served files in place), answered before the Worker as Static
 //!      Assets does by default: `_redirects`, then the file for the URL (a page's `index.html` under its folder's URL),
 //!      with the headers of `_headers` (`front.js`; compared with Wrangler's answers by `tests/front/run.sh`);
 //!    - each D1 binding: a database in workerd's own SQLite (a Durable Object), kept in `.hermet/dev/<mode>/state`;
@@ -42,16 +42,22 @@
 //! changes: stop, and start again.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashSet},
+    ffi::OsString,
     fs,
     hash::{BuildHasher, Hasher},
     net::TcpListener,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, ExitCode},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 use hermet_build::{credentials, diag::json_string, target, PUBLIC_DIR};
+use notify::{
+    event::{EventKind, MetadataKind, ModifyKind},
+    Config as NotifyConfig, Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher,
+};
 
 use crate::{
     assets, d1,
@@ -986,15 +992,16 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     let mut roots = vec![site.dir.clone()];
     roots.extend(watch);
-    // Looked at before the first build: a file saved while it runs is a change to build
-    let mut seen = if watching { snapshot(&roots) } else { BTreeMap::new() };
+    // Started before the first build: a file saved while it runs is a change to build
+    let mut watcher = if watching { Some(FileWatcher::start(&roots, &site.dir)) } else { None };
+    let first_guard = watcher.as_mut().map(FileWatcher::before_build);
     let mut live: Option<Live> = None;
     let first = launch(&site, fresh, &mut live)?;
     if first == Launched::No {
         return Ok(ExitCode::from(1));
     }
-    if watching {
-        lock_written_by_build(&mut seen, &snapshot(&roots), &build_lock(&site.dir));
+    if let (Some(w), Some(guard)) = (watcher.as_mut(), first_guard) {
+        w.after_first_build(guard);
     }
     // Told to stop (a signal, on Linux and macOS): that is how hermet dev is meant to end, so the status is 0 whichever
     // is seen first, the signal or workerd ending because of it. Otherwise workerd's own end decides
@@ -1004,13 +1011,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         let Some(mut only) = live else { return Ok(ExitCode::from(1)) };
         return wait_until_stopped(&mut only.child, STOP_WAIT, stopping, forget_child);
     }
+    let Some(mut watcher) = watcher else {
+        return Ok(ExitCode::from(1));
+    };
     // Watching: a change in the site folder (or under --watch) is built while the version from before is still served;
     // a build that passes takes its place, one that fails leaves it
     println!("  Watching {} for changes: a change is built, and a build that passes is served in place of this one (--no-watch turns this off)", roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", "));
-    // Builds in a row during which watched files changed and whose output was the one already served. A file saved
-    // during a build is built next; a build that writes into what is watched would go on like that for ever, so after
-    // three such builds what changed is taken as seen. Nothing a visitor would see is lost: the output was the same
-    let mut same_again = 0;
     loop {
         if let Some(running) = live.as_mut() {
             if let Some(status) = running.child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
@@ -1023,28 +1029,15 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        std::thread::sleep(Duration::from_millis(400));
-        let mut now = snapshot(&roots);
-        if now == seen {
+        let Some(changed) = watcher.wait_changes(WATCH_POLL_TICK, stopping) else {
             continue;
-        }
-        // Wait until an editor or a checkout has finished writing: two looks in a row that agree
-        // (told to stop meanwhile: files that keep changing must not hold that back)
-        while !stopping() {
-            std::thread::sleep(Duration::from_millis(200));
-            let again = snapshot(&roots);
-            if again == now {
-                break;
-            }
-            now = again;
-        }
+        };
         if stopping() {
             continue;
         }
-        let changed = changed_between(&seen, &now);
         println!();
         println!("Changed: {}{}. Building", changed.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "), if changed.len() > 5 { format!(" and {} more", changed.len() - 5) } else { String::new() });
-        seen = now;
+        let guard = watcher.before_build();
         let outcome = match launch(&site, false, &mut live) {
             Ok(outcome) => outcome,
             Err(why) => {
@@ -1058,19 +1051,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         if outcome == Launched::No {
             println!("  {}. Waiting for the next change", if live.is_some() { "The version from before is still served" } else { "Nothing is served now" });
         }
-        let after = snapshot(&roots);
-        lock_written_by_build(&mut seen, &after, &build_lock(&site.dir));
-        if after != seen && outcome == Launched::Same {
-            same_again += 1;
-            if same_again >= 3 {
-                let wrote = changed_between(&seen, &after);
-                println!("  {} changed during each of the last 3 builds, and each build was the same as what is served: not built again for that", wrote.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
-                seen = after;
-                same_again = 0;
-            }
-        } else {
-            same_again = 0;
-        }
+        watcher.after_build(guard, outcome);
     }
 }
 
@@ -1130,6 +1111,8 @@ struct Live {
     admin_file: AdminFile,
     /// What build this is (see `launch`): a rebuild with the same one does not restart workerd
     signature: u64,
+    /// Relative path (without leading `/`) -> BLAKE3 hash of each file currently served in `.hermet/dev/<mode>/public`
+    served_public: BTreeMap<String, String>,
 }
 
 /// How long a stopping workerd is given after SIGTERM before SIGKILL.
@@ -1293,6 +1276,618 @@ fn changed_between(before: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u6
     names
 }
 
+/// Bounded wait while idle in the OS watcher loop so signal handling and child-exit checks stay responsive.
+const WATCH_POLL_TICK: Duration = Duration::from_millis(50);
+/// Quiet-period debounce window for coalescing editor write bursts after an OS filesystem event.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(75);
+/// Window after a `Launched::Same` build during which delayed OS events still count toward the 3-build loop guard.
+const SAME_BUILD_EVENT_WINDOW: Duration = Duration::from_millis(200);
+
+/// Content fingerprint of a single file (byte length + BLAKE3 hash), used to tell whether `Cargo.lock`
+/// is still in the state left by the last build without walking the project tree.
+type FileFingerprint = (u64, [u8; 32]);
+
+fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let bytes = fs::read(path).ok()?;
+    let hash = blake3::hash(&bytes);
+    Some((bytes.len() as u64, *hash.as_bytes()))
+}
+
+/// Maps a watched directory (canonical path) back to its logical path under a root,
+/// and records whether it is a top-level root (where `build` and `target` are ignored)
+/// or a single-file root (`--watch path/to/file`).
+struct WatchMapping {
+    canonical: PathBuf,
+    logical: PathBuf,
+    top: bool,
+    /// When `Some`, only this exact file name inside `canonical` is watched (for single-file `--watch` roots).
+    only_file: Option<OsString>,
+}
+
+/// Snapshot taken around a build to detect whether the build wrote `Cargo.lock`.
+struct BuildGuard {
+    lock_before: Option<FileFingerprint>,
+}
+
+/// Cross-platform OS filesystem watcher backed by `notify`, with cycle-safe symlink tracking,
+/// path filtering matching [`watched`], quiet-period debouncing, and `Cargo.lock` self-write suppression.
+struct OsWatcher {
+    watcher: RecommendedWatcher,
+    rx: mpsc::Receiver<notify::Result<NotifyEvent>>,
+    mappings: Vec<WatchMapping>,
+    watched_dirs: BTreeSet<PathBuf>,
+    lock_path: PathBuf,
+    suppressed_lock: Option<FileFingerprint>,
+    pending: BTreeSet<PathBuf>,
+    same_again: usize,
+    last_same_finished: Option<Instant>,
+    debounce: Duration,
+}
+
+impl OsWatcher {
+    fn new(roots: &[PathBuf], site_dir: &Path) -> Result<Self, String> {
+        Self::with_debounce(roots, site_dir, WATCH_DEBOUNCE)
+    }
+
+    fn with_debounce(roots: &[PathBuf], site_dir: &Path, debounce: Duration) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let watcher = RecommendedWatcher::new(tx, NotifyConfig::default()).map_err(|e| e.to_string())?;
+        let mut this = Self {
+            watcher,
+            rx,
+            mappings: Vec::new(),
+            watched_dirs: BTreeSet::new(),
+            lock_path: build_lock(site_dir),
+            suppressed_lock: None,
+            pending: BTreeSet::new(),
+            same_again: 0,
+            last_same_finished: None,
+            debounce,
+        };
+        for root in roots {
+            let meta = fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+            if meta.is_file() {
+                this.register_file_root(root)?;
+            } else if meta.is_dir() {
+                this.register_dir_root(root)?;
+            }
+        }
+        Ok(this)
+    }
+
+    fn register_file_root(&mut self, root: &Path) -> Result<(), String> {
+        let canonical_file = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let Some(parent) = canonical_file.parent() else {
+            return Err(format!("{}: no parent directory", root.display()));
+        };
+        let Some(file_name) = canonical_file.file_name() else {
+            return Err(format!("{}: no file name", root.display()));
+        };
+        let logical_parent = root.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).to_path_buf();
+        if self.watched_dirs.insert(parent.to_path_buf()) {
+            self.watcher.watch(parent, RecursiveMode::NonRecursive).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        self.mappings.push(WatchMapping {
+            canonical: parent.to_path_buf(),
+            logical: logical_parent,
+            top: false,
+            only_file: Some(file_name.to_os_string()),
+        });
+        Ok(())
+    }
+
+    fn register_dir_root(&mut self, root: &Path) -> Result<(), String> {
+        let canonical = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        self.mappings.push(WatchMapping {
+            canonical: canonical.clone(),
+            logical: root.to_path_buf(),
+            top: true,
+            only_file: None,
+        });
+        self.register_dir_tree(root, root, true, None)
+    }
+
+    /// Registers OS watches on `dir` and its watched subdirectories, following symlinked directories
+    /// without cycles. On Linux (`inotify`), each watched directory is registered non-recursively so
+    /// ignored directories like `target/`, `build/`, `.git/`, `.hermet/`, and `node_modules/` never
+    /// consume watch descriptors. On macOS/Windows, roots and symlink targets are watched recursively.
+    fn register_dir_tree(&mut self, dir: &Path, logical: &Path, top: bool, mut collect_files: Option<&mut BTreeSet<PathBuf>>) -> Result<(), String> {
+        let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !self.watched_dirs.insert(canonical.clone()) {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        let mode = RecursiveMode::NonRecursive;
+        #[cfg(not(target_os = "linux"))]
+        let mode = RecursiveMode::Recursive;
+        self.watcher.watch(&canonical, mode).map_err(|e| format!("{}: {e}", canonical.display()))?;
+
+        let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            if !watched(&name) || (top && matches!(&*name, "build" | "target")) {
+                continue;
+            }
+            let entry_path = entry.path();
+            let is_symlink = entry.file_type().is_ok_and(|t| t.is_symlink());
+            let Ok(meta) = fs::metadata(&entry_path) else { continue };
+            let child_logical = logical.join(&name_os);
+            if meta.is_dir() {
+                if is_symlink {
+                    let target_canonical = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+                    self.mappings.push(WatchMapping {
+                        canonical: target_canonical,
+                        logical: child_logical.clone(),
+                        top: false,
+                        only_file: None,
+                    });
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    self.register_dir_tree(&entry_path, &child_logical, false, collect_files.as_deref_mut())?;
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    if is_symlink {
+                        self.register_dir_tree(&entry_path, &child_logical, false, collect_files.as_deref_mut())?;
+                    } else {
+                        self.scan_symlinks(&entry_path, &child_logical, collect_files.as_deref_mut())?;
+                    }
+                }
+            } else if meta.is_file() {
+                if let Some(files) = collect_files.as_deref_mut() {
+                    files.insert(child_logical);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn scan_symlinks(&mut self, dir: &Path, logical: &Path, mut collect_files: Option<&mut BTreeSet<PathBuf>>) -> Result<(), String> {
+        let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !self.watched_dirs.insert(canonical) {
+            return Ok(());
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            if !watched(&name) {
+                continue;
+            }
+            let entry_path = entry.path();
+            let is_symlink = entry.file_type().is_ok_and(|t| t.is_symlink());
+            let Ok(meta) = fs::metadata(&entry_path) else { continue };
+            let child_logical = logical.join(&name_os);
+            if meta.is_dir() {
+                if is_symlink {
+                    let target_canonical = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+                    self.mappings.push(WatchMapping {
+                        canonical: target_canonical,
+                        logical: child_logical.clone(),
+                        top: false,
+                        only_file: None,
+                    });
+                    self.register_dir_tree(&entry_path, &child_logical, false, collect_files.as_deref_mut())?;
+                } else {
+                    self.scan_symlinks(&entry_path, &child_logical, collect_files.as_deref_mut())?;
+                }
+            } else if meta.is_file() {
+                if let Some(files) = collect_files.as_deref_mut() {
+                    files.insert(child_logical);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Maps an OS event path to its logical path if it passes the [`watched`] and top-level `build`/`target` rules.
+    fn map_watched_path(&self, raw_path: &Path) -> Option<PathBuf> {
+        // Resolve the path as much as possible (even if the file itself was just deleted, its parent may exist).
+        let resolved = fs::canonicalize(raw_path)
+            .ok()
+            .or_else(|| {
+                let parent = raw_path.parent()?;
+                let name = raw_path.file_name()?;
+                fs::canonicalize(parent).ok().map(|p| p.join(name))
+            })
+            .unwrap_or_else(|| raw_path.to_path_buf());
+
+        let mut best: Option<(usize, PathBuf)> = None;
+        for mapping in &self.mappings {
+            let rel = match resolved.strip_prefix(&mapping.canonical).or_else(|_| raw_path.strip_prefix(&mapping.logical)) {
+                Ok(rel) => rel,
+                Err(_) => continue,
+            };
+            if let Some(only) = &mapping.only_file {
+                let mut comps = rel.components();
+                match (comps.next(), comps.next()) {
+                    (Some(Component::Normal(name)), None) if name == only.as_os_str() => {
+                        let depth = mapping.canonical.as_os_str().len() + 1;
+                        if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+                            best = Some((depth, mapping.logical.join(rel)));
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let mut ok = true;
+            for (idx, comp) in rel.components().enumerate() {
+                let Component::Normal(part) = comp else {
+                    ok = false;
+                    break;
+                };
+                let name = part.to_string_lossy();
+                if !watched(&name) || (mapping.top && idx == 0 && matches!(&*name, "build" | "target")) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                let depth = mapping.canonical.as_os_str().len();
+                if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+                    best = Some((depth, mapping.logical.join(rel)));
+                }
+            }
+        }
+        best.map(|(_, path)| path)
+    }
+
+    fn is_suppressed_lock(&mut self, path: &Path) -> bool {
+        let Some(expected) = self.suppressed_lock else {
+            return false;
+        };
+        if path.file_name().is_none_or(|name| name != "Cargo.lock") {
+            return false;
+        }
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if canonical != self.lock_path {
+            return false;
+        }
+        if file_fingerprint(&self.lock_path) == Some(expected) {
+            true
+        } else {
+            self.suppressed_lock = None;
+            false
+        }
+    }
+
+    fn handle_event(&mut self, event: NotifyEvent, out: &mut BTreeSet<PathBuf>) {
+        if !is_relevant_event_kind(&event.kind) {
+            return;
+        }
+        let is_create_or_rename = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)));
+        let is_non_rename_modify = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
+
+        for path in event.paths {
+            let Some(logical) = self.map_watched_path(&path) else {
+                continue;
+            };
+            let is_dir = fs::metadata(&path).is_ok_and(|m| m.is_dir());
+            if is_dir {
+                if is_create_or_rename {
+                    let is_symlink = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+                    if is_symlink {
+                        let target_canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        self.mappings.push(WatchMapping {
+                            canonical: target_canonical,
+                            logical: logical.clone(),
+                            top: false,
+                            only_file: None,
+                        });
+                    }
+                    let _ = self.register_dir_tree(&path, &logical, false, Some(out));
+                } else if is_non_rename_modify {
+                    // Ignore directory-only Modify events (for example, an ignored temp file touched inside a watched folder)
+                    continue;
+                }
+                continue;
+            }
+            if self.is_suppressed_lock(&path) {
+                continue;
+            }
+            out.insert(logical);
+        }
+    }
+
+    fn drain_available(&mut self, out: &mut BTreeSet<PathBuf>) {
+        while let Ok(res) = self.rx.try_recv() {
+            if let Ok(event) = res {
+                self.handle_event(event, out);
+            }
+        }
+    }
+
+    fn before_build(&self) -> BuildGuard {
+        BuildGuard { lock_before: file_fingerprint(&self.lock_path) }
+    }
+
+    fn update_lock_suppression(&mut self, guard: BuildGuard) {
+        let lock_after = file_fingerprint(&self.lock_path);
+        if lock_after != guard.lock_before {
+            self.suppressed_lock = lock_after;
+        } else if lock_after.is_none() {
+            self.suppressed_lock = None;
+        }
+    }
+
+    fn after_first_build(&mut self, guard: BuildGuard) {
+        self.update_lock_suppression(guard);
+        let mut during = BTreeSet::new();
+        self.drain_available(&mut during);
+        self.pending.extend(during);
+    }
+
+    fn after_build(&mut self, guard: BuildGuard, outcome: Launched) {
+        self.update_lock_suppression(guard);
+        let mut during = BTreeSet::new();
+        self.drain_available(&mut during);
+        if outcome == Launched::Same {
+            self.last_same_finished = Some(Instant::now());
+            if !during.is_empty() {
+                self.same_again += 1;
+                if self.same_again >= 3 {
+                    let wrote: Vec<PathBuf> = during.into_iter().collect();
+                    println!(
+                        "  {} changed during each of the last 3 builds, and each build was the same as what is served: not built again for that",
+                        wrote.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+                    );
+                    self.same_again = 0;
+                    self.last_same_finished = None;
+                    return;
+                }
+                self.pending.extend(during);
+            }
+        } else {
+            self.same_again = 0;
+            self.last_same_finished = None;
+            self.pending.extend(during);
+        }
+    }
+
+    fn wait_changes(&mut self, timeout: Duration, is_stopping: impl Fn() -> bool) -> Option<Vec<PathBuf>> {
+        let mut changed = std::mem::take(&mut self.pending);
+        if changed.is_empty() {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() || is_stopping() {
+                    return None;
+                }
+                match self.rx.recv_timeout(remaining) {
+                    Ok(Ok(event)) => {
+                        self.handle_event(event, &mut changed);
+                        if !changed.is_empty() {
+                            break;
+                        }
+                    }
+                    Ok(Err(_)) => continue,
+                    Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                }
+            }
+            // If an event arrived right after a Launched::Same build (slight OS delivery delay), apply the 3-build loop guard
+            if let Some(finished) = self.last_same_finished.take() {
+                if finished.elapsed() <= SAME_BUILD_EVENT_WINDOW {
+                    self.same_again += 1;
+                    if self.same_again >= 3 {
+                        let wrote: Vec<PathBuf> = changed.into_iter().collect();
+                        println!(
+                            "  {} changed during each of the last 3 builds, and each build was the same as what is served: not built again for that",
+                            wrote.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+                        );
+                        self.same_again = 0;
+                        return None;
+                    }
+                } else {
+                    self.same_again = 0;
+                }
+            }
+        }
+        // Debounce editor write bursts: wait until events go quiet for `self.debounce`
+        let mut quiet_until = Instant::now() + self.debounce;
+        while !is_stopping() {
+            let remaining = quiet_until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match self.rx.recv_timeout(remaining.min(WATCH_POLL_TICK)) {
+                Ok(Ok(event)) => {
+                    let mut batch = BTreeSet::new();
+                    self.handle_event(event, &mut batch);
+                    if !batch.is_empty() {
+                        changed.extend(batch);
+                        quiet_until = Instant::now() + self.debounce;
+                    }
+                }
+                Ok(Err(_)) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= quiet_until {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if changed.is_empty() { None } else { Some(changed.into_iter().collect()) }
+    }
+}
+
+fn is_relevant_event_kind(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(_) => false,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any | EventKind::Other => true,
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime | MetadataKind::Any | MetadataKind::Other)) => true,
+        EventKind::Modify(ModifyKind::Metadata(_)) => false,
+        EventKind::Modify(_) => true,
+    }
+}
+
+/// Polling fallback used when OS filesystem watch initialization or registration fails.
+struct PollWatcher {
+    roots: Vec<PathBuf>,
+    site_dir: PathBuf,
+    seen: BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>,
+    same_again: usize,
+}
+
+impl PollWatcher {
+    fn new(roots: &[PathBuf], site_dir: &Path) -> Self {
+        Self {
+            roots: roots.to_vec(),
+            site_dir: site_dir.to_path_buf(),
+            seen: snapshot(roots),
+            same_again: 0,
+        }
+    }
+
+    fn after_first_build(&mut self) {
+        lock_written_by_build(&mut self.seen, &snapshot(&self.roots), &build_lock(&self.site_dir));
+    }
+
+    fn after_build(&mut self, outcome: Launched) {
+        let after = snapshot(&self.roots);
+        lock_written_by_build(&mut self.seen, &after, &build_lock(&self.site_dir));
+        if after != self.seen && outcome == Launched::Same {
+            self.same_again += 1;
+            if self.same_again >= 3 {
+                let wrote = changed_between(&self.seen, &after);
+                println!(
+                    "  {} changed during each of the last 3 builds, and each build was the same as what is served: not built again for that",
+                    wrote.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+                );
+                self.seen = after;
+                self.same_again = 0;
+            }
+        } else {
+            self.same_again = 0;
+        }
+    }
+
+    fn wait_changes(&mut self, is_stopping: impl Fn() -> bool) -> Option<Vec<PathBuf>> {
+        std::thread::sleep(Duration::from_millis(400));
+        let mut now = snapshot(&self.roots);
+        if now == self.seen {
+            return None;
+        }
+        // Wait until an editor or a checkout has finished writing: two looks in a row that agree
+        while !is_stopping() {
+            std::thread::sleep(Duration::from_millis(200));
+            let again = snapshot(&self.roots);
+            if again == now {
+                break;
+            }
+            now = again;
+        }
+        if is_stopping() {
+            return None;
+        }
+        let changed = changed_between(&self.seen, &now);
+        self.seen = now;
+        Some(changed)
+    }
+}
+
+enum FileWatcher {
+    Os(OsWatcher),
+    Poll(PollWatcher),
+}
+
+impl FileWatcher {
+    fn start(roots: &[PathBuf], site_dir: &Path) -> Self {
+        match OsWatcher::new(roots, site_dir) {
+            Ok(os) => Self::Os(os),
+            Err(err) => {
+                println!("  Note: OS file watcher unavailable ({err}); falling back to polling");
+                Self::Poll(PollWatcher::new(roots, site_dir))
+            }
+        }
+    }
+
+    fn before_build(&mut self) -> BuildGuard {
+        match self {
+            Self::Os(os) => os.before_build(),
+            Self::Poll(_) => BuildGuard { lock_before: None },
+        }
+    }
+
+    fn after_first_build(&mut self, guard: BuildGuard) {
+        match self {
+            Self::Os(os) => os.after_first_build(guard),
+            Self::Poll(poll) => poll.after_first_build(),
+        }
+    }
+
+    fn after_build(&mut self, guard: BuildGuard, outcome: Launched) {
+        match self {
+            Self::Os(os) => os.after_build(guard, outcome),
+            Self::Poll(poll) => poll.after_build(outcome),
+        }
+    }
+
+    fn wait_changes(&mut self, timeout: Duration, is_stopping: impl Fn() -> bool) -> Option<Vec<PathBuf>> {
+        match self {
+            Self::Os(os) => os.wait_changes(timeout, is_stopping),
+            Self::Poll(poll) => poll.wait_changes(is_stopping),
+        }
+    }
+}
+
+/// Statistics from staging `.hermet/public` into `.hermet/dev/<mode>/public.next`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StageStats {
+    hardlinked: usize,
+    copied: usize,
+    bytes_copied: u64,
+}
+
+/// Stages public files into `staged` (`public.next`): unchanged files (matching BLAKE3 hash in `served_hashes`)
+/// are hardlinked from the currently served `served` directory (`.hermet/dev/<mode>/public`) rather than copied,
+/// falling back to `fs::copy` from `from` (`.hermet/public`) automatically if `hard_link` fails.
+/// Never hardlinks from `from` (`.hermet/public`) so subsequent builds cannot mutate served files in place.
+fn stage_public(from: &Path, served: &Path, staged: &Path, entries: &[(&str, &str)], served_hashes: &BTreeMap<String, String>) -> Result<StageStats, String> {
+    stage_public_with(from, served, staged, entries, served_hashes, |src, dst| fs::hard_link(src, dst))
+}
+
+fn stage_public_with(
+    from: &Path,
+    served: &Path,
+    staged: &Path,
+    entries: &[(&str, &str)],
+    served_hashes: &BTreeMap<String, String>,
+    hard_link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<StageStats, String> {
+    let io = |what: String| move |e: std::io::Error| format!("{what} ({e})");
+    if staged.exists() {
+        fs::remove_dir_all(staged).map_err(io(format!("cannot remove {}", staged.display())))?;
+    }
+    fs::create_dir_all(staged).map_err(io(format!("cannot create {}", staged.display())))?;
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    created_dirs.insert(staged.to_path_buf());
+    let mut stats = StageStats::default();
+    for (path, hash) in entries {
+        let to = staged.join(path);
+        if let Some(parent) = to.parent() {
+            if created_dirs.insert(parent.to_path_buf()) {
+                fs::create_dir_all(parent).map_err(io(format!("cannot create the folder of {}", to.display())))?;
+            }
+        }
+        if served_hashes.get(*path).map(String::as_str) == Some(*hash) && hard_link(&served.join(path), &to).is_ok() {
+            stats.hardlinked += 1;
+            continue;
+        }
+        let bytes = fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
+        stats.copied += 1;
+        stats.bytes_copied += bytes;
+    }
+    Ok(stats)
+}
+
 /// How a [`launch`] ended.
 #[derive(Clone, Copy, PartialEq)]
 enum Launched {
@@ -1383,35 +1978,36 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Some((entries, headers, _)) => {
             let rules = parse_headers(headers.as_deref().unwrap_or(""))?;
             let absolute = crate::canonical(&dir.join(PUBLIC_DIR)).map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
-            let paths: Vec<&str> = entries.iter().map(|e| e.path.trim_start_matches('/')).collect();
-            Some((absolute, paths, files_json(entries), headers_json(&rules)))
+            let entry_hashes: Vec<(&str, &str)> = entries.iter().map(|e| (e.path.trim_start_matches('/'), e.hash.as_str())).collect();
+            let served_map: BTreeMap<String, String> = entry_hashes.iter().map(|(p, h)| ((*p).to_string(), (*h).to_string())).collect();
+            Some((absolute, entry_hashes, served_map, files_json(entries), headers_json(&rules)))
         }
         None => None,
     };
     // The folder workerd runs in
     let folder = dir.join(".hermet").join("dev").join(&mode);
+    let served = folder.join("public");
     // The public files are served from a copy of this build's: the next build rewrites .hermet/public while this
-    // version still answers (static generation takes its pages away first), and that must not show through. The copy
-    // is made beside the one served now, which is left as it is until its workerd has stopped
+    // version still answers (static generation takes its pages away first), and that must not show through. Unchanged
+    // files are hardlinked from the currently served `public` directory into `public.next` (never from `.hermet/public`),
+    // while new or modified files are copied from `.hermet/public`. The currently served directory is left untouched
+    // until `stage` succeeds and its workerd has stopped.
     let staged = folder.join("public.next");
-    let stage = || -> Result<(), String> {
-        if staged.exists() {
-            fs::remove_dir_all(&staged).map_err(io(format!("cannot remove {}", staged.display())))?;
-        }
-        let Some((from, paths, _, _)) = &public else { return Ok(()) };
-        fs::create_dir_all(&staged).map_err(io(format!("cannot create {}", staged.display())))?;
-        for path in paths {
-            let to = staged.join(path);
-            fs::create_dir_all(to.parent().unwrap_or(&staged)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
-            fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
-        }
+    let stage = |prev_hashes: &BTreeMap<String, String>| -> Result<(), String> {
+        let Some((from, entry_hashes, _, _, _)) = &public else {
+            if staged.exists() {
+                fs::remove_dir_all(&staged).map_err(io(format!("cannot remove {}", staged.display())))?;
+            }
+            return Ok(());
+        };
+        stage_public(from, &served, &staged, entry_hashes, prev_hashes)?;
         Ok(())
     };
-    // While a version is served, the copy is made before that one is stopped: the time it takes is not time without
-    // an answer, and a copy that fails (a full disk, say) leaves that version in place. (At the first start the copy
-    // is made further down, once --fresh has emptied the folder.)
-    if live.is_some() {
-        stage()?;
+    // While a version is served, staging happens before that one is stopped: the time it takes is not time without
+    // an answer, and a failure (a full disk, say) leaves that version in place. (At the first start staging happens
+    // further down, once --fresh has emptied the folder.)
+    if let Some(running) = live.as_ref() {
+        stage(&running.served_public)?;
     }
     // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
     let replacing = live.is_some();
@@ -1456,21 +2052,20 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
-    // The copy of the public files takes the place of the one from before, whose workerd has stopped
+    // The staged public files take the place of the ones from before, whose workerd has stopped
     if !replacing {
-        stage()?;
+        stage(&BTreeMap::new())?;
     }
-    let served = folder.join("public");
     if served.exists() {
         fs::remove_dir_all(&served).map_err(io(format!("cannot remove {}", served.display())))?;
     }
-    let public = match public {
-        Some((_, _, files, headers)) => {
+    let (served_public, public) = match public {
+        Some((_, _, served_map, files, headers)) => {
             fs::rename(&staged, &served).map_err(io(format!("cannot move {} to {}", staged.display(), served.display())))?;
             let served = crate::canonical(&served).map_err(io(format!("cannot open {}", served.display())))?;
-            Some((served.to_string_lossy().into_owned(), files, headers))
+            (served_map, Some((served.to_string_lossy().into_owned(), files, headers)))
         }
-        None => None,
+        None => (BTreeMap::new(), None),
     };
     let files: [(&str, String); 11] =
         [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
@@ -1632,7 +2227,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, admin_file, signature });
+    *live = Some(Live { child, admin_file, signature, served_public });
     Ok(Launched::New)
 }
 
@@ -2276,5 +2871,353 @@ mod tests {
         let count = fs::read_to_string(&log).unwrap_or_default().lines().count();
         let _ = fs::remove_file(&log);
         assert_eq!(count, 0, "wait_or_kill must not send an extra SIGTERM when already forwarded");
+    }
+
+    /// Regression test: OS file watcher must detect watched files promptly within the debounce window
+    /// and must never trigger rebuilds for ignored paths (`.git`, `target`, `build`, `node_modules`, `.hermet`, editor temp files).
+    #[test]
+    fn os_watcher_detects_watched_files_and_ignores_excluded_paths() {
+        let root = std::env::temp_dir().join(format!("hermet-os-watch-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["src/pages/build", "static/target", "public/.well-known", ".git", "target/debug", "build", "node_modules/pkg", ".hermet/public"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n\n[workspace]\n").unwrap();
+
+        let mut watcher = OsWatcher::new(&[root.clone()], &root).unwrap();
+        // Drain any initial noise
+        let mut initial = BTreeSet::new();
+        watcher.drain_available(&mut initial);
+
+        // Ignored paths must never trigger a change
+        for ignored in [".git/HEAD", "target/debug/out", "build/index.js", "node_modules/pkg/index.js", ".hermet/public/index.html", "src/home.html~", "src/.home.html.swp", "src/x.swx", "src/4913", "src/a.tmp"] {
+            fs::write(root.join(ignored), "ignored").unwrap();
+        }
+        assert_eq!(watcher.wait_changes(Duration::from_millis(200), || false), None, "ignored paths must not trigger watch rebuilds");
+
+        // Saving a watched file triggers promptly within the debounce window
+        let began = Instant::now();
+        fs::write(root.join("src/lib.rs"), "pub fn a() { let _ = 1; }\n").unwrap();
+        let changed = watcher.wait_changes(Duration::from_secs(2), || false).expect("watched file edit should trigger change");
+        let elapsed = began.elapsed();
+        assert!(changed.iter().any(|p| p == &root.join("src/lib.rs")), "expected src/lib.rs in {changed:?}");
+        assert!(elapsed < Duration::from_millis(500), "edit detection should complete within debounce window, took {elapsed:?}");
+
+        // Nested build/target, .dev.vars, and .well-known are watched
+        for watched_rel in ["src/pages/build/index.html", "static/target/logo.svg", ".dev.vars", "public/.well-known/security.txt"] {
+            fs::write(root.join(watched_rel), "updated").unwrap();
+            let got = watcher.wait_changes(Duration::from_secs(2), || false).unwrap_or_else(|| panic!("expected change for {watched_rel}"));
+            assert!(got.iter().any(|p| p == &root.join(watched_rel)), "expected {watched_rel} in {got:?}");
+        }
+
+        // Newly created subdirectory and file inside it are detected
+        fs::create_dir_all(root.join("src/fresh/sub")).unwrap();
+        fs::write(root.join("src/fresh/sub/new.rs"), "pub fn b() {}\n").unwrap();
+        let got = watcher.wait_changes(Duration::from_secs(2), || false).expect("new nested dir/file should trigger change");
+        assert!(got.iter().any(|p| p == &root.join("src/fresh/sub/new.rs")), "expected src/fresh/sub/new.rs in {got:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_watcher_follows_symlinks_without_cycles() {
+        let root = std::env::temp_dir().join(format!("hermet-os-symlink-{}-{}", std::process::id(), token()));
+        let outside = root.with_extension("outside");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("post.md"), "v1").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("content")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("src/up")).unwrap();
+
+        let mut watcher = OsWatcher::new(&[root.clone()], &root).unwrap();
+        let mut initial = BTreeSet::new();
+        watcher.drain_available(&mut initial);
+
+        fs::write(outside.join("post.md"), "v2").unwrap();
+        let got = watcher.wait_changes(Duration::from_secs(2), || false).expect("symlinked directory edit should trigger change");
+        assert!(got.iter().any(|p| p == &root.join("content/post.md")), "expected logical symlink path in {got:?}");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn os_watcher_suppresses_build_lock_but_detects_manual_and_other_locks() {
+        let root = std::env::temp_dir().join(format!("hermet-os-lock-{}-{}", std::process::id(), token()));
+        let other = std::env::temp_dir().join(format!("hermet-os-lock-other-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"a\"\n\n[workspace]\n").unwrap();
+        fs::write(root.join("tools/Cargo.toml"), "[package]\nname = \"t\"\n\n[workspace]\n").unwrap();
+
+        let mut watcher = OsWatcher::new(&[root.clone(), other.clone()], &root).unwrap();
+
+        // 1. First build writes Cargo.lock -> suppressed
+        let guard = watcher.before_build();
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        watcher.after_first_build(guard);
+        assert_eq!(watcher.wait_changes(Duration::from_millis(150), || false), None, "first build Cargo.lock write must be suppressed");
+
+        // 2. Subsequent build updates Cargo.lock -> suppressed
+        let guard = watcher.before_build();
+        fs::write(root.join("Cargo.lock"), "version = 4\n# updated by build\n").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        watcher.after_build(guard, Launched::New);
+        assert_eq!(watcher.wait_changes(Duration::from_millis(150), || false), None, "build Cargo.lock update must be suppressed");
+
+        // 3. Manual edit to Cargo.lock while idle -> triggers rebuild
+        fs::write(root.join("Cargo.lock"), "version = 4\n# manual edit\n").unwrap();
+        let got = watcher.wait_changes(Duration::from_secs(2), || false).expect("manual Cargo.lock edit must trigger rebuild");
+        assert!(got.iter().any(|p| p == &root.join("Cargo.lock")), "expected Cargo.lock in {got:?}");
+
+        // 4. Another workspace's Cargo.lock written during a build -> NOT suppressed
+        let guard = watcher.before_build();
+        fs::write(root.join("tools/Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(other.join("Cargo.lock"), "version = 4\n").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        watcher.after_build(guard, Launched::New);
+        let got = watcher.wait_changes(Duration::from_secs(2), || false).expect("other workspace Cargo.lock writes must trigger rebuild");
+        assert!(got.iter().any(|p| p == &root.join("tools/Cargo.lock")), "expected tools/Cargo.lock in {got:?}");
+        assert!(got.iter().any(|p| p == &other.join("Cargo.lock")), "expected other/Cargo.lock in {got:?}");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn os_watcher_three_same_builds_loop_guard() {
+        let root = std::env::temp_dir().join(format!("hermet-os-loop-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/gen.rs"), "0").unwrap();
+
+        let mut watcher = OsWatcher::new(&[root.clone()], &root).unwrap();
+        let mut initial = BTreeSet::new();
+        watcher.drain_available(&mut initial);
+
+        for i in 1..=3 {
+            let guard = watcher.before_build();
+            fs::write(root.join("src/gen.rs"), format!("{i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            watcher.after_build(guard, Launched::Same);
+            if i < 3 {
+                let got = watcher.wait_changes(Duration::from_secs(2), || false).expect("first two same-output builds still queue change");
+                assert!(got.iter().any(|p| p == &root.join("src/gen.rs")));
+            } else {
+                assert_eq!(watcher.wait_changes(Duration::from_millis(150), || false), None, "third consecutive same-output build must suppress loop");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn file_watcher_falls_back_to_polling_when_os_watch_fails() {
+        let missing = std::env::temp_dir().join(format!("hermet-missing-watch-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&missing);
+        let watcher = FileWatcher::start(&[missing.clone()], &missing);
+        assert!(matches!(watcher, FileWatcher::Poll(_)), "expected fallback to polling when OS watch registration fails");
+    }
+
+    /// Regression test: reloading with unchanged public assets must hardlink them from `served`
+    /// into `public.next` (never from `.hermet/public`) and copy only new or modified files.
+    #[test]
+    fn stage_public_hardlinks_unchanged_and_copies_changed() {
+        let root = std::env::temp_dir().join(format!("hermet-stage-hl-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join(".hermet/public");
+        let served = root.join(".hermet/dev/default/public");
+        let staged = root.join(".hermet/dev/default/public.next");
+        fs::create_dir_all(from.join("assets")).unwrap();
+
+        let mut entries_owned: Vec<(String, String)> = Vec::new();
+        for i in 0..10 {
+            let rel = format!("assets/file_{i}.js");
+            let body = format!("console.log({i});\n");
+            fs::write(from.join(&rel), &body).unwrap();
+            let hash = assets::hash(body.as_bytes(), "js");
+            entries_owned.push((rel, hash));
+        }
+        let entries_ref: Vec<(&str, &str)> = entries_owned.iter().map(|(p, h)| (p.as_str(), h.as_str())).collect();
+
+        // First build: no served hashes yet -> all files copied
+        let first_stats = stage_public(&from, &served, &staged, &entries_ref, &BTreeMap::new()).unwrap();
+        assert_eq!(first_stats.hardlinked, 0);
+        assert_eq!(first_stats.copied, 10);
+        fs::rename(&staged, &served).unwrap();
+        let served_hashes: BTreeMap<String, String> = entries_owned.iter().cloned().collect();
+
+        // Second build: modify 1 file and add 1 new file (9 unchanged)
+        let mod_body = "console.log('modified');\n";
+        fs::write(from.join("assets/file_0.js"), mod_body).unwrap();
+        entries_owned[0].1 = assets::hash(mod_body.as_bytes(), "js");
+        let add_body = "console.log('added');\n";
+        fs::write(from.join("assets/file_10.js"), add_body).unwrap();
+        entries_owned.push(("assets/file_10.js".to_string(), assets::hash(add_body.as_bytes(), "js")));
+        let entries_ref2: Vec<(&str, &str)> = entries_owned.iter().map(|(p, h)| (p.as_str(), h.as_str())).collect();
+
+        let reload_stats = stage_public(&from, &served, &staged, &entries_ref2, &served_hashes).unwrap();
+        assert_eq!(reload_stats.hardlinked, 9, "unchanged files must be hardlinked from served directory");
+        assert_eq!(reload_stats.copied, 2, "only modified and added files should be copied");
+        assert_eq!(reload_stats.bytes_copied, (mod_body.len() + add_body.len()) as u64);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            for i in 1..10 {
+                let rel = format!("assets/file_{i}.js");
+                let ino_from = fs::metadata(from.join(&rel)).unwrap().ino();
+                let ino_served = fs::metadata(served.join(&rel)).unwrap().ino();
+                let ino_staged = fs::metadata(staged.join(&rel)).unwrap().ino();
+                assert_eq!(ino_staged, ino_served, "{rel} should share inode with served");
+                assert_ne!(ino_staged, ino_from, "{rel} must never be hardlinked from .hermet/public");
+            }
+            let ino_mod_served = fs::metadata(served.join("assets/file_0.js")).unwrap().ino();
+            let ino_mod_staged = fs::metadata(staged.join("assets/file_0.js")).unwrap().ino();
+            let ino_mod_from = fs::metadata(from.join("assets/file_0.js")).unwrap().ino();
+            assert_ne!(ino_mod_staged, ino_mod_served);
+            assert_ne!(ino_mod_staged, ino_mod_from);
+        }
+
+        // Mutating .hermet/public in place after staging must not alter served or staged files
+        fs::write(from.join("assets/file_1.js"), "CORRUPTED").unwrap();
+        fs::write(from.join("assets/file_0.js"), "CORRUPTED").unwrap();
+        assert_eq!(fs::read_to_string(served.join("assets/file_1.js")).unwrap(), "console.log(1);\n");
+        assert_eq!(fs::read_to_string(staged.join("assets/file_1.js")).unwrap(), "console.log(1);\n");
+        assert_eq!(fs::read_to_string(staged.join("assets/file_0.js")).unwrap(), mod_body);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_public_falls_back_to_copy_when_hardlink_fails() {
+        let root = std::env::temp_dir().join(format!("hermet-stage-fallback-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join(".hermet/public");
+        let served = root.join(".hermet/dev/default/public");
+        let staged = root.join(".hermet/dev/default/public.next");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&served).unwrap();
+
+        let body = "hello world\n";
+        let hash = assets::hash(body.as_bytes(), "txt");
+        fs::write(from.join("a.txt"), body).unwrap();
+        fs::write(served.join("a.txt"), body).unwrap();
+        let mut served_hashes = BTreeMap::new();
+        served_hashes.insert("a.txt".to_string(), hash.clone());
+
+        let stats = stage_public_with(&from, &served, &staged, &[("a.txt", hash.as_str())], &served_hashes, |_, _| Err(std::io::Error::other("simulated EXDEV"))).unwrap();
+        assert_eq!(stats.hardlinked, 0);
+        assert_eq!(stats.copied, 1);
+        assert_eq!(stats.bytes_copied, body.len() as u64);
+        assert_eq!(fs::read_to_string(staged.join("a.txt")).unwrap(), body);
+
+        // Modifying .hermet/public after fallback copy must not alter staged or served files
+        fs::write(from.join("a.txt"), "mutated in build").unwrap();
+        assert_eq!(fs::read_to_string(staged.join("a.txt")).unwrap(), body);
+        assert_eq!(fs::read_to_string(served.join("a.txt")).unwrap(), body);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Benchmark comparing polling vs OS file watcher and full-copy vs incremental hardlink staging
+    /// on a fixture with 600 public files. Run with:
+    /// `cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --bin hermet -- dev::tests::bench_dev_watcher_and_hardlink_staging --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_dev_watcher_and_hardlink_staging() {
+        const NUM_PUBLIC_FILES: usize = 600;
+        const FILE_BYTES: usize = 4096;
+
+        let root = std::env::temp_dir().join(format!("hermet-dev-bench-{}-{}", std::process::id(), token()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join(".hermet/public");
+        let served = root.join(".hermet/dev/default/public");
+        let staged = root.join(".hermet/dev/default/public.next");
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"bench\"\n\n[workspace]\n").unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn main() {}\n").unwrap();
+        for i in 0..100 {
+            fs::write(root.join(format!("src/pages/page_{i}.html")), format!("<h1>Page {i}</h1>\n")).unwrap();
+        }
+
+        // Populate 600 public files (4 KiB each = ~2.4 MiB)
+        let mut entries_owned: Vec<(String, String)> = Vec::with_capacity(NUM_PUBLIC_FILES);
+        for i in 0..NUM_PUBLIC_FILES {
+            let dir = format!("assets/group_{}", i / 50);
+            fs::create_dir_all(from.join(&dir)).unwrap();
+            let rel = format!("{dir}/asset_{i}.js");
+            let mut body = format!("// asset {i}\n");
+            body.push_str(&"x".repeat(FILE_BYTES - body.len()));
+            fs::write(from.join(&rel), &body).unwrap();
+            let hash = assets::hash(body.as_bytes(), "js");
+            entries_owned.push((rel, hash));
+        }
+        let entries_ref: Vec<(&str, &str)> = entries_owned.iter().map(|(p, h)| (p.as_str(), h.as_str())).collect();
+
+        // 1. Idle work over 1 second: polling snapshot vs OS watcher
+        let poll_start = Instant::now();
+        let mut poll_walks = 0usize;
+        let mut poll_entries_statted = 0usize;
+        while poll_start.elapsed() < Duration::from_secs(1) {
+            poll_entries_statted += snapshot(&[root.clone()]).len();
+            poll_walks += 1;
+            std::thread::sleep(Duration::from_millis(400));
+        }
+
+        let mut os_watcher = OsWatcher::new(&[root.clone()], &root).unwrap();
+        let mut drain = BTreeSet::new();
+        os_watcher.drain_available(&mut drain);
+        let idle_start = Instant::now();
+        let mut idle_ticks = 0usize;
+        while idle_start.elapsed() < Duration::from_secs(1) {
+            assert_eq!(os_watcher.wait_changes(WATCH_POLL_TICK, || false), None);
+            idle_ticks += 1;
+        }
+
+        // 2. Edit detection latency: polling (400ms poll + 200ms settle) vs OS watcher
+        let edit_t0 = Instant::now();
+        fs::write(root.join("src/lib.rs"), "pub fn main() { /* edited */ }\n").unwrap();
+        let got = os_watcher.wait_changes(Duration::from_secs(2), || false).expect("os watcher edit");
+        let os_edit_latency = edit_t0.elapsed();
+        assert!(got.iter().any(|p| p == &root.join("src/lib.rs")));
+
+        // 3. Reload staging (600 files, 1 modified, 599 unchanged): full copy vs incremental hardlink
+        let t_full = Instant::now();
+        let full_stats = stage_public(&from, &served, &staged, &entries_ref, &BTreeMap::new()).unwrap();
+        let full_elapsed = t_full.elapsed();
+        fs::rename(&staged, &served).unwrap();
+        let served_hashes: BTreeMap<String, String> = entries_owned.iter().cloned().collect();
+
+        let mut mod_body = "// asset 0 modified\n".to_string();
+        mod_body.push_str(&"y".repeat(FILE_BYTES - mod_body.len()));
+        fs::write(from.join(&entries_owned[0].0), &mod_body).unwrap();
+        entries_owned[0].1 = assets::hash(mod_body.as_bytes(), "js");
+        let entries_ref2: Vec<(&str, &str)> = entries_owned.iter().map(|(p, h)| (p.as_str(), h.as_str())).collect();
+
+        let t_inc = Instant::now();
+        let inc_stats = stage_public(&from, &served, &staged, &entries_ref2, &served_hashes).unwrap();
+        let inc_elapsed = t_inc.elapsed();
+
+        println!("=== hermet dev watcher & hardlink staging benchmark ({NUM_PUBLIC_FILES} public files, {} KiB) ===", (NUM_PUBLIC_FILES * FILE_BYTES) / 1024);
+        println!("Idle (1s):    polling={poll_walks} tree walks ({poll_entries_statted} file stats) | os_watcher=0 tree walks (0 file stats, {idle_ticks} bounded channel waits)");
+        println!("Edit latency: polling=200-600ms (400ms poll + 200ms settle) | os_watcher={os_edit_latency:?} (debounce={WATCH_DEBOUNCE:?})");
+        println!(
+            "Staging:      full_copy={full_elapsed:?} (copied={}, hardlinked={}, bytes={}) | incremental={inc_elapsed:?} (copied={}, hardlinked={}, bytes={})",
+            full_stats.copied, full_stats.hardlinked, full_stats.bytes_copied, inc_stats.copied, inc_stats.hardlinked, inc_stats.bytes_copied
+        );
+
+        assert_eq!(inc_stats.hardlinked, NUM_PUBLIC_FILES - 1);
+        assert_eq!(inc_stats.copied, 1);
+        assert_eq!(inc_stats.bytes_copied, FILE_BYTES as u64);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

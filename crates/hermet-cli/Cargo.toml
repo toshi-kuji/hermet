@@ -28,6 +28,8 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 getrandom = "0.4"
 # base64 (a crate inside Hermet; public files are sent as base64)
 hermet-syntax = { version = "=0.14.0", path = "../hermet-syntax" }
+# Cross-platform OS filesystem event watcher for `hermet dev`. Runs only on the local machine; never goes into the site's Wasm
+notify = "9"
 
 [dev-dependencies]
 # A file:// URL of a local folder (on Windows, `file:///C:/...`, also from a path that starts with `\\?\`)
