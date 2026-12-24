@@ -1,0 +1,39 @@
+# The bookstore manual of Chapter 33. Copy this folder next to the hermet folder: the paths below start there
+[package]
+name = "manual"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# The render program: `hermet build` runs it to write the three pages
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+test = false
+
+# The site's CSS and its @font-face rules, each in a file of its own that every page shares
+[package.metadata.hermet]
+css = "external"
+font_css = "external"
+
+[package.metadata.hermet.prerender]
+native = "manual"
+
+[dependencies]
+hermet = { path = "../hermet/crates/hermet" }
+worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }
+
+[build-dependencies]
+hermet-build = { path = "../hermet/crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../hermet/crates/hermet-config" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]

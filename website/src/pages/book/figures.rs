@@ -1,52 +1,21 @@
 //! Native render program only. Keep the printable figures in the manuscripts.
 //! A caption alone is not enough: the book numbers tables and transcripts too.
+use hermet::markdown::Image;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use std::{collections::BTreeMap, fmt::Write, fs, io, path::Path};
 use unicode_width::UnicodeWidthChar;
 
 const DIAGRAMS: &str = include_str!("diagrams.txt");
-const PLACEHOLDER_PREFIX: &str = "@@BOOK-FIGURE:";
-
-enum Figure {
-    Illustrated {
-        alt: &'static str,
-    },
-    Diagram {
-        label: String,
-        alt: String,
-        svg: String,
-        width: usize,
-        height: usize,
-    },
-}
 
 #[derive(Default)]
 pub struct Figures {
-    // Keyed by "{lang}-{id}". Illustrated figures use artwork in art/figures;
-    // diagrams are generated as SVGs with known intrinsic dimensions.
-    files: BTreeMap<String, Figure>,
-    // Maps rendered page path relative to the static output root to figure names on that page.
-    pages: BTreeMap<String, Vec<String>>,
-}
-
-fn page_html_path(lang: &str, section: &str) -> io::Result<String> {
-    let stem = section
-        .strip_suffix(".md")
-        .ok_or_else(|| io::Error::other(format!("unexpected section path: {section}")))?;
-    Ok(if lang == "ja" {
-        format!("ja/book/{stem}/index.html")
-    } else {
-        format!("book/{stem}/index.html")
-    })
+    // The illustrated figures have their own artwork in art/figures.
+    files: BTreeMap<String, Option<String>>,
+    images: BTreeMap<String, Image>,
 }
 
 impl Figures {
-    pub fn illustrate(&mut self, body: &str, lang: &str, section: &str) -> io::Result<String> {
-        if body.contains(PLACEHOLDER_PREFIX) {
-            return Err(io::Error::other(
-                "manuscript contains reserved figure placeholder",
-            ));
-        }
+    pub fn illustrate(&mut self, body: &str, lang: &str) -> io::Result<String> {
         let mut out = String::new();
         let mut cursor = 0;
         let (prefix, sep) = if lang == "ja" {
@@ -54,7 +23,6 @@ impl Figures {
         } else {
             ("Figure ", "  ")
         };
-        let html_path = page_html_path(lang, section)?;
         for (event, range) in Parser::new(body).into_offset_iter() {
             let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
                 continue;
@@ -81,91 +49,36 @@ impl Figures {
                 continue;
             };
             let name = format!("{lang}-{id}");
-            let figure = if let Some(alt) = illustration(lang, id) {
-                Figure::Illustrated { alt }
+            let (alt, file, image, svg) = if let Some(alt) = illustration(lang, id) {
+                let wide = format!("{name}-wide.svg");
+                let small = format!("{name}-small.svg");
+                let (w, h) = svg_dimensions(&wide).map_err(io::Error::other)?;
+                let (sw, sh) = svg_dimensions(&small).map_err(io::Error::other)?;
+                let image = Image::new(w, h).small(700, format!("/figures/{small}"), sw, sh);
+                (alt.to_owned(), wide, image, None)
             } else {
-                let (svg, width, height) = draw(source, lang);
-                Figure::Diagram {
-                    label: format!("{prefix}{id}"),
-                    alt: alternative(source),
-                    svg,
-                    width,
-                    height,
-                }
+                let (svg, w, h) = draw(source, lang);
+                let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
+                (alternative(source), format!("{name}.svg"), image, Some(svg))
             };
-            if self.files.insert(name.clone(), figure).is_some() {
+            let path = format!("/figures/{file}");
+            self.images.insert(path.clone(), image.lazy());
+            if self.files.insert(name, svg).is_some() {
                 return Err(io::Error::other(format!("duplicate diagram {id}")));
             }
-            self.pages
-                .entry(html_path.clone())
-                .or_default()
-                .push(name.clone());
             out.push_str(&body[cursor..range.start]);
-            write!(out, "{PLACEHOLDER_PREFIX}{name}@@\n\n**{prefix}{id}** ").unwrap();
+            write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
             cursor = body.len() - caption.len();
         }
         out.push_str(&body[cursor..]);
         Ok(out)
     }
 
-    fn render_figure(
-        &self,
-        name: &str,
-        dims: &mut impl FnMut(&str) -> Result<(u32, u32), String>,
-    ) -> Result<String, String> {
-        let Some(figure) = self.files.get(name) else {
-            return Err(format!("unknown figure {name}"));
-        };
-        match figure {
-            Figure::Illustrated { alt } => {
-                let wide_file = format!("{name}-wide.svg");
-                let small_file = format!("{name}-small.svg");
-                let (wide_w, wide_h) = dims(&wide_file)?;
-                let (small_w, small_h) = dims(&small_file)?;
-                let alt = escape_attr(alt);
-                Ok(format!(
-                    r#"<div class="bk-figure"><picture><source media="(max-width: 700px)" srcset="/figures/{small_file}" width="{small_w}" height="{small_h}"><img src="/figures/{wide_file}" alt="{alt}" width="{wide_w}" height="{wide_h}" loading="lazy" decoding="async"></picture></div>"#
-                ))
-            }
-            Figure::Diagram {
-                label,
-                alt,
-                width,
-                height,
-                ..
-            } => {
-                let label = escape_attr(label);
-                let alt = escape_attr(alt);
-                Ok(format!(
-                    r#"<div class="bk-figure bk-diagram" role="region" aria-label="{label}" tabindex="0"><img src="/figures/{name}.svg" alt="{alt}" width="{width}" height="{height}" loading="lazy" decoding="async"></div>"#
-                ))
-            }
-        }
+    pub fn image(&self, path: &str) -> Option<Image> {
+        self.images.get(path).cloned()
     }
 
-    fn replace_placeholders(
-        &self,
-        html: &str,
-        names: &[String],
-        dims: &mut impl FnMut(&str) -> Result<(u32, u32), String>,
-    ) -> Result<String, String> {
-        let mut out = html.to_string();
-        for name in names {
-            let marker = format!("<p>{PLACEHOLDER_PREFIX}{name}@@</p>");
-            let count = out.matches(&marker).count();
-            if count != 1 {
-                return Err(format!("expected 1 placeholder for {name}, found {count}"));
-            }
-            let markup = self.render_figure(name, dims)?;
-            out = out.replacen(&marker, &markup, 1);
-        }
-        if out.contains(PLACEHOLDER_PREFIX) {
-            return Err("unreplaced figure placeholder remained in rendered HTML".into());
-        }
-        Ok(out)
-    }
-
-    pub fn write(self, root: &Path) -> io::Result<()> {
+    pub fn write(&self, root: &Path) -> io::Result<()> {
         let artwork = Path::new(env!("CARGO_MANIFEST_DIR")).join("art/figures");
         let dir = root.join("figures");
         fs::create_dir_all(&dir)?;
@@ -173,10 +86,8 @@ impl Figures {
             for id in DIAGRAMS.split_ascii_whitespace() {
                 let name = format!("{lang}-{id}");
                 match self.files.get(&name) {
-                    Some(Figure::Diagram { svg, .. }) => {
-                        fs::write(dir.join(format!("{name}.svg")), svg)?;
-                    }
-                    Some(Figure::Illustrated { .. }) => {
+                    Some(Some(svg)) => fs::write(dir.join(format!("{name}.svg")), svg)?,
+                    Some(None) => {
                         for size in ["wide", "small"] {
                             let file = format!("{name}-{size}.svg");
                             fs::copy(artwork.join(&file), dir.join(&file)).map_err(|e| {
@@ -187,15 +98,6 @@ impl Figures {
                     None => return Err(io::Error::other(format!("missing diagram {name}"))),
                 }
             }
-        }
-        for (page_rel, names) in &self.pages {
-            let path = root.join(page_rel);
-            let html = fs::read_to_string(&path)
-                .map_err(|e| io::Error::new(e.kind(), format!("{page_rel}: {e}")))?;
-            let updated = self
-                .replace_placeholders(&html, names, &mut svg_dimensions)
-                .map_err(|e| io::Error::other(format!("{page_rel}: {e}")))?;
-            fs::write(&path, updated)?;
         }
         Ok(())
     }
@@ -241,14 +143,6 @@ fn svg_dimensions(file: &str) -> Result<(u32, u32), String> {
     parse_view_box(&svg).map_err(|e| format!("art/figures/{file}: {e}"))
 }
 
-fn escape_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 fn illustration(lang: &str, id: &str) -> Option<&'static str> {
     Some(match (lang, id) {
         ("ja", "1-11") => "1人目が表紙を頼むと、近くの拠点が書店から画像を取り寄せて保存する。2人目にはその拠点からコピーを返す。",
@@ -276,12 +170,13 @@ fn illustration(lang: &str, id: &str) -> Option<&'static str> {
         ("en", "13-3") => "Rust for Beginners has a count of 2 and Introduction to Cloudflare has 1. Each pair of add and reset buttons controls only its own book’s count.",
         ("en", "29-9") => "The print handler writes ticket 7 to D1 and stops before it can confirm completion. The row remains and the queue delivers ticket 7 again.",
         ("en", "33-3") => "The Service Worker in Aki’s browser can use local Cache Storage or reach the store over the network. Cloudflare Workers run on the store side when needed.",
-        ("en", "34-1") => "Everyone sees the same book and price at /books/1. The header shows Tanaka a cart count of 2, Suzuki a count of 5 and a new visitor a sign-in link.",
+        ("en", "34-1") => "Everyone sees the same book and price at /books/1. The header shows Tanaka a cart count of 2, Suzuki a count of 5 and a new visitor a login link.",
         _ => return None,
     })
 }
 
-// Preserve labels and reading order as plain text for the generated HTML alt attribute.
+// Preserve labels and reading order. Escape Markdown punctuation so a label
+// like [Send], <form> or a backtick cannot change the surrounding Markdown.
 fn alternative(source: &str) -> String {
     let mut alt = String::new();
     for line in source.lines() {
@@ -292,7 +187,17 @@ fn alternative(source: &str) -> String {
         if !alt.is_empty() {
             alt.push_str(" · ")
         }
-        alt.push_str(&line.split_whitespace().collect::<Vec<_>>().join(" "));
+        for ch in line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+        {
+            if ch.is_ascii_punctuation() {
+                alt.push('\\')
+            }
+            alt.push(ch);
+        }
     }
     alt
 }
@@ -464,10 +369,7 @@ plain text
 図1-3はこの次です。
 "#;
         let mut figures = Figures::default();
-        assert_eq!(
-            figures.illustrate(manuscript, "ja", "chapter-01/01-01.md").unwrap(),
-            manuscript
-        );
+        assert_eq!(figures.illustrate(manuscript, "ja").unwrap(), manuscript);
         assert!(figures.files.is_empty());
     }
 
@@ -476,30 +378,18 @@ plain text
         let mut figures = Figures::default();
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
-        let page = figures.illustrate(ja, "ja", "chapter-01/01-02.md").unwrap();
-        assert!(page.contains("@@BOOK-FIGURE:ja-1-3@@"));
+        let page = figures.illustrate(ja, "ja").unwrap();
+        assert!(page.contains(r"![本A → \[注文\]](/figures/ja-1-3.svg)"));
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
-        let page = figures.illustrate(en, "en", "chapter-01/01-02.md").unwrap();
-        assert!(page.contains("@@BOOK-FIGURE:en-1-3@@"));
+        let page = figures.illustrate(en, "en").unwrap();
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
-        let Figure::Diagram {
-            ref svg,
-            ref label,
-            ref alt,
-            ..
-        } = figures.files["en-1-3"]
-        else {
-            panic!("expected generated diagram");
-        };
-        assert_eq!(label, "Figure 1-3");
-        assert_eq!(alt, "A → <form> & B");
+        let svg = figures.files["en-1-3"].as_ref().unwrap();
         assert!(svg.contains("&lt;form&gt; &amp; B"));
         assert!(!svg.contains('→'));
         assert!(svg.contains(r#"<path class="next""#));
         assert_eq!(width("本A"), 3 * CELL);
-        assert!(figures.illustrate(ja, "ja", "chapter-01/01-02.md").is_err());
+        assert!(figures.illustrate(ja, "ja").is_err());
     }
-
     #[test]
     fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
         assert_eq!(
@@ -512,62 +402,4 @@ plain text
         assert!(parse_view_box("<svg viewBox=\"0 0 10000 468\"></svg>").is_err());
     }
 
-    #[test]
-    fn render_figure_emits_picture_for_illustrations_and_accessible_region_for_diagrams() {
-        let mut figures = Figures::default();
-        let en_md = concat!(
-            "```text\nedge\n```\n\nFigure 1-11  Cover flow\n\n",
-            "```text\nA → <form> & \"B\"\n```\n\nFigure 1-3  Flow\n",
-        );
-        let ja_md = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
-        figures.illustrate(en_md, "en", "chapter-01/01-05.md").unwrap();
-        figures.illustrate(ja_md, "ja", "chapter-01/01-05.md").unwrap();
-
-        let html = concat!(
-            "<p>@@BOOK-FIGURE:en-1-11@@</p>",
-            "<p><strong>Figure 1-11</strong> Cover flow</p>",
-            "<p>@@BOOK-FIGURE:en-1-3@@</p>",
-            "<p><strong>Figure 1-3</strong> Flow</p>",
-        );
-        let names = figures.pages["book/chapter-01/01-05/index.html"].clone();
-        let rendered = figures
-            .replace_placeholders(html, &names, &mut svg_dimensions)
-            .unwrap();
-        assert!(rendered.contains(
-            r#"<div class="bk-figure"><picture><source media="(max-width: 700px)" srcset="/figures/en-1-11-small.svg" width="350" height="456"><img src="/figures/en-1-11-wide.svg" alt="The edge fetches the cover from the store for the first reader and saves a copy. It serves the second reader from that copy." width="740" height="468" loading="lazy" decoding="async"></picture></div>"#
-        ));
-        assert!(rendered.contains(
-            r#"<div class="bk-figure bk-diagram" role="region" aria-label="Figure 1-3" tabindex="0"><img src="/figures/en-1-3.svg" alt="A → &lt;form&gt; &amp; &quot;B&quot;" width="192" height="78" loading="lazy" decoding="async"></div>"#
-        ));
-
-        let ja_rendered = figures
-            .replace_placeholders(
-                "<p>@@BOOK-FIGURE:ja-1-3@@</p>",
-                &["ja-1-3".to_string()],
-                &mut svg_dimensions,
-            )
-            .unwrap();
-        assert!(ja_rendered.contains(
-            r#"<div class="bk-figure bk-diagram" role="region" aria-label="図1-3" tabindex="0"><img src="/figures/ja-1-3.svg" alt="本A → [注文]" width="156" height="78" loading="lazy" decoding="async"></div>"#
-        ));
-
-        // Missing or duplicate placeholders fail loudly
-        assert!(figures
-            .replace_placeholders("<p>no marker</p>", &["en-1-11".to_string()], &mut svg_dimensions)
-            .is_err());
-        assert!(figures
-            .replace_placeholders(
-                "<p>@@BOOK-FIGURE:en-1-11@@</p><p>@@BOOK-FIGURE:en-1-11@@</p>",
-                &["en-1-11".to_string()],
-                &mut svg_dimensions,
-            )
-            .is_err());
-        assert!(figures
-            .replace_placeholders(
-                "<p>@@BOOK-FIGURE:en-1-11@@</p><p>@@BOOK-FIGURE:stray@@</p>",
-                &["en-1-11".to_string()],
-                &mut svg_dimensions,
-            )
-            .is_err());
-    }
 }

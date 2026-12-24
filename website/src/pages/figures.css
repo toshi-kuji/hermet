@@ -1,0 +1,22 @@
+/* Illustrated figures and diagrams in the book */
+.bk-body div:has(> picture, > img) {
+  margin: 28px 0 0;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow: hidden;
+}
+.bk-body div[role="region"]:has(> img) {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.bk-body picture { display: block; }
+.bk-body div:has(> picture, > img) img { display: block; max-width: none; margin: auto; height: auto; }
+.bk-body picture > img { width: 100%; }
+.bk-body div:has(> picture, > img) + p {
+  text-wrap: pretty;
+  margin: 12px 0 30px; font-size: 14px; line-height: 1.65; color: var(--muted);
+}
+.bk-body div:has(> picture, > img) + p strong {
+  display: inline-block; margin-right: 10px; font: 500 13px/1.6 var(--font-mono); color: var(--accent-ink);
+}

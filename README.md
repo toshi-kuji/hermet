@@ -1607,6 +1607,13 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     }
     ```
 
+    For a standalone image such as `![Lake](/lake.jpg)`, a custom page can use a `Markup` field and call
+    `page.body_with_images(|src| (src == "/lake.jpg").then(|| hermet::markdown::Image::new(960, 480).small(420, "/crop.jpg", 300, 300).lazy())).expect("valid image")`.
+    The browser selects the small image at viewport widths up to 420 CSS pixels. Both sources have intrinsic dimensions.
+    The small source takes one root-relative path. The original alt text and title are preserved.
+    Omit `.lazy()` for an image visible on first load. For a wide diagram, `.scrollable("Map")` labels the focusable container and the site supplies the overflow CSS.
+    Returning `None` leaves the image unchanged. Inline images, linked images and `page.body()` keep their usual output.
+
     The values it gets are below (`MarkdownPage`). The order of `pages()`, `previous()` and `next()` is the folder's list, as in 0.12.0, and not the order of `{nav}`.
   - **The folder.** `hermet::markdown!("content")` is a folder of the package, from its root (the folder of its `Cargo.toml`). `.at("/docs/")` says where its pages are served (default `/`; it starts and ends with `/`). Each `.md` file is a page, at the URL of its path: `setup.md` is `/docs/setup/` (written as `docs/setup/index.html`), and `index.md` is its folder's own page (`/docs/`, `/docs/guide/`). A URL holds letters and digits, `-._~` and `/`: a file whose name has another character (a space, a letter outside ASCII) stops the build. Names that start with `.` are passed over. `layout.html` and `style.css` are read at the folder's root, for all its pages (above); in a subfolder they stop the build. Any other file in the folder stops the build: nothing serves it from there. So does a linked directory (a symbolic link to a folder): the folder's files are the ones in it. An image or another file goes in `public/`, and a page links to it with its path (`/images/a.png`).
   - **What a file can say about its page**: a block of TOML at the top, between two lines of `+++`.
@@ -3845,7 +3852,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/shop`: a shop (product list, product pages, cart, members-only pages, offers by member type, login)
 
-[examples/shop/README.md](examples/shop/README.md). Production: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
+[examples/shop/README.md](examples/shop/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3864,7 +3871,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/law`: a statute reader (shared data, favorites, audio, public text, webhooks, fonts)
 
-[examples/law/README.md](examples/law/README.md). Production: [hermet-law.zushi323.workers.dev](https://hermet-law.zushi323.workers.dev)
+[examples/law/README.md](examples/law/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3889,7 +3896,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
-[examples/min-form/README.md](examples/min-form/README.md). Production: [hermet-min-form.zushi323.workers.dev](https://hermet-min-form.zushi323.workers.dev)
+[examples/min-form/README.md](examples/min-form/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -3992,7 +3999,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 #### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)
 
-[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev)
+[examples/knowledge-base/README.md](examples/knowledge-base/README.md).
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|

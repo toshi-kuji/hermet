@@ -510,6 +510,9 @@ impl<L> std::fmt::Debug for MarkdownPage<L> {
     }
 }
 
+pub(crate) mod images;
+pub use images::Image;
+
 impl<L> MarkdownPage<L> {
     /// The same page with another language type: what the site's function is given, and what the standard page keeps
     pub(crate) fn retyped<M>(&self) -> MarkdownPage<M> {
@@ -587,6 +590,14 @@ impl<L> MarkdownPage<L> {
     /// element content.
     pub fn body(&self) -> crate::TrustedHtml {
         self.body.clone()
+    }
+
+    /// Render the checked Markdown body with layout for selected standalone images.
+    /// The callback sees the root-relative image URL. Return None for ordinary images.
+    /// Inline and linked images are left alone. Invalid variants fail with the image URL.
+    /// A selected image gets a div, and a picture if a small source is provided.
+    pub fn body_with_images(&self, select: impl FnMut(&str) -> Option<Image>) -> Result<crate::Markup, String> {
+        crate::Markup::markdown_images(&self.body, select)
     }
 
     /// Every page of the folder that is generated (not a draft), in the folder's order: by `order`, then the pages

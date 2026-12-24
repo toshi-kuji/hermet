@@ -3,10 +3,14 @@
 
 use crate::components::{FontPreload, ThemeToggle};
 use crate::manifest::Lang;
-use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+use hermet::{MarkdownEntry, MarkdownPage, Markup, Url};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod figures;
+
+// The native render program prepares the entire manuscript before rendering any page.
+#[cfg(not(target_arch = "wasm32"))]
+static FIGURES: std::sync::OnceLock<figures::Figures> = std::sync::OnceLock::new();
 
 pub struct Book {
     title: String,
@@ -18,6 +22,7 @@ pub struct Book {
     og_alt: &'static str,
     home: Url,
     contents: &'static str,
+    tools_label: &'static str,
     other: Url,
     code: &'static str,
     language: &'static str,
@@ -86,21 +91,29 @@ struct Section {
     url: Url,
     number: String,
     title: String,
-    current: &'static str,
 }
 hermet::template!(Section, "pages/section.html");
+struct CurrentSection {
+    url: Url,
+    number: String,
+    title: String,
+}
+hermet::template!(CurrentSection, "pages/section_current.html");
 struct Reading {
     chapter: String,
     name: String,
     title: String,
     number: String,
-    body: TrustedHtml,
+    body: Markup,
     list: Markup,
     prev: Markup,
     next: Markup,
     home: Url,
     contents: &'static str,
     top: &'static str,
+    sidebar_label: &'static str,
+    sections_label: &'static str,
+    pager_label: &'static str,
 }
 hermet::template!(Reading, "pages/reading.html");
 struct Turn {
@@ -161,11 +174,18 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
     let list = |group: &[MarkdownEntry]| {
         Markup::each(group.iter().map(|e| {
             let (number, title) = section(e, ja);
-            Section {
-                url: url(e.url()),
-                number: number.into(),
-                title: title.into(),
-                current: if e.url() == p.url() { "page" } else { "false" },
+            if e.url() == p.url() {
+                Markup::of(&CurrentSection {
+                    url: url(e.url()),
+                    number: number.into(),
+                    title: title.into(),
+                })
+            } else {
+                Markup::of(&Section {
+                    url: url(e.url()),
+                    number: number.into(),
+                    title: title.into(),
+                })
             }
         }))
     };
@@ -240,7 +260,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             route1_desc: tr("Run your site locally and learn how to prepare for deployment.", "手元でサイトを動かし、公開前の確認をします。"),
             route2_label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
             route2_title: tr("Build a web app", "Webアプリを作る"),
-            route2_desc: tr("Add forms, store data, and let members sign in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
+            route2_desc: tr("Add forms, store data, and let members log in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
             route3_label: tr("For experienced Rust web developers", "RustでのWeb開発経験がある方へ"),
             route3_title: tr("Understand how Hermet works", "Hermetの仕組みを知る"),
             route3_k: tr("Appendix K", "付録K"),
@@ -295,11 +315,18 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             name: name.into(),
             title: title.into(),
             number: number.into(),
-            body: p.body(),
+            #[cfg(not(target_arch = "wasm32"))]
+            body: p.body_with_images(|path| FIGURES.get().expect("book prepared").image(path))
+                .expect("valid book image dimensions and sources"),
+            #[cfg(target_arch = "wasm32")]
+            body: Markup::empty(),
             list: list(&entries[start..start + n]),
             home: url(&format!("{home}#contents")),
             contents,
             top: tr("Back to top", "ページ上部へ"),
+            sidebar_label: tr("Chapter sidebar", "章のサイドバー"),
+            sections_label: tr("Chapter sections", "この章の節一覧"),
+            pager_label: tr("Previous and next sections", "前後の節"),
             prev: turn(p.previous(), "prev", tr("← Previous", "← 前へ")),
             next: turn(p.next(), "next", tr("Next →", "次へ →")),
         })
@@ -317,6 +344,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         ),
         home: url(&format!("{home}#contents")),
         contents,
+        tools_label: tr("Book tools", "入門書ツール"),
         other: url(other),
         code: tr("ja", "en"),
         language: tr("日本語", "English"),
@@ -332,13 +360,15 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
 }
 // Adapt the print headings and reading order without changing the manuscripts.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn prepare() -> std::io::Result<figures::Figures> {
+pub fn prepare() -> std::io::Result<&'static figures::Figures> {
     use std::{fs, path::Path};
     let site = Path::new(env!("CARGO_MANIFEST_DIR"));
     let stage = site.join(".hermet/book");
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
+    fs::create_dir_all(&stage)?;
+    fs::copy(site.join("src/pages/figures.css"), stage.join("style.css"))?;
     let mut figures = figures::Figures::default();
     for lang in ["en", "ja"] {
         let root = site.join("../docs/beginners-book").join(lang);
@@ -361,7 +391,7 @@ pub fn prepare() -> std::io::Result<figures::Figures> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang, name)).map_err(|err| {
+            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang)).map_err(|err| {
                 std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
             })?;
             let path = out.join(name);
@@ -369,7 +399,8 @@ pub fn prepare() -> std::io::Result<figures::Figures> {
             fs::write(path, manuscript(&title, i + 1, &body))?;
         }
     }
-    Ok(figures)
+    FIGURES.set(figures).map_err(|_| std::io::Error::other("book prepared twice"))?;
+    Ok(FIGURES.get().expect("book prepared"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -386,7 +417,7 @@ fn book_source_ref(site_version: &str) -> &'static str {
     if site_version.starts_with("0.12.") {
         "82b4394580755cfeab1a8d6c4958af5a321e04d4"
     } else {
-        "v0.13.0"
+        "v0.14.0"
     }
 }
 
@@ -403,16 +434,16 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
             Event::Start(Tag::Link { dest_url, .. }) if !heading => {
-                let path = match dest_url.strip_prefix("../../../../") {
-                    Some(path) if path.starts_with("examples/") => path,
-                    _ if dest_url.as_ref() == "../../practice/src" => "docs/beginners-book/practice/src",
+                let path = match (dest_url.strip_prefix("../../../../"), dest_url.strip_prefix("../../practice/")) {
+                    (Some(path), _) if path.starts_with("examples/") => path.to_string(),
+                    (_, Some(path)) => format!("docs/beginners-book/practice/{path}"),
                     _ => continue,
                 };
                 // Only rewrite inline links of the form [label](path).
                 let Some(label) = body[range.clone()].strip_suffix(&format!("({dest_url})")) else {
                     continue;
                 };
-                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
+                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&path);
                 let metadata = source.metadata().map_err(|err| {
                     std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
                 })?;
@@ -477,17 +508,19 @@ mod tests {
         let example = format!("`{link}`\n\n```md\n{link}\n```\n");
         assert_eq!(adapt_body(&example).unwrap(), example);
         let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            adapt_body("[files](../../practice/src)").unwrap(),
-            format!("[files](https://github.com/toshi-kuji/hermet/tree/{revision}/docs/beginners-book/practice/src)"),
-        );
+        for folder in ["src", "manual"] {
+            assert_eq!(
+                adapt_body(&format!("[files](../../practice/{folder})")).unwrap(),
+                format!("[files](https://github.com/toshi-kuji/hermet/tree/{revision}/docs/beginners-book/practice/{folder})"),
+            );
+        }
     }
 
     #[test]
     fn book_sources_stay_pinned_after_release() {
         assert_eq!(book_source_ref("0.12.0"), "82b4394580755cfeab1a8d6c4958af5a321e04d4");
-        assert_eq!(book_source_ref("0.13.0"), "v0.13.0");
-        assert_eq!(book_source_ref("0.14.0"), "v0.13.0");
+        assert_eq!(book_source_ref("0.14.0"), "v0.14.0");
+        assert_eq!(book_source_ref("0.15.0"), "v0.14.0");
     }
 
     #[test]

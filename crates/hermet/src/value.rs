@@ -273,6 +273,11 @@ numbers!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
 pub struct Markup(String);
 
 impl Markup {
+    #[cfg(feature = "markdown")]
+    pub(crate) fn markdown_images(body: &TrustedHtml, select: impl FnMut(&str) -> Option<crate::markdown::Image>) -> Result<Self, String> {
+        crate::markdown::images::render(body, select).map(Markup)
+    }
+
     /// Renders a component or a Client Island. A template with Server Island placeholders is refused ([`EmbeddableTemplate`]).
     pub fn of<T: EmbeddableTemplate>(template: &T) -> Self {
         Markup(template.to_html())

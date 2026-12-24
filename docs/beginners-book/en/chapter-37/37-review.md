@@ -8,9 +8,9 @@ Starting from Aki’s question—“Will two-digit member numbers still display 
 |---|---|
 | `testshop/src/members.rs` | Whether member ID `12` produces the expected display name (unit test) |
 | `testshop/src/pages/account.rs` and `account/who.html` | Matching fields between `Who` and the template (`hermet check --full`) |
-| `visit/first.mjs` | `302` status and `Location` header for signed-out `GET /account` |
+| `visit/first.mjs` | `302` status and `Location` header for logged-out `GET /account` |
 | `visit/form.mjs` | Submitting the `/login` form and navigating to `/login/code` |
-| `visit/readers.mjs` | Two signed-in users alternating on `/account` plus a signed-out redirect (manual six-digit entry) |
+| `visit/readers.mjs` | Two logged-in users alternating on `/account` plus a logged-out redirect (manual six-digit entry) |
 | `visit/auto.mjs` | Unattended version of `readers.mjs` reading six-digit codes from local email JSON files |
 | `visit/dictionary.mjs` | Chapter 36 dictionary counts (“切り口” → 3, “棚” → 1) |
 
@@ -20,10 +20,10 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 
 1. `cargo test` ends with `0 failed`. What else must you check before concluding your target test passed?
 2. If you accidentally append an extra period to the display name, can you ship as soon as `hermet check --full --mode local` passes?
-3. A signed-out user opens `/account` and sees `200` in developer tools. What do you inspect to determine whether member data leaked?
+3. A logged-out user opens `/account` and sees `200` in developer tools. What do you inspect to determine whether member data leaked?
 4. In `readers.mjs`, why check that the other user’s name is absent after already confirming your own name is present?
-5. Both users saw their own names, but `x-hermet-renderer-cache: HIT` never appeared. What remains unverified?
-6. Only a note saying “Tried signing in by email” remains. What should you add for a local test record?
+5. Both users saw their own names, but `x-hermet-shared-renderer-cache: HIT` never appeared. What remains unverified?
+6. Only a note saying “Tried logging in by email” remains. What should you add for a local test record?
 7. Why should you still run `hermet check --full --mode local` even when `HERMET_MODE=local cargo test` reports `3 passed`?
 8. `hermet dev --mode local --no-build --port 8837` fails with `Failed: port 8837 on 127.0.0.1 is in use`. Will switching to `--port 8838` always fix it?
 
@@ -31,7 +31,7 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 
 1. Check the run count and the specific test line (`members::keeps_the_whole_number ... ok`). A mistyped filter can run `0 tests` and still report `0 failed`.
 2. No. `hermet check --full` only validates syntax and types (`String`). String-content requirements must be verified with `cargo test` or rendered HTML checks.
-3. Check which URL returned `200`. While signed out, `GET /account` returns `302` (`Location: /login?next=/account`), and `GET /login?next=/account` returns `200` with the sign-in page.
+3. Check which URL returned `200`. While logged out, `GET /account` returns `302` (`Location: /login?next=/account`), and `GET /login?next=/account` returns `200` with the login page.
 4. Checking only for your own name passes even if the other user’s name also appears on the page. Explicitly asserting the absence of the other user’s name and address across the entire HTML prevents mixed output.
 5. You have not verified that personal data stays isolated when the shared HTML shell is reused from cache; rebuilding from scratch every time tests a different condition.
 6. Record that fictional addresses were used, six-digit codes were read from local `hermet dev` files, and real email delivery was not tested (omit the codes themselves and cookies).
@@ -67,6 +67,6 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 
 ### On to the next chapter
 
-Hidamari Books now wants to restrict tomorrow’s reading group to the six members who signed up. Being a signed-in member is no longer the same as being authorized for that meeting. The next chapter examines authentication vs. authorization, input/output boundaries, HTTPS/TLS, CSP, CSRF, and secrets management.
+Hidamari Books now wants to restrict tomorrow’s reading group to the six members who signed up. Being a logged-in member is no longer the same as being authorized for that meeting. The next chapter examines authentication vs. authorization, input/output boundaries, HTTPS/TLS, CSP, CSRF, and secrets management.
 
 Next up — Chapter 38 — Security basics

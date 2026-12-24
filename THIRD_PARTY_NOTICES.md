@@ -97,7 +97,8 @@ SOFTWARE.
   `@fontsource/ibm-plex-mono` 5.3.0 package, unchanged.
 - Also used: the test site `examples/offline` serves the 400 weight
   (`examples/offline/static/fonts/ibm-plex-mono-latin-400-normal.woff2`, the same file; license in
-  `examples/offline/licenses/IBM-Plex-Mono-OFL.txt`).
+  `examples/offline/licenses/IBM-Plex-Mono-OFL.txt`), and so does the practice site of the Beginner's Book in
+  `docs/beginners-book/practice/manual` (the same file under `static/fonts/`; license in `licenses/`).
 
 ## uPlot
 
