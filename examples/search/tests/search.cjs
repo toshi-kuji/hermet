@@ -95,9 +95,13 @@ const styled = (page) => page.evaluate(() => getComputedStyle(document.querySele
     // What the search box finds for a word: the URLs of the notes, as the Client Island wrote them
     const search = async (page, word) => {
       await page.fill("x-search input", "");
-      await page.fill("x-search input", word);
+      if (word !== "") await page.fill("x-search input", word);
       await page.waitForFunction(() => document.querySelector("x-search")?.dataset.found !== undefined, null, { timeout: 5000 }).catch(() => {});
-      return page.evaluate(() => ({ found: document.querySelector("x-search")?.dataset.found ?? null, links: [...document.querySelectorAll("x-search li a")].map((a) => a.textContent) }));
+      return page.evaluate(() => ({
+        found: document.querySelector("x-search")?.dataset.found ?? null,
+        links: [...document.querySelectorAll("x-search li a")].map((a) => a.textContent),
+        status: document.querySelector("x-search [data-status]")?.textContent ?? null,
+      }));
     };
     const installed = (page, version) => until(`version ${version} is active`, async () => page.evaluate(async (name) => { const r = await navigator.serviceWorker.getRegistration("/"); return !!r && !!r.active && !r.installing && !r.waiting && (await caches.keys()).includes(name); }, `hermet-sw / ${version}`).catch(() => false), 60);
 
@@ -120,10 +124,19 @@ const styled = (page) => page.evaluate(() => getComputedStyle(document.querySele
 
     // 2. Online
     const online = await open("/");
+    const liveRegion = await online.page.evaluate(() => {
+      const el = document.querySelector("x-search [data-status]");
+      return el ? { role: el.getAttribute("role"), live: el.getAttribute("aria-live"), text: el.textContent } : null;
+    });
+    check("the search box renders an empty polite status live region", liveRegion !== null && liveRegion.role === "status" && liveRegion.live === "polite" && liveRegion.text === "", liveRegion);
     const cached = await search(online.page, "cached");
-    check("online, the search finds the note whose text has the word", cached.found === "/notes/shared-renderer/" && JSON.stringify(cached.links) === '["The Shared Renderer"]', cached);
+    check("online, the search finds the note whose text has the word", cached.found === "/notes/shared-renderer/" && JSON.stringify(cached.links) === '["The Shared Renderer"]' && cached.status === "1 note matches “cached”.", cached);
+    const multiple = await search(online.page, "gate");
+    check("online, a word matching multiple notes announces the plural count", multiple.found === "/notes/gate/ /notes/islands/" && multiple.links.length === 2 && multiple.status === "2 notes match “gate”.", multiple);
     const none = await search(online.page, "nothing-has-this");
-    check("a word no note has finds none", none.found === "" && none.links.length === 0, none);
+    check("a word no note has finds none", none.found === "" && none.links.length === 0 && none.status === "No notes match “nothing-has-this”.", none);
+    const cleared = await search(online.page, "");
+    check("clearing the search input clears the results and status", cleared.found === "" && cleared.links.length === 0 && cleared.status === "", cleared);
     check("online, the site's CSS is applied", await styled(online.page));
     check("the first version is installed", await installed(online.page, v1));
     const kept = await online.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
