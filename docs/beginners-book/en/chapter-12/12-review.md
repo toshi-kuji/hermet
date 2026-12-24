@@ -27,7 +27,7 @@ We will compare this baseline row against Chapter 19 (database persistence), Cha
 
 - Even though HTML and `<script type="module">` live together in `counter.html`, Hermet extracts the script into a separate `/assets/counter.<hash>.js` file at build time.
 - Component CSS class names are hashed at build time, so never select elements by class name from JavaScript (use tag names or `data-*` attributes).
-- Extracted JS files are public assets readable by anyone, signed in or not; never include secrets or member-only logic.
+- Extracted JS files are public assets readable by anyone, logged in or not; never include secrets or member-only logic.
 
 ### Check your understanding
 
@@ -114,6 +114,6 @@ This button sends nothing to the server, so separate screens cannot aggregate co
 
 ### On to the next chapter
 
-We now have all three building blocks: Renderer cache (shared), Server Island (per-request), and Client Island (in-browser interaction). In Chapter 13, we assemble a Hidamari Books product page to practice choosing the right rendering model for each part of a page.
+We now have all three building blocks: Shared Renderer cache (shared), Server Island (per-request), and Client Island (in-browser interaction). In Chapter 13, we assemble a Hidamari Books product page to practice choosing the right rendering model for each part of a page.
 
 Next up — Chapter 13 — Choosing how to display each part of a page

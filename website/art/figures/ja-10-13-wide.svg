@@ -89,7 +89,7 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 </g>
 <path d="M-87 54H85M-65 61h26M-29 61h3M33 59h41" stroke="var(--ink)" stroke-width="1.6" fill="none"/>
 </g>
-<text x="652" y="166" font-size="16" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Renderer</text>
+<text x="652" y="166" font-size="16" font-weight="650" fill="var(--ink)" text-anchor="middle" class="">Shared Renderer</text>
 <path d="M652 178V425" stroke="var(--grey)" stroke-dasharray="3 5" opacity=".55"/>
 </g>
 <path d="M90 203L272 203" stroke="var(--rust)" stroke-width="2" fill="none"/>
@@ -116,5 +116,5 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 <text x="370.0" y="408" font-size="16" font-weight="600" fill="var(--green)" text-anchor="middle" class="">保存した時刻のまま</text>
 <rect x="0" y="442" width="740" height="48" fill="var(--paper)" stroke="none" rx="0" stroke-width="1"/>
 <path d="M0 442H740" stroke="var(--line)" stroke-width="1" fill="none"/>
-<text x="370.0" y="471" font-size="16" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Renderer を呼ばずに HTML を返す</text>
+<text x="370.0" y="471" font-size="16" font-weight="600" fill="var(--ink)" text-anchor="middle" class="">Shared Renderer を呼ばずに HTML を返す</text>
 </svg>

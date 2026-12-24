@@ -69,7 +69,7 @@ text{font-family:Arial,"Noto Sans CJK JP",sans-serif}
 <text x="168" y="104" font-size="22" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Gate</text>
 <text x="168" y="134" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="start" class="">Checks reader and book</text>
 <text x="168" y="156" font-size="14" font-weight="400" fill="var(--grey)" text-anchor="start" class="">Keeps the identity here</text>
-<text x="168" y="341" font-size="22" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Renderer</text>
+<text x="168" y="341" font-size="19" font-weight="700" fill="var(--ink)" text-anchor="start" class="">Shared Renderer</text>
 <text x="168" y="371" font-size="14" font-weight="600" fill="var(--ink)" text-anchor="start" class="">Knows only the book</text>
 <text x="168" y="393" font-size="14" font-weight="400" fill="var(--grey)" text-anchor="start" class="">Builds the shared page</text>
 <path d="M54 195L54 301" stroke="var(--rust)" stroke-width="2" fill="none"/>

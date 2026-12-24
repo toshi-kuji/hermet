@@ -39,11 +39,11 @@ The Rust program is compiled to Wasm ahead of time before deployment; it is neve
 
 Apply the three questions from Section 1-8:
 
-- **Book description (Sharing: yes)**: Identical for all users, so the Renderer includes it in shared HTML.
+- **Book description (Sharing: yes)**: Identical for all users, so the Shared Renderer includes it in shared HTML.
 - **Member name in greeting (Personalization: yes)**: Varies per user, so the Gate renders it per request in a Server Island.
 - **Selected quantity before adding to cart (In the browser: yes)**: Temporary browser-local state, so a Client Island manages it.
 
-If you later append "By an author you bought before" to the description, that line depends on the signed-in user’s history and can no longer live in shared HTML. Placement depends on what data is required to generate the content, not where it sits visually.
+If you later append "By an author you bought before" to the description, that line depends on the logged-in user’s history and can no longer live in shared HTML. Placement depends on what data is required to generate the content, not where it sits visually.
 
 ### Key terms
 
@@ -65,7 +65,7 @@ If you later append "By an author you bought before" to the description, that li
 | 1-1 | Status code | Three-digit code indicating the outcome of an HTTP request (`200`, `404`, etc.) |
 | 1-2 | Input value | Value supplied or selected by a user and passed to a program |
 | 1-2 | Input validation | Verifying that an input value satisfies required constraints |
-| 1-2 | Signing in | Verifying identity to access user-specific data such as a personal cart |
+| 1-2 | Logging in | Verifying identity to access user-specific data such as a personal cart |
 | 1-3 | CSS | Language controlling visual styling and layout of HTML elements |
 | 1-3 | JavaScript | Programming language executed in browsers (and server runtimes) |
 | 1-3 | DOM | Interface allowing programs to read and modify the browser's in-memory document |
@@ -115,8 +115,8 @@ If you later append "By an author you bought before" to the description, that li
 | First seen | Term | Summary |
 |---|---|---|
 | 1-8 | Web framework | Tool providing architecture and common capabilities for web applications |
-| 1-8 | Gate | Hermet entry point that receives every request and handles user identification |
-| 1-8 | Renderer | Hermet role that generates shared HTML without access to user identity |
+| 1-8 | Gate | Hermet entry point that receives every request handled by the Worker and handles user identification |
+| 1-8 | Shared Renderer | Hermet role that generates shared HTML without access to user identity |
 | 1-8 | Server Island | Component rendered in the Gate per request for user-specific HTML |
 | 1-8 | Streaming | Sending response chunks incrementally as they become ready |
 | 1-8 | Client Island | Component using browser JavaScript to handle local UI interactions |
