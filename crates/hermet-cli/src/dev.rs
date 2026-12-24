@@ -650,7 +650,12 @@ fn start(bin: &Path, folder: &Path, capture_stderr: bool) -> Result<(Child, Opti
     #[cfg(unix)]
     stop_with_this_process(child.id());
     let capture = if capture_stderr {
-        let mut pipe = child.stderr.take().ok_or("cannot read workerd stderr")?;
+        let Some(mut pipe) = child.stderr.take() else {
+            forget_child();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cannot read workerd stderr".to_string());
+        };
         let buf = Arc::new(Mutex::new(Some(String::new())));
         let shared = Arc::clone(&buf);
         let handle = std::thread::spawn(move || {
@@ -1231,11 +1236,19 @@ struct Live {
     admin_text: String,
 }
 
-/// Snapshot of the previous server's files and admin metadata during a watch replacement, so a failed manifest check
-/// or startup restores the previous server.
+/// One entry tracked by [`Backup::save_files`]: its name in `.hermet/dev/<mode>/` and whether it existed and was
+/// renamed to `<name>.prev` (if `false`, the entry was absent in the previous server and any newly created path of
+/// that name is removed on rollback).
+struct SavedEntry {
+    name: &'static str,
+    had_prev: bool,
+}
+
+/// Snapshot of the previous server's files and admin metadata during a watch replacement, so a failed manifest check,
+/// startup, or build-record write restores the previous server.
 struct Backup {
     folder: PathBuf,
-    saved_files: bool,
+    moved: Vec<SavedEntry>,
     signature: u64,
     admin_port: u16,
     token: String,
@@ -1257,7 +1270,7 @@ impl Backup {
     fn from_live(folder: PathBuf, old: &Live) -> Backup {
         Backup {
             folder,
-            saved_files: false,
+            moved: Vec::new(),
             signature: old.signature,
             admin_port: old.admin_port,
             token: old.token.clone(),
@@ -1277,38 +1290,49 @@ impl Backup {
             let current = self.folder.join(name);
             if current.exists() {
                 fs::rename(&current, &prev).map_err(io(format!("cannot preserve {} at {}", current.display(), prev.display())))?;
+                self.moved.push(SavedEntry { name, had_prev: true });
+            } else {
+                self.moved.push(SavedEntry { name, had_prev: false });
             }
         }
-        self.saved_files = true;
         Ok(())
     }
 
     fn cleanup(self) {
-        if !self.saved_files {
-            return;
-        }
-        for name in BACKUP_ENTRIES {
-            let _ = remove_path(&self.prev_path(name));
+        for entry in &self.moved {
+            if entry.had_prev {
+                let _ = remove_path(&self.prev_path(entry.name));
+            }
         }
     }
 
-    /// Restores the preserved files (if swapped) and restarts the previous `workerd`.
-    fn restore(self, bin: &Path, admin_file: AdminFile) -> Option<Live> {
-        if self.saved_files {
-            for name in BACKUP_ENTRIES {
-                let current = self.folder.join(name);
-                if let Err(e) = remove_path(&current) {
-                    println!("Failed: cannot remove {} while restoring the previous server ({e})", current.display());
-                    return None;
-                }
-                let prev = self.prev_path(name);
-                if prev.exists() {
-                    if let Err(e) = fs::rename(&prev, &current) {
-                        println!("Failed: cannot restore {} ({e})", current.display());
-                        return None;
-                    }
+    /// Restores only the entries tracked in `self.moved` (so a partial backup leaves untouched entries intact),
+    /// removing any newly created paths for those entries and renaming `*.prev` back.
+    fn restore_files(&self) -> bool {
+        let mut ok = true;
+        for entry in self.moved.iter().rev() {
+            let current = self.folder.join(entry.name);
+            if let Err(e) = remove_path(&current) {
+                println!("Failed: cannot remove {} while restoring the previous server ({e})", current.display());
+                ok = false;
+                continue;
+            }
+            if entry.had_prev {
+                let prev = self.prev_path(entry.name);
+                if let Err(e) = fs::rename(&prev, &current) {
+                    println!("Failed: cannot restore {} ({e})", current.display());
+                    ok = false;
                 }
             }
+        }
+        let _ = remove_path(&self.folder.join("public.next"));
+        ok
+    }
+
+    /// Restores the preserved files (if any were moved) and restarts the previous `workerd`.
+    fn restore(self, bin: &Path, admin_file: AdminFile) -> Option<Live> {
+        if !self.restore_files() {
+            return None;
         }
         let Ok((mut child, _)) = start(bin, &self.folder, false) else {
             println!("Failed: cannot restart the previous workerd");
@@ -1352,6 +1376,100 @@ impl Backup {
             token: self.token,
             admin_text: self.admin_text,
         })
+    }
+}
+
+/// Guards the transition in [`launch`] from stopping the previous server until the new server is committed.
+///
+/// Any early return or `?` error drops the guard uncommitted, which stops and waits for the new child (if started),
+/// drains its stderr capture, restores any files moved by [`Backup::save_files`], and restarts the previous server.
+struct Transition<'a> {
+    live: &'a mut Option<Live>,
+    bin: &'a Path,
+    folder: PathBuf,
+    backup: Option<Backup>,
+    admin_file: Option<AdminFile>,
+    child: Option<Child>,
+    stderr_capture: Option<StderrCapture>,
+    committed: bool,
+}
+
+impl<'a> Transition<'a> {
+    fn begin(live: &'a mut Option<Live>, bin: &'a Path, folder: PathBuf) -> Transition<'a> {
+        let backup = live.as_ref().map(|old| Backup::from_live(folder.clone(), old));
+        if let Some(old) = live.take() {
+            old.stop();
+        }
+        Transition { live, bin, folder, backup, admin_file: None, child: None, stderr_capture: None, committed: false }
+    }
+
+    fn save_files(&mut self) -> Result<(), String> {
+        if let Some(ref mut backup) = self.backup {
+            backup.save_files()?;
+        }
+        Ok(())
+    }
+
+    fn set_admin_file(&mut self, admin_file: AdminFile) {
+        self.admin_file = Some(admin_file);
+    }
+
+    fn start_child(&mut self, capture_stderr: bool) -> Result<(), String> {
+        let (child, capture) = start(self.bin, &self.folder, capture_stderr)?;
+        self.child = Some(child);
+        self.stderr_capture = capture;
+        Ok(())
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child must be started before use")
+    }
+
+    /// Stops and waits for the newly started child (if any) and returns its exit status and captured stderr.
+    fn stop_new_child(&mut self) -> (Option<std::io::Result<std::process::ExitStatus>>, String) {
+        let ended = if let Some(mut child) = self.child.take() {
+            // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
+            forget_child();
+            let _ = child.kill();
+            Some(child.wait())
+        } else {
+            None
+        };
+        let log = self.stderr_capture.take().map(StderrCapture::finish).unwrap_or_default();
+        (ended, log)
+    }
+
+    fn release_stderr(&mut self) {
+        if let Some(capture) = self.stderr_capture.take() {
+            capture.release();
+        }
+    }
+
+    fn commit(mut self, signature: u64, admin_port: u16, token: String, admin_text: String) {
+        self.committed = true;
+        let child = self.child.take().expect("commit requires a started child");
+        let admin_file = self.admin_file.take().expect("commit requires an admin file");
+        if let Some(backup) = self.backup.take() {
+            backup.cleanup();
+        }
+        *self.live = Some(Live { child, admin_file, signature, admin_port, token, admin_text });
+    }
+}
+
+impl Drop for Transition<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        self.stop_new_child();
+        if let Some(backup) = self.backup.take() {
+            if stopping() {
+                backup.restore_files();
+            } else {
+                let admin_file = self.admin_file.take().unwrap_or_else(|| AdminFile(self.folder.join(ADMIN_FILE)));
+                *self.live = backup.restore(self.bin, admin_file);
+            }
+        }
     }
 }
 
@@ -1661,12 +1779,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         stage()?;
     }
     // A new build takes the place of the version served until now: that one is stopped first (same port, same storage).
-    // Its metadata and on-disk files are preserved so a failed manifest check or startup restores the previous server.
+    // `transition` guards every step until `commit`: any error or early return stops and waits for the new child (if
+    // started), restores any backed-up files, and restarts the previous server.
     let replacing = live.is_some();
-    let mut backup = live.as_ref().map(|old| Backup::from_live(folder.clone(), old));
-    if let Some(old) = live.take() {
-        old.stop();
-    }
+    let mut transition = Transition::begin(live, &bin, folder.clone());
     // The port must be free now: a server already on it would answer in this one's place
     if TcpListener::bind(("127.0.0.1", port)).is_err() {
         println!("Failed: port {port} on 127.0.0.1 is in use (another hermet dev?). Stop what holds it or pass --port. {STOPPED}");
@@ -1683,9 +1799,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }
-    if let Some(ref mut b) = backup {
-        b.save_files()?;
-    }
+    transition.save_files()?;
     let worker = folder.join("worker");
     if worker.exists() {
         fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
@@ -1759,54 +1873,33 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
     // removed now; this run's is written once the site is ready, and removed however this run ends
-    let admin_file = AdminFile(folder.join(ADMIN_FILE));
-    let _ = fs::remove_file(&admin_file.0);
+    let admin_path = folder.join(ADMIN_FILE);
+    let _ = fs::remove_file(&admin_path);
+    transition.set_admin_file(AdminFile(admin_path.clone()));
     let admin_text = format!("{{\"port\":{admin_port},\"token\":{},\"pid\":{}}}\n", json_string(&plan.token), std::process::id());
 
-    let (mut child, mut stderr_capture) = start(&bin, &folder, manifest_check_token.is_some())?;
+    transition.start_child(manifest_check_token.is_some())?;
     let admin = Admin::new(admin_port, token.clone())?;
-    let mut rollback = |backup: Option<Backup>, admin_file: AdminFile| {
-        if let Some(b) = backup {
-            *live = b.restore(&bin, admin_file);
-        }
-    };
-    let mut stop = |child: &mut Child, capture: Option<StderrCapture>, backup: Option<Backup>, admin_file: AdminFile, why: String| {
-        // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
-        forget_child();
-        let _ = child.kill();
-        let _ = child.wait();
-        if let Some(c) = capture {
-            let _ = c.finish();
-        }
+    let fail_stopped = |why: String| {
         println!("Failed: {why}. The local server was stopped");
-        rollback(backup, admin_file);
         Ok(Launched::No)
     };
     // Up when the admin door answers (any answer: this request names no database)
-    match wait_for_admin(&admin, &mut child, Duration::from_secs(30)) {
+    match wait_for_admin(&admin, transition.child_mut(), Duration::from_secs(30)) {
         Ok(()) => {}
         Err(AdminWaitError::Exited(status)) => {
-            forget_child();
-            let log = stderr_capture.take().map(StderrCapture::finish).unwrap_or_default();
+            let (_, log) = transition.stop_new_child();
             if let Some(msg) = manifest_check::panic_message(&log) {
                 deploy::report_manifest_outcome(manifest_check::Outcome::Stopped(msg), STOPPED);
             } else {
                 println!("Failed: workerd stopped while starting ({status}); its message is above");
             }
-            rollback(backup, admin_file);
             return Ok(Launched::No);
         }
         Err(AdminWaitError::Timeout) => {
-            return stop(&mut child, stderr_capture.take(), backup, admin_file, "workerd did not answer within 30 seconds".to_string());
+            return fail_stopped("workerd did not answer within 30 seconds".to_string());
         }
         Err(AdminWaitError::Io(e)) => {
-            forget_child();
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(c) = stderr_capture.take() {
-                let _ = c.finish();
-            }
-            rollback(backup, admin_file);
             return Err(e);
         }
     }
@@ -1815,17 +1908,12 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         let answer = admin.manifest_check(manifest_check::TIMEOUT);
         match answer {
             Ok((200, body)) if body == expected => {
-                if let Some(c) = stderr_capture.take() {
-                    c.release();
-                }
+                transition.release_stderr();
                 deploy::report_manifest_outcome(manifest_check::Outcome::Passed, STOPPED);
                 record.write(&dir)?;
             }
             other => {
-                forget_child();
-                let _ = child.kill();
-                let ended = child.wait();
-                let log = stderr_capture.take().map(StderrCapture::finish).unwrap_or_default();
+                let (ended, log) = transition.stop_new_child();
                 let outcome = if let Some(message) = manifest_check::panic_message(&log) {
                     manifest_check::Outcome::Stopped(message)
                 } else {
@@ -1834,14 +1922,13 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
                         Ok((status, _)) => format!("the Worker answered the check with status {status}, not 200"),
                         Err(ManifestAskError::Timeout) => format!("the Worker did not answer within {} seconds", manifest_check::TIMEOUT.as_secs()),
                         Err(ManifestAskError::Other(e)) => match ended {
-                            Ok(status) => format!("workerd ended ({status}) before the Worker answered ({e})"),
-                            Err(_) => format!("the request to the Worker failed ({e})"),
+                            Some(Ok(status)) => format!("workerd ended ({status}) before the Worker answered ({e})"),
+                            _ => format!("the request to the Worker failed ({e})"),
                         },
                     };
                     manifest_check::Outcome::Failed(manifest_check::with_log(why, &log))
                 };
                 deploy::report_manifest_outcome(outcome, STOPPED);
-                rollback(backup, admin_file);
                 return Ok(Launched::No);
             }
         }
@@ -1852,7 +1939,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         let note = if from.is_dir() {
             match migrate(&admin, binding, &from) {
                 Ok((now, before)) => format!("{now} migration file(s) applied now, {before} before"),
-                Err(why) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
+                Err(why) => return fail_stopped(format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
             }
         } else {
             format!("no folder db/migrations/{binding}: no tables were made")
@@ -1863,17 +1950,14 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // What the front made of _redirects comes back with the answer
     let redirect_note: Option<Json> = match admin.post_within("/ready", String::new(), SHORT_WAIT) {
         Ok((200, text)) => Json::parse(&text),
-        Ok((status, text)) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("the local server did not take the ready signal ({status} {})", text.trim())),
-        Err(why) => return stop(&mut child, stderr_capture.take(), backup, admin_file, format!("the local server did not take the ready signal ({why})")),
+        Ok((status, text)) => return fail_stopped(format!("the local server did not take the ready signal ({status} {})", text.trim())),
+        Err(why) => return fail_stopped(format!("the local server did not take the ready signal ({why})")),
     };
     // Only now can hermet dev d1, kv, r2 and cron find this run: not while the tables were being made
-    if let Err(e) = write_private(&admin_file.0, &admin_text) {
-        let why = format!("cannot write {} ({e})", admin_file.0.display());
-        return stop(&mut child, stderr_capture.take(), backup, admin_file, why);
+    if let Err(e) = write_private(&admin_path, &admin_text) {
+        return fail_stopped(format!("cannot write {} ({e})", admin_path.display()));
     }
-    if let Some(b) = backup {
-        b.cleanup();
-    }
+    transition.commit(signature, admin_port, token, admin_text);
     println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
     for binding in &d1_names {
         println!("  D1 {binding}: local ({})", lines[binding.as_str()]);
@@ -1944,7 +2028,6 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, admin_file, signature, admin_port, token, admin_text });
     Ok(Launched::New)
 }
 
@@ -2607,5 +2690,70 @@ mod tests {
         let count = fs::read_to_string(&log).unwrap_or_default().lines().count();
         let _ = fs::remove_file(&log);
         assert_eq!(count, 0, "wait_or_kill must not send an extra SIGTERM when already forwarded");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_backup_restores_moved_entries_and_leaves_untouched_files_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hermet-dev-partial-backup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("worker")).unwrap();
+        fs::write(root.join("worker/index.js"), "v1").unwrap();
+        fs::write(root.join("config.capnp"), "old-config").unwrap();
+        fs::write(root.join("entry.js"), "old-entry").unwrap();
+        // Make config.capnp.prev an unwritable non-empty directory so remove_path fails on the 3rd entry
+        // after worker (1st) and public (2nd, absent) have been recorded.
+        let blocked = root.join("config.capnp.prev");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("keep"), "x").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let mut backup = Backup {
+            folder: root.clone(),
+            moved: Vec::new(),
+            signature: 1,
+            admin_port: 1,
+            token: "t".to_string(),
+            admin_text: "{}".to_string(),
+        };
+        let err = backup.save_files().unwrap_err();
+        assert!(err.contains("config.capnp.prev"), "{err}");
+        assert!(root.join("worker.prev/index.js").is_file(), "worker should have been moved before failure");
+        assert!(!root.join("worker").exists());
+
+        assert!(backup.restore_files(), "restore_files should restore moved entries");
+        assert_eq!(fs::read_to_string(root.join("worker/index.js")).unwrap(), "v1");
+        assert!(!root.join("worker.prev").exists());
+        assert_eq!(fs::read_to_string(root.join("config.capnp")).unwrap(), "old-config");
+        assert_eq!(fs::read_to_string(root.join("entry.js")).unwrap(), "old-entry");
+
+        let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transition_drop_stops_and_waits_for_uncommitted_child() {
+        use std::process::{Command, Stdio};
+        let root = std::env::temp_dir().join(format!("hermet-dev-transition-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut live: Option<Live> = None;
+        let bin = PathBuf::from("/nonexistent/workerd");
+        let child = Command::new("sh").args(["-c", "sleep 60"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = child.id() as std::os::raw::c_int;
+        {
+            let mut transition = Transition::begin(&mut live, &bin, root.clone());
+            transition.child = Some(child);
+            // Drop without commit (simulates `?` after child started, e.g. Admin::new or record.write failing)
+        }
+        extern "C" {
+            fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        // SAFETY: signal 0 only checks whether the process still exists; the child was killed and reaped on Drop
+        let alive = unsafe { kill(pid, 0) } == 0;
+        let _ = fs::remove_dir_all(&root);
+        assert!(!alive, "uncommitted Transition drop must kill and reap the started child (pid {pid})");
     }
 }

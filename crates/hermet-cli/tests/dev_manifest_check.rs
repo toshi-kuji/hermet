@@ -139,6 +139,15 @@ has_mc_binding = 'name = "MANIFEST_CHECK"' in config
 worker_js = open(os.path.join("worker", "index.js")).read()
 ready = False
 
+pid_log = os.environ.get("FAKE_WORKERD_PIDS")
+if pid_log:
+    with open(pid_log, "a") as f:
+        f.write("%d %s\n" % (os.getpid(), worker_js.strip().splitlines()[-1]))
+
+if "// fail-startup" in worker_js:
+    print("simulated workerd startup failure", file=sys.stderr, flush=True)
+    sys.exit(2)
+
 def log_event(evt):
     if events_log:
         with open(events_log, "a") as f:
@@ -182,6 +191,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if "// fail-record-write" in worker_js:
+                os.makedirs(os.path.join(site, ".hermet", "build-record.json"), exist_ok=True)
             body = mc_value.encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -220,20 +231,24 @@ adm.serve_forever()
 }
 
 fn wait_for_log(log_file: &Path, child: &mut Child, needle: &str, timeout: Duration) -> String {
+    wait_for_log_count(log_file, child, needle, 1, timeout)
+}
+
+fn wait_for_log_count(log_file: &Path, child: &mut Child, needle: &str, count: usize, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
             let text = fs::read_to_string(log_file).unwrap_or_default();
-            panic!("hermet dev exited early ({status}) while waiting for {needle:?}:\n{text}");
+            panic!("hermet dev exited early ({status}) while waiting for {count}x {needle:?}:\n{text}");
         }
         let text = fs::read_to_string(log_file).unwrap_or_default();
-        if text.contains(needle) {
+        if text.matches(needle).count() >= count {
             return text;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let text = fs::read_to_string(log_file).unwrap_or_default();
-    panic!("timed out waiting for {needle:?}:\n{text}");
+    panic!("timed out waiting for {count}x {needle:?}:\n{text}");
 }
 
 #[test]
@@ -336,4 +351,111 @@ fn dev_no_build_skips_manifest_check() {
     assert_eq!(events, ["ready"], "--no-build must not call /manifest-check: {events:?}");
     let config = fs::read_to_string(site.join(".hermet/dev/default/config.capnp")).unwrap();
     assert!(!config.contains("name = \"MANIFEST_CHECK\""), "{config}");
+}
+
+#[test]
+fn dev_watch_failed_startup_recovers_and_next_rebuild_succeeds() {
+    let (root, site, fake_workerd, path_env) = setup_site("fail-startup");
+    let dev_log = root.0.join("dev.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log_out = fs::File::create(&dev_log).unwrap();
+    let log_err = log_out.try_clone().unwrap();
+
+    let mut cli = ChildGuard(Some(
+        Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["dev", "--port", &port.to_string()])
+            .current_dir(&site)
+            .env("PATH", &path_env)
+            .env("HERMET_WORKERD_BIN", &fake_workerd)
+            .stdout(Stdio::from(log_out))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .unwrap(),
+    ));
+
+    // 1. Initial v1 server is up
+    wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Watching ", Duration::from_secs(30));
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
+
+    // 2. Watched rebuild whose new workerd fails immediately on startup -> restores v1
+    fs::write(site.join("src/version.txt"), "fail-startup\n").unwrap();
+    let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "The version from before is still served", Duration::from_secs(30));
+    assert!(text.contains("workerd stopped while starting"), "{text}");
+    let restored_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
+    assert!(restored_worker.contains("// v1"), "worker snapshot was not restored: {restored_worker}");
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v1"), "old site should still answer v1: {status} {body}");
+    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should be restored");
+
+    // 3. Next watched rebuild succeeds and serves v3 with a valid v2 build record
+    fs::write(site.join("src/version.txt"), "v3\n").unwrap();
+    wait_for_log_count(&dev_log, cli.0.as_mut().unwrap(), "Ready:", 2, Duration::from_secs(30));
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v3"), "next rebuild should serve v3: {status} {body}");
+    let record_text = fs::read_to_string(site.join(".hermet/build-record.json")).unwrap();
+    assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
+}
+
+#[test]
+fn dev_watch_failed_record_write_recovers_and_next_rebuild_succeeds() {
+    let (root, site, fake_workerd, path_env) = setup_site("fail-record");
+    let dev_log = root.0.join("dev.log");
+    let pid_log = root.0.join("pids.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log_out = fs::File::create(&dev_log).unwrap();
+    let log_err = log_out.try_clone().unwrap();
+
+    let mut cli = ChildGuard(Some(
+        Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["dev", "--port", &port.to_string()])
+            .current_dir(&site)
+            .env("PATH", &path_env)
+            .env("HERMET_WORKERD_BIN", &fake_workerd)
+            .env("FAKE_WORKERD_PIDS", &pid_log)
+            .stdout(Stdio::from(log_out))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .unwrap(),
+    ));
+
+    // 1. Initial v1 server is up
+    wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Watching ", Duration::from_secs(30));
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
+
+    // 2. Watched rebuild where /manifest-check passes but record.write(&dir) fails (build-record.json is a directory)
+    //    -> new child is stopped and waited for, v1 is restored and still answers
+    fs::write(site.join("src/version.txt"), "fail-record-write\n").unwrap();
+    let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "The version from before is still served", Duration::from_secs(30));
+    assert!(text.contains("cannot write") && text.contains("build-record.json"), "{text}");
+
+    let pids = fs::read_to_string(&pid_log).unwrap_or_default();
+    let failed_pid: i32 = pids
+        .lines()
+        .find(|line| line.contains("// fail-record-write"))
+        .and_then(|line| line.split_whitespace().next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("expected PID of failed workerd in:\n{pids}"));
+    extern "C" {
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    // SAFETY: signal 0 only checks whether the process still exists
+    assert_ne!(unsafe { kill(failed_pid, 0) }, 0, "new workerd (pid {failed_pid}) must be stopped and reaped after record.write failure");
+
+    let restored_worker = fs::read_to_string(site.join(".hermet/dev/default/worker/index.js")).unwrap();
+    assert!(restored_worker.contains("// v1"), "worker snapshot was not restored: {restored_worker}");
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v1"), "old site should still answer v1: {status} {body}");
+    assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should be restored");
+
+    // 3. Remove the blocking directory and trigger next watched rebuild -> succeeds and serves v3
+    let record_file = site.join(".hermet/build-record.json");
+    fs::remove_dir(&record_file).unwrap();
+    fs::write(site.join("src/version.txt"), "v3\n").unwrap();
+    wait_for_log_count(&dev_log, cli.0.as_mut().unwrap(), "Ready:", 2, Duration::from_secs(30));
+    let (status, body) = http_get(port, "/").unwrap();
+    assert!(status.contains("200") && body.contains("// v3"), "next rebuild should serve v3: {status} {body}");
+    let record_text = fs::read_to_string(&record_file).unwrap();
+    assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
 }
