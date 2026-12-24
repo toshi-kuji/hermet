@@ -70,7 +70,7 @@ When finished testing locally, stop the server with `Ctrl + C`.
 | 18-6 | `hermet dev d1` | Command for running SQL against the local dev server’s D1 database |
 | 18-6 | `--fresh` | Option that clears local state for the target mode and starts the dev server clean |
 | 18-7 | `context::Page` | Type of the context received by the `load` of a shared page that reads a database or KV |
-| 18-7 | `Shared` | Read-only handle type returned by `ctx.shared()` for reading data shared by all visitors |
+| 18-7 | `Shared` | Read-only type for data shared by all visitors. `ctx.shared()` returns a reference to it (`&Shared`) |
 | 18-7 | `.shared_d1()` | Manifest method registering a D1 binding as readable through `Shared` |
 | 18-8 | `u32` | Rust integer type covering 0 through 4,294,967,295 (non-negative only) |
 | 18-8 | Deserialization | Converting incoming external data into typed values inside a program |

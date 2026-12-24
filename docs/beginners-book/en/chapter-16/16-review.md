@@ -31,7 +31,7 @@ If the user edits the input or starts another search while a request is in fligh
 3. `item.textContent = title;`. Creating `<li>` with `document.createElement("li")` and assigning the title to `textContent` guarantees plain-text rendering.
 4. *Rust for Beginners* stays on screen. Checking `if (mine !== turn) return;` inside `catch` suppresses even error messages from outdated requests.
 5. No. `Array.isArray(reply.titles)` returns `false`, so the UI displays `"Unexpected response format."` Even a single result must follow the array contract `{"titles":["入門"]}`.
-6. No. Endpoints registered with `Api::get` respond directly at the Gate without passing through the Shared Renderer, so they are never stored in the Shared Renderer cache. Responses include `Cache-Control: private, no-store` and invoke `search` on every request.
+6. No. Endpoints registered by passing the path directly to `Api::get`, as in this chapter, respond directly at the Gate without passing through the Shared Renderer, so they are never stored in the Shared Renderer cache. Responses include `Cache-Control: private, no-store` and invoke `search` on every request.
 
 ### Key terms
 
@@ -68,7 +68,7 @@ If the user edits the input or starts another search while a request is in fligh
 
 ### On to the next chapter
 
-The `Api::get` endpoint built in this chapter is read-only and searches only the static two-book list. Meanwhile, the contact form from Chapter 15 validates input and redirects to `/thanks` without actually delivering messages to Aki.
+The search endpoint built in this chapter does not change any data and searches only the static two-book list. Meanwhile, the contact form from Chapter 15 validates input and redirects to `/thanks` without actually delivering messages to Aki.
 
 In the next chapter, you will connect form submissions to an external email delivery service to send real emails.
 
