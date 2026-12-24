@@ -112,7 +112,7 @@
         <h3><a class="anchor" href="#cache-safety">Can one person's data end up in the shared cache?</a></h3>
         <p>The code that renders the shared HTML (the Shared Renderer) receives no request, no cookies and no session: the Gate makes a new request from the path alone and passes that on. The parts per person are Server Islands, rendered on every request and never cached.</p>
         <p>What a site puts into its shared data (the D1, KV and R2 contents that everyone who may view the page may see) is the site's decision. If Hermet itself puts one person's data into shared HTML, that is a vulnerability: see <a href="https://github.com/toshi-kuji/hermet/blob/main/SECURITY.md">SECURITY.md</a>.</p>
-        <p class="more">More: <a href="/guide/how">How it works</a>.</p>
+        <p class="more">More: <a href="/guide/how">How it works</a> and <a href="/security">Security</a>.</p>
       </section>
       <section class="qa" id="query">
         <h3><a class="anchor" href="#query">Can a page use the query string (<code>?q=…</code>)? How do I build search or filters?</a></h3>

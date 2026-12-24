@@ -24,6 +24,7 @@ pub fn app() -> App<Lang> {
                 .unlocalized(),
         )
         .page(Page::at("/faq", pages::faq::load).prerender().unlocalized())
+        .page(Page::at("/security", pages::security::load).prerender().unlocalized())
         .markdown(
             hermet::markdown!(".hermet/book").at("/book/").require_all_languages(),
             pages::book::page,
