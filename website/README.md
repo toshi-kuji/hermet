@@ -97,11 +97,10 @@ Run `hermet build` from `website/` after editing the manuscripts outside the sit
 Run `node tests/book.cjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
 
 The Website build on pull requests and pushes to main also checks the shared practice site once for both editions.
-The book is written for one released version of Hermet, so the check uses that version and not this checkout: it covers
-changes to the practice files. Run `bash tests/book-practice.sh` from `website/`. It installs the `hermet` command of that
-version in a temporary directory, follows Section 2-7 there, checks and builds the site, requests `/` and `/about` on
-`hermet dev`, then checks the diagnostic for a missing component. When the book moves to another version, change `version`
-in the script with it.
+It uses the `hermet` command and the crates of this checkout, so a change to Hermet that breaks the practice files fails
+in the same pull request. Put the `hermet` built from `crates/hermet-cli` on `PATH`, then run `bash tests/book-practice.sh`
+from `website/`. In a temporary directory it follows Section 2-7, checks and builds the site, requests `/` and `/about` on
+`hermet dev`, then checks the diagnostic for a missing component.
 It needs no Cloudflare account and does not run the later exercises.
 
 ## The guide
