@@ -283,3 +283,272 @@ fn a_page_in_one_language_writes_the_default_one() {
     let _ = std::fs::remove_dir_all(&out);
     let _ = Site::Ar;
 }
+
+#[cfg(feature = "locales")]
+#[test]
+fn localized_fixed_file_refusals_match_exact_messages_in_both_orders() {
+    use hermet::{App, Cache, Generated, Page};
+
+    static FIXED_ROOT_AND_NESTED: [&str; 2] = ["/ja", "/ja/about"];
+    static GENERATED: Generated = Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &FIXED_ROOT_AND_NESTED,
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+    };
+
+    let panic_msg = |f: fn()| -> String {
+        let err = std::panic::catch_unwind(f).expect_err("expected localized fixed-file refusal panic");
+        if let Some(s) = err.downcast_ref::<String>() {
+            s.clone()
+        } else if let Some(s) = err.downcast_ref::<&'static str>() {
+            (*s).to_string()
+        } else {
+            panic!("unexpected panic payload type");
+        }
+    };
+
+    let expected_root = "page path /ja is also the file public/ja (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page / in a language)";
+    let expected_about = "page path /ja/about is also the file public/ja/about (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page /about in a language)";
+
+    // App::locales before App::page
+    let root_after = panic_msg(|| {
+        let _app: App<Lang> = App::new(&GENERATED)
+            .locales()
+            .page(Page::at("/", hermet::html!("testdata/html/Languages.html")).cache(Cache::None));
+    });
+    assert_eq!(root_after, expected_root);
+
+    let about_after = panic_msg(|| {
+        let _app: App<Lang> = App::new(&GENERATED)
+            .locales()
+            .page(Page::at("/about", hermet::html!("testdata/html/Languages.html")).cache(Cache::None));
+    });
+    assert_eq!(about_after, expected_about);
+
+    // App::page before App::locales
+    let root_before = panic_msg(|| {
+        let _app: App<Lang> = App::new(&GENERATED)
+            .page(Page::at("/", hermet::html!("testdata/html/Languages.html")).cache(Cache::None))
+            .locales();
+    });
+    assert_eq!(root_before, expected_root);
+
+    let about_before = panic_msg(|| {
+        let _app: App<Lang> = App::new(&GENERATED)
+            .page(Page::at("/about", hermet::html!("testdata/html/Languages.html")).cache(Cache::None))
+            .locales();
+    });
+    assert_eq!(about_before, expected_about);
+}
+
+#[cfg(feature = "locales")]
+#[test]
+fn localized_fixed_file_checks_skip_unlocalized_excluded_parameterized_and_prefix_substrings() {
+    use hermet::{App, Cache, Generated, Page};
+
+    static FIXED_FILES: [&str; 4] = ["/ja/status", "/ja/only-en", "/ja/posts/hello", "/ja-jp/about"];
+    static GENERATED: Generated = Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &FIXED_FILES,
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+    };
+
+    let _app: App<Lang> = App::new(&GENERATED)
+        .locales()
+        .page(Page::at("/status", hermet::html!("testdata/html/Languages.html")).cache(Cache::None).unlocalized())
+        .page(Page::at("/only-en", hermet::html!("testdata/html/Languages.html")).cache(Cache::None).only_in([Lang::En]))
+        .page(Page::at("/posts/{slug}", hermet::html!("testdata/html/Languages.html")).cache(Cache::None))
+        .page(Page::at("/about", hermet::html!("testdata/html/Languages.html")).cache(Cache::None));
+}
+
+/// Times building a localized `App` with 50 pages, 16 locales, and 50 fixed files.
+/// Run with: cargo test --locked --release -p hermet --features locales --test locale localized_app_startup_timing -- --ignored --nocapture
+#[cfg(feature = "locales")]
+#[test]
+#[ignore = "manual localized App startup benchmark"]
+fn localized_app_startup_timing() {
+    use hermet::{App, Cache, Generated, Page};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+    enum SixteenLocales {
+        #[locale(default)]
+        En,
+        Ja,
+        Fr,
+        De,
+        Es,
+        It,
+        Pt,
+        Nl,
+        Sv,
+        Pl,
+        Ko,
+        #[locale(tag = "zh-Hant")]
+        ZhHant,
+        #[locale(tag = "zh-Hans")]
+        ZhHans,
+        Ar,
+        Tr,
+        Vi,
+    }
+
+    static FIXED_FILES: [&str; 50] = [
+        "/robots.txt",
+        "/favicon.ico",
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/icons/icon-16.png",
+        "/icons/icon-32.png",
+        "/icons/icon-48.png",
+        "/icons/icon-64.png",
+        "/icons/icon-96.png",
+        "/icons/icon-128.png",
+        "/icons/icon-192.png",
+        "/icons/icon-256.png",
+        "/icons/icon-512.png",
+        "/.well-known/security.txt",
+        "/.well-known/apple-app-site-association",
+        "/images/hero-1.webp",
+        "/images/hero-2.webp",
+        "/images/hero-3.webp",
+        "/images/hero-4.webp",
+        "/images/hero-5.webp",
+        "/images/card-1.webp",
+        "/images/card-2.webp",
+        "/images/card-3.webp",
+        "/images/card-4.webp",
+        "/images/card-5.webp",
+        "/images/card-6.webp",
+        "/images/card-7.webp",
+        "/images/card-8.webp",
+        "/images/card-9.webp",
+        "/images/card-10.webp",
+        "/downloads/guide-1.pdf",
+        "/downloads/guide-2.pdf",
+        "/downloads/guide-3.pdf",
+        "/downloads/guide-4.pdf",
+        "/downloads/guide-5.pdf",
+        "/downloads/spec-1.pdf",
+        "/downloads/spec-2.pdf",
+        "/downloads/spec-3.pdf",
+        "/downloads/spec-4.pdf",
+        "/downloads/spec-5.pdf",
+        "/ja-jp/about",
+        "/ja/static-only.txt",
+        "/fr/static-only.txt",
+        "/de/static-only.txt",
+        "/es/static-only.txt",
+        "/fonts/sans-regular.woff2",
+        "/fonts/sans-bold.woff2",
+        "/fonts/mono-regular.woff2",
+        "/og/default.png",
+        "/og/blog.png",
+    ];
+
+    static GENERATED: Generated = Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &FIXED_FILES,
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+    };
+
+    const PAGE_PATHS: [&str; 50] = [
+        "/",
+        "/about",
+        "/pricing",
+        "/contact",
+        "/features",
+        "/docs",
+        "/docs/getting-started",
+        "/docs/install",
+        "/docs/routing",
+        "/docs/caching",
+        "/docs/forms",
+        "/docs/islands",
+        "/docs/locales",
+        "/docs/deploy",
+        "/docs/security",
+        "/blog",
+        "/blog/archive",
+        "/blog/authors",
+        "/changelog",
+        "/roadmap",
+        "/company",
+        "/company/team",
+        "/company/careers",
+        "/company/press",
+        "/legal/privacy",
+        "/legal/terms",
+        "/legal/cookies",
+        "/support",
+        "/support/faq",
+        "/support/guides",
+        "/posts/{slug}",
+        "/docs/{section}/{slug}",
+        "/tags/{tag}",
+        "/authors/{id}",
+        "/products/{category}/{slug}",
+        "/events/{year}/{slug}",
+        "/customers/{name}",
+        "/integrations/{tool}",
+        "/templates/{id}",
+        "/examples/{name}",
+        "/campaign-ja-1",
+        "/campaign-ja-2",
+        "/campaign-fr-1",
+        "/campaign-de-1",
+        "/campaign-es-1",
+        "/status",
+        "/health",
+        "/metrics",
+        "/internal/ping",
+        "/internal/version",
+    ];
+
+    let build = || {
+        let mut app: App<SixteenLocales> = App::new(&GENERATED).locales();
+        for (i, &path) in PAGE_PATHS.iter().enumerate() {
+            let body = hermet::html!("testdata/html/Languages.html");
+            app = if i >= 45 {
+                app.page(Page::at(path, body).cache(Cache::None).unlocalized())
+            } else if i >= 40 {
+                app.page(Page::at(path, body).cache(Cache::None).only_in([SixteenLocales::Ja]))
+            } else {
+                app.page(Page::at(path, body).cache(Cache::None))
+            };
+        }
+        app
+    };
+
+    black_box(build());
+    let iterations = 200usize;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        black_box(build());
+    }
+    let elapsed = start.elapsed();
+    let us_per_build = elapsed.as_micros() as f64 / iterations as f64;
+    eprintln!("localized_app_startup (50 pages, 16 locales, 50 fixed_files, {iterations} iters): {elapsed:?} ({us_per_build:.1} us/build)");
+}

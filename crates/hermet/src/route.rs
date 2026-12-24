@@ -131,17 +131,29 @@ pub fn reserved_path(path: &str) -> bool {
     RESERVED_SEGMENTS.contains(&first)
 }
 
+fn format_fixed_file_refusal(kind: &str, file: &str) -> String {
+    // public/ takes no JS: /sw.js in the list is the Service Worker the site declares (Config::service_worker), which the build writes
+    if file == "/sw.js" {
+        return format!("{kind} path {file} is also the site's Service Worker, which Hermet writes at that URL (Config::service_worker in cloudflare.rs; Static Assets serves the file before the Worker runs, so the route would never be reached). Remove one of them");
+    }
+    format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them")
+}
+
 /// Why a route cannot be written at `pattern`: a file in the site's `public/` is served at the same URL (`fixed_files`, from the build).
 /// Static Assets answers a file's URL before the Worker runs, so the route would never be reached. `None` if there is no such file.
 /// Only a route without `{param}` is compared: `/{slug}` beside `public/robots.txt` is allowed, and `/robots.txt` is the file.
 /// Compares without building strings (the manifest may be built per request).
 pub fn fixed_file_refusal(kind: &str, pattern: &Pattern, fixed_files: &[&str]) -> Option<String> {
     let file = fixed_files.iter().find(|file| pattern.is_path(file))?;
-    // public/ takes no JS: /sw.js in the list is the Service Worker the site declares (Config::service_worker), which the build writes
-    if *file == "/sw.js" {
-        return Some(format!("{kind} path {file} is also the site's Service Worker, which Hermet writes at that URL (Config::service_worker in cloudflare.rs; Static Assets serves the file before the Worker runs, so the route would never be reached). Remove one of them"));
-    }
-    Some(format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them"))
+    Some(format_fixed_file_refusal(kind, file))
+}
+
+/// Same as [`fixed_file_refusal`], for `pattern` served under a language prefix (`/{prefix}` for `/`, `/{prefix}{pattern}` otherwise).
+/// Compares without building strings or reparsing the pattern.
+#[cfg(any(feature = "locales", test))]
+pub(crate) fn fixed_file_refusal_prefixed(kind: &str, prefix: &str, pattern: &Pattern, fixed_files: &[&str]) -> Option<String> {
+    let file = fixed_files.iter().find(|file| pattern.is_prefixed_path(prefix, file))?;
+    Some(format_fixed_file_refusal(kind, file))
 }
 
 impl Pattern {
@@ -150,6 +162,22 @@ impl Pattern {
         let Some(rest) = path.strip_prefix('/') else { return false };
         let mut segments = rest.split('/');
         self.0.iter().all(|s| matches!((s, segments.next()), (Segment::Fixed(f), Some(p)) if f == p)) && segments.next().is_none()
+    }
+
+    /// Whether the route has no `{param}` and, prefixed with `/{prefix}`, is written exactly as `path` (`/ja` for `/`, `/ja/about` for `/about`).
+    #[cfg(any(feature = "locales", test))]
+    pub(crate) fn is_prefixed_path(&self, prefix: &str, path: &str) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix(prefix)) else {
+            return false;
+        };
+        if matches!(self.0.as_slice(), [Segment::Fixed(f)] if f.is_empty()) {
+            rest.is_empty()
+        } else {
+            self.is_path(rest)
+        }
     }
 
     /// Parses a path written in the manifest. Unreachable routes and broken `{param}` stop where they are written (added 2026-11-18 after a review comment):
@@ -293,6 +321,75 @@ mod tests {
         // /sw.js in the list is the Service Worker the site declares: the build writes it, public/ has no such file
         let why = fixed_file_refusal("download", &Pattern::parse("/sw.js"), &["/robots.txt", "/sw.js"]).unwrap();
         assert!(why.contains("download path /sw.js is also the site's Service Worker") && why.contains("Config::service_worker") && !why.contains("public/sw.js"), "{why}");
+    }
+
+    #[test]
+    fn prefixed_path_matching_handles_root_nested_substrings_encoding_and_params() {
+        // Root "/" matches only "/{prefix}"
+        let root = Pattern::parse("/");
+        assert!(root.is_prefixed_path("ja", "/ja"));
+        assert!(root.is_prefixed_path("pt-br", "/pt-br"));
+        for miss in ["", "/", "ja", "/ja/", "/ja-jp", "/ja-jp/", "/ja/about", "//ja"] {
+            assert!(!root.is_prefixed_path("ja", miss), "root with ja should reject {miss:?}");
+        }
+        assert!(!root.is_prefixed_path("", "/"));
+        assert!(!root.is_prefixed_path("", ""));
+
+        // Single-segment and nested fixed paths require "/" after prefix and reject trailing slashes or prefix substrings
+        let about = Pattern::parse("/about");
+        assert!(about.is_prefixed_path("ja", "/ja/about"));
+        for miss in ["/ja", "/ja/", "/ja/about/", "/ja-jp/about", "/jaabout", "/about", "ja/about", "/ja//about"] {
+            assert!(!about.is_prefixed_path("ja", miss), "/about with ja should reject {miss:?}");
+        }
+        assert!(!about.is_prefixed_path("", "/about"));
+
+        let nested = Pattern::parse("/docs/getting-started");
+        assert!(nested.is_prefixed_path("pt-br", "/pt-br/docs/getting-started"));
+        for miss in [
+            "/pt-br/docs/getting-started/",
+            "/pt-br/docs",
+            "/pt-br/docs/getting-started/extra",
+            "/pt-br-2/docs/getting-started",
+            "/docs/getting-started",
+        ] {
+            assert!(!nested.is_prefixed_path("pt-br", miss), "nested with pt-br should reject {miss:?}");
+        }
+
+        // Percent-encoded fixed segments match normalized spelling exactly
+        let encoded = Pattern::parse("/tags/%E6%86%B2%E6%B3%95");
+        assert!(encoded.is_prefixed_path("ja", "/ja/tags/%E6%86%B2%E6%B3%95"));
+        assert!(!encoded.is_prefixed_path("ja", "/ja/tags/%e6%86%b2%e6%b3%95"));
+        assert!(!encoded.is_prefixed_path("ja", "/ja-jp/tags/%E6%86%B2%E6%B3%95"));
+
+        // Parameterized routes never match as fixed prefixed paths
+        for pattern in ["/{slug}", "/posts/{slug}", "/docs/{section}/{slug}"] {
+            let parsed = Pattern::parse(pattern);
+            assert!(!parsed.is_prefixed_path("ja", "/ja/hello"), "{pattern}");
+            assert!(!parsed.is_prefixed_path("ja", "/ja/posts/hello"), "{pattern}");
+            assert!(!parsed.is_prefixed_path("ja", "/ja/docs/a/b"), "{pattern}");
+            assert!(!parsed.is_prefixed_path("ja", "/ja"), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_prefixed_route_at_a_fixed_file_is_refused() {
+        let files = ["/ja", "/ja/about", "/ja-jp/about", "/ja/docs/setup", "/sw.js"];
+        let root_why = fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/"), &files).unwrap();
+        assert_eq!(root_why, fixed_file_refusal("page", &Pattern::parse("/ja"), &files).unwrap());
+        let about_why = fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/about"), &files).unwrap();
+        assert_eq!(about_why, fixed_file_refusal("page", &Pattern::parse("/ja/about"), &files).unwrap());
+        let nested_why = fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/docs/setup"), &files).unwrap();
+        assert_eq!(nested_why, fixed_file_refusal("page", &Pattern::parse("/ja/docs/setup"), &files).unwrap());
+
+        // Non-matching prefix substring, parameterized routes, empty prefix, and empty fixed_files return None
+        assert_eq!(fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/about"), &["/ja-jp/about"]), None);
+        assert_eq!(fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/docs/{slug}"), &files), None);
+        assert_eq!(fixed_file_refusal_prefixed("page", "", &Pattern::parse("/about"), &["/about"]), None);
+        assert_eq!(fixed_file_refusal_prefixed("page", "ja", &Pattern::parse("/about"), &[]), None);
+
+        // Shared /sw.js refusal message formatting
+        let sw_why = fixed_file_refusal_prefixed("download", "sw.js", &Pattern::parse("/"), &["/sw.js"]).unwrap();
+        assert_eq!(sw_why, fixed_file_refusal("download", &Pattern::parse("/sw.js"), &["/sw.js"]).unwrap());
     }
 
     #[test]

@@ -6035,10 +6035,10 @@ fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern:
 #[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fixed_files: &[&str]) {
-    refuse_files_at_language_paths(hooks, &page.pattern, page.langs, fixed_files);
     if page.langs == PageLangs::UNLOCALIZED {
         return;
     }
+    refuse_files_at_language_paths(hooks, &page.pattern, page.langs, fixed_files);
     // A page in each language writes the language of its path: a `lang` written as text would say one language on all
     // of them. A page marked .unlocalized() keeps what it writes
     if page.body.language & hermet_syntax::PAGE_LANGUAGE_WRITTEN != 0 {
@@ -6051,18 +6051,16 @@ fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fix
 #[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &Pattern, langs: PageLangs, fixed_files: &[&str]) {
-    if fixed_files.is_empty() {
+    if fixed_files.is_empty() || pattern.has_params() {
         return;
     }
-    let source = pattern.source();
     for index in 0..(hooks.count)() {
-        let Some(prefix) = (hooks.prefix_at)(index) else { continue };
         if !langs.has(index) {
             continue;
         }
-        let at = if source == "/" { format!("/{prefix}") } else { format!("/{prefix}{source}") };
-        if let Some(problem) = crate::fixed_file_refusal("page", &Pattern::parse(&at), fixed_files) {
-            panic!("{problem} (the page {source} in a language)");
+        let Some(prefix) = (hooks.prefix_at)(index) else { continue };
+        if let Some(problem) = crate::route::fixed_file_refusal_prefixed("page", prefix, pattern, fixed_files) {
+            panic!("{problem} (the page {} in a language)", pattern.source());
         }
     }
 }
