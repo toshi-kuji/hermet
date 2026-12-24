@@ -329,8 +329,11 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 /* IslandIllustration: shared HTML with three islands landing, again every --motion-sequence. Each island speeds up
    into its slot and stops there. The easing of a landing is on the island, not in the
    keyframes: Chromium does not read var() in a keyframe's animation-timing-function, and uses the default (ease) instead */
-.hm-island-illustration { min-width: 0; }
-.hm-island-illustration svg { display: block; width: 100%; height: auto; }
+.hm-island-illustration { position: relative; min-width: 0; }
+.hm-island-illustration > svg { display: block; width: 100%; height: auto; }
+.hm-island-illustration__toggle { position: absolute; right: 0; bottom: 0; background: var(--canvas); }
+.hm-island-illustration__toggle:hover { background: var(--raised); }
+.hm-island-illustration__toggle[hidden] { display: none; }
 .hm-island-illustration__sheet { fill: var(--surface); stroke: var(--divider); }
 .hm-island-illustration__front { fill: var(--window-body); stroke: var(--window-edge); }
 .hm-island-illustration__chrome { fill: var(--window-bar); }
@@ -409,6 +412,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 }
 @media (prefers-reduced-motion: reduce) {
   .hm-island-illustration__island { animation: none; }
+  .hm-island-illustration__toggle { display: none; }
   .hm-code-switch__editor > [data-reveal] .hm-code-switch__line { animation: none; }
   .hm-code-switch__pane[data-scan]::after { display: none; }
 }

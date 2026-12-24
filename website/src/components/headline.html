@@ -1,6 +1,7 @@
 <script type="module" for="x-headline">
 // <x-headline> (written in pages/home.html): all three headlines are in the HTML. One is shown per visit, chosen at
 // random; #for-workers, #for-rust or #for-ai in the address fixes it. What is shown is data-on, which the page's CSS reads.
+// Also wires the pause/play toggle on the hero's .hm-island-illustration.
 customElements.define("x-headline", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.ready) return;
@@ -9,6 +10,17 @@ customElements.define("x-headline", class extends HTMLElement {
     const asked = location.hash.startsWith("#for-") ? location.hash.slice(5) : "";
     const name = names.includes(asked) ? asked : names[Math.floor(Math.random() * names.length)];
     for (const el of this.querySelectorAll("[data-headline]")) el.toggleAttribute("data-on", el.dataset.headline === name);
+    const toggle = this.querySelector("[data-illustration-toggle]");
+    const illustration = toggle?.closest(".hm-island-illustration");
+    if (toggle && illustration) {
+      toggle.hidden = false;
+      toggle.addEventListener("click", () => {
+        const paused = illustration.toggleAttribute("data-paused");
+        toggle.dataset.state = paused ? "paused" : "playing";
+        toggle.setAttribute("aria-pressed", String(paused));
+        toggle.setAttribute("aria-label", paused ? "Play hero illustration" : "Pause hero illustration");
+      });
+    }
   }
 });
 </script>

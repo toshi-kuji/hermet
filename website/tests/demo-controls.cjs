@@ -75,6 +75,25 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("reduced-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.evaluate(() => customElements.whenDefined("x-headline"));
+
+        const reducedHero = await page.evaluate(() => {
+          const box = document.querySelector(".hm-island-illustration");
+          const svg = box?.querySelector(":scope > svg");
+          const btn = box?.querySelector("[data-illustration-toggle]");
+          return {
+            boxAriaHidden: box?.getAttribute("aria-hidden") ?? null,
+            svgAriaHidden: svg?.getAttribute("aria-hidden") ?? null,
+            btnDisplay: btn ? getComputedStyle(btn).display : null,
+          };
+        });
+        check(
+          "reduced-motion /: hero illustration toggle stays hidden and aria-hidden is on the SVG",
+          reducedHero.boxAriaHidden === null &&
+            reducedHero.svgAriaHidden === "true" &&
+            reducedHero.btnDisplay === "none",
+          reducedHero,
+        );
         await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
         await page.evaluate(() => customElements.whenDefined("x-island-demo"));
@@ -355,6 +374,75 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.evaluate(() => customElements.whenDefined("x-headline"));
+
+        // Hero illustration pause/play toggle: visible, 36x36, keyboard-focusable, toggles animation-play-state
+        const readHeroToggle = () =>
+          page.evaluate(() => {
+            const box = document.querySelector(".hm-island-illustration");
+            const btn = box?.querySelector("[data-illustration-toggle]");
+            const islands = Array.from(box?.querySelectorAll(".hm-island-illustration__island") ?? []);
+            const rect = btn?.getBoundingClientRect();
+            return {
+              hidden: btn ? btn.hidden : null,
+              display: btn ? getComputedStyle(btn).display : null,
+              width: rect ? Math.round(rect.width) : null,
+              height: rect ? Math.round(rect.height) : null,
+              state: btn?.dataset.state ?? null,
+              ariaPressed: btn?.getAttribute("aria-pressed") ?? null,
+              ariaLabel: btn?.getAttribute("aria-label") ?? null,
+              pausedAttr: box ? box.hasAttribute("data-paused") : null,
+              playStates: islands.map((el) => getComputedStyle(el).animationPlayState),
+              focused: Boolean(btn && document.activeElement === btn),
+            };
+          });
+
+        const heroBefore = await readHeroToggle();
+        check(
+          "normal-motion /: hero toggle is visible (36x36) and illustration starts running",
+          heroBefore.hidden === false &&
+            heroBefore.display !== "none" &&
+            heroBefore.width === 36 &&
+            heroBefore.height === 36 &&
+            heroBefore.state === "playing" &&
+            heroBefore.ariaPressed === "false" &&
+            heroBefore.ariaLabel === "Pause hero illustration" &&
+            heroBefore.pausedAttr === false &&
+            heroBefore.playStates.length === 3 &&
+            heroBefore.playStates.every((s) => s === "running"),
+          heroBefore,
+        );
+
+        const heroToggle = page.locator("[data-illustration-toggle]");
+        await heroToggle.focus();
+        const heroFocused = await readHeroToggle();
+        check("normal-motion /: hero toggle is keyboard-focusable", heroFocused.focused === true, { focused: heroFocused.focused });
+
+        await page.keyboard.press("Space");
+        const heroPaused = await readHeroToggle();
+        check(
+          "normal-motion /: pressing Space pauses hero illustration and updates aria-pressed/aria-label",
+          heroPaused.state === "paused" &&
+            heroPaused.ariaPressed === "true" &&
+            heroPaused.ariaLabel === "Play hero illustration" &&
+            heroPaused.pausedAttr === true &&
+            heroPaused.playStates.length === 3 &&
+            heroPaused.playStates.every((s) => s === "paused"),
+          heroPaused,
+        );
+
+        await page.keyboard.press("Enter");
+        const heroResumed = await readHeroToggle();
+        check(
+          "normal-motion /: pressing Enter resumes hero illustration and restores aria-pressed/aria-label",
+          heroResumed.state === "playing" &&
+            heroResumed.ariaPressed === "false" &&
+            heroResumed.ariaLabel === "Pause hero illustration" &&
+            heroResumed.pausedAttr === false &&
+            heroResumed.playStates.length === 3 &&
+            heroResumed.playStates.every((s) => s === "running"),
+          heroResumed,
+        );
         const islandStage = page.locator("#cache x-stage");
         await islandStage.scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
@@ -485,6 +573,34 @@ const readBars = (page) =>
         );
 
         check("normal-motion hand-start /: raised no error", errors.length === 0, errors);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 4. No-JS: hero illustration pause toggle stays hidden so visitors do not see an inert button
+    {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        javaScriptEnabled: false,
+      });
+      const page = await context.newPage();
+      try {
+        const res = await page.goto(`${base}/`, { waitUntil: "load" });
+        check("no-js /: answers 200", res !== null && res.status() === 200, res && res.status());
+        const noJsHero = await page.evaluate(() => {
+          const btn = document.querySelector("[data-illustration-toggle]");
+          return {
+            exists: Boolean(btn),
+            hidden: btn ? btn.hasAttribute("hidden") : null,
+            display: btn ? getComputedStyle(btn).display : null,
+          };
+        });
+        check(
+          "no-js /: hero illustration toggle stays hidden without JavaScript",
+          noJsHero.exists && noJsHero.hidden === true && noJsHero.display === "none",
+          noJsHero,
+        );
       } finally {
         await context.close();
       }
