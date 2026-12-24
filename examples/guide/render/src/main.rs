@@ -10,7 +10,8 @@
 //!    text). Each `id` gets the `c-` prefix, and so does each link to one of those ids, on this page or on another
 //!    page of the guide; a link to anything else stays as written (`hermet::collect_content_ids` for every page, then
 //!    `hermet::rewrite_content_anchors`). What only fhl writes is this program's (`for_allowlist`): `data-lang` is
-//!    dropped, and the two numeric character references fhl writes in footnotes become the characters
+//!    dropped, `<pre>` gets `tabindex="0"` so keyboard users can scroll wide code blocks, and the two numeric character
+//!    references fhl writes in footnotes become the characters
 //! 4. Render the template for each page and for the index page (`/`) with the title and the body as its values
 //!    (`hermet::write_prerendered`: Hermet's head and CSP, and the canonical URL when the mode declares a public origin).
 //!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes); every body
@@ -303,6 +304,7 @@ fn url_of(md: &str) -> String {
 ///
 /// - `data-lang` on `<pre>` is dropped: the allowlist has no `data-*` attribute, and the language is in the class of the
 ///   `<code>` inside (`language-rust`)
+/// - `<pre>` gets `tabindex="0"` when absent so keyboard users can focus and scroll overflowing code blocks
 /// - The numeric character references fhl writes in footnotes ([`FOOTNOTE_REFERENCES`]) become what the allowlist takes
 ///
 /// fhl writes `<`, `>` and `"` in text and in attribute values as character references, so a `<` starts a tag and the next
@@ -310,13 +312,22 @@ fn url_of(md: &str) -> String {
 fn for_allowlist(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
-    while let Some(open) = rest.find("<pre ") {
+    while let Some(open) = rest.find("<pre") {
+        let after = rest.as_bytes().get(open + 4).copied();
+        if !matches!(after, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            out.push_str(&rest[..open + 4]);
+            rest = &rest[open + 4..];
+            continue;
+        }
         let close = rest[open..].find('>').map_or(rest.len(), |c| open + c + 1);
         out.push_str(&rest[..open]);
         let mut tag = rest[open..close].to_string();
         if let Some(at) = tag.find(" data-lang=\"") {
             let end = tag[at + 12..].find('"').map_or(tag.len(), |e| at + 12 + e + 1);
             tag.replace_range(at..end, "");
+        }
+        if tag.ends_with('>') && !tag.contains(" tabindex=") {
+            tag.insert_str(tag.len() - 1, " tabindex=\"0\"");
         }
         out.push_str(&tag);
         rest = &rest[close..];
@@ -493,12 +504,17 @@ mod tests {
                 "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b ",
                 // A query is kept and is not part of the page's name
                 "<a href=\"/guide/p/b/?view=compact&amp;n=1#c-x\">Q</a> <a href=\"/about?p=/guide/p/b/#x\">Q2</a></p>\n",
-                "<pre class=\"highlight\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
+                "<pre class=\"highlight\" tabindex=\"0\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
             )
         );
         // What fhl wrote does not pass as it is; fitted, it does
         assert!(hermet::built_html(body).is_err());
         assert_eq!(hermet::built_html(fitted.clone()).unwrap().as_str(), fitted);
+        // Idempotent when tabindex="0" is already present, and bare <pre> tags get tabindex="0" too
+        assert_eq!(for_allowlist(&fitted), fitted);
+        let bare = for_allowlist("<pre><code>plain</code></pre>");
+        assert_eq!(bare, "<pre tabindex=\"0\"><code>plain</code></pre>");
+        assert_eq!(hermet::built_html(bare.clone()).unwrap().as_str(), bare);
         // Footnotes as fhl 0.8.0 writes them: the ids and both links get the prefix, role stays, and the two numeric
         // character references become what the allowlist takes
         let notes = concat!(
