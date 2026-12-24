@@ -421,13 +421,15 @@ pub fn postprocess_rendered_html_with_styles<'a>(
     let mut style_first_used_pos: Vec<usize> = if track_styles { vec![usize::MAX; styles.len()] } else { Vec::new() };
     let mut remaining_styles = if track_styles { styles.len() } else { 0 };
 
-    // Track whether any lazy custom element start tag or any data-island placeholder appears in the page.
+    // Track whether any lazy custom element start tag, data-island placeholder, or <script type="module"> appears in the page.
     let track_lazy = !head.is_empty() && lazy_head.is_some();
     let mut lazy_first_used_pos = usize::MAX;
     let mut data_island_first_pos = usize::MAX;
+    let mut module_script_positions: Vec<usize> = Vec::new();
 
     let mut cur_tag_start = 0usize;
     let mut want_data_island = false;
+    let mut want_script_type = false;
     let mut want_canonical_link = false;
     let mut seen_rel = false;
 
@@ -494,6 +496,7 @@ pub fn postprocess_rendered_html_with_styles<'a>(
                 }
                 cur_tag_start = pos;
                 want_data_island = template_depth == 0;
+                want_script_type = track_lazy && ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
                 want_canonical_link = canonical.is_some()
                     && !has_canonical_link
                     && template_depth == 0
@@ -531,6 +534,10 @@ pub fn postprocess_rendered_html_with_styles<'a>(
                             data_island_first_pos = cur_tag_start;
                         }
                         islands.push((cur_tag_start, &html[val.clone()]));
+                    }
+                    if want_script_type && name.eq_ignore_ascii_case("type") && html[val.clone()].trim().eq_ignore_ascii_case("module") {
+                        module_script_positions.push(cur_tag_start);
+                        want_script_type = false;
                     }
                     if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
                         seen_rel = true;
@@ -660,7 +667,13 @@ pub fn postprocess_rendered_html_with_styles<'a>(
             }
         }
         if let Some(lazy) = lazy_head.filter(|_| track_lazy) {
-            let lazy_used = lazy_first_used_pos < cut_end || data_island_first_pos < cut_end;
+            let head_at = head_pos.unwrap();
+            let head_end = head_at + head.len();
+            let has_retained_module_script = module_script_positions
+                .iter()
+                .any(|&pos| pos < cut_end && !(head_at <= pos && pos < head_end))
+                || has_module_script(pruned_head.as_deref().unwrap_or(head));
+            let lazy_used = lazy_first_used_pos < cut_end || data_island_first_pos < cut_end || has_retained_module_script;
             if !lazy_used {
                 if !lazy.loader_tag.is_empty() {
                     let current = pruned_head.get_or_insert_with(|| head.to_string());
@@ -840,6 +853,39 @@ impl ElementScript<'_> {
 /// A Client Island's `<script>` in `{hermet:head}`: a module at a hashed URL, with the integrity the policy allows.
 pub fn module_script(src: &str, integrity: &str) -> String {
     format!("<script type=\"module\" src=\"{src}\" integrity=\"sha256-{integrity}\"></script>")
+}
+
+/// Returns `true` if `html` contains an ended `<script type="module">` start tag outside `<template>` and comments.
+fn has_module_script(html: &str) -> bool {
+    let mut found = false;
+    let mut template_depth = 0usize;
+    let mut want_script_type = false;
+    scan_html(html, |ev| {
+        match ev {
+            HtmlEvent::StartTag { name, ended, .. } => {
+                want_script_type = ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
+            }
+            HtmlEvent::Attr { name, value: Some(val) } => {
+                if want_script_type && name.eq_ignore_ascii_case("type") && html[val].trim().eq_ignore_ascii_case("module") {
+                    found = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+            HtmlEvent::StartTagEnd { name, .. } => {
+                if name.eq_ignore_ascii_case("template") {
+                    template_depth += 1;
+                }
+            }
+            HtmlEvent::EndTag { name, ended: true, .. } => {
+                if name.eq_ignore_ascii_case("template") {
+                    template_depth = template_depth.saturating_sub(1);
+                }
+            }
+            _ => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    found
 }
 
 /// Site-wide lazy-island head metadata (`load="hover"`, `load="visible"`, `load="media …"`):
@@ -1223,15 +1269,24 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
     }
     if remaining > 0 || lazy.as_ref().is_some_and(|l| !l.used) {
         let mut template_depth = 0usize;
+        let mut cur_script_start: Option<usize> = None;
         scan_html(html, |ev| {
             match ev {
-                HtmlEvent::StartTag { name, ended: true, .. } => {
-                    if prefilter.may_match(name) {
+                HtmlEvent::StartTag { pos, name, ended } => {
+                    cur_script_start = if ended && template_depth == 0 && lazy.as_ref().is_some_and(|l| !l.used) && name.eq_ignore_ascii_case("script") {
+                        Some(pos)
+                    } else {
+                        None
+                    };
+                    if ended && prefilter.may_match(name) {
                         if remaining > 0 {
                             for candidate in candidates.iter_mut() {
                                 if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
                                     candidate.used = true;
                                     remaining -= 1;
+                                    if let Some(l) = lazy.as_mut() {
+                                        l.used = true;
+                                    }
                                 }
                             }
                         }
@@ -1246,6 +1301,7 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                     }
                 }
                 HtmlEvent::StartTagEnd { name, .. } => {
+                    cur_script_start = None;
                     if name.eq_ignore_ascii_case("template") {
                         template_depth += 1;
                     }
@@ -1255,12 +1311,25 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                         template_depth = template_depth.saturating_sub(1);
                     }
                 }
-                HtmlEvent::Attr { name, .. } => {
+                HtmlEvent::Attr { name, value } => {
                     if template_depth == 0 && name.eq_ignore_ascii_case("data-island") {
                         if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
                             l.used = true;
                             if remaining == 0 {
                                 return std::ops::ControlFlow::Break(());
+                            }
+                        }
+                    }
+                    if let (Some(pos), Some(val)) = (cur_script_start, value) {
+                        if name.eq_ignore_ascii_case("type") && html[val].trim().eq_ignore_ascii_case("module") {
+                            cur_script_start = None;
+                            if !candidates.iter().any(|c| html[pos..].starts_with(c.tag.as_ref())) {
+                                if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
+                                    l.used = true;
+                                    if remaining == 0 {
+                                        return std::ops::ControlFlow::Break(());
+                                    }
+                                }
                             }
                         }
                     }
@@ -3822,31 +3891,50 @@ mod tests {
             prunable_import_map_tag: None,
         };
 
-        let head_no_modules = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{eager}{}", for_chart.head_tag());
-        let head_with_modules = format!("<style>body{{}}</style>{import_map_with_modules}{loader_tag}{eager}{}", for_chart.head_tag());
+        let head_no_modules = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{}", for_chart.head_tag());
+        let head_with_modules = format!("<style>body{{}}</style>{import_map_with_modules}{loader_tag}{}", for_chart.head_tag());
+        let head_with_eager = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{eager}{}", for_chart.head_tag());
         let doc = |head: &str, body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
 
-        // 1. Non-lazy page with empty modules drops both loader and import map (and unused for_chart)
-        let plain_no_mod = doc(&head_no_modules, "<p>static docs</p><!-- <x-stage></x-stage> --><script>const s = '<x-outline>';</script>");
+        // 1. Static page (no lazy elements, no data-island, no retained module scripts) with empty modules drops both loader and import map (and unused for_chart)
+        let plain_no_mod = doc(
+            &head_no_modules,
+            "<p>static docs</p><!-- <x-stage></x-stage><script type=\"module\"></script> --><template><script type=\"module\"></script></template><script>const s = '<x-outline>';</script>",
+        );
         let res = postprocess_rendered_html_with_styles(&plain_no_mod, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(!res.html.contains(loader_tag), "{}", res.html);
         assert!(!res.html.contains(import_map_empty_modules), "{}", res.html);
-        assert!(res.html.contains(&eager) && !res.html.contains(&for_chart.head_tag()), "{}", res.html);
+        assert!(!res.html.contains(&for_chart.head_tag()), "{}", res.html);
 
-        // 2. Non-lazy page with non-empty modules drops only loader and retains import map
+        // 2. Static page with non-empty modules drops only loader and retains import map
         let plain_with_mod = doc(&head_with_modules, "<p>static docs</p>");
         let res_mod = postprocess_rendered_html_with_styles(&plain_with_mod, &[], &head_with_modules, &[for_chart], &[], Some(lazy_with_modules), None).unwrap();
         assert!(!res_mod.html.contains(loader_tag), "{}", res_mod.html);
         assert!(res_mod.html.contains(import_map_with_modules), "{}", res_mod.html);
-        assert!(res_mod.html.contains(&eager), "{}", res_mod.html);
+        assert!(!res_mod.html.contains(&for_chart.head_tag()), "{}", res_mod.html);
 
-        // 3. Page with data-island placeholder retains both loader and import map
+        // 3. Page with a retained ElementScript (<x-chart>) or an always-on <script type="module"> retains loader and import map
+        //    (an eager module script may dynamically insert a lazy custom element into the DOM or a shadow root)
+        let chart_page = doc(&head_no_modules, "<x-chart></x-chart>");
+        let res_chart = postprocess_rendered_html_with_styles(&chart_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(matches!(res_chart.html, std::borrow::Cow::Borrowed(_)));
+        assert!(res_chart.html.contains(loader_tag) && res_chart.html.contains(import_map_empty_modules), "{}", res_chart.html);
+
+        let eager_page = doc(&head_with_eager, "<p>has eager theme script</p>");
+        let res_eager = postprocess_rendered_html_with_styles(&eager_page, &[], &head_with_eager, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(res_eager.html.contains(loader_tag) && res_eager.html.contains(import_map_empty_modules) && res_eager.html.contains(&eager) && !res_eager.html.contains(&for_chart.head_tag()), "{}", res_eager.html);
+
+        let body_module_page = doc(&head_no_modules, "<p>inline</p><script type=\"module\">console.log(1)</script>");
+        let res_body_mod = postprocess_rendered_html_with_styles(&body_module_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        assert!(res_body_mod.html.contains(loader_tag) && res_body_mod.html.contains(import_map_empty_modules) && !res_body_mod.html.contains(&for_chart.head_tag()), "{}", res_body_mod.html);
+
+        // 4. Page with data-island placeholder retains both loader and import map
         let with_island = doc(&head_no_modules, "<div data-island=\"cart\">loading</div><x-chart></x-chart>");
         let res_island = postprocess_rendered_html_with_styles(&with_island, &["cart"], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(matches!(res_island.html, std::borrow::Cow::Borrowed(_)));
         assert!(res_island.html.contains(loader_tag) && res_island.html.contains(import_map_empty_modules), "{}", res_island.html);
 
-        // 4. Page with a lazy custom element (normal, mixed-case, or inside <template>) retains both tags
+        // 5. Page with a lazy custom element (normal, mixed-case, or inside <template>) retains both tags
         for body in [
             "<x-stage></x-stage><x-chart></x-chart>",
             "<X-Outline></X-Outline><x-chart></x-chart>",
@@ -3858,23 +3946,31 @@ mod tests {
             assert!(res_lazy.html.contains(loader_tag) && res_lazy.html.contains(import_map_empty_modules), "{body}: {}", res_lazy.html);
         }
 
-        // Lazy element only after </body> (cut tail) must NOT retain loader or import map
-        let trailing_lazy = format!("<!doctype html><html><head>{head_no_modules}</head><body><p>plain</p></body><x-stage></x-stage></html>");
+        // Lazy element or module script only after </body> (cut tail) must NOT retain loader or import map
+        let trailing_lazy = format!("<!doctype html><html><head>{head_no_modules}</head><body><p>plain</p></body><x-stage></x-stage><script type=\"module\"></script></html>");
         let res_trailing = postprocess_rendered_html_with_styles(&trailing_lazy, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
         assert!(!res_trailing.html.contains(loader_tag) && !res_trailing.html.contains(import_map_empty_modules), "{}", res_trailing.html);
 
-        // 5. Same four cases via page_scripts_list + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
+        // 6. Same cases via page_scripts_list + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
         let list_no_mod = page_scripts_list(&[for_chart], Some(lazy_no_modules));
         let parsed_no_mod = ScriptsList::read(&list_no_mod);
         let dropped = parsed_no_mod.drop_unused("guide.html", &plain_no_mod).unwrap();
-        assert!(!dropped.contains(loader_tag) && !dropped.contains(import_map_empty_modules) && !dropped.contains(&for_chart.head_tag()) && dropped.contains(&eager), "{dropped}");
+        assert!(!dropped.contains(loader_tag) && !dropped.contains(import_map_empty_modules) && !dropped.contains(&for_chart.head_tag()), "{dropped}");
         assert_eq!(drop_listed_scripts(&plain_no_mod, &list_no_mod).as_deref(), Some(dropped.as_str()));
 
-        let list_with_mod = page_scripts_list(&[], Some(lazy_with_modules));
+        let list_with_mod = page_scripts_list(&[for_chart], Some(lazy_with_modules));
         let parsed_with_mod = ScriptsList::read(&list_with_mod);
         let dropped_mod = parsed_with_mod.drop_unused("guide.html", &plain_with_mod).unwrap();
-        assert!(!dropped_mod.contains(loader_tag) && dropped_mod.contains(import_map_with_modules), "{dropped_mod}");
+        assert!(!dropped_mod.contains(loader_tag) && dropped_mod.contains(import_map_with_modules) && !dropped_mod.contains(&for_chart.head_tag()), "{dropped_mod}");
         assert_eq!(drop_listed_scripts(&plain_with_mod, &list_with_mod).as_deref(), Some(dropped_mod.as_str()));
+
+        // Retained ElementScript (<x-chart>) keeps loader & import map in ScriptsList path too
+        assert_eq!(parsed_no_mod.drop_unused("chart.html", &chart_page), None);
+        assert_eq!(drop_listed_scripts(&chart_page, &list_no_mod), None);
+
+        // Always-on eager <script type="module"> drops unused for_chart but keeps loader & import map
+        let dropped_eager = parsed_no_mod.drop_unused("eager.html", &eager_page).unwrap();
+        assert!(dropped_eager.contains(loader_tag) && dropped_eager.contains(import_map_empty_modules) && dropped_eager.contains(&eager) && !dropped_eager.contains(&for_chart.head_tag()), "{dropped_eager}");
 
         assert_eq!(parsed_no_mod.drop_unused("island.html", &with_island), None);
         assert_eq!(drop_listed_scripts(&with_island, &list_no_mod), None);
@@ -3882,10 +3978,12 @@ mod tests {
         assert_eq!(parsed_no_mod.drop_unused("index.html", &with_lazy), None);
         assert_eq!(drop_listed_scripts(&with_lazy, &list_no_mod), None);
 
-        // Lazy-only list (no ElementScript entries at all) still prunes on non-lazy pages
+        // Lazy-only list (no ElementScript entries at all) still prunes on static pages without module scripts
+        let head_lazy_only = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}");
+        let plain_lazy_only = doc(&head_lazy_only, "<p>static docs</p>");
         let lazy_only_list = page_scripts_list(&[], Some(lazy_no_modules));
         let parsed_lazy_only = ScriptsList::read(&lazy_only_list);
-        let dropped_lazy_only = parsed_lazy_only.drop_unused("faq.html", &plain_no_mod).unwrap();
+        let dropped_lazy_only = parsed_lazy_only.drop_unused("faq.html", &plain_lazy_only).unwrap();
         assert!(!dropped_lazy_only.contains(loader_tag) && !dropped_lazy_only.contains(import_map_empty_modules), "{dropped_lazy_only}");
     }
 

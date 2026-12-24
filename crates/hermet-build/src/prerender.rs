@@ -2150,50 +2150,63 @@ mod tests {
     }
 
     /// Post-assemble static pruning drops the lazy-island loader (and prunable import map when modules is empty)
-    /// from non-lazy pages, retains the import map when modules is non-empty, and retains both on pages with
-    /// lazy custom elements or data-island placeholders.
+    /// from static pages (no lazy custom elements, no data-island placeholders, and no retained module scripts),
+    /// retains the import map when modules is non-empty, and retains both on pages with lazy custom elements,
+    /// data-island placeholders, or retained module scripts.
     #[test]
     fn post_assemble_prunes_lazy_head_per_page() {
-        use hermet_syntax::{module_script, page_scripts_list, LazyHead};
+        use hermet_syntax::{module_script, page_scripts_list, ElementScript, LazyHead};
 
         let out = tmp("lazy-head-post-assemble");
+        let style = "<style>body{}</style>";
         let eager = module_script("/assets/theme.0.js", "THEME=");
+        let for_chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.3.js", integrity: "CHART=" };
         let import_map = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
         let import_map_mod = "<script type=\"importmap\">{\"imports\":{\"util\":\"/assets/util.2.js\"},\"integrity\":{\"/assets/util.2.js\":\"sha256-UTIL=\",\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
         let loader = "<script>(()=>{/*lazy-loader*/})()</script>";
-        let page = |map: &str, body: &str| format!("<!doctype html><html><head>{map}{loader}{eager}</head><body>{body}</body></html>\n");
+        let page = |map: &str, extra_head: &str, body: &str| {
+            format!("<!doctype html><html><head>{style}{map}{loader}{extra_head}</head><body>{body}</body></html>\n")
+        };
 
-        // 1. Empty modules: non-lazy page drops both loader and import map; lazy element and data-island retain both
+        // 1. Empty modules: static page (unused for_chart pruned) drops both loader and import map;
+        //    retained ElementScript, always-on module script, lazy element, and data-island retain both
         let lazy_prunable = LazyHead {
             elements: &["x-stage", "x-outline"],
             loader_tag: loader,
             prunable_import_map_tag: Some(import_map),
         };
-        for (file, body) in [
-            ("guide.html", "<p>guide index</p>"),
-            ("index.html", "<x-stage></x-stage>"),
-            ("island.html", "<div data-island=\"cart\">loading</div>"),
+        let chart_head = for_chart.head_tag();
+        for (file, extra_head, body) in [
+            ("guide.html", chart_head.as_str(), "<p>guide index</p>"),
+            ("chart.html", chart_head.as_str(), "<x-chart></x-chart>"),
+            ("eager.html", eager.as_str(), "<p>has eager script</p>"),
+            ("index.html", chart_head.as_str(), "<x-stage></x-stage>"),
+            ("island.html", chart_head.as_str(), "<div data-island=\"cart\">loading</div>"),
         ] {
-            write(&out.join(file), &page(import_map, body));
+            write(&out.join(file), &page(import_map, extra_head, body));
         }
-        let list = page_scripts_list(&[], Some(lazy_prunable));
+        let list = page_scripts_list(&[for_chart], Some(lazy_prunable));
         drop_unused_scripts(&out, &list).unwrap();
         let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
         let guide = read("guide.html");
-        assert!(!guide.contains(loader) && !guide.contains(import_map) && guide.contains(&eager), "{guide}");
-        assert_eq!(read("index.html"), page(import_map, "<x-stage></x-stage>"));
-        assert_eq!(read("island.html"), page(import_map, "<div data-island=\"cart\">loading</div>"));
+        assert!(!guide.contains(loader) && !guide.contains(import_map) && !guide.contains(&chart_head) && guide.contains(style), "{guide}");
+        assert_eq!(read("chart.html"), page(import_map, &chart_head, "<x-chart></x-chart>"));
+        assert_eq!(read("eager.html"), page(import_map, &eager, "<p>has eager script</p>"));
+        let index = read("index.html");
+        assert!(index.contains(loader) && index.contains(import_map) && !index.contains(&chart_head), "{index}");
+        let island = read("island.html");
+        assert!(island.contains(loader) && island.contains(import_map) && !island.contains(&chart_head), "{island}");
 
-        // 2. Non-empty modules: non-lazy page drops only loader and retains import map
+        // 2. Non-empty modules: static page drops only loader and retains import map
         let lazy_keep_map = LazyHead {
             elements: &["x-stage", "x-outline"],
             loader_tag: loader,
             prunable_import_map_tag: None,
         };
-        write(&out.join("faq.html"), &page(import_map_mod, "<p>faq</p>"));
-        drop_unused_scripts(&out, &page_scripts_list(&[], Some(lazy_keep_map))).unwrap();
+        write(&out.join("faq.html"), &page(import_map_mod, &chart_head, "<p>faq</p>"));
+        drop_unused_scripts(&out, &page_scripts_list(&[for_chart], Some(lazy_keep_map))).unwrap();
         let faq = read("faq.html");
-        assert!(!faq.contains(loader) && faq.contains(import_map_mod) && faq.contains(&eager), "{faq}");
+        assert!(!faq.contains(loader) && faq.contains(import_map_mod) && !faq.contains(&chart_head) && faq.contains(style), "{faq}");
     }
 
     /// The JS a render package writes with its pages gets the rule the site's build writes for its own, once (Issue #125)

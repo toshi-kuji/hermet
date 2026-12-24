@@ -780,8 +780,8 @@ mod tests {
     fn prerender_writer_prunes_lazy_head_and_emits_lazy_list_entry() {
         const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
         const LOADER: &str = "<script>(()=>{/*lazy*/})()</script>";
-        const EAGER: &str = "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
-        const HEAD: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script><script>(()=>{/*lazy*/})()</script><script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
+        const STYLE: &str = "<style>body{}</style>";
+        const HEAD: &str = "<style>body{}</style><script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script><script>(()=>{/*lazy*/})()</script>";
         const LAZY: crate::LazyHead<'static> = crate::LazyHead {
             elements: &["x-stage"],
             loader_tag: LOADER,
@@ -789,7 +789,7 @@ mod tests {
         };
         let generated = crate::Generated {
             head: HEAD,
-            csp: "default-src 'none'; script-src 'sha256-M' 'sha256-L' 'sha256-T='; trusted-types 'none'",
+            csp: "default-src 'none'; script-src 'sha256-M' 'sha256-L'; trusted-types 'none'",
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
@@ -801,7 +801,7 @@ mod tests {
             lazy_head: Some(LAZY),
         };
 
-        // Direct prerender (scripts_list = None) prunes lazy head on non-lazy pages and keeps it on lazy pages
+        // Direct prerender (scripts_list = None) prunes lazy head on static pages and keeps it on lazy pages
         let out_direct = out_dir("lazy-direct");
         crate::with_head(Some(HEAD), || {
             let mut writer = PrerenderWriter::with_scripts_list(&out_direct, None);
@@ -811,8 +811,8 @@ mod tests {
         });
         let plain_html = std::fs::read_to_string(out_direct.join("plain.html")).unwrap();
         let lazy_html = std::fs::read_to_string(out_direct.join("lazy.html")).unwrap();
-        assert!(!plain_html.contains(LOADER) && !plain_html.contains(MAP) && plain_html.contains(EAGER), "{plain_html}");
-        assert!(lazy_html.contains(LOADER) && lazy_html.contains(MAP) && lazy_html.contains(EAGER), "{lazy_html}");
+        assert!(!plain_html.contains(LOADER) && !plain_html.contains(MAP) && plain_html.contains(STYLE), "{plain_html}");
+        assert!(lazy_html.contains(LOADER) && lazy_html.contains(MAP) && lazy_html.contains(STYLE), "{lazy_html}");
         let _ = std::fs::remove_dir_all(&out_direct);
 
         // Deferred prerender (scripts_list = Some) keeps full head and writes lazy line to scripts_list
@@ -827,7 +827,7 @@ mod tests {
         assert!(raw_plain.contains(LOADER) && raw_plain.contains(MAP), "{raw_plain}");
         let listed = hermet_syntax::ScriptsList::read(&std::fs::read_to_string(&list).unwrap());
         let pruned = listed.drop_unused("plain.html", &raw_plain).unwrap();
-        assert!(!pruned.contains(LOADER) && !pruned.contains(MAP) && pruned.contains(EAGER), "{pruned}");
+        assert!(!pruned.contains(LOADER) && !pruned.contains(MAP) && pruned.contains(STYLE), "{pruned}");
         let _ = std::fs::remove_dir_all(&out_deferred);
 
         // built_modules marks the import map non-prunable when modules are added

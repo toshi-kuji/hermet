@@ -10772,8 +10772,10 @@ mod tests {
     fn postprocess_owned_html_prunes_lazy_head_for_ssr() {
         const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
         const LOADER: &str = "<script>(()=>{/*lazy*/})()</script>";
+        const STYLE: &str = "<style>body{}</style>";
         const EAGER: &str = "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
-        let head = format!("{MAP}{LOADER}{EAGER}");
+        let head = format!("{STYLE}{MAP}{LOADER}");
+        let head_with_eager = format!("{STYLE}{MAP}{LOADER}{EAGER}");
 
         let lazy_prunable = hermet_syntax::LazyHead {
             elements: &["x-stage"],
@@ -10786,14 +10788,21 @@ mod tests {
             prunable_import_map_tag: None,
         };
 
-        // Non-lazy page with empty modules drops both loader and import map
+        // Static page with empty modules drops both loader and import map
         let plain = format!("<!doctype html><html><head>{head}</head><body><p>docs</p></body></html>");
         let (out, _) = postprocess_owned_html(plain.clone(), &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
-        assert!(!out.contains(LOADER) && !out.contains(MAP) && out.contains(EAGER), "{out}");
+        assert!(!out.contains(LOADER) && !out.contains(MAP) && out.contains(STYLE), "{out}");
 
-        // Non-lazy page with non-empty modules drops only loader and retains import map
+        // Static page with non-empty modules drops only loader and retains import map
         let (out_mod, _) = postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None).unwrap();
-        assert!(!out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(EAGER), "{out_mod}");
+        assert!(!out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(STYLE), "{out_mod}");
+
+        // Page with an eager <script type="module"> retains both loader and import map (reusing owned buffer)
+        let with_eager = format!("<!doctype html><html><head>{head_with_eager}</head><body><p>docs</p></body></html>");
+        let ptr_eager = with_eager.as_ptr();
+        let (out_eager, _) = postprocess_owned_html(with_eager, &[], &head_with_eager, &[], &[], Some(lazy_prunable), None).unwrap();
+        assert_eq!(out_eager.as_ptr(), ptr_eager);
+        assert!(out_eager.contains(LOADER) && out_eager.contains(MAP) && out_eager.contains(EAGER), "{out_eager}");
 
         // Page with data-island retains both loader and import map (reusing owned buffer)
         let with_island = format!("<!doctype html><html><head>{head}</head><body><div data-island=\"cart\"></div></body></html>");
