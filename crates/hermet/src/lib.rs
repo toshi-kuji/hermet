@@ -24,6 +24,7 @@ macro_rules! markdown {
         compile_error!("hermet::markdown! needs the markdown feature: features = [\"markdown\"] on the hermet dependency in the site's Cargo.toml")
     };
 }
+mod identity;
 mod prerender;
 mod redirect;
 mod registry;
@@ -39,6 +40,7 @@ pub use locale::{Dir, Locale, NoLocale, PagePath, PagePathRefused, Prefix};
 #[cfg(feature = "locales")]
 pub use locale::{OnlyIn, Unlocalized};
 pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
+pub use identity::{AccessApp, AccessIdentity};
 pub use access::{decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member, Session, User};
 pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, SHARED_RENDERER_TAG, UNTIL_DEPLOY_TTL};
 pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};

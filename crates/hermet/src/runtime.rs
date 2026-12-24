@@ -1383,6 +1383,8 @@ pub struct Deps {
     queue: Option<&'static str>,
     /// The connecting IP (`cf-connecting-ip`), for the counts Hermet keeps per client (wrong login codes)
     ip: Option<String>,
+    /// Who Cloudflare Access authenticated, for a handler at [`cloudflare_access`] alone, which takes it out
+    access: Option<std::rc::Rc<crate::AccessIdentity>>,
 }
 
 impl Deps {
@@ -1899,7 +1901,7 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
     let name = &name;
     let handle = &handle;
     dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
-        let ctx = context::Queue::new(Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None });
+        let ctx = context::Queue::new(Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None, access: None });
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
             Some(text) => handle(ctx, &text).await,
             None => Err(Retry("the message is not JSON".into())),
@@ -2164,6 +2166,39 @@ impl ApiBody {
     /// Parses it as JSON. 400 if it cannot be parsed.
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> std::result::Result<T, Reject> {
         serde_json::from_str(&self.0).map_err(|_| Reject::BadRequest)
+    }
+}
+
+/// What an Access application's check gives: the person, or the answer to send in place of the page or the handler.
+type Admission = std::result::Result<std::rc::Rc<crate::AccessIdentity>, Result<Response>>;
+
+/// The check of `cloudflare_access(…)` for one application. All of it is behind the function, which is made where a site
+/// writes `cloudflare_access`: a site that does not write it has no token, key or signature code in its Worker.
+struct AccessGuard {
+    app: crate::AccessApp,
+    /// Adds the application to the ones the manifest names ([`AppCore::access_apps`]). Reached through the guard, so that
+    /// it is in the Worker of a site with a guard alone
+    name: fn(crate::AccessApp, &mut String),
+    check: Box<dyn Fn(&Headers, &str) -> Boxed<Admission>>,
+}
+
+impl AccessGuard {
+    fn new(app: crate::AccessApp) -> Self {
+        let check = move |headers: &Headers, path: &str| -> Boxed<Admission> {
+            let (token, path) = (headers.get("cf-access-jwt-assertion").ok().flatten(), path.to_string());
+            Box::pin(async move {
+                crate::identity::identify(app, token.as_deref(), now_secs()).await.map(std::rc::Rc::new).map_err(|why| {
+                    // The reason goes to the log alone, without anything of the token
+                    console_warn!("{path}: no one from Cloudflare Access ({why:?})");
+                    if why == crate::identity::NoIdentity::Keys { plain(503, "Service Unavailable") } else { plain(403, "Forbidden") }
+                })
+            })
+        };
+        let name = |app: crate::AccessApp, named: &mut String| {
+            let comma = if named.is_empty() { "" } else { ", " };
+            *named += &format!("{comma}{}/{}", app.team, app.aud);
+        };
+        AccessGuard { app, name, check: Box::new(check) }
     }
 }
 
@@ -3048,6 +3083,8 @@ enum Caller {
     Anyone,
     /// A logged-in user, and with a list one of these member types ([`logged_in`], [`only_for`])
     LoggedIn(Option<Vec<Member>>),
+    /// Someone an application of Cloudflare Access let in ([`cloudflare_access`])
+    Access(AccessGuard),
 }
 
 /// An API endpoint: [`Api::post`] (POST, JSON in and out) or [`Api::get`] at a path alone (GET, JSON). Callable only from
@@ -3069,14 +3106,14 @@ impl Query {
     }
 }
 
-/// What [`Api::post`] takes first: the path alone (whoever asks), or the path with who may call it: [`logged_in`] and
-/// [`only_for`].
+/// What [`Api::post`] takes first: the path alone (whoever asks), or the path with who may call it: [`logged_in`],
+/// [`only_for`] and [`cloudflare_access`].
 ///
 /// `M` is inferred.
 #[diagnostic::on_unimplemented(
     message = "`Api::post` cannot take this route with this handler",
     label = "not a route `Api::post` takes",
-    note = "write the path (`\"/api/cart\"`: whoever asks, a guest too), `logged_in(\"/api/cart\")` or `only_for([EDITOR], \"/api/approve\")`",
+    note = "write the path (`\"/api/cart\"`: whoever asks, a guest too), `logged_in(\"/api/cart\")`, `only_for([EDITOR], \"/api/approve\")` or `cloudflare_access(STAFF, \"/api/price\")`",
     note = "`shared(…)` and `bundled(…)` are for an answer that is cached, and a POST is never cached"
 )]
 pub trait PostRoute<F, M = ()> {
@@ -3112,6 +3149,22 @@ where
     }
 }
 
+impl<T: AsRef<str> + ?Sized, F, Fut, V> PostRoute<F, (Fut, V)> for AccessRoute<&T>
+where
+    F: Fn(context::AccessApiPost, ApiBody) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<Json<V>, Reject>> + 'static,
+    V: serde::Serialize + 'static,
+{
+    fn post_at(self, handle: F) -> Api {
+        let handle: WriteFn = Box::new(move |mut deps, _, body| match deps.access.take() {
+            Some(identity) => json_answer(handle(context::AccessApiPost::new(deps, identity), ApiBody(body))),
+            // The Gate has answered everyone else before the body was read (`write`): this is not reached
+            None => Box::pin(async { Err(Reject::Forbidden) }),
+        });
+        Api { pattern: fixed_write_path(self.path.as_ref()), handle: ApiHandle::Post(handle, Caller::Access(AccessGuard::new(self.app))), limits: Vec::new() }
+    }
+}
+
 /// The answer of a POST API from what its handler returns.
 fn json_answer<V: serde::Serialize + 'static>(answer: impl Future<Output = std::result::Result<Json<V>, Reject>> + 'static) -> Boxed<std::result::Result<Response, Reject>> {
     Box::pin(async move {
@@ -3140,6 +3193,7 @@ impl Api {
     /// | `"/api/vote"` | who asks, a guest too | [`context::ApiPost`]: the session is an `Option<&Session>` |
     /// | [`logged_in`]`("/api/cart")` | a logged-in user; a guest gets 401 | [`context::LoggedInApiPost`]: the session is a `&Session` |
     /// | [`only_for`]`([EDITOR], "/api/approve")` | these member types; a guest gets 401, another member type 403 | the same |
+    /// | [`cloudflare_access`]`(STAFF, "/api/price")` | a person Cloudflare Access let in; anyone else gets 403 | [`context::AccessApiPost`]: the person is `ctx.identity()`, and there is no `session()` |
     ///
     /// The handler receives what it may do and, apart from it, what was sent ([`ApiBody`]):
     /// `async fn add(ctx: context::LoggedInApiPost, body: ApiBody) -> Result<Json<T>, Reject>`.
@@ -3155,8 +3209,8 @@ impl Api {
     /// ```
     ///
     /// Who may call it is decided right after the Origin check, before anything about the body is looked at, and the
-    /// handler is not called for anyone else. The path is fixed, at `logged_in(…)` and `only_for(…)` too: what the call is
-    /// about goes in the body.
+    /// handler is not called for anyone else. The path is fixed, at `logged_in(…)`, `only_for(…)` and
+    /// `cloudflare_access(…)` too: what the call is about goes in the body.
     pub fn post<M, F, R: PostRoute<F, M>>(route: R, handle: F) -> Api {
         route.post_at(handle)
     }
@@ -3180,6 +3234,7 @@ impl Api {
     /// | `"/api/favorites"` | who asks, a guest too | [`context::ApiGet`]: the session is an `Option<&Session>` | a value, sent as JSON |
     /// | [`logged_in`]`("/receipt.pdf")` | a logged-in user | [`context::LoggedInApiGet`]: the session is a `&Session` | [`Text`] or [`File`] |
     /// | [`only_for`]`([EDITOR], "/report.csv")` | these member types | the same | the same |
+    /// | [`cloudflare_access`]`(STAFF, "/orders.csv")` | a person Cloudflare Access let in | [`context::AccessApiGet`]: the person is `ctx.identity()` | the same |
     /// | [`shared`]`("/feed.xml")` | everyone, the same answer | [`context::SharedApiGet`]: no session, cookie or query | [`Text`] or [`File`] |
     /// | [`bundled`]`("/robots.txt")` | everyone, from what is in the Worker alone | [`context::BundledApiGet`] | [`Text`] |
     ///
@@ -3201,7 +3256,7 @@ impl Api {
     /// `Option` that is `None` is the JSON value `null`, with 200. A handler that returns nothing but `Ok(None)` says which
     /// it would have returned, `Ok(None::<Text>)`.
     ///
-    /// At a path alone, and at `logged_in(…)` and `only_for(…)`:
+    /// At a path alone, and at `logged_in(…)`, `only_for(…)` and `cloudflare_access(…)`:
     ///
     /// - Runs only in the Gate. It does not go through the Shared Renderer, so it never enters Workers Cache. Responses,
     ///   refusals included, are `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`
@@ -3652,6 +3707,8 @@ pub struct Page<Lc = NoLocale> {
     not_found_ttl: u32,
     tags: fn(&RouteParams) -> Vec<String>,
     only_for: Option<Vec<Member>>,
+    /// `.cloudflare_access(STAFF)`
+    access: Option<AccessGuard>,
     redirect: Option<RedirectFn>,
     /// `Page::prerender` and `Page::prerender_each`: the URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load.
     ///
@@ -4474,7 +4531,7 @@ where
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page<L::Locale> {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
             #[cfg(feature = "locales")]
@@ -4586,7 +4643,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
             #[cfg(feature = "locales")]
@@ -4671,6 +4728,7 @@ impl<Lc> Page<Lc> {
             not_found_ttl: self.not_found_ttl,
             tags: self.tags,
             only_for: self.only_for,
+            access: self.access,
             redirect: self.redirect,
             prerender: self.prerender,
             canonical: self.canonical,
@@ -4712,6 +4770,30 @@ impl<Lc> Page<Lc> {
     /// If omitted, the page is served to everyone.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());
+        self
+    }
+
+    /// The page is for the people an application of Cloudflare Access lets in: anyone else gets 403, before the page is
+    /// asked of the Shared Renderer.
+    ///
+    /// ```
+    /// use hermet::{AccessApp, Cache, Page};
+    /// const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+    /// # fn page(orders: hermet::Page) -> hermet::Page {
+    /// // Page::at("/staff/orders", orders::load).cache(Cache::Ttl(60))
+    /// orders.cloudflare_access(STAFF)
+    /// # }
+    /// ```
+    ///
+    /// - **The HTML is one for everyone let in**, and it is cached: the page's `load` is not told who asks. What is about the
+    ///   person comes from an API at [`cloudflare_access`], whose `ctx.identity()` says who it is
+    /// - It says nothing of [`Member`]. A page with `.only_for(…)` as well needs both
+    /// - A page generated at build time (`.prerender()`) cannot have it, and neither can one with `.keep_across_deploys(…)`:
+    ///   the manifest stops. Static Assets serves a generated page without calling the Gate
+    /// - The check is for this page. Files in `public/`, and the scripts and styles under `/assets/`, are served before the
+    ///   Gate: to close a whole site, protect the Worker itself with an Access application
+    pub fn cloudflare_access(mut self, app: crate::AccessApp) -> Self {
+        self.access = Some(AccessGuard::new(app));
         self
     }
 
@@ -4820,8 +4902,8 @@ impl<Lc> Page<Lc> {
         match self.canonical {
             // A fragment (`Url::fragment`) names no page: nothing is written for it
             Some(named) => named(params).filter(|url| !url.as_str().starts_with('#')).map(|url| if url.as_str().starts_with('/') { format!("{origin}{}", url.as_str()) } else { url.as_str().to_string() }),
-            // A members-only page is not a page for search: nothing names it
-            None if self.only_for.is_some() => None,
+            // A page that is not for everyone is not a page for search: nothing names it
+            None if self.only_for.is_some() || self.access.is_some() => None,
             None => Some(format!("{origin}{path}")),
         }
     }
@@ -4831,13 +4913,14 @@ type TextFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<Text>>>>;
 type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>>>>;
 
 /// What [`Api::get`] takes first: the path alone (JSON, never cached), or the path with who gets the answer:
-/// [`shared`] and [`bundled`] (everyone, cached), [`logged_in`] and [`only_for`] (per user, never cached).
+/// [`shared`] and [`bundled`] (everyone, cached), [`logged_in`], [`only_for`] and [`cloudflare_access`] (per user, never
+/// cached).
 ///
 /// `M` is inferred.
 #[diagnostic::on_unimplemented(
     message = "`Api::get` cannot take this route with this handler",
     label = "not a route `Api::get` takes",
-    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `logged_in(\"/receipt.pdf\")` or `only_for([EDITOR], \"/report.csv\")` (per user, never cached)",
+    note = "write the path (`\"/api/favorites\"`: JSON, never cached), `shared(\"/feed.xml\")` or `bundled(\"/robots.txt\")` (the same for everyone, cached), `logged_in(\"/receipt.pdf\")`, `only_for([EDITOR], \"/report.csv\")` or `cloudflare_access(STAFF, \"/orders.csv\")` (per user, never cached)",
     note = "`per_member(…)` and `per_member_bundled(…)` are for pages, and so are the kinds of `App::routes()`: a feed or a file has no language"
 )]
 pub trait ApiRoute<F, M = ()> {
@@ -5044,6 +5127,87 @@ pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> Logged
     LoggedInRoute { path, only_for: Some(members.into_iter().collect()) }
 }
 
+/// The path of an API for someone Cloudflare Access let in ([`cloudflare_access`]).
+#[must_use]
+pub struct AccessRoute<P> {
+    app: crate::AccessApp,
+    path: P,
+}
+
+/// The path of an API for the people an application of Cloudflare Access lets in, for [`Api::get`] and [`Api::post`]:
+/// anyone else gets 403, and the handler receives [`context::AccessApiGet`] or [`context::AccessApiPost`], whose
+/// `identity()` says who it is ([`AccessIdentity`](crate::AccessIdentity)). Never cached.
+///
+/// ```
+/// use hermet::{cloudflare_access, AccessApp, Api, Json, Reject, Text};
+/// const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+/// # fn app(app: hermet::App) -> hermet::App {
+/// app.api(Api::get(cloudflare_access(STAFF, "/staff/me.json"), |ctx| async move { Ok(Text::json(&ctx.identity().email())?) }))
+///     .api(Api::post(cloudflare_access(STAFF, "/staff/price"), |ctx, body| async move {
+///         // Access says who it is. What this person may do is the site's to say
+///         if ctx.identity().email() != "owner@example.com" {
+///             return Err(Reject::Forbidden);
+///         }
+///         Ok(Json::new(body.json::<u32>()?))
+///     }))
+/// # }
+/// ```
+///
+/// **What lets a request in is the application, and nothing else.** Three routes side by side, each with its own reason:
+///
+/// | Written | The reason a request is let in | The handler reads |
+/// |---|---|---|
+/// | [`logged_in`]`("/api/cart")` | a session of the site | `ctx.session()` |
+/// | [`only_for`]`([EDITOR], "/api/approve")` | the member type in that session | `ctx.session()` |
+/// | `cloudflare_access(STAFF, "/api/price")` | the application `STAFF` of Cloudflare Access | `ctx.identity()` |
+///
+/// Being let in by Access starts no session and gives no member type, and a session of the site does not let anyone in
+/// here. A site that links the two writes that link itself. So neither handler has the other's word:
+///
+/// ```compile_fail,E0599
+/// use hermet::{cloudflare_access, AccessApp, Api, Json};
+/// const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+/// let _ = Api::post(cloudflare_access(STAFF, "/api/price"), |ctx, _body| async move { Ok(Json::new(ctx.session().user.id.clone())) });
+/// ```
+///
+/// ```compile_fail,E0599
+/// use hermet::{logged_in, Api, Json};
+/// let _ = Api::post(logged_in("/api/cart"), |ctx, _body| async move { Ok(Json::new(ctx.identity().email().to_string())) });
+/// ```
+///
+/// ```compile_fail,E0308
+/// use hermet::{cloudflare_access, Member};
+/// const EDITOR: Member = Member::new("editor");
+/// let _ = cloudflare_access(EDITOR, "/api/price");
+/// ```
+///
+/// **How it is checked.** On every request the Gate verifies the token Access adds (`Cf-Access-Jwt-Assertion`): its
+/// signature against the team's keys, its issuer, the application's AUD tag and its times. It does so wherever the request
+/// came in, so a `workers.dev` address or a preview URL that Access does not guard answers 403. A service token is
+/// refused: it is a program, not a person. When the team's keys cannot be read, the answer is 503.
+///
+/// A person Access has let in keeps that for the length of the application's session: a policy that is changed, or a person
+/// who is removed, can take until then to show here.
+pub fn cloudflare_access<P>(app: crate::AccessApp, path: P) -> AccessRoute<P> {
+    AccessRoute { app, path }
+}
+
+impl<T: AsRef<str> + ?Sized, F, Fut, R> ApiRoute<F, (Fut, R)> for AccessRoute<&T>
+where
+    F: Fn(context::AccessApiGet) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<R, Reject>> + 'static,
+    R: PrivateReply,
+{
+    type At = AccessApi;
+    fn get_at(self, handle: F) -> AccessApi {
+        let load = R::load(handle, |call| match call.who {
+            Who::Access(identity) => Some(context::AccessApiGet::new(call.deps, identity, call.params, call.query)),
+            Who::User(_) => None,
+        });
+        AccessApi(LoggedInApi { pattern: Pattern::parse(self.path.as_ref()), load, only_for: None, access: Some(AccessGuard::new(self.app)), limits: Vec::new() })
+    }
+}
+
 impl<F, Fut, R> ApiRoute<F, (Fut, R)> for LoggedInRoute<'_>
 where
     F: Fn(context::LoggedInApiGet) -> Fut + 'static,
@@ -5052,11 +5216,32 @@ where
 {
     type At = LoggedInApi;
     fn get_at(self, handle: F) -> LoggedInApi {
-        LoggedInApi { pattern: Pattern::parse(self.path), load: R::load(handle), only_for: self.only_for, limits: Vec::new() }
+        let load = R::load(handle, |call| match call.who {
+            Who::User(session) => Some(context::LoggedInApiGet::new(call.deps, session, call.params, call.query)),
+            Who::Access(_) => None,
+        });
+        LoggedInApi { pattern: Pattern::parse(self.path), load, only_for: self.only_for, access: None, limits: Vec::new() }
     }
 }
 
-type PrivateFn<T> = Box<dyn Fn(context::LoggedInApiGet) -> Boxed<std::result::Result<Option<T>, Reject>>>;
+/// Who asks for an answer per user, as the Gate found out: what the route says it looks at, and only that.
+enum Who {
+    User(Session),
+    Access(std::rc::Rc<crate::AccessIdentity>),
+}
+
+/// A request for an answer per user, once the Gate has let it in.
+#[doc(hidden)]
+pub struct PrivateCall {
+    deps: GetDeps,
+    who: Who,
+    params: RouteParams,
+    query: Query,
+}
+
+type PrivateFn<T> = Box<dyn Fn(PrivateCall) -> Boxed<std::result::Result<Option<T>, Reject>>>;
+/// Makes the handler's context. `None` when the call is another kind of route's, which the Gate does not do.
+type PrivateContext<C> = fn(PrivateCall) -> Option<C>;
 
 #[doc(hidden)]
 pub enum PrivateLoad {
@@ -5064,7 +5249,7 @@ pub enum PrivateLoad {
     File(PrivateFn<File>),
 }
 
-/// What the handler of a GET API at [`logged_in`] or [`only_for`] returns: [`Text`] or [`File`], or `Option` of it (`None`
+/// What the handler of a GET API at [`logged_in`], [`only_for`] or [`cloudflare_access`] returns: [`Text`] or [`File`], or `Option` of it (`None`
 /// is a 404). JSON is `Text::json(&value)?`.
 #[diagnostic::on_unimplemented(
     message = "a handler at this route cannot return `{Self}`",
@@ -5073,26 +5258,32 @@ pub enum PrivateLoad {
 )]
 pub trait PrivateReply: Sized {
     #[doc(hidden)]
-    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad;
+    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad;
+}
+fn private_fn<C: 'static, T: 'static>(context: PrivateContext<C>, call: impl Fn(C) -> Boxed<std::result::Result<Option<T>, Reject>> + 'static) -> PrivateFn<T> {
+    Box::new(move |asked| match context(asked) {
+        Some(ctx) => call(ctx),
+        None => Box::pin(async { Err(Reject::Forbidden) }),
+    })
 }
 impl PrivateReply for Option<Text> {
-    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
-        PrivateLoad::Text(Box::new(move |ctx| Box::pin(f(ctx))))
+    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+        PrivateLoad::Text(private_fn(context, move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for Text {
-    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
-        PrivateLoad::Text(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+        PrivateLoad::Text(private_fn(context, move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
     }
 }
 impl PrivateReply for Option<File> {
-    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
-        PrivateLoad::File(Box::new(move |ctx| Box::pin(f(ctx))))
+    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+        PrivateLoad::File(private_fn(context, move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for File {
-    fn load<F: Fn(context::LoggedInApiGet) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F) -> PrivateLoad {
-        PrivateLoad::File(Box::new(move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+        PrivateLoad::File(private_fn(context, move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
     }
 }
 
@@ -5160,6 +5351,8 @@ pub struct LoggedInApi {
     pattern: Pattern,
     load: PrivateLoad,
     only_for: Option<Vec<Member>>,
+    /// Of an [`AccessApi`], which is looked at in place of the session
+    access: Option<AccessGuard>,
     limits: Vec<crate::Limit>,
 }
 
@@ -5176,6 +5369,20 @@ impl LoggedInApi {
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
+    }
+}
+
+/// An answer per person Cloudflare Access let in: what [`Api::get`] makes at [`cloudflare_access`].
+///
+/// As [`LoggedInApi`], with the application of Access in place of the session: it runs only in the Gate, on every request,
+/// each Range request included; it is never cached; and it answers the same site only. Anyone else gets 403.
+pub struct AccessApi(LoggedInApi);
+
+impl AccessApi {
+    /// A limit at the entrance, as [`LoggedInApi::limit`]. `per_client()` counts each person by
+    /// [`subject`](crate::AccessIdentity::subject).
+    pub fn limit(self, limit: crate::Limit) -> Self {
+        AccessApi(self.0.limit(limit))
     }
 }
 
@@ -5230,6 +5437,11 @@ impl IntoApi for Api {
 impl IntoApi for CachedApi {
     fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
         app.add_cached_api(self)
+    }
+}
+impl IntoApi for AccessApi {
+    fn add_to<L: SiteLocale>(self, app: App<L>) -> App<L> {
+        app.add_logged_in_api(self.0)
     }
 }
 impl IntoApi for LoggedInApi {
@@ -5358,6 +5570,10 @@ pub(crate) struct AppCore {
     apis: Vec<Api>,
     cached: Vec<CachedApi>,
     logged_in: Vec<LoggedInApi>,
+    /// The applications of Cloudflare Access that pages and APIs name, in the order they were added to the `App`
+    /// (`<team>/<AUD tag>, …`, with repeats): the answer to the check of the manifest says them, for the stand-in of
+    /// `hermet dev`. Neither part is a secret
+    access_apps: String,
     webhooks: Vec<Webhook>,
     pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
@@ -5427,7 +5643,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -6670,7 +6886,7 @@ impl<L: SiteLocale> App<L> {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
                 panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
             }
-            if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
+            if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.access.is_some(), page.body.per_member, page.redirect.is_some()) {
                 panic!("{why}");
             }
         }
@@ -6678,10 +6894,11 @@ impl<L: SiteLocale> App<L> {
             panic!("{}", crate::prerender::build_time_on_request(&page.pattern.source()));
         }
         if page.kept.is_some() {
-            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.only_for.is_some() || page.body.per_member, page.prerender.is_some()) {
+            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.only_for.is_some() || page.body.per_member, page.access.is_some(), page.prerender.is_some()) {
                 panic!("{why}");
             }
         }
+        self.guarded(page.access.as_ref());
         self.core.pages.push(page);
         self
     }
@@ -6784,6 +7001,9 @@ impl<L: SiteLocale> App<L> {
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "API", &api.pattern);
         }
+        }
+        if let ApiHandle::Post(_, Caller::Access(guard)) = &api.handle {
+            self.guarded(Some(guard));
         }
         self.core.apis.push(api);
         self
@@ -6943,8 +7163,16 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
+    /// Notes the application of a guard, when a page or an API with one is added.
+    fn guarded(&mut self, guard: Option<&AccessGuard>) {
+        if let Some(guard) = guard {
+            (guard.name)(guard.app, &mut self.core.access_apps);
+        }
+    }
+
     fn add_logged_in_api(mut self, api: LoggedInApi) -> Self {
         self.check_get("GET API", &api.pattern);
+        self.guarded(api.access.as_ref());
         self.core.logged_in.push(api);
         self
     }
@@ -7886,6 +8114,12 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     }
     // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Shared Renderer status checks still run the same as for GET
     let is_head = req.method() == Method::Head;
+    // Who Cloudflare Access let in: before the session, the Shared Renderer and any Island
+    if let Some(guard) = &page.access {
+        if let Err(refused) = (guard.check)(req.headers(), &path).await {
+            return refused;
+        }
+    }
     let session_need = page_session_need(page, is_head);
 
     let (session_timing, shared_renderer_dur, mut shared_renderer_res, mut ready, mut fragments) = match session_need {
@@ -7932,7 +8166,8 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 let member = session.as_ref().map(|s| s.member);
                 let first = f(session.as_ref(), &params);
                 let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
-                    Some((next, p)) if decide(next.only_for.as_deref(), member) == Access::Allow => {
+                    // Where another application of Access decides, the visitor is sent to that page, which asks
+                    Some((next, p)) if next.access.is_none() && decide(next.only_for.as_deref(), member) == Access::Allow => {
                         next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
                     }
                     _ => Go::Stay,
@@ -8198,7 +8433,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // Who may send it: what is declared on the form, and what the path of the API says
     let (logged_in, only_for) = match &route {
         Kind::Form(f) => (false, f.only_for.as_deref()),
-        Kind::Api(_, Caller::Anyone, _) => (false, None),
+        Kind::Api(_, Caller::Anyone | Caller::Access(_), _) => (false, None),
         Kind::Api(_, Caller::LoggedIn(only_for), _) => (true, only_for.as_deref()),
     };
     let limits: &[crate::Limit] = match &route {
@@ -8207,6 +8442,13 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     };
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
     let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
+    let mut access = None;
+    if let Kind::Api(_, Caller::Access(guard), _) = &route {
+        match (guard.check)(headers, path).await {
+            Ok(identity) => access = Some(identity),
+            Err(refused) => return refused,
+        }
+    }
     let mut loaded = None;
     if logged_in || only_for.is_some() {
         let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
@@ -8258,7 +8500,9 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         None => load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
     };
     if by_client {
-        if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, session.as_ref(), ip.as_deref()).await? {
+        // At cloudflare_access(…) a client is the person Access let in, whatever session the browser has beside it
+        let user = access.as_deref().map(crate::AccessIdentity::subject).or(session.as_ref().map(|s| s.user.id.as_str()));
+        if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, user, ip.as_deref()).await? {
             return Ok(refused);
         }
     }
@@ -8271,7 +8515,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body);
+    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access }, session, body);
     // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
     // is known, from the call that makes it to its end (crate::locale::Watched)
     #[cfg(feature = "locales")]
@@ -8474,7 +8718,8 @@ async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result
 }
 
 /// A GET API per user (`Api::get(logged_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
-/// of [`admit_get`] come before the handler. Responses, refusals included, are `private, no-store`.
+/// of [`admit_get`] come before the handler. At `cloudflare_access(…)` the token is verified before them: a refusal is a 403
+/// in either order. Responses, refusals included, are `private, no-store`.
 async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams) -> Result<Response> {
     let head = req.method() == Method::Head;
     let mut res = logged_in_api_inner(app, req, env, url, path, api, params, head).await?;
@@ -8487,14 +8732,29 @@ async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, pa
 
 #[allow(clippy::too_many_arguments)]
 async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, head: bool) -> Result<Response> {
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), true, api.only_for.as_deref(), &api.limits).await? {
+    let mut access = None;
+    if let Some(guard) = &api.access {
+        match (guard.check)(req.headers(), path).await {
+            Ok(identity) => access = Some(identity),
+            Err(refused) => return refused,
+        }
+    }
+    let need = match access.as_deref() {
+        Some(identity) => GetNeed::Person(identity),
+        None => GetNeed::User(api.only_for.as_deref()),
+    };
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), need, &api.limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
-    // admit_get has answered a guest already
-    let Some(session) = session else { return plain(401, "Unauthorized") };
+    // admit_get has answered everyone else already
+    let who = match (access, session) {
+        (Some(identity), _) => Who::Access(identity),
+        (None, Some(session)) => Who::User(session),
+        (None, None) => return plain(401, "Unauthorized"),
+    };
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    let ctx = context::LoggedInApiGet::new(deps, session, params, query);
+    let ctx = PrivateCall { deps, who, params, query };
     let load = match &api.load {
         PrivateLoad::File(load) => load,
         PrivateLoad::Text(load) => {
@@ -8690,7 +8950,7 @@ async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher
         return plain(400, "Bad Request");
     }
     let sessions = app.session_ctl(&env, None, None);
-    let ctx = context::Webhook::new(Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None });
+    let ctx = context::Webhook::new(Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None, access: None });
     match (hook.handle)(ctx, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),
@@ -8969,11 +9229,12 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
 /// the 429 to answer (with `Retry-After` for an exact limit, whose window's end is known); or the limit cannot be
 /// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
 /// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too), and `route` its path
-/// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request.
-pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
+/// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request. `user` is who a count
+/// per client is kept for: the session's user, or at `cloudflare_access(…)` the person's subject.
+pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits: &[crate::Limit], user: Option<&str>, ip: Option<&str>) -> Result<Option<Response>> {
     // Exact limits that share a row are one check: a request is counted once
     for limit in &crate::combined_limits(limits) {
-        let key = crate::limit_key(method, route, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
+        let key = crate::limit_key(method, route, limit.kept_for(), user, ip);
         // The key is not logged: it holds the user's ID or the IP
         match limit.counted() {
             crate::Counted::Brake(binding) => match brake_passes(env, binding.name(), &key).await {
@@ -9071,18 +9332,31 @@ fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>)
 /// What a request for a GET API of the Gate brings to its handler, once [`admit_get`] has let it in.
 struct Admitted {
     cookie_header: Option<String>,
+    /// The visitor's session. Not read where Cloudflare Access has decided
     session: Option<Session>,
     query: Query,
 }
 
+/// Who may call a GET API of the Gate.
+#[derive(Clone, Copy)]
+enum GetNeed<'a> {
+    /// Whoever asks (a path alone)
+    Nothing,
+    /// A logged-in user, and with a list one of these member types (`logged_in(…)`, `only_for(…)`)
+    User(Option<&'a [Member]>),
+    /// This person, whom Cloudflare Access has let in (`cloudflare_access(…)`). No session stands for the person, and the
+    /// handler has none to end or start: none is read
+    Person(&'a crate::AccessIdentity),
+}
+
 /// The checks before the handler of every GET API of the Gate, in this order: the same origin (403), who may call it (401,
-/// 403), the query (400), the declared limits (429). `logged_in`: without a session, 401 (`logged_in(…)`, `only_for(…)`).
+/// 403; `need`), the query (400), the declared limits (429).
 /// The same function for each kind of route, so that the order is the same. `Err` is the refusal.
 ///
 /// `path` is the request's and `route` the one in the manifest (`/audio/{id}`): a limit counts for the route, whatever the
 /// values in the path are.
 #[allow(clippy::too_many_arguments)]
-async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, logged_in: bool, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
+async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, need: GetNeed<'_>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
     let headers = req.headers();
     let site = headers.get("sec-fetch-site")?;
     let origin = headers.get("origin")?;
@@ -9094,12 +9368,12 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     // after the query, so a broken query costs no KV reads, as before
     let cookie_header = headers.get("cookie")?;
     let mut loaded = None;
-    if logged_in || only_for.is_some() {
+    if let GetNeed::User(only_for) = need {
         let (_, session) = load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
             return Ok(Err(refused));
         }
-        if logged_in && session.is_none() {
+        if session.is_none() {
             return plain(401, "Unauthorized").map(Err);
         }
         loaded = Some(session);
@@ -9117,11 +9391,16 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     }
     let session = match loaded {
         Some(session) => session,
+        None if matches!(need, GetNeed::Person(_)) => None,
         None => load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?.1,
     };
     if by_client {
         let ip = headers.get("cf-connecting-ip")?;
-        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, session.as_ref(), ip.as_deref()).await? {
+        let user = match need {
+            GetNeed::Person(identity) => Some(identity.subject()),
+            _ => session.as_ref().map(|s| s.user.id.as_str()),
+        };
+        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, user, ip.as_deref()).await? {
             return Ok(Err(refused));
         }
     }
@@ -9146,7 +9425,7 @@ async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, 
 #[allow(clippy::too_many_arguments)]
 async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, limits: &[crate::Limit]) -> Result<Response> {
     // A path alone has no {name}: the route is the path
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, false, None, limits).await? {
+    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, GetNeed::Nothing, limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
@@ -9378,7 +9657,11 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     // other path without a route is
     if path == hermet_syntax::MANIFEST_CHECK_PATH {
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
-            return shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "");
+            let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
+            if !app.core.access_apps.is_empty() {
+                response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
+            }
+            return Ok(response);
         }
     }
     // What this call was made with, and what the Gate makes for the response about to be returned
@@ -10022,6 +10305,36 @@ mod tests {
         assert_eq!(app.core.pages[0].kept, Some(1));
     }
 
+    const STAFF: crate::AccessApp = crate::AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+
+    #[test]
+    #[should_panic(expected = "page /staff cannot be kept across deploys: it has cloudflare_access (access is restricted)")]
+    fn a_kept_page_with_cloudflare_access_stops() {
+        let _ = App::new(&GENERATED).page(Page::at("/staff", login_load).cache(Cache::Ttl(60)).keep_across_deploys(1).cloudflare_access(STAFF));
+    }
+
+    #[test]
+    #[should_panic(expected = "it has cloudflare_access (access is restricted)")]
+    fn a_generated_page_with_cloudflare_access_stops() {
+        let _ = App::new(&GENERATED).page(Page::at("/staff", login_load).prerender().cloudflare_access(STAFF));
+    }
+
+    /// `hermet dev` signs for the team named first, so the order is the one the manifest is written in, whatever each
+    /// place is: a GET API before a page, and a page before a POST API
+    #[test]
+    fn the_manifest_names_its_access_applications_in_the_order_written() {
+        const ELSEWHERE: crate::AccessApp = crate::AccessApp::new("elsewhere", "0000000000000000000000000000000000000000000000000000000000000000");
+        let get = |app| Api::get(cloudflare_access(app, "/orders/{id}"), |ctx| async move { Text::json(&ctx.params().require("id")?).map(Some).map_err(Reject::from) });
+        let page = |app| Page::at("/staff", login_load).cache(Cache::Ttl(60)).cloudflare_access(app);
+        let post = |app| Api::post(cloudflare_access(app, "/price"), |ctx, _body| async move { Ok(Json::new(ctx.identity().subject().to_string())) });
+        let teams = |app: App| app.core.access_apps.split(", ").map(|named| named.split('/').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(teams(App::new(&GENERATED).api(get(ELSEWHERE)).page(page(STAFF)).api(post(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
+        assert_eq!(teams(App::new(&GENERATED).api(post(ELSEWHERE)).page(page(STAFF)).api(get(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
+        assert_eq!(teams(App::new(&GENERATED).page(page(STAFF)).api(post(ELSEWHERE)).api(get(STAFF))), ["bookstore", "elsewhere", "bookstore"]);
+        let app = App::new(&GENERATED).page(Page::at("/", login_load).cache(Cache::Ttl(60))).api(Api::get(logged_in("/me"), |ctx| async move { Text::json(&ctx.session().user.id).map_err(Reject::from) }));
+        assert_eq!(app.core.access_apps, "");
+    }
+
     #[test]
     #[should_panic(expected = "page /account cannot be kept across deploys: it has only_for (access is restricted)")]
     fn a_kept_page_with_only_for_stops() {
@@ -10109,6 +10422,9 @@ mod tests {
         // A members-only page has none; a page that names its own has that one, even with only_for
         let members = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]);
         assert_eq!(members.canonical_url(origin, "/account", &params), None);
+        const STAFF: crate::AccessApp = crate::AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+        let staff = Page::at("/staff", load).cache(Cache::Ttl(60)).cloudflare_access(STAFF);
+        assert_eq!(staff.canonical_url(Some("https://example.com"), "/staff", &RouteParams::default()), None);
         let named = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
         assert_eq!(named.canonical_url(origin, "/account", &params).as_deref(), Some("https://example.com/members"));
         let fragment = Page::at("/account", load).cache(Cache::Ttl(60)).canonical(|_| Url::fragment("top"));

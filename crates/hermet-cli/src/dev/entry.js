@@ -96,6 +96,19 @@ for (const name of Object.getOwnPropertyNames(Gate.prototype)) {
 }
 export default Local;
 
+// The applications of Cloudflare Access the site's manifest names, as JSON ([{ team, aud }, …]). The Shared Renderer names
+// them where hermet build's check of the manifest asks it (a path the Gate never serves, answered only where the binding of
+// the check is). Only front.js is bound to this entrypoint.
+export class HermetDevAccess extends WorkerEntrypoint {
+  async fetch() {
+    // A Worker built with a Hermet that does not name them has none
+    const answer = await this.ctx.exports.SharedRenderer.fetch(new Request("http://shared-renderer__MANIFEST_CHECK_PATH__")).catch(() => null);
+    const named = answer?.status === 200 ? (answer.headers.get("__MANIFEST_CHECK_ACCESS_HEADER__") ?? "") : "";
+    const apps = [...new Set(named.split(",").map((app) => app.trim()).filter(Boolean))].map((app) => app.split("/"));
+    return Response.json(apps.map(([team, aud]) => ({ team, aud })));
+  }
+}
+
 // hermet dev cron: runs the built Gate's scheduled handler once, with the ctx above, as a cron trigger would.
 // Only the admin door is bound to this entrypoint (the public port reaches the default one), so a page cannot start it.
 // POST with the JSON body { cron }: answers { cron, outcome }:

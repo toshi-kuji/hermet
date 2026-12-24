@@ -1,0 +1,18 @@
+[package]
+name = "hermet-access-checks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/verify.mjs and tests/dev.mjs: pages and APIs for the people an application of Cloudflare Access lets in. Not a sample"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

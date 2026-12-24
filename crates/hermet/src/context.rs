@@ -940,6 +940,42 @@ impl std::ops::Deref for LoggedInApiPost {
     }
 }
 
+/// What the handler of a POST API at [`crate::cloudflare_access`] receives, beside the body ([`crate::ApiBody`]). As
+/// [`LoggedInApiPost`], with the person Cloudflare Access let in, in place of the session. There is no `session()`: a
+/// session of the site plays no part here.
+pub struct AccessApiPost {
+    deps: crate::Deps,
+    identity: std::rc::Rc<crate::AccessIdentity>,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl AccessApiPost {
+    pub(crate) fn new(deps: crate::Deps, identity: std::rc::Rc<crate::AccessIdentity>) -> Self {
+        AccessApiPost { deps, identity, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
+    /// calling the handler.
+    pub fn identity(&self) -> &crate::AccessIdentity {
+        &self.identity
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.purge(…)`, and the others. `ctx.sessions()` is about the
+/// site's own sessions, such as `revoke_user` for a member; it says nothing of the person here.
+impl std::ops::Deref for AccessApiPost {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
+    }
+}
+
 /// What the handler of a GET API at [`crate::logged_in`] or [`crate::only_for`] receives.
 ///
 /// As [`ApiGet`], it can read and write the site's data, and it cannot start or end a session, purge the shared cache, or
@@ -985,6 +1021,56 @@ impl LoggedInApiGet {
     }
 
     /// A cookie of the request. Who the visitor is comes from [`LoggedInApiGet::session`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.deps.cookie(name)
+    }
+}
+
+/// What the handler of a GET API at [`crate::cloudflare_access`] receives.
+///
+/// As [`LoggedInApiGet`], with the person Cloudflare Access let in, in place of the session. There is no `session()`: a
+/// session of the site plays no part here.
+pub struct AccessApiGet {
+    deps: GetDeps,
+    identity: std::rc::Rc<crate::AccessIdentity>,
+    params: RouteParams,
+    query: Query,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl AccessApiGet {
+    pub(crate) fn new(deps: GetDeps, identity: std::rc::Rc<crate::AccessIdentity>, params: RouteParams, query: Query) -> Self {
+        AccessApiGet { deps, identity, params, query, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
+    /// calling the handler.
+    pub fn identity(&self) -> &crate::AccessIdentity {
+        &self.identity
+    }
+
+    /// The values the route's pattern took from the path.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The query of the request, as [`ApiGet::query`].
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// A cookie of the request. Who the person is comes from [`AccessApiGet::identity`].
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.deps.cookie(name)
     }

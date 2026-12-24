@@ -12,8 +12,9 @@ fs.writeFileSync(path.join(out, "config.capnp"), `using Workerd = import "/worke
 const config :Workerd.Config = (
   services = [
     (name = "front", worker = (modules = [(name = "front.js", esModule = embed "front.js")], compatibilityDate = "2026-11-01",
-      bindings = [(name = "SITE", service = "site"), (name = "TOKEN", text = "t"), (name = "PUBLIC", service = "public"), (name = "FILES", json = ${q(JSON.stringify(files))}), (name = "HEADERS", json = ${q(JSON.stringify(rules))}), (name = "REDIRECTS", text = ${q(fs.readFileSync("pub/_redirects", "utf8"))}), (name = "HOSTS", json = ${q(JSON.stringify(["dev.example.test"]))})])),
+      bindings = [(name = "SITE", service = "site"), (name = "SITE_ACCESS", service = "access-apps"), (name = "TOKEN", text = "t"), (name = "PUBLIC", service = "public"), (name = "FILES", json = ${q(JSON.stringify(files))}), (name = "HEADERS", json = ${q(JSON.stringify(rules))}), (name = "REDIRECTS", text = ${q(fs.readFileSync("pub/_redirects", "utf8"))}), (name = "HOSTS", json = ${q(JSON.stringify(["dev.example.test"]))})])),
     (name = "site", worker = (modules = [(name = "worker.js", esModule = embed "worker.js")], compatibilityDate = "2026-11-13")),
+    (name = "access-apps", worker = (serviceWorkerScript = "addEventListener('fetch', (e) => e.respondWith(new Response('[]')))", compatibilityDate = "2026-11-13")),
     (name = "public", disk = (path = "pub", writable = false)),
   ],
   sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "front")],
