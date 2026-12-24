@@ -1361,8 +1361,8 @@ fn the_todo_template_builds_as_it_is_made() {
     assert!(home.contains("<title>tasks</title>") && home.contains("<h1>Tasks</h1>") && home.contains("reloading the page clears it."), "{home}");
     // The element as the page was rendered: a form, an empty list, and the <template> of a task, whose class is the
     // one the CSS of the component names
-    assert!(home.contains("<x-todo class=\"todo_") && home.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && home.contains("<button disabled>Add</button>") && home.contains("<ul aria-label=\"Tasks\"></ul>") && home.contains("<input type=\"checkbox\"> <span class=\"task_"), "{home}");
-    assert!(home.contains(" :checked + .task_") && home.contains("{text-decoration:line-through;opacity:0.6}"), "{home}");
+    assert!(home.contains("<x-todo class=\"todo_") && home.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && home.contains("<button disabled>Add</button>") && home.contains("role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></p>") && home.contains("<ul aria-label=\"Tasks\"></ul>") && home.contains("<input type=\"checkbox\"> <span class=\"task_"), "{home}");
+    assert!(home.contains(" :checked + .task_") && home.contains("{text-decoration:line-through;color:var(--todo-muted)}") && !home.contains("opacity:0.6"), "{home}");
     // The page loads the file, and its policy allows that script by hash and no other
     assert_eq!(home.matches("<script").count(), 1, "{home}");
     assert!(home.contains(&format!("<script type=\"module\" src=\"/{}\" integrity=\"sha256-", written[1])), "{home}");
@@ -1371,12 +1371,12 @@ fn the_todo_template_builds_as_it_is_made() {
 
     // The first change: how a task that is done looks is the CSS of the component's file
     let todo = fs::read_to_string(site.join("src/components/todo.html")).unwrap();
-    assert_eq!(todo.matches("text-decoration: line-through; opacity: 0.6;").count(), 1, "{todo}");
-    fs::write(site.join("src/components/todo.html"), todo.replace("text-decoration: line-through; opacity: 0.6;", "text-decoration: line-through; color: green;")).unwrap();
+    assert_eq!(todo.matches("text-decoration: line-through; color: var(--todo-muted);").count(), 1, "{todo}");
+    fs::write(site.join("src/components/todo.html"), todo.replace("text-decoration: line-through; color: var(--todo-muted);", "text-decoration: line-through; color: green;")).unwrap();
     let (status, output) = run("hermet build", "more.log");
     assert_eq!(status.code(), Some(0), "{output}");
     let home = fs::read_to_string(public.join("index.html")).unwrap();
-    assert!(home.contains("{text-decoration:line-through;color:green}") && !home.contains("opacity:0.6"), "{home}");
+    assert!(home.contains("{text-decoration:line-through;color:green}") && !home.contains("color:var(--todo-muted)"), "{home}");
     // The JavaScript did not change, so its file keeps its name
     assert_eq!(files(), written);
     let _ = fs::remove_dir_all(&base);

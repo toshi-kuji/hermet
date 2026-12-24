@@ -34,27 +34,45 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
   check("the page says the list is kept in memory and that a reload clears it", (await page.locator("main").innerText()).includes("reloading the page clears it"));
 
   await page.waitForFunction(() => customElements.get("x-todo") !== undefined && "ready" in document.querySelector("x-todo").dataset, null, { timeout: 10000 }).catch(() => {});
-  const tasks = () => page.evaluate(() => [...document.querySelectorAll("x-todo ul li")].map((li) => ({ text: li.querySelector("span").textContent, done: li.querySelector("input").checked, line: getComputedStyle(li.querySelector("span")).textDecorationLine, children: li.querySelector("span").childElementCount })));
+  const tasks = () => page.evaluate(() => [...document.querySelectorAll("x-todo ul li")].map((li) => {
+    const style = getComputedStyle(li.querySelector("span"));
+    return { text: li.querySelector("span").textContent, done: li.querySelector("input").checked, line: style.textDecorationLine, color: style.color, opacity: style.opacity, children: li.querySelector("span").childElementCount };
+  }));
+  const statusText = () => page.evaluate(() => document.querySelector('x-todo [role="status"]').textContent);
   check("the Client Island is defined, and the list starts empty", (await page.evaluate(() => customElements.get("x-todo") !== undefined)) && (await tasks()).length === 0, await tasks());
 
   // Adding: by the button, and by Enter in the field
   const field = page.locator("x-todo input[name=task]");
   await field.fill("Buy milk");
   await page.locator("x-todo button").click();
+  const statusAfterFirst = await statusText();
   await field.fill("<b>Write</b> the report");
   await field.press("Enter");
+  const statusAfterSecond = await statusText();
   let list = await tasks();
   check("a task that is added is an item of the list, in the order added, not done", list.length === 2 && list[0].text === "Buy milk" && list[1].text === "<b>Write</b> the report" && list.every((t) => !t.done && t.line === "none"), list);
   check("what is typed is written as text, not as HTML", list.length === 2 && list[1].children === 0, list);
+  check("the polite status region announces each added task with updated count", statusAfterFirst === "Added Buy milk. 1 task." && statusAfterSecond === "Added <b>Write</b> the report. 2 tasks.", { statusAfterFirst, statusAfterSecond });
   check("the field is emptied after a task is added, and the page did not move", (await field.inputValue()) === "" && new URL(page.url()).search === "", { value: await field.inputValue(), url: page.url() });
   await field.fill("   ");
   await field.press("Enter");
-  check("a task of spaces alone adds nothing", (await tasks()).length === 2, await tasks());
+  check("a task of spaces alone adds nothing and does not change the status region", (await tasks()).length === 2 && (await statusText()) === statusAfterSecond, { tasks: await tasks(), status: await statusText() });
+
+  // Repeated identical task names still update the status text via the list count
+  await field.fill("Buy milk");
+  await field.press("Enter");
+  const statusAfterRepeat = await statusText();
+  check("repeating an identical task name still changes the status announcement", statusAfterRepeat === "Added Buy milk. 3 tasks.", { statusAfterRepeat });
 
   // Marking done: the checkbox of the task
   await page.locator("x-todo ul li").nth(0).locator("input").check();
   list = await tasks();
-  check("a task that is marked done is checked and struck through, and the other is not", list[0].done && list[0].line === "line-through" && !list[1].done && list[1].line === "none", list);
+  check("a task that is marked done is checked, struck through, and uses light-mode --todo-muted without opacity dimming", list[0].done && list[0].line === "line-through" && list[0].color === "rgb(89, 99, 110)" && list[0].opacity === "1" && !list[1].done && list[1].line === "none", list);
+  check("toggling a checkbox does not alter the live status region", (await statusText()) === statusAfterRepeat, { status: await statusText() });
+  await page.emulateMedia({ colorScheme: "dark" });
+  list = await tasks();
+  check("in dark mode, a checked task uses dark-mode --todo-muted without opacity dimming", list[0].done && list[0].color === "rgb(145, 152, 161)" && list[0].opacity === "1", list);
+  await page.emulateMedia({ colorScheme: "light" });
   await page.locator("x-todo ul li").nth(0).locator("input").uncheck();
   list = await tasks();
   check("and it is as before when the mark is taken away", !list[0].done && list[0].line === "none", list);

@@ -1461,19 +1461,24 @@ const TODO_HTML: &str = r#"<x-todo class="todo">
     <label>New task <input name="task" required maxlength="80" autocomplete="off" disabled></label>
     <button disabled>Add</button>
   </form>
+  <p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
   <ul aria-label="Tasks"></ul>
   <template>
     <li><label><input type="checkbox"> <span class="task"></span></label></li>
   </template>
 </x-todo>
 <style>
-  .todo { display: block; }
+  .todo { display: block; --todo-muted: #59636e; }
   .todo form { display: flex; align-items: end; gap: 0.5rem; }
   .todo ul { padding: 0; list-style: none; }
+  .todo .sr-only { position: fixed; top: 0; left: 0; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* A task that is done: its checkbox is checked */
-  .todo :checked + .task { text-decoration: line-through; opacity: 0.6; }
+  .todo :checked + .task { text-decoration: line-through; color: var(--todo-muted); }
   /* A long task without a space is wrapped, not wider than the page */
   .todo .task { overflow-wrap: anywhere; }
+  @media (prefers-color-scheme: dark) {
+    .todo { --todo-muted: #9198a1; }
+  }
 </style>
 <script type="module">
 // The list is kept in the page and nowhere else: a reload starts again from the HTML above, with no task.
@@ -1481,7 +1486,7 @@ customElements.define("x-todo", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.ready) return;
     this.dataset.ready = "true";
-    const form = this.querySelector("form"), list = this.querySelector("ul"), template = this.querySelector("template");
+    const form = this.querySelector("form"), list = this.querySelector("ul"), template = this.querySelector("template"), status = this.querySelector('[role="status"]');
     // Add a task: a copy of the <template>, with what was typed. textContent writes it as text, never as HTML
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1490,6 +1495,8 @@ customElements.define("x-todo", class extends HTMLElement {
       const item = template.content.firstElementChild.cloneNode(true);
       item.querySelector("span").textContent = text;
       list.append(item);
+      const count = list.children.length;
+      status.textContent = `Added ${text}. ${count} ${count === 1 ? "task" : "tasks"}.`;
       form.reset();
     });
     // The field and the button are disabled in the HTML: a form that this script does not listen to yet would send the
@@ -1723,15 +1730,18 @@ mod tests {
         let changed: Vec<&str> = plain.iter().filter(|(name, plain)| text(name) != plain).map(|(name, _)| *name).collect();
         assert_eq!(changed, ["src/components/mod.rs", "src/pages/home.rs", "src/pages/home.html"]);
 
-        // The component: its element, a form to add a task, the list, and the <template> a task is copied from
+        // The component: its element, a form to add a task, a polite status region, the list, and the <template> a task is copied from
         let todo = text("src/components/todo.html");
-        assert!(todo.starts_with("<x-todo class=\"todo\">\n") && todo.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && todo.contains("<button disabled>Add</button>") && todo.contains("<ul aria-label=\"Tasks\"></ul>"), "{todo}");
+        assert!(todo.starts_with("<x-todo class=\"todo\">\n") && todo.contains("<input name=\"task\" required maxlength=\"80\" autocomplete=\"off\" disabled>") && todo.contains("<button disabled>Add</button>") && todo.contains("<p class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></p>") && todo.contains("<ul aria-label=\"Tasks\"></ul>"), "{todo}");
         assert!(todo.contains("<template>\n    <li><label><input type=\"checkbox\"> <span class=\"task\"></span></label></li>\n  </template>"), "{todo}");
-        // One script, which defines the element, copies the <template> and writes the task as text
+        // One script, which defines the element, copies the <template>, writes the task as text, and updates the status region
         assert_eq!(todo.matches("<script").count(), 1, "{todo}");
-        assert!(todo.contains("<script type=\"module\">") && todo.contains("customElements.define(\"x-todo\"") && todo.contains("template.content.firstElementChild.cloneNode(true)") && todo.contains(".textContent = text") && !todo.contains("innerHTML"), "{todo}");
-        // A task that is done is the CSS of the component
-        assert!(todo.contains(".todo :checked + .task { text-decoration: line-through;"), "{todo}");
+        assert!(todo.contains("<script type=\"module\">") && todo.contains("customElements.define(\"x-todo\"") && todo.contains("template.content.firstElementChild.cloneNode(true)") && todo.contains(".textContent = text") && todo.contains("this.querySelector('[role=\"status\"]')") && todo.contains("status.textContent =") && !todo.contains("innerHTML"), "{todo}");
+        // A task that is done uses explicit light/dark muted color tokens (no opacity dimming) in the CSS of the component
+        assert!(!todo.contains("opacity: 0.6"), "{todo}");
+        assert!(todo.contains("--todo-muted: #59636e;") && todo.contains("@media (prefers-color-scheme: dark)") && todo.contains("--todo-muted: #9198a1;"), "{todo}");
+        assert!(todo.contains(".todo :checked + .task { text-decoration: line-through; color: var(--todo-muted); }"), "{todo}");
+        assert!(todo.contains(".todo .sr-only { position: fixed; top: 0; left: 0; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }"), "{todo}");
         assert!(todo.contains(".todo .task { overflow-wrap: anywhere; }"), "{todo}");
         // Nothing is sent before the script listens: the form's controls are disabled in the HTML, and the script
         // enables them after it has added its listener
