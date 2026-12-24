@@ -2176,9 +2176,9 @@ type Admission = std::result::Result<std::rc::Rc<crate::AccessIdentity>, Result<
 /// writes `cloudflare_access`: a site that does not write it has no token, key or signature code in its Worker.
 struct AccessGuard {
     app: crate::AccessApp,
-    /// Names the manifest's applications on the answer to the check of the manifest ([`name_access_apps`]). Reached
-    /// through the guard, so that it is in the Worker of a site with a guard alone
-    names: NamesAccessApps,
+    /// Adds the application to the ones the manifest names ([`AppCore::access_apps`]). Reached through the guard, so that
+    /// it is in the Worker of a site with a guard alone
+    name: fn(crate::AccessApp, &mut String),
     check: Box<dyn Fn(&Headers, &str) -> Boxed<Admission>>,
 }
 
@@ -2194,7 +2194,11 @@ impl AccessGuard {
                 })
             })
         };
-        AccessGuard { app, names: name_access_apps, check: Box::new(check) }
+        let name = |app: crate::AccessApp, named: &mut String| {
+            let comma = if named.is_empty() { "" } else { ", " };
+            *named += &format!("{comma}{}/{}", app.team, app.aud);
+        };
+        AccessGuard { app, name, check: Box::new(check) }
     }
 }
 
@@ -5566,8 +5570,10 @@ pub(crate) struct AppCore {
     apis: Vec<Api>,
     cached: Vec<CachedApi>,
     logged_in: Vec<LoggedInApi>,
-    /// `Some` when a page or an API of the manifest has a guard of Cloudflare Access
-    names_access_apps: Option<NamesAccessApps>,
+    /// The applications of Cloudflare Access that pages and APIs name, in the order they were added to the `App`
+    /// (`<team>/<AUD tag>, …`, with repeats): the answer to the check of the manifest says them, for the stand-in of
+    /// `hermet dev`. Neither part is a secret
+    access_apps: String,
     webhooks: Vec<Webhook>,
     pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
@@ -5637,7 +5643,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), names_access_apps: None, webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -7157,10 +7163,10 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    /// Notes that something of the manifest has a guard of Cloudflare Access.
+    /// Notes the application of a guard, when a page or an API with one is added.
     fn guarded(&mut self, guard: Option<&AccessGuard>) {
         if let Some(guard) = guard {
-            self.core.names_access_apps = Some(guard.names);
+            (guard.name)(guard.app, &mut self.core.access_apps);
         }
     }
 
@@ -9631,26 +9637,6 @@ fn under(path: &str, at: &str) -> bool {
 #[unsafe(link_section = "hermet_manifest_check")]
 static MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];
 
-/// The applications of Cloudflare Access that pages and APIs of the manifest name, in the order written, with repeats.
-fn access_apps(app: &App) -> impl Iterator<Item = crate::AccessApp> + '_ {
-    let apis = app.core.apis.iter().filter_map(|a| match &a.handle {
-        ApiHandle::Post(_, Caller::Access(guard)) => Some(guard),
-        _ => None,
-    });
-    app.core.pages.iter().filter_map(|p| p.access.as_ref()).chain(apis).chain(app.core.logged_in.iter().filter_map(|a| a.access.as_ref())).map(|guard| guard.app)
-}
-
-type NamesAccessApps = fn(&App, &Headers) -> Result<()>;
-
-/// Puts the applications of Cloudflare Access the manifest names on the answer to the check of the manifest, for the
-/// stand-in of `hermet dev`: the team and the AUD tag, which are no secrets.
-fn name_access_apps(app: &App, headers: &Headers) -> Result<()> {
-    for app in access_apps(app) {
-        headers.append(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &format!("{}/{}", app.team, app.aud))?;
-    }
-    Ok(())
-}
-
 async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
     let path = req.url()?.path().to_string();
     // A purge request from the Gate. POST does not go through the cache, so this always runs.
@@ -9672,8 +9658,8 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     if path == hermet_syntax::MANIFEST_CHECK_PATH {
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
             let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
-            if let Some(names) = app.core.names_access_apps {
-                names(app, response.headers())?;
+            if !app.core.access_apps.is_empty() {
+                response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
             }
             return Ok(response);
         }
@@ -10333,18 +10319,20 @@ mod tests {
         let _ = App::new(&GENERATED).page(Page::at("/staff", login_load).prerender().cloudflare_access(STAFF));
     }
 
-    /// `hermet dev` signs for the applications the manifest names, wherever they are written
+    /// `hermet dev` signs for the team named first, so the order is the one the manifest is written in, whatever each
+    /// place is: a GET API before a page, and a page before a POST API
     #[test]
-    fn the_manifest_names_its_access_applications() {
-        const OWNERS: crate::AccessApp = crate::AccessApp::new("bookstore", "0000000000000000000000000000000000000000000000000000000000000000");
-        let app = App::new(&GENERATED)
-            .page(Page::at("/staff", login_load).cache(Cache::Ttl(60)).cloudflare_access(STAFF))
-            .page(Page::at("/", login_load).cache(Cache::Ttl(60)))
-            .api(Api::post(cloudflare_access(OWNERS, "/price"), |ctx, _body| async move { Ok(Json::new(ctx.identity().subject().to_string())) }))
-            .api(Api::get(cloudflare_access(STAFF, "/orders/{id}"), |ctx| async move { Text::json(&ctx.params().require("id")?).map(Some).map_err(Reject::from) }))
-            .api(Api::get(logged_in("/me"), |ctx| async move { Text::json(&ctx.session().user.id).map_err(Reject::from) }));
-        assert_eq!(access_apps(&app).collect::<Vec<_>>(), [STAFF, OWNERS, STAFF]);
-        assert_eq!(access_apps(&App::new(&GENERATED)).count(), 0);
+    fn the_manifest_names_its_access_applications_in_the_order_written() {
+        const ELSEWHERE: crate::AccessApp = crate::AccessApp::new("elsewhere", "0000000000000000000000000000000000000000000000000000000000000000");
+        let get = |app| Api::get(cloudflare_access(app, "/orders/{id}"), |ctx| async move { Text::json(&ctx.params().require("id")?).map(Some).map_err(Reject::from) });
+        let page = |app| Page::at("/staff", login_load).cache(Cache::Ttl(60)).cloudflare_access(app);
+        let post = |app| Api::post(cloudflare_access(app, "/price"), |ctx, _body| async move { Ok(Json::new(ctx.identity().subject().to_string())) });
+        let teams = |app: App| app.core.access_apps.split(", ").map(|named| named.split('/').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(teams(App::new(&GENERATED).api(get(ELSEWHERE)).page(page(STAFF)).api(post(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
+        assert_eq!(teams(App::new(&GENERATED).api(post(ELSEWHERE)).page(page(STAFF)).api(get(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
+        assert_eq!(teams(App::new(&GENERATED).page(page(STAFF)).api(post(ELSEWHERE)).api(get(STAFF))), ["bookstore", "elsewhere", "bookstore"]);
+        let app = App::new(&GENERATED).page(Page::at("/", login_load).cache(Cache::Ttl(60))).api(Api::get(logged_in("/me"), |ctx| async move { Text::json(&ctx.session().user.id).map_err(Reject::from) }));
+        assert_eq!(app.core.access_apps, "");
     }
 
     #[test]

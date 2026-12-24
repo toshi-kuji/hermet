@@ -2476,7 +2476,7 @@ pub async fn set_price(ctx: context::AccessApiPost, body: ApiBody) -> Result<Jso
 hermet dev --access-email clerk@example.com
 ```
 
-Every request to the local site is then that person's, for every application of the site's team. `hermet dev` signs the token itself, with a key it makes in memory for the run, and answers the Worker's request for the team's keys. The Worker is the built one and checks this token as it checks a real one: it has no setting that turns the check off, and nothing of the stand-in is in what a deploy uploads. `subject()` is the same for the same address in every run. A site with applications of two teams gets a token for the first team it names; the other team's routes answer 403. No policy is looked at, so what your policies allow is seen on Cloudflare only.
+Every request to the local site is then that person's, for every application of the site's team. `hermet dev` signs the token itself, with a key it makes in memory for the run, and answers the Worker's request for the team's keys. The Worker is the built one and checks this token as it checks a real one: it has no setting that turns the check off, and nothing of the stand-in is in what a deploy uploads. `subject()` is the same for the same address in every run. A token has one team. On a site with applications of several teams it is the team of the first page or API with `cloudflare_access` in the manifest, in the order written; the routes of the other teams answer 403, and `hermet dev` names those teams when it starts. No policy is looked at, so what your policies allow is seen on Cloudflare only.
 
 ### Redirecting by user preference
 

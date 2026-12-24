@@ -2882,9 +2882,9 @@ pub const MANIFEST_CHECK_PATH: &str = "/__hermet/manifest-check/2";
 /// Worker that `hermet build` did not start for the check), the path is what any other path without a route is.
 pub const MANIFEST_CHECK_BINDING: &str = "HERMET_MANIFEST_CHECK";
 
-/// The header of the answer to [`MANIFEST_CHECK_PATH`] that names an application of Cloudflare Access the manifest uses
-/// (`<team>/<AUD tag>`), once for each place that names one: what the stand-in of `hermet dev` signs for. Neither part is
-/// a secret.
+/// The header of the answer to [`MANIFEST_CHECK_PATH`] that names the applications of Cloudflare Access the manifest uses
+/// (`<team>/<AUD tag>, …`), once for each place that names one, in the order written: what the stand-in of `hermet dev`
+/// signs for. Neither part is a secret.
 pub const MANIFEST_CHECK_ACCESS_HEADER: &str = "x-hermet-access-app";
 
 /// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the

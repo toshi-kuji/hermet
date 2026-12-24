@@ -236,7 +236,7 @@ let accessApps = [];
 
 // The request as the site's Worker gets it. A token of Cloudflare Access is never the browser's to send: it is taken off,
 // so the site has no one from Access until hermet dev is started with --access-email. Then the stand-in (access.js) signs
-// one, for every application of the first team the site names (a token has one team).
+// one, for every application of the team named first in the manifest (a token has one team).
 async function toSite(request, env) {
   const passed = new Request(request, { redirect: "manual" });
   passed.headers.delete("cf-access-jwt-assertion");
