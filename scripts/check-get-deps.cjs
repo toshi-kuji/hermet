@@ -13,7 +13,8 @@
 //  - The same for a GET API whose path says who gets the answer (shared(…), bundled(…), logged_in(…), only_for(…)): what is
 //    cached for everyone reaches no session, cookie, query or bindings, and what is per user has no cache to choose
 //  - At cloudflare_access(…) the handler reads identity() and has no session(), and a handler for the site's own users has no
-//    identity(). An answer there has no cache to choose, and the member types of the site do not go on it
+//    identity(). An answer there has no cache to choose, and the member types of the site do not go on it. The same for a
+//    form there. A Server Island has identity() as an Option, and the load of a page has none
 //  - A POST API says who may call it in the same way. What 0.13.0 had (`.only_for(…)` after an API, `Download`) does not compile,
 //    and the compiler says how it is written now
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
@@ -73,7 +74,7 @@ pub fn add(app: App) -> App {${body}
 // The same, with an application of Cloudflare Access
 const accessApi = (body) => `
 #![allow(unused_imports)]
-use hermet::{cloudflare_access, logged_in, only_for, AccessApp, Api, App, Cache, File, Json, Limit, Member, Text};
+use hermet::{bundled, cloudflare_access, context, logged_in, only_for, per_member, shared, AccessApp, Api, App, Cache, File, Form, Json, Limit, LocalUrl, Member, Page, Redirect, Reject, Text};
 const EDITOR: Member = Member::new("editor");
 const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
 pub fn add(app: App) -> App {${body}
@@ -225,6 +226,28 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
     let _ = Api::get(cloudflare_access(STAFF, "/x"), |_ctx| async { Ok(Text::plain("")) }).until_deploy();
     let _ = Api::get(cloudflare_access(STAFF, "/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
     app`) },
+  { name: "control: a closure of a form at cloudflare_access(…) calls what its context has, with no type written", ok: true, code: accessApi(`
+    app.form(Form::at(cloudflare_access(STAFF, "/a"), |ctx, form| async move {
+        let _ = (ctx.bindings(), ctx.sessions(), ctx.shared(), ctx.identity().subject(), form.get("x"));
+        ctx.purge(&[]).await?;
+        Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?))
+    }).limit(Limit::brake("BRAKE").per_client()).only_for([EDITOR]))
+    .form(Form::at(cloudflare_access(STAFF, &String::from("/b")), named))`) + `
+async fn named(ctx: context::AccessForm, _form: hermet::FormData) -> Result<Redirect, Reject> { let _ = ctx.identity(); Err(Reject::BadRequest) }` },
+  { name: "session() cannot be called in a closure of a form at cloudflare_access(…), and identity() in one of another form", ok: false, want: ["no method named `session` found for struct `AccessForm<_>`", "no method named `identity` found for struct `hermet::context::Form<_>`"], code: accessApi(`
+    app.form(Form::at(cloudflare_access(STAFF, "/a"), |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) }))
+        .form(Form::at("/b", |ctx, _form| async move { let _ = ctx.identity(); Err(Reject::BadRequest) }))`) },
+  { name: "a form has one application", ok: false, want: "AccessRoute", code: accessApi(`
+    app.form(Form::at(cloudflare_access(STAFF, cloudflare_access(STAFF, "/a")), |_ctx, _form| async move { Err(Reject::BadRequest) }))`) },
+  { name: "control: a Server Island asks whether there is a person", ok: true, code: `
+pub fn island(ctx: hermet::context::ServerIsland) -> Option<String> { ctx.identity().map(|who| who.email().to_string()) }
+pub fn with_query(ctx: hermet::context::ServerIslandWithQuery) -> Option<String> { ctx.identity().map(|who| who.subject().to_string()) }` },
+  { name: "what makes the HTML of a page has no identity()", ok: false, want: ["hermet::context::Page", "BundledPage", "MemberPage", "BundledMemberPage"].map((type) => `no method named \`identity\` found for reference \`&${type}\``), code: `
+use hermet::context::{BundledMemberPage, BundledPage, MemberPage, Page};
+pub fn a(ctx: &Page) { let _ = ctx.identity(); }
+pub fn b(ctx: &BundledPage) { let _ = ctx.identity(); }
+pub fn c(ctx: &MemberPage) { let _ = ctx.identity(); }
+pub fn d(ctx: &BundledMemberPage) { let _ = ctx.identity(); }` },
   // A POST API says who may call it on its path too
   { name: "control: closures of the POST APIs call what their context has, with no type written", ok: true, code: getApi(`
     app.api(Api::post("/a", |ctx, body| async move { let _ = (ctx.bindings(), ctx.sessions()); Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))

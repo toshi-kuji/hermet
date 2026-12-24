@@ -58,8 +58,9 @@ impl AccessApp {
     }
 }
 
-/// The person Cloudflare Access authenticated for this request, in the handler of an API at
-/// [`cloudflare_access`](crate::cloudflare_access) (`ctx.identity()`).
+/// The person Cloudflare Access authenticated for this request (`ctx.identity()`): in the handler of an API or a form at
+/// [`cloudflare_access`](crate::cloudflare_access), and in a Server Island of a page with
+/// [`cloudflare_access`](crate::Page::cloudflare_access).
 ///
 /// It is not a [`Member`](crate::Member) of the site, and no [`Session`](crate::Session) comes with it: the same email
 /// address in both is no link between them. What the person may do is the site's to decide, from

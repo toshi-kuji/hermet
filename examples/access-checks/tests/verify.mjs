@@ -1,12 +1,15 @@
 // Who is let in at cloudflare_access(…): the Worker hermet build made, in workerd, with a stand-in for the team's keys.
 //   1. Which tokens are taken: the signature, the algorithm, the issuer, the application, the times, and a person's
 //   2. What a page and an API answer, and that a cached page is not given to anyone else
-//   3. The team's keys over time: read once, read again after ten minutes, a new key beside the old one, a key taken
+//   3. A cached page that people share, with Server Islands that say who asks: each sees themselves alone, on a miss, on a
+//      hit and all at once, and nothing of anyone is in the shared HTML or in the cache
+//   4. Forms: who may send one, what the handler reads, and the page shown again for a refused one
+//   5. The team's keys over time: read once, read again after ten minutes, a new key beside the old one, a key taken
 //      away, and keys that cannot be read (503, never let in)
 // Nothing of a browser or of a real login is here: what Access itself sends is in the pull request of Issue #136.
 //
 // Usage (in examples/access-checks, after hermet build): node tests/verify.mjs
-import { ask, done, is, jwk, OWNERS, pair, part, person, sign, STAFF, start, TEAM } from "./worker.mjs";
+import { ask, done, is, jwk, OWNERS, pair, part, parts, person, sign, STAFF, start, TEAM } from "./worker.mjs";
 
 const [a, b, c, other, a2, long] = await Promise.all([pair(), pair(), pair(), pair(), pair(), pair("SHA-512")]);
 const A = await jwk(a, "a"), B = await jwk(b, "b"), C = await jwk(c, "c"), A2 = await jwk(a2, "a");
@@ -83,7 +86,61 @@ try {
   is("that page, without a token", (await get("/staff/second")).status, 403);
   is("that page, let in", (await get("/staff/second", token)).headers.get("location"), "/staff");
 
-  // 3. The keys. One that cannot be read lets no one in, and is asked for again
+  // 3. One cached page, and several people
+  const others = [person, { sub: "0a1b2c3d-0000-4000-8000-000000000001", email: "owner@example.com" }, { sub: "0a1b2c3d-0000-4000-8000-000000000002", email: "packer@example.com" }];
+  const people = await Promise.all(others.map(async (who) => ({ token: await sign(a, "a", who), said: `${who.sub} ${who.email}` })));
+  const desk = async (who, path = "/staff/desk") => { const r = await get(path, who?.token); return { status: r.status, cache: r.headers.get("cache-control"), ...parts(r.text) }; };
+  const itself = (who) => [who.said, who.said];
+  const names = (text) => others.flatMap((who) => [who.sub, who.email]).filter((name) => text.includes(name));
+  is("the page before anyone was let in", [(await desk()).status, (await w.kept()).filter((entry) => entry.path === "/staff/desk").length], [403, 0]);
+  const copy = await desk(people[0]);
+  is("the one who made the shared copy", [copy.status, copy.said, copy.cache], [200, itself(people[0]), "private, no-store"]);
+  for (const who of [people[1], people[2], people[0]]) {
+    const seen = await desk(who);
+    is(`the same copy, for ${who.said.split(" ")[1]}`, [seen.shared === copy.shared, seen.said, seen.cache], [true, itself(who), "private, no-store"]);
+  }
+  is("the shared HTML names no one", names(copy.shared), []);
+  const guest = await get("/staff/desk");
+  is("the page without a token, with the copy there", [guest.status, guest.text], [403, "Forbidden"]);
+  // All at once: on the copy there is, and on none (the time goes past the five minutes it is kept). The number of the
+  // render says which it was. With no copy yet, several of them may render the page: none waits for another
+  for (const [what, later] of [["on a kept copy", 0], ["with no copy yet", 301]]) {
+    if (later) await w.later(later);
+    const now = w.now(), fresh = await Promise.all(others.map(async (who) => ({ token: await sign(a, "a", who, { now }), said: `${who.sub} ${who.email}` })));
+    const asks = Array.from({ length: 30 }, (_, i) => fresh[i % 3]);
+    const seen = await Promise.all(asks.map((who) => desk(who)));
+    is(`30 at once ${what}: each sees themselves`, seen.filter((s, i) => s.status !== 200 || JSON.stringify(s.said) !== JSON.stringify(itself(asks[i]))).map((s) => s.said), []);
+    is(`30 at once ${what}: the shared HTML names no one`, seen.flatMap((s) => names(s.shared)), []);
+    if (later) {
+      is("the copy that is too old is given to no one", seen.filter((s) => !(s.copy > copy.copy)).map((s) => s.copy), []);
+      const after = [await desk(fresh[0]), await desk(fresh[1])];
+      is("and one of the new renders is the copy from then on", [seen.some((s) => s.copy === after[0].copy), after[1].copy === after[0].copy], [true, true]);
+    } else is("a kept copy is given to all of them, with no new render", seen.filter((s) => s.copy !== copy.copy).map((s) => s.copy), []);
+    people.splice(0, 3, ...fresh);
+  }
+  const owner = { token: await sign(a, "a", { ...others[1], aud: [OWNERS] }, { now: w.now() }), said: people[1].said };
+  is("a page of another application: its own people", [(await desk(people[1], "/owners/desk")).status, (await desk(owner, "/owners/desk")).said], [403, itself(owner)]);
+  // The Islands of a page without cloudflare_access have no one, whatever token comes with the request
+  const open = [await desk(people[0], "/desk"), await desk(null, "/desk")];
+  is("a page for everyone, with a token and without", [open.map((s) => s.said), open[0].shared === open[1].shared], [[["no one", "no one"], ["no one", "no one"]], true]);
+  const kept = await w.kept();
+  is("the cache has one copy of each page", kept.map((entry) => entry.path).filter((path) => path.endsWith("desk")).sort(), ["/desk", "/owners/desk", "/staff/desk"]);
+  is("and names no one, in the HTML, the headers or what a copy is kept under", names(JSON.stringify(kept)), []);
+
+  // 4. Forms
+  const send = (sent, note, { path = "/staff/note", ...headers } = {}) => ask(w.base, path, sent, { body: new URLSearchParams(note === undefined ? {} : { note }), headers });
+  const noted = await Promise.all(people.map((who) => send(who.token, "a-b")));
+  is("a form of each person", noted.map((r) => [r.status, r.headers.get("location"), r.headers.get("cache-control")]), others.map((who) => [303, `/noted?who=${who.sub}&note=a-b`, "no-store"]));
+  const none = await send(null, "a");
+  is("a form without a token", [none.status, none.text, none.headers.get("location")], [403, "Forbidden", null]);
+  is("a form with a token of another application", (await send(owner.token, "a")).status, 403);
+  is("a form of another site, with a good token of its own", (await send(people[0].token, "a", { origin: "https://elsewhere.invalid" })).status, 403);
+  is("who may send it is decided before what was sent", [(await send(null, "a", { "content-type": "text/plain" })).status, (await send(people[0].token, "a", { "content-type": "text/plain" })).status], [403, 415]);
+  const again = await Promise.all(people.map((who) => send(who.token)));
+  is("the page shown again: its Islands have the person who sent the form", again.map((r) => [r.status, parts(r.text).said, r.headers.get("cache-control")]), people.map((who) => [422, itself(who), "private, no-store"]));
+  is("and it is not in the cache", (await w.kept()).filter((entry) => entry.html.includes("for a refused form")).length, 0);
+
+  // 5. The keys. One that cannot be read lets no one in, and is asked for again
   for (const [what, list, how, want] of [
     ["answer 503", [A], "503", 503], ["cannot be reached", [A], "error", 503], ["are a redirect", [A], "redirect", 503], ["are slow", [A], "slow", 503], ["are not JSON", "<html>", "ok", 503],
     ["have no list", "{}", "ok", 403], ["are none", [], "ok", 403], ["are not a list", '{"keys":"x"}', "ok", 403],

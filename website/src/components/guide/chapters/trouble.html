@@ -64,8 +64,8 @@
 <td data-label="What to check and how to fix it">You opened the local site under another host name (a name in the hosts file, a tunnel, a phone through a proxy). <code>hermet dev</code> answers only this machine's own names, so that a page on another site cannot reach your local site under a name of its own. Start it with the name allowed: <code>hermet dev --allow-host dev.example.test</code>. The option takes a host name only, without a port, and may be repeated.</td>
 </tr>
 <tr>
-<td data-label="Symptom">A page or an API with <code>cloudflare_access</code> answers 403</td>
-<td data-label="What to check and how to fix it">On <code>hermet dev</code>, start it with a person: <code>hermet dev --access-email clerk@example.com</code>. On Cloudflare, check that the Access application covers the URL you opened, and that the team name and the AUD tag in your code are that application's. The log says why someone was not let in. See <a href="/guide/members#cloudflare-access">Pages and APIs behind Cloudflare Access</a>.</td>
+<td data-label="Symptom">A page, a form or an API with <code>cloudflare_access</code> answers 403</td>
+<td data-label="What to check and how to fix it">On <code>hermet dev</code>, start it with a person: <code>hermet dev --access-email clerk@example.com</code>. On Cloudflare, check that the Access application covers the URL you opened, and that the team name and the AUD tag in your code are that application's. The log says why someone was not let in. See <a href="/guide/members#cloudflare-access">Pages, forms and APIs behind Cloudflare Access</a>.</td>
 </tr>
 <tr>
 <td data-label="Symptom"><code>hermet dev</code> stops with "port 8787 … is in use"</td>

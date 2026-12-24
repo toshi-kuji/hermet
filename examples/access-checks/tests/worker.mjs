@@ -1,7 +1,8 @@
-// The built Worker (build/) in workerd, with stand-ins for a team of Cloudflare Access that the tests control: its keys,
-// and tokens signed with them. Node and workerd alone; nothing reaches Cloudflare.
+// The built Worker (build/) in workerd, with stand-ins for a team of Cloudflare Access that the tests control (its keys,
+// and tokens signed with them) and for the shared cache, whose entries they can read. Node and workerd alone; nothing
+// reaches Cloudflare.
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,13 +58,18 @@ export default { async fetch(request) {
 const CLOCK = `const Real = Date; let ahead = 0;
 globalThis.Date = class extends Real { constructor(...a) { a.length ? super(...a) : super(Real.now() + ahead); } static now() { return Real.now() + ahead; } };
 export const set = (seconds) => { ahead = seconds * 1000; };`;
-const MAIN = `import { set } from "./clock.js"; export * from "./index.js"; export { default } from "./index.js";
+const MAIN = `import { set } from "./clock.js"; export * from "./cached.js"; export { default } from "./cached.js";
 export const Clock = { fetch(request) { set(Number(new URL(request.url).search.slice(1))); return new Response("ok"); } };`;
+
+// The shared cache: the stand-in of hermet dev, as it is, with a door to what it keeps
+const CACHED = readFileSync(join(root, "../../crates/hermet-cli/src/dev/entry.js"), "utf8").replaceAll("__MAIN__", "./index.js") + `
+export const Kept = { fetch() { return Response.json([...store].map(([key, entry]) => ({ key, path: entry.path, headers: entry.headers, html: new TextDecoder().decode(entry.body) }))); } };`;
 
 export async function start(port) {
   const dir = mkdtempSync(join(tmpdir(), "access-checks-"));
   cpSync(join(root, "build"), join(dir, "worker"), { recursive: true });
   writeFileSync(join(dir, "worker", "clock.js"), CLOCK);
+  writeFileSync(join(dir, "worker", "cached.js"), CACHED);
   writeFileSync(join(dir, "worker", "main.js"), MAIN);
   writeFileSync(join(dir, "keys.js"), KEYS);
   const modules = files(join(dir, "worker")).map((f) => relative(join(dir, "worker"), f)).filter((f) => /\.(js|wasm)$/.test(f)).sort((a, b) => (b === "main.js") - (a === "main.js"));
@@ -78,6 +84,7 @@ const config :Workerd.Config = (
     (name = "site", address = "127.0.0.1:${port}", http = (), service = "site"),
     (name = "keys", address = "127.0.0.1:${port + 1}", http = (), service = "keys"),
     (name = "clock", address = "127.0.0.1:${port + 2}", http = (), service = (name = "site", entrypoint = "Clock")),
+    (name = "kept", address = "127.0.0.1:${port + 3}", http = (), service = (name = "site", entrypoint = "Kept")),
   ],
 );
 `);
@@ -109,17 +116,29 @@ const config :Workerd.Config = (
     async later(seconds) { ahead += seconds; await (await fetch(`http://127.0.0.1:${port + 2}/?${ahead}`)).text(); },
     async keys(list, how = "ok") { await (await fetch(`http://127.0.0.1:${port + 1}/set?${how}`, { method: "POST", body: typeof list === "string" ? list : JSON.stringify({ keys: list }) })).text(); },
     async asked() { return Number(await (await fetch(`http://127.0.0.1:${port + 1}/asked`)).text()); },
+    // What the shared cache keeps: [{ key, path, headers, html }]
+    async kept() { return (await fetch(`http://127.0.0.1:${port + 3}/`)).json(); },
     async stop() { await end(); rmSync(dir, { recursive: true, force: true }); },
   };
   await worker.cold();
   return worker;
 }
 
-// GET a path, or POST it with a body, with the token (or none) in the header Access writes
+// GET a path, or POST it with a body (JSON, or a form's when it is URLSearchParams), with the token (or none) in the header
+// Access writes
 export async function ask(base, path, token, { body, headers = {} } = {}) {
-  const sent = { ...(body === undefined ? {} : { origin: base, "content-type": "application/json" }), ...(token ? { "cf-access-jwt-assertion": token } : {}), ...headers };
+  const type = body instanceof URLSearchParams ? "application/x-www-form-urlencoded" : "application/json";
+  const sent = { ...(body === undefined ? {} : { origin: base, "content-type": type }), ...(token ? { "cf-access-jwt-assertion": token } : {}), ...headers };
   const r = await fetch(base + path, { method: body === undefined ? "GET" : "POST", redirect: "manual", headers: sent, body });
   return { status: r.status, text: await r.text(), headers: r.headers };
+}
+
+// A page in its two parts: what everyone who is let in gets, and what its Server Islands said to this one
+export function parts(html) {
+  const said = {};
+  const shared = html.replace(/<hermet-patch for="([^"]+)"[^>]*>(.*?)<hermet-end><\/hermet-end><\/hermet-patch>\n?/gs, (_, name, part) => { said[name] = /Person: ([^<]*)/.exec(part)?.[1] ?? part; return ""; });
+  // Which render of the page this is: the site counts them
+  return { shared, copy: Number(/Rendered copy (\d+)/.exec(shared)?.[1]), said: [said.who, said["who-late"]] };
 }
 
 let passed = 0, failed = 0;

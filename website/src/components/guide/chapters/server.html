@@ -41,6 +41,10 @@
 <td data-label="Contents">The logged-in user (who it is, and which member type), as <code>Option&lt;&amp;Session&gt;</code>. <code>None</code> if no one is logged in</td>
 </tr>
 <tr>
+<td data-label="Method"><code>ctx.identity()</code></td>
+<td data-label="Contents">The person <a href="/guide/members#cloudflare-access">Cloudflare Access</a> let in, on a page with <code>cloudflare_access</code>. <code>None</code> on any other page</td>
+</tr>
+<tr>
 <td data-label="Method"><code>ctx.params()</code></td>
 <td data-label="Contents">Values from the URL path (<code>&#123;id}</code> and so on). The query (<code>?sort=…</code>) is not in it (see "Receiving the query" below)</td>
 </tr>
