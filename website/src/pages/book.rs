@@ -359,6 +359,8 @@ pub fn prepare() -> std::io::Result<figures::Figures> {
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
+    fs::create_dir_all(&stage)?;
+    fs::copy(site.join("src/pages/figures.css"), stage.join("style.css"))?;
     let mut figures = figures::Figures::default();
     for lang in ["en", "ja"] {
         let root = site.join("../docs/beginners-book").join(lang);
