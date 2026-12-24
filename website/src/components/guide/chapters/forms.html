@@ -212,6 +212,11 @@
 <td data-label="Who may call it">These member types. A guest gets 401 and another member type 403</td>
 <td data-label="The handler's ctx">The same</td>
 </tr>
+<tr>
+<td data-label="Path"><code>cloudflare_access(STAFF, "/staff/price")</code></td>
+<td data-label="Who may call it">A person <a href="/guide/members#cloudflare-access">Cloudflare Access</a> let in. Anyone else gets 403</td>
+<td data-label="The handler's ctx"><code>context::AccessApiPost</code>. It has <code>identity()</code> and no <code>session()</code></td>
+</tr>
 </tbody>
 </table></div><p>Hermet decides this before the handler, and before it reads the body. The rest of <code>ctx</code> is what a form's context has: <code>ctx.bindings()</code>, <code>ctx.shared()</code>, <code>ctx.purge(…)</code> and more. What was sent is the second argument.</p><p>A GET API (<code>Api::get</code>) is meant for reading, and its handler takes one argument: <code>list(ctx: context::ApiGet)</code>. It can receive a query (<code>?slug=…</code>), read with <code>ctx.query().get("slug")</code>. As in a Server Island, the context has no operation that logs anyone out, purges the cache, or sends an email or a message to a queue. The type does not stop a write to the database through <code>ctx.bindings()</code>. A GET also arrives when someone follows a link, so put what needs the user's intent, such as a purchase, in a form or a POST API. To call it from the browser, call it from a page of the same origin. An origin is the combination of URL scheme (such as HTTPS), host name, and port.</p><h2 id="get-api-who">Who gets the answer of a GET API</h2><p>With a path alone, <code>Api::get</code> answers JSON to whoever asks, and never caches it. A text or a file has who gets it written on its path. That also decides what the handler receives.</p><div class="doc-table" role="region" tabindex="0" aria-label="Who gets the answer of a GET API"><table>
 <thead>
@@ -241,6 +246,11 @@
 <td data-label="Path"><code>only_for([READER], "/audio/&#123;id}")</code></td>
 <td data-label="Who gets it">These member types. A guest gets 401 and another member type 403. Never cached</td>
 <td data-label="What ctx has">The same</td>
+</tr>
+<tr>
+<td data-label="Path"><code>cloudflare_access(STAFF, "/orders.csv")</code></td>
+<td data-label="Who gets it">A person <a href="/guide/members#cloudflare-access">Cloudflare Access</a> let in. Anyone else gets 403. Never cached</td>
+<td data-label="What ctx has"><code>identity()</code> in place of <code>session()</code>, and the rest the same</td>
 </tr>
 </tbody>
 </table></div><ul>

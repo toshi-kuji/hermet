@@ -33,13 +33,16 @@ pub(crate) fn build_time_on_request(pattern: &str) -> String {
 }
 
 /// Why `Page::prerender` or `Page::prerender_each` is refused. `None` means the page can be generated.
-pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_member: bool, redirect: bool) -> Option<String> {
+pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, access: bool, per_member: bool, redirect: bool) -> Option<String> {
     let mut why = Vec::new();
     if islands > 0 {
         why.push(format!("it has {islands} Server Island(s)"));
     }
     if only_for || per_member {
         why.push("it has only_for (access is restricted)".to_string());
+    }
+    if access {
+        why.push("it has cloudflare_access (access is restricted)".to_string());
     }
     if redirect {
         why.push("it has redirect_with".to_string());
@@ -1341,14 +1344,16 @@ mod tests {
 
     #[test]
     fn refuses_request_time_features() {
-        assert_eq!(prerender_refusal("/guide/{a}", 0, false, false, false), None);
-        let island = prerender_refusal("/p", 1, false, false, false).unwrap();
+        assert_eq!(prerender_refusal("/guide/{a}", 0, false, false, false, false), None);
+        let island = prerender_refusal("/p", 1, false, false, false, false).unwrap();
         assert!(island.contains("1 Server Island(s)"), "{island}");
-        let only = prerender_refusal("/p", 0, true, false, false).unwrap();
+        let only = prerender_refusal("/p", 0, true, false, false, false).unwrap();
         assert!(only.contains("only_for"), "{only}");
-        assert!(prerender_refusal("/p", 0, false, true, false).unwrap().contains("only_for"), "per-member-type Shared Renderer");
-        assert!(prerender_refusal("/p", 0, false, false, true).unwrap().contains("redirect_with"));
-        let all = prerender_refusal("/p", 2, true, false, true).unwrap();
+        assert!(prerender_refusal("/p", 0, false, false, true, false).unwrap().contains("only_for"), "per-member-type Shared Renderer");
+        assert!(prerender_refusal("/p", 0, false, false, false, true).unwrap().contains("redirect_with"));
+        let access = prerender_refusal("/p", 0, false, true, false, false).unwrap();
+        assert!(access.contains("cloudflare_access") && !access.contains("only_for"), "{access}");
+        let all = prerender_refusal("/p", 2, true, false, false, true).unwrap();
         assert!(all.contains("2 Server Island(s)") && all.contains("only_for") && all.contains("redirect_with"), "{all}");
     }
 

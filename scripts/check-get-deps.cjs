@@ -12,6 +12,8 @@
 //    has not fails for that method, not for a type the compiler could not infer
 //  - The same for a GET API whose path says who gets the answer (shared(…), bundled(…), logged_in(…), only_for(…)): what is
 //    cached for everyone reaches no session, cookie, query or bindings, and what is per user has no cache to choose
+//  - At cloudflare_access(…) the handler reads identity() and has no session(), and a handler for the site's own users has no
+//    identity(). An answer there has no cache to choose, and the member types of the site do not go on it
 //  - A POST API says who may call it in the same way. What 0.13.0 had (`.only_for(…)` after an API, `Download`) does not compile,
 //    and the compiler says how it is written now
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
@@ -66,6 +68,14 @@ const getApi = (body) => `
 #![allow(unused_imports)]
 use hermet::{bundled, only_for, shared, logged_in, Api, App, Cache, File, FileKind, Json, Limit, Member, Text};
 const EDITOR: Member = Member::new("editor");
+pub fn add(app: App) -> App {${body}
+}`;
+// The same, with an application of Cloudflare Access
+const accessApi = (body) => `
+#![allow(unused_imports)]
+use hermet::{cloudflare_access, logged_in, only_for, AccessApp, Api, App, Cache, File, Json, Limit, Member, Text};
+const EDITOR: Member = Member::new("editor");
+const STAFF: AccessApp = AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
 pub fn add(app: App) -> App {${body}
 }`;
 fs.writeFileSync(path.join(dir, "src/view.html"), `<!doctype html>
@@ -188,6 +198,33 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
     let _ = Api::get(shared("/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
     let _ = Api::get(shared("/x"), |_ctx| async { Ok(File::r2(FileKind::Mpeg, "AUDIO", "x")) }).until_deploy();
     app`) },
+  // Who Cloudflare Access let in: neither the session nor the identity stands in for the other
+  { name: "control: closures at cloudflare_access(…) call what their context has, with no type written", ok: true, code: accessApi(`
+    app.api(Api::get(cloudflare_access(STAFF, "/a"), |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c"), ctx.params(), ctx.query()); Ok(Text::json(&(ctx.identity().subject(), ctx.identity().email()))?) }).limit(Limit::brake("BRAKE").per_client()))
+        .api(Api::get(cloudflare_access(STAFF, &String::from("/b/{id}")), |ctx| async move { let _ = ctx.identity(); Ok(None::<File>) }))
+        .api(Api::post(cloudflare_access(STAFF, "/c"), |ctx, body| async move { let _ = (ctx.bindings(), ctx.sessions(), ctx.shared()); ctx.purge(&[]).await?; Ok(Json::new((ctx.identity().email().to_string(), body.json::<u32>()?))) }))`) },
+  { name: "session(), sessions(), purge() and queue() cannot be called in a closure at Api::get(cloudflare_access(…), …)", ok: false, want: ["session", "sessions", "purge", "queue"].map((call) => `no method named \`${call}\` found for struct \`AccessApiGet\``), code: accessApi(`
+    let _ = Api::get(cloudflare_access(STAFF, "/x"), |ctx| async move {
+        let _ = ctx.session();
+        let _ = ctx.sessions();
+        let _ = ctx.purge(&[]);
+        let _ = ctx.queue("JOBS");
+        Ok(Text::plain(""))
+    });
+    app`) },
+  { name: "session() cannot be called in a closure at Api::post(cloudflare_access(…), …)", ok: false, want: "no method named `session` found for struct `AccessApiPost`", code: accessApi(`
+    app.api(Api::post(cloudflare_access(STAFF, "/x"), |ctx, _body| async move { let _ = ctx.session(); Ok(Json::new(1)) }))`) },
+  { name: "identity() cannot be called where the site's own session decides, or where nothing does", ok: false, want: ["ApiGet", "LoggedInApiGet", "ApiPost", "LoggedInApiPost"].map((type) => `no method named \`identity\` found for struct \`${type}\``), code: accessApi(`
+    let _ = Api::get("/a", |ctx| async move { let _ = ctx.identity(); Ok(1) });
+    let _ = Api::get(logged_in("/b"), |ctx| async move { let _ = ctx.identity(); Ok(Text::plain("")) });
+    let _ = Api::post("/c", |ctx, _body| async move { let _ = ctx.identity(); Ok(Json::new(1)) });
+    let _ = Api::post(only_for([EDITOR], "/d"), |ctx, _body| async move { let _ = ctx.identity(); Ok(Json::new(1)) });
+    app`) },
+  { name: "an answer at cloudflare_access(…) has no cache, and no member types", ok: false, want: ["cache", "until_deploy", "only_for"].map((method) => `no method named \`${method}\` found for struct \`AccessApi\``), code: accessApi(`
+    let _ = Api::get(cloudflare_access(STAFF, "/x"), |_ctx| async { Ok(Text::plain("")) }).cache(Cache::None);
+    let _ = Api::get(cloudflare_access(STAFF, "/x"), |_ctx| async { Ok(Text::plain("")) }).until_deploy();
+    let _ = Api::get(cloudflare_access(STAFF, "/x"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
+    app`) },
   // A POST API says who may call it on its path too
   { name: "control: closures of the POST APIs call what their context has, with no type written", ok: true, code: getApi(`
     app.api(Api::post("/a", |ctx, body| async move { let _ = (ctx.bindings(), ctx.sessions()); Ok(Json::new((ctx.session().is_some(), body.json::<u32>()?))) }))
@@ -258,6 +295,10 @@ pub fn f<'a>(post: &'a hermet::context::ApiPost, form: &'a hermet::context::Form
 pub fn f(ctx: &hermet::context::${type}) -> &hermet::Deps {
     ctx
 }` })),
+  { name: "context::AccessApiGet does not go where `&Deps` is asked for", ok: false, want: "expected `&Deps`, found `&", code: `
+pub fn f(ctx: &hermet::context::AccessApiGet) -> &hermet::Deps {
+    ctx
+}` },
   { name: "a site cannot name what the GET contexts hold", ok: false, want: "struct `GetDeps` is private", code: `
 pub fn f(_: hermet::GetDeps) {}` },
 ];

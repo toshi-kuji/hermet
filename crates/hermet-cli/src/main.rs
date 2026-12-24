@@ -95,7 +95,7 @@ const USAGE: &str = "Usage:
       The Worker build also writes that mode's configuration for Wrangler, .hermet/wrangler/<name>.json. To run the
       site locally, pass it to Wrangler in the site folder: npx wrangler dev --config .hermet/wrangler/<name>.json
       (Wrangler rebuilds with the hermet build --mode <name> written in that file)
-  hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--dir <site folder>]
+  hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--access-email <address>] [--dir <site folder>]
       Build that mode as hermet build does (--no-build: use the build in place) and serve it on this machine with
       workerd alone, at http://127.0.0.1:<n> (8787): no Node.js, no Wrangler, nothing sent to Cloudflare. Public files,
       each D1, KV and R2 binding, and the Shared Renderer's cache and purge are local stand-ins; their data stays in
@@ -110,6 +110,9 @@ const USAGE: &str = "Usage:
       declared as renamed or deleted is not renamed or deleted here: that is done at Cloudflare, by hermet deploy.
       Requests are answered for localhost, 127.0.0.1 and [::1] only; another host name gets 403. --allow-host <name>
       (may be repeated) adds a name the local site is opened under (a name in the hosts file, a tunnel).
+      Pages and APIs with cloudflare_access answer 403 here. --access-email <address> lets every request in as that
+      person: a stand-in for Cloudflare Access signs the token, with a key made in memory for the run, and the Worker
+      checks it as it checks a real one.
       While it runs, a change in the site folder (or under a --watch <path>, which may be given several times) is
       built: the version from before answers meanwhile, a build that passes is served in its place, a build that
       fails leaves it. --no-watch turns that off (so does --no-build)

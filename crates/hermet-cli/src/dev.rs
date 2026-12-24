@@ -1,4 +1,4 @@
-//! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--dir <site folder>]` (2026-11-29).
+//! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--access-email <address>] [--dir <site folder>]` (2026-11-29).
 //!
 //! While it runs, a change in the site folder is built and, when the build passes, served in place of the version from
 //! before (`run`'s loop, `snapshot`, `launch`); `--no-watch` and `--no-build` turn that off.
@@ -17,7 +17,10 @@
 //!    - each KV binding: a namespace kept the same way;
 //!    - each R2 binding: a bucket kept the same way (`r2.js`; compared with Wrangler's local R2 by `tests/r2/run.sh`);
 //!    - the Shared Renderer's cache and purge: kept in memory, between the Gate and the Shared Renderer (`entry.js`). `wrangler dev`
-//!      has neither; here a page is a MISS then a HIT, and `Purge` removes what it names.
+//!      has neither; here a page is a MISS then a HIT, and `Purge` removes what it names;
+//!    - with `--access-email`, Cloudflare Access for the pages and APIs that name an application of it (`access.js`): a
+//!      token for that person, signed with a key made in memory for the run, which the built Worker checks as it checks a
+//!      real one. Without the option no one is let in, as where Access guards nothing.
 //! 4. For each D1 binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied, with the same
 //!    names, order and history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file whose content changed after
 //!    it was applied stops the command (`--fresh` starts again from empty storage).
@@ -59,6 +62,7 @@ use crate::{
 
 const ENTRY_JS: &str = include_str!("dev/entry.js");
 const FRONT_JS: &str = include_str!("dev/front.js");
+const ACCESS_JS: &str = include_str!("dev/access.js");
 const D1_JS: &str = include_str!("dev/d1.js");
 const KV_JS: &str = include_str!("dev/kv.js");
 const R2_JS: &str = include_str!("dev/r2.js");
@@ -203,6 +207,9 @@ pub(crate) struct Plan {
     pub(crate) redirects: String,
     /// Host names answered besides `localhost`, `127.0.0.1` and `[::1]` (`--allow-host`), as a request's URL has them
     pub(crate) hosts: Vec<String>,
+    /// The person the stand-in for Cloudflare Access signs for (`--access-email`); `None`: there is no stand-in, and no one
+    /// is let in
+    pub(crate) access_email: Option<String>,
     /// The mode's cron triggers (`hermet dev cron` runs the scheduled job for one of them)
     pub(crate) crons: Vec<String>,
     /// The bindings that send to a queue: the binding's name and the queue's
@@ -265,6 +272,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
     // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
     site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(hermet_syntax::WORKER_VERSION_BINDING), q("{\"id\":\"hermet-dev\"}")));
+    // What the Shared Renderer answers the check of the manifest with: here it is asked for the applications of Cloudflare
+    // Access the site names (`HermetDevAccess` in entry.js)
+    site_bindings.push_str(&format!("    (name = {}, text = \"hermet-dev\"),\n", q(hermet_syntax::MANIFEST_CHECK_BINDING)));
     for (name, value) in &plan.text {
         site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(name), q(value)));
     }
@@ -363,6 +373,15 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     front_bindings.push_str(&format!("    (name = \"REDIRECTS\", text = {}),\n", q(&plan.redirects)));
     let hosts = format!("[{}]", plan.hosts.iter().map(|h| json_string(h)).collect::<Vec<_>>().join(","));
     front_bindings.push_str(&format!("    (name = \"HOSTS\", json = {}),\n", q(&hosts)));
+    front_bindings.push_str("    (name = \"SITE_ACCESS\", service = (name = \"site\", entrypoint = \"HermetDevAccess\")),\n");
+    // Cloudflare Access: the front adds the token, and what the site's Worker sends out goes through the same stand-in,
+    // which answers for the team's keys. Without the option the Worker's requests go out as they are
+    let mut site_outbound = "";
+    if let Some(email) = &plan.access_email {
+        services.push_str(&format!("    (name = \"access\", worker = ({},\n      bindings = [(name = \"EMAIL\", text = {})])),\n", stand_in("access.js"), q(email)));
+        front_bindings.push_str("    (name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\")),\n");
+        site_outbound = "  globalOutbound = \"access\",\n";
+    }
 
     let mut modules = "    (name = \"entry.js\", esModule = embed \"entry.js\"),\n".to_string();
     for name in &plan.modules {
@@ -375,7 +394,7 @@ using Workerd = import \"/workerd/workerd.capnp\";\n\n\
 const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n{extensions});\n\n\
 const front :Workerd.Worker = (\n  {front},\n  bindings = [\n{front_bindings}  ],\n);\n\n\
 const admin :Workerd.Worker = (\n  {admin_worker},\n  bindings = [\n{admin_bindings}  ],\n);\n\n\
-const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n{site_classes});\n",
+const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n{site_outbound}{site_classes});\n",
         http = q(&format!("127.0.0.1:{}", plan.port)),
         admin = q(&format!("127.0.0.1:{}", plan.admin_port)),
         front = stand_in("front.js"),
@@ -383,6 +402,11 @@ const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDat
         date = q(&plan.compatibility_date),
         flags = flags.join(", "),
     ))
+}
+
+/// `entry.js` for a built Worker whose main module is `main_module`.
+fn entry_js(main_module: &str) -> String {
+    ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}")).replace("__MANIFEST_CHECK_PATH__", hermet_syntax::MANIFEST_CHECK_PATH).replace("__MANIFEST_CHECK_ACCESS_HEADER__", hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER)
 }
 
 /// A token for the admin door, from the randomness the standard library seeds its hash maps with (no extra dependency).
@@ -416,7 +440,7 @@ fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
 }
 
 /// The names `entry.js` exports itself, beside everything the site's Worker exports.
-const DEV_EXPORTS: [&str; 2] = ["HermetDevCron", "HermetDevQueue"];
+const DEV_EXPORTS: [&str; 3] = ["HermetDevAccess", "HermetDevCron", "HermetDevQueue"];
 
 /// What `hermet dev` says about the site's WebSocket routes, from the state the mode writes (`Worker::websockets`).
 /// `None` for a mode that says nothing of them.
@@ -929,7 +953,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return store(kind, rest);
     }
     // Take out this command's own flags before deploy::common rejects them as unknown
-    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new(), Vec::new());
+    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut access_email, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new(), None, Vec::new());
     let mut it = Args::new(args);
     while let Some(arg) = it.next() {
         match arg {
@@ -942,6 +966,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             "--no-watch" => no_watch = true,
             "--watch" => watch.push(PathBuf::from(it.value("--watch")?)),
             "--allow-host" => hosts.push(allowed_host(it.value("--allow-host")?)?),
+            "--access-email" => access_email = Some(email_address(it.value("--access-email")?)?),
             "--env" | "--mode" | "--dir" => {
                 rest.push(arg.to_string());
                 rest.push(it.value(arg)?.to_string());
@@ -953,7 +978,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(extra) = extra.first() {
         return Err(format!("dev: unexpected argument: {extra}"));
     }
-    let site = Site { env, dir, port, no_build, hosts };
+    let site = Site { env, dir, port, no_build, hosts, access_email };
     let watching = !(no_build || no_watch);
     // A --watch path that is not there is a mistake in the command, said before anything is built
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
@@ -1057,6 +1082,31 @@ struct Site {
     no_build: bool,
     /// `--allow-host`: names answered besides this machine's own
     hosts: Vec<String>,
+    /// `--access-email`: the person the stand-in for Cloudflare Access signs for
+    access_email: Option<String>,
+}
+
+/// The address given to `--access-email`: one address, as Cloudflare Access gives it to the site.
+fn email_address(value: &str) -> Result<String, String> {
+    let parts = value.split_once('@').filter(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'));
+    match parts {
+        Some(_) if !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',') => Ok(value.to_string()),
+        _ => Err(format!("dev: --access-email {value}: give one email address (clerk@example.com)")),
+    }
+}
+
+/// What `hermet dev` says about Cloudflare Access: `apps` is what the site names (`[{ team, aud }]`, from the front).
+/// `None` for a site that names none, started without the option.
+fn access_lines(apps: &[(String, String)], email: Option<&str>) -> Option<String> {
+    let Some((team, _)) = apps.first() else {
+        return email.map(|email| format!("Cloudflare Access: --access-email {email} changes nothing: no page or API here has cloudflare_access"));
+    };
+    let Some(email) = email else {
+        return Some("Cloudflare Access: no one is let in, so pages and APIs with cloudflare_access answer 403. To open them as someone: hermet dev --access-email <address>".to_string());
+    };
+    let others: std::collections::BTreeSet<&str> = apps.iter().map(|(team, _)| team.as_str()).filter(|other| other != team).collect();
+    let others = if others.is_empty() { String::new() } else { format!(". Applications of another team ({}) answer 403 here", others.into_iter().collect::<Vec<_>>().join(", ")) };
+    Some(format!("Cloudflare Access: a stand-in lets every request in as {email}, for the applications of the team {team} (no login, and no policy is looked at){others}"))
 }
 
 /// A name given to `--allow-host`, in the form a request's URL has it, which is what the front compares with: lower
@@ -1422,8 +1472,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         None => None,
     };
-    let files: [(&str, String); 10] =
-        [("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 11] =
+        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
@@ -1445,6 +1495,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         public,
         redirects: redirects_text.clone().unwrap_or_default(),
         hosts: site.hosts.clone(),
+        access_email: site.access_email.clone(),
         crons: crons.clone(),
         queues: queues.clone(),
         consumers: consumers.clone(),
@@ -1569,6 +1620,14 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // _headers rules whose pattern cannot be made into a rule match nothing (as in Wrangler): said, not passed over
     for line in redirect_note.as_ref().and_then(|j| j.get("headers")).and_then(|h| h.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
         println!("  _headers: left out: {}", line.str().unwrap_or_default());
+    }
+    let named: Vec<(String, String)> = redirect_note
+        .as_ref()
+        .and_then(|j| j.get("access"))
+        .map(|list| list.list().iter().filter_map(|app| Some((app.get("team")?.str()?.to_string(), app.get("aud")?.str()?.to_string()))).collect())
+        .unwrap_or_default();
+    if let Some(line) = access_lines(&named, site.access_email.as_deref()) {
+        println!("  {line}");
     }
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
@@ -1714,6 +1773,50 @@ mod tests {
         assert!(parse_headers("/a\n  no colon here\n").is_err());
     }
 
+    /// Without `--access-email` nothing of the stand-in for Cloudflare Access runs: no signer, no way to it from the front,
+    /// and the Worker's requests go out as they are. With it, the person is the one given.
+    #[test]
+    fn access_is_off_until_a_person_is_named() {
+        let without = config(&plan()).unwrap();
+        for word in ["access.js", "\"ACCESS\"", "\"Sign\"", "globalOutbound", "EMAIL"] {
+            assert!(!without.contains(word), "{word}: {without}");
+        }
+        let with = config(&Plan { access_email: Some("clerk@example.com".to_string()), ..plan() }).unwrap();
+        assert!(with.contains("(name = \"access\", worker = (modules = [(name = \"access.js\", esModule = embed \"access.js\")]"), "{with}");
+        assert!(with.contains("bindings = [(name = \"EMAIL\", text = \"clerk@example.com\")]"), "{with}");
+        assert!(with.contains("(name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\"))"), "{with}");
+        // The site's Worker alone sends its requests through the stand-in
+        assert_eq!(with.matches("globalOutbound = \"access\"").count(), 1);
+        assert!(with.split("const site :Workerd.Worker").nth(1).unwrap().contains("globalOutbound = \"access\""), "{with}");
+    }
+
+    /// A deployed Worker is made of the build's files, and the stand-in is in none of them: no other command takes the
+    /// option, and what the stand-in is made of is written by `hermet dev` alone.
+    #[test]
+    fn access_is_an_option_of_dev_alone() {
+        let args = ["--access-email".to_string(), "clerk@example.com".to_string()];
+        for command in ["build", "deploy", "check"] {
+            assert!(!deploy::common(&args, command).is_ok_and(|(_, _, extra)| extra.is_empty()), "{command}");
+        }
+        assert!(!ACCESS_JS.contains("PRIVATE KEY") && !ACCESS_JS.contains("\"d\""), "no key is written in the stand-in");
+        assert!(ACCESS_JS.contains("generateKey(") && ACCESS_JS.contains("hash: \"SHA-256\" }, false,"), "the key is made for the run, and cannot be exported");
+        assert_eq!(email_address("clerk@example.com").unwrap(), "clerk@example.com");
+        for wrong in ["", "clerk", "@example.com", "clerk@", "a@b@c", "a@b.example, c@d.example", "a b@c.example"] {
+            assert!(email_address(wrong).unwrap_err().contains("--access-email"), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn what_dev_says_of_access() {
+        let apps = |teams: &[&str]| teams.iter().map(|team| (team.to_string(), "0".repeat(64))).collect::<Vec<_>>();
+        assert_eq!(access_lines(&[], None), None);
+        assert!(access_lines(&[], Some("clerk@example.com")).unwrap().contains("changes nothing"));
+        assert!(access_lines(&apps(&["bookstore"]), None).unwrap().contains("no one is let in"));
+        let one = access_lines(&apps(&["bookstore", "bookstore"]), Some("clerk@example.com")).unwrap();
+        assert!(one.contains("as clerk@example.com, for the applications of the team bookstore") && !one.contains("another team"), "{one}");
+        assert!(access_lines(&apps(&["bookstore", "elsewhere"]), Some("clerk@example.com")).unwrap().contains("another team (elsewhere) answer 403"));
+    }
+
     #[test]
     fn files_binding() {
         let entries = [assets::Entry { path: "/assets/x.js".to_string(), hash: String::new(), size: 1 }, assets::Entry { path: "/data".to_string(), hash: String::new(), size: 1 }];
@@ -1737,6 +1840,7 @@ mod tests {
             ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             redirects: "/old /new 301\n".to_string(),
+            access_email: None,
             hosts: vec!["dev.example.test".to_string()],
             crons: vec!["0 0 1 1 *".to_string()],
             queues: vec![("JOBS".to_string(), "my-\"jobs".to_string())],
@@ -1863,7 +1967,7 @@ mod tests {
         let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
         assert!(!text.contains("extensions") && !text.contains("\"mail\""));
         // No class: the site's Worker is written as it was before Durable Objects
-        assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
+        assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"HERMET_MANIFEST_CHECK\", text = \"hermet-dev\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
         // No queue: no Worker for them, and the admin door has no consumer to put a message for
         assert!(!text.contains("queue.js") && !text.contains("QUEUES") && !text.contains("HermetDevQueue") && text.contains("(name = \"CONSUMERS\", json = \"[]\")"), "{text}");
         // A site that only receives has the Worker and no binding; one that only sends has the binding, and its messages are kept

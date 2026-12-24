@@ -226,6 +226,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-access-checks"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-build"
 version = "0.13.0"
 dependencies = [

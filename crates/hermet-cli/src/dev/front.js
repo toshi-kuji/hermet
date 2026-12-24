@@ -231,13 +231,32 @@ function withHeaders(env, url, response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
+// The applications of Cloudflare Access the site names ([{ team, aud }, …]), asked of its Worker once, at the ready call.
+let accessApps = [];
+
+// The request as the site's Worker gets it. A token of Cloudflare Access is never the browser's to send: it is taken off,
+// so the site has no one from Access until hermet dev is started with --access-email. Then the stand-in (access.js) signs
+// one, for every application of the first team the site names (a token has one team).
+async function toSite(request, env) {
+  const passed = new Request(request, { redirect: "manual" });
+  passed.headers.delete("cf-access-jwt-assertion");
+  if (env.ACCESS && accessApps.length > 0) {
+    const team = accessApps[0].team;
+    const auds = accessApps.filter((app) => app.team === team).map((app) => app.aud);
+    const token = await env.ACCESS.fetch("http://access/", { method: "POST", body: JSON.stringify({ team, auds }) });
+    passed.headers.set("cf-access-jwt-assertion", await token.text());
+  }
+  return passed;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/__hermet_dev/ready" && request.headers.get("x-hermet-dev-token") === env.TOKEN) {
+      accessApps = await (await env.SITE_ACCESS.fetch("http://site/")).json();
       ready = true;
       redirects ??= parseRedirects(env.REDIRECTS);
-      return Response.json({ redirects: { rules: redirects.count, invalid: redirects.invalid }, headers: { invalid: unusableHeaders(env) } });
+      return Response.json({ redirects: { rules: redirects.count, invalid: redirects.invalid }, headers: { invalid: unusableHeaders(env) }, access: accessApps });
     }
     // After the ready call (which carries the run's token and comes through the admin door, not by a host name) and
     // before anything of the site or its files is reached
@@ -264,7 +283,7 @@ export default {
     if (!intent) {
       // A 200 rule that names no file is a 404 here; anything else is the site's
       if (proxied) return withHeaders(env, url, new Response(null, { status: 404 }));
-      return env.SITE.fetch(new Request(request, { redirect: "manual" }));
+      return env.SITE.fetch(await toSite(request, env));
     }
     if (request.method !== "GET" && request.method !== "HEAD") return withHeaders(env, url, new Response(null, { status: 405 }));
     const destination = encodePath(intent.redirect ?? decoded);

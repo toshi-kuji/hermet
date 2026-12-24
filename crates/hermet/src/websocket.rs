@@ -1347,7 +1347,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     if !entry.limits.is_empty() {
         let ip = if runtime::limits_by_client(&entry.limits) { headers.get("cf-connecting-ip")? } else { None };
         // Counted for the route as it is registered (`/rooms/{room}/ws`), whatever the values in the path are
-        if let Some(refused) = runtime::refuse_by_limit(env, "GET", &entry.pattern.source(), &entry.limits, session.as_ref(), ip.as_deref()).await? {
+        if let Some(refused) = runtime::refuse_by_limit(env, "GET", &entry.pattern.source(), &entry.limits, session.as_ref().map(|s| s.user.id.as_str()), ip.as_deref()).await? {
             return Ok(refused);
         }
     }

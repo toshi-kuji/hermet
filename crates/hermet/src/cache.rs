@@ -91,10 +91,10 @@ pub fn shared_renderer_props_match(received: Option<&serde_json::Value>, version
 
 /// Why `Page::keep_across_deploys` is refused on a page. `None` means the page can be kept.
 ///
-/// A kept page is public: a page with `only_for` is not. It also needs a length of time to be kept for, which is what
+/// A kept page is public: a page with `only_for` or `cloudflare_access` is not. It also needs a length of time to be kept for, which is what
 /// the choice does not change. A page with Server Islands can be kept: the cache holds its shared HTML only, and the
 /// Islands run at each request in the build that answers ([`kept_key`] has their names).
-pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: bool, prerender: bool) -> Option<String> {
+pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: bool, access: bool, prerender: bool) -> Option<String> {
     let mut why = Vec::new();
     if prerender {
         why.push("it is generated at build time (Static Assets serves it, and nothing of it is in the cache)".to_string());
@@ -107,6 +107,9 @@ pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: 
     }
     if only_for {
         why.push("it has only_for (access is restricted)".to_string());
+    }
+    if access {
+        why.push("it has cloudflare_access (access is restricted)".to_string());
     }
     if why.is_empty() {
         return None;
@@ -749,8 +752,10 @@ mod tests {
     #[test]
     fn keep_across_deploys_is_for_a_public_page_with_a_ttl() {
         let ttl = CachePolicy::Chosen(Cache::Ttl(3600));
-        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, false, false), None);
-        let said = |cache, only_for, prerender| keep_across_deploys_refusal("/a", cache, only_for, prerender).expect("refused");
+        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, false, false, false), None);
+        let access = keep_across_deploys_refusal("/a", ttl, false, true, false).expect("refused");
+        assert!(access.contains("it has cloudflare_access"), "{access}");
+        let said = |cache, only_for, prerender| keep_across_deploys_refusal("/a", cache, only_for, false, prerender).expect("refused");
         assert!(said(ttl, true, false).contains("page /a cannot be kept across deploys: it has only_for (access is restricted). .keep_across_deploys(version) is for a public page that is cached with .cache(Cache::Ttl(seconds))"));
         assert!(said(CachePolicy::UntilDeploy, false, false).contains(".until_deploy(), which ends at the deploy"));
         assert!(said(CachePolicy::Chosen(Cache::None), false, false).contains("Cache::None, so nothing of it is kept"));
