@@ -13,30 +13,83 @@
 <script type="module" for="x-outline" load="media (min-width: 1320px)">
 customElements.define("x-outline", class extends HTMLElement {
   connectedCallback() {
+    this.cleanup?.();
     const links = [...this.querySelectorAll("a")];
     const headings = links.map(link => document.getElementById(link.hash.slice(1)));
-    let current;
+    let current = links.find(link => link.getAttribute("aria-current") === "location");
+    let visible = false;
+    let scrollHeight = 0;
+    let tops = [];
+    let rafId = 0;
+    let dirty = true;
+    let disconnected = false;
+    const measure = () => {
+      visible = this.offsetWidth > 0;
+      if (!visible) return;
+      const scrollY = window.scrollY;
+      scrollHeight = document.documentElement.scrollHeight;
+      tops = headings.map(heading => heading ? heading.getBoundingClientRect().top + scrollY : Infinity);
+    };
     const update = () => {
-      if (!this.offsetWidth) return;
-      const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
-      const index = atEnd ? headings.length - 1 : headings.findLastIndex(heading => heading.getBoundingClientRect().top <= 48);
+      if (!visible) return;
+      const scrollY = window.scrollY;
+      const atEnd = scrollY + window.innerHeight >= scrollHeight - 1;
+      const threshold = scrollY + 48;
+      const index = atEnd ? headings.length - 1 : tops.findLastIndex(top => top <= threshold);
       const next = links[index];
       if (current === next) return;
+      // Read link and panel geometry before mutating aria-current (weight 400 -> 600) to avoid a forced reflow.
+      let scrollDelta = 0;
+      if (next) {
+        const box = next.getBoundingClientRect(), panel = this.getBoundingClientRect();
+        if (box.top < panel.top || box.bottom > panel.bottom) {
+          scrollDelta = box.top - panel.top - panel.height / 2;
+        }
+      }
       current?.removeAttribute("aria-current");
       current = next;
       if (!current) return;
       current.setAttribute("aria-current", "location");
-      const box = current.getBoundingClientRect(), panel = this.getBoundingClientRect();
-      if (box.top < panel.top || box.bottom > panel.bottom) this.scrollTop += box.top - panel.top - panel.height / 2;
+      if (scrollDelta) this.scrollTop += scrollDelta;
     };
+    const flush = () => {
+      rafId = 0;
+      if (disconnected) return;
+      if (dirty) {
+        dirty = false;
+        measure();
+      }
+      update();
+    };
+    const schedule = (remeasure = false) => {
+      if (disconnected) return;
+      if (remeasure) dirty = true;
+      if (rafId) return;
+      rafId = requestAnimationFrame(flush);
+    };
+    const onScroll = () => schedule(false);
+    const onResize = () => schedule(true);
+    const observer = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => schedule(true))
+      : null;
+    dirty = false;
+    measure();
     update();
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize);
+    observer?.observe(document.documentElement);
+    document.fonts?.ready?.then(() => schedule(true));
     this.cleanup = () => {
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
+      disconnected = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
     };
   }
-  disconnectedCallback() { this.cleanup(); }
+  disconnectedCallback() { this.cleanup?.(); }
 });
 </script>
