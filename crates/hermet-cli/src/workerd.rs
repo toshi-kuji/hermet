@@ -20,22 +20,22 @@ use std::{
     time::Duration,
 };
 
-/// The workerd version shipped with Wrangler 4.176.0.
-pub(crate) const VERSION: &str = "1.20261216.1";
+/// The workerd version shipped with Wrangler 4.177.0.
+pub(crate) const VERSION: &str = "1.20261217.1";
 
 /// What `workerd --version` prints for [`VERSION`]
-const VERSION_LINE: &str = "workerd 2026-12-16";
+const VERSION_LINE: &str = "workerd 2026-12-17";
 
 /// The environment variable that names an executable to use instead of the pinned download
 pub(crate) const BIN_ENV: &str = "HERMET_WORKERD_BIN";
 
 /// (OS, CPU) as `std::env::consts` names them, the package's platform name, and the SHA-256 of its `.tgz`
 const PACKAGES: [(&str, &str, &str, &str); 5] = [
-    ("linux", "x86_64", "linux-64", "c063137f77f8e30b60974d3aebd09591de3cfc5c9b136b3a9858891b7d009dbc"),
-    ("linux", "aarch64", "linux-arm64", "65a62b657cdd21284a288a5ab14f7a54666024b1f18618de1814133a5f120c47"),
-    ("macos", "x86_64", "darwin-64", "00a48c7c101c48dcd566db7247428f91fb4f11ac2d445e70082663122b58164d"),
-    ("macos", "aarch64", "darwin-arm64", "2247c12c266e45b388672f4cf8378cff1c0bf81ecfc69f7d0d8addeb60b7a54d"),
-    ("windows", "x86_64", "windows-64", "94affde9585681c421ab829e46d82cc070467da45a4ae8e9a77fd750df595bff"),
+    ("linux", "x86_64", "linux-64", "dc141e1b0548178d7e4fdd01839d7b5114650033dc60646cabb14593b644521f"),
+    ("linux", "aarch64", "linux-arm64", "ff03718c3249ec41f46d8d1fc094100f101f51b638c98bbd4a2ec02609140a1d"),
+    ("macos", "x86_64", "darwin-64", "7332e1a56fd048b8a4aa9d635faec39d494c43d9831ea5526ef9af2ca5634ebc"),
+    ("macos", "aarch64", "darwin-arm64", "6335e4e7591af23f61876d2a525cfca7025215d01117fe1a85267e63b04988e2"),
+    ("windows", "x86_64", "windows-64", "7c6d6e2942914d72ce08f5806ad39848c878666a76f67d0ba9ff5581b5045fbf"),
 ];
 
 /// The package for an OS and CPU: (platform name, SHA-256 of the `.tgz`)
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn url_names_the_pinned_version() {
-        assert_eq!(package_url("linux-64"), "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261216.1.tgz");
+        assert_eq!(package_url("linux-64"), "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261217.1.tgz");
     }
 
     /// The version line follows from the version number (`1.YYYYMMDD.N`)

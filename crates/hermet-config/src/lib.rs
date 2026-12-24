@@ -1305,7 +1305,7 @@ impl Config {
     /// One Worker answers on its `workers.dev` address and on each custom domain, and only the site can say which of
     /// them is the one to show. With this, Hermet writes what needs an absolute URL:
     /// - `<link rel="canonical" href="<origin><path>">` in the `<head>` of every page, rendered by the Worker or generated
-    ///   at build time (a page with `only_for` gets none, and `Page::canonical` names another URL or none);
+    ///   at build time (a page with `only_for` or `cloudflare_access` gets none, and `Page::canonical` names another URL or none);
     /// - on a site with languages, `<link rel="alternate" hreflang="…">` for each language a page is generated in, and
     ///   `x-default` for the default one, in each page generated in more than one;
     /// - `sitemap.xml`, written by static generation with the URL of every generated page (a sitemap index naming
