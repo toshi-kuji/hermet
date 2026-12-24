@@ -147,7 +147,7 @@ let next_label = match page.locale() {
 第14章と第25章を終えたら、ここに戻ってきてください。Hermetのソースから [`examples/languages-checks/src/pages/contact.html`](../../../../examples/languages-checks/src/pages/contact.html) と [`examples/languages-checks/src/lib.rs`](../../../../examples/languages-checks/src/lib.rs) を開き、日本語の問い合わせフォームで入力を間違えたときの流れを追います。
 
 1. POSTするフォームの中にある `{hermet:lang-field}` を探します。ここに `hermet-lang` という隠しフィールドが1つ出力されます。日本語のページなら値は `ja` です。
-2. `Form::with_context` と、ハンドラーの `send` を探します。フィールドがない場合や複数ある場合、値が空の場合や未宣言の言語を指定した場合は、ハンドラーを呼ぶ前に400を返します。利用者は宣言済みの別の言語に値を変えられます。言語は表示にだけ使い、会員かどうかや操作の権限は別に確認します。
+2. `.form(Form::at("/checks/contact", send))` と、ハンドラーの `send` を探します。フィールドがない場合や複数ある場合、値が空の場合や未宣言の言語を指定した場合は、ハンドラーを呼ぶ前に400を返します。利用者は宣言済みの別の言語に値を変えられます。言語は表示にだけ使い、会員かどうかや操作の権限は別に確認します。
 3. `state.worded(wording(ctx.locale()))` を探します。入力の誤りを伝える文言はサイト側で各言語のものを用意します。`ctx.invalid_page` を使うと、その言語でフォームをもう一度表示し、ステータスは422になります。
 
 同じRustファイルで `.with_locale::<Lang>()` も探してみましょう。メールログインでは、アドレスを送ったフォームの言語でメールを作ります。会員ページからログインを始めた場合、検証済みの `next` があれば、コード入力時に言語が変わっても元の会員ページに戻ります。

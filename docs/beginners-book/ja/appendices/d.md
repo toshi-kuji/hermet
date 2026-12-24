@@ -20,23 +20,23 @@ Rustは待ちたい仕事の右側に `.await` を付けます。JavaScriptは�
 第23章の入荷予定では、`dashboard` のサイトの `src/pages/arrivals.rs` に、こんな一行がありました。第32章の入荷通知ボード（`arrivals` のサイト）とは別のファイルです。
 
 ```rust
-    let latest: Option<Record> = shared.first(DB, sql, &[]).await?;
+    let latest: Option<Record> = ctx.shared().first(DB, sql, &[]).await?;
 ```
 
 一行を最後まで読み終えて、ようやく手元に来るものが `Option<Record>` です。途中には、問い合わせの答えがそろう前と、答えがそろったあととがあります。その境目で、いったん指を止めます。
 
 ```text
-shared.first(DB, sql, &[])      D1から先頭の一行を読む仕事
+ctx.shared().first(DB, sql, &[])  D1から先頭の一行を読む仕事
              ↓
-           .await               読んだ結果を待つ
+           .await                 読んだ結果を待つ
              ↓
-    Result<Option<Record>>      成功か、エラーか
+    Result<Option<Record>>        成功か、エラーか
              ↓
-             ? ─── Err          load からエラーを返す
+             ? ─── Err            load からエラーを返す
              ↓
-        Option<Record>          ここまで来たら、調べ終えた
-          ├─ Some(row)         一通あった
-          └─ None              一通もなかった
+        Option<Record>            ここまで来たら、調べ終えた
+          ├─ Some(row)           一通あった
+          └─ None                一通もなかった
 ```
 
 図D-1　問い合わせの答えを待つ場所と、結果を分ける場所
@@ -195,7 +195,7 @@ JavaScriptで、処理がうまく済んだときの値や、失敗した理由�
 第23章の入荷予定のページには、図D-1で見たD1の問い合わせに続いて、もうひとつ `.await?` があります。KVから受け取り方法のお知らせを読むところです。二つ目は、一つ目が終わるまで待たなければいけないでしょうか。
 
 ```rust
-    let note = match shared.kv_text(NOTICES, "note").await? {
+    let note = match ctx.shared().kv_text(NOTICES, "note").await? {
         Some(value) => value,
         None => String::from("受け取り方法は店頭でお尋ねください。"),
     };

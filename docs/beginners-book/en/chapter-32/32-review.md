@@ -78,7 +78,7 @@ The Gate fails closed with `500` when the key cannot be loaded. Because `(ARRIVA
 | First seen | Term | Memory aid |
 |---|---|---|
 | 32-2 | WebhookBody | Type delivering the signature-verified request body to the handler |
-| 32-2 | WebhookDeps | Dependency handle giving webhook handlers access to bindings such as D1 |
+| 32-2 | context::Webhook | Type of the context received by a webhook handler (`ctx.bindings()` gives access to D1 and others) |
 | 32-2 | body.json() | Deserializes the webhook body from JSON into a target Rust type |
 | 32-2 | &#124; | Rust `match` OR pattern matching either side with the same arm |
 | 32-2 | .dev.vars | Local file (gitignored) storing named environment variables and secrets for `hermet dev` |

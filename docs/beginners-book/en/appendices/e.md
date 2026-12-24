@@ -1,6 +1,6 @@
 ## Appendix E — HTTP status codes
 
-When you spot a number in DevTools, read the method and URL on the same request. Was that `200` on the row that opened your account page? Or was it on the row that opened the sign-in page?
+When you spot a number in DevTools, read the method and URL on the same request. Was that `200` on the row that opened your account page? Or was it on the row that opened the login page?
 
 Here are the codes we encountered at Hidamari Books, in numerical order. The names beside the three-digit numbers are the registered names. The wording on your screen may differ, or you might see just the number.
 
@@ -9,10 +9,10 @@ Here are the codes we encountered at Hidamari Books, in numerical order. The nam
 | Code | Registered name | What the response means | At the bookstore |
 |---|---|---|---|
 | `200` | OK | The request succeeded. | We found the first book and received its product page (1-1, 7-8). |
-| `302` | Found | Go somewhere else this time. | We were sent to sign in before we could open a members-only page (26-6, 37-4). |
+| `302` | Found | Go somewhere else this time. | We were sent to log in before we could open a members-only page (26-6, 37-4). |
 | `303` | See Other | Go and look at the destination given. | After a form POST, we fetched the thank-you page with GET (14-6). |
 | `400` | Bad Request | The server found a problem with the request and declined it. | While we were still building the contact form, the handler turned down every question it received (14-3). |
-| `401` | Unauthorized | The server couldn’t verify the identity required for this request. | A guest visited the staff page after we removed the redirect to sign in (26-6). |
+| `401` | Unauthorized | The server couldn’t verify the identity required for this request. | A guest visited the staff page after we removed the redirect to log in (26-6). |
 | `403` | Forbidden | The server understood the request and refused to allow it. | A regular member visited the staff page (26-6). A form submission can also come from an origin we don’t accept (15-7). |
 | `404` | Not Found | The requested page, file, or other item couldn’t be found. | No book matched, or there was no page for that path (1-1, 7-8). |
 | `405` | Method Not Allowed | That location doesn’t accept that method. | We could open `/contact`, but nothing was ready to handle a POST there yet (14-2). |
@@ -41,8 +41,8 @@ Suppose you’re running two sample projects on different ports on the same comp
 ```text
 Opening a member’s page (37-4)
 
-    GET   /account                  302   Go to sign-in
-    GET   /login?next=/account      200   Sign-in page
+    GET   /account                  302   Go to login
+    GET   /login?next=/account      200   Login page
 
 Submitting a question (14-6)
 
@@ -54,19 +54,19 @@ Figure E-1  Both end in 200. Look one row up to see the first request.
 
 The `Location` on the initial `302` or `303` tells you where to go next. The browser makes a second request to that destination, so there are two responses. In the `Network` panel in DevTools, select the first row and then the next one. Look under `Headers` for the `Status Code` on each.
 
-A `302` alone doesn’t tell you someone signed in. A `303` alone doesn’t tell you a save succeeded, either. Check the destination and, when it matters, see what the bookstore actually recorded.
+A `302` alone doesn’t tell you someone logged in. A `303` alone doesn’t tell you a save succeeded, either. Check the destination and, when it matters, see what the bookstore actually recorded.
 
 #### When you lose track of the two rows in the browser
 
-Let’s retrace the recording from Section 37-4. By the time you open `/account` while signed out and look up at the address bar, it already says `/login?next=/account`. Reload now and all you’ll reopen is the sign-in page. To see the earlier `302` again, start recording in `Network` and go back to the address you originally entered, `/account`.
+Let’s retrace the recording from Section 37-4. By the time you open `/account` while logged out and look up at the address bar, it already says `/login?next=/account`. Reload now and all you’ll reopen is the login page. To see the earlier `302` again, start recording in `Network` and go back to the address you originally entered, `/account`.
 
 | Where to look in DevTools | What to find in this example | What it tells you |
 | --- | --- | --- |
 | `Headers` → `General` on the `account` row | `Request Method` is `GET` and `Status Code` is `302`. | The request for the member’s page got a redirect. |
 | `Response headers` on the same row | `Location` is `/login?next=/account`. | This is where we were asked to go. |
-| The `login?next=/account` row | A `GET` with a `200` | We fetched the sign-in page we were sent to. |
+| The `login?next=/account` row | A `GET` with a `200` | We fetched the login page we were sent to. |
 
-Loading CSS and images along with a page adds more rows to the list. If you can’t spot the destination on the very next row, use the path and query string from `Location` to find it. If you’re asking someone to look at your recording, copy down only the fields you need so you don’t accidentally include cookies or sign-in codes.
+Loading CSS and images along with a page adds more rows to the list. If you can’t spot the destination on the very next row, use the path and query string from `Location` to find it. If you’re asking someone to look at your recording, copy down only the fields you need so you don’t accidentally include cookies or login codes.
 
 #### When you see just one status line in `curl`
 
@@ -84,7 +84,7 @@ The `-i` option shows response headers before the body. The very first line, sta
 | --- | --- | --- | --- |
 | 1 | `/accounts` | `404` | No page at the address with an extra `s` at the end |
 | 2 | `/account` | `302` | A redirect from the member’s page |
-| 3 | `/login` | `200` | We opened the sign-in page ourselves. |
+| 3 | `/login` | `200` | We opened the login page ourselves. |
 
 Used this way, `curl` doesn’t automatically follow the redirect on the second run. You can see a `Location` header below the `302` line without ever sending a request there. Compare the third URL with the destination in Figure E-1. Even the `?next=/account` is missing. Seeing two numbers in sequence doesn’t prove a browser followed a redirect. Before you compare codes, work out which actions actually belong together.
 
@@ -95,7 +95,7 @@ Used this way, `curl` doesn’t automatically follow the redirect on the second 
 | A book won’t open. | `404` and `500` | Check the registered path, the book number you looked up, and the name you used to get it. Did the search come up empty, or did we stop before we could search (7-8)? |
 | A form won’t submit. | `405` and `400` | Did you register the method that receives the submission? Which response did the receiving function choose (14-2, 14-3)? |
 | You can’t get past the input page. | `422` and `429` | Is there a field to fix, or do you need to wait (14-7, 17-7)? |
-| You can’t open a members-only page. | `302`, `401`, and `403` | Is there a redirect to sign in? Whose identity was verified? Does that person have permission (26-6)? |
+| You can’t open a members-only page. | `302`, `401`, and `403` | Is there a redirect to log in? Whose identity was verified? Does that person have permission (26-6)? |
 | Work stopped partway through. | `500` (also `503` on other sites) | How far did the store get? If a write or a send was involved, check the records and server logs before you try again (17-6, 35-8). |
 
 ### Where did Hermet choose the code?
@@ -135,9 +135,9 @@ A `422` can bring back a very familiar-looking form. You’re still on the input
 | Example | When we got a `403` | What to check again |
 | --- | --- | --- |
 | 15-7, `POST /contact` | The origin didn’t meet the requirements, so the Gate stopped the request before `receive`. | Did you submit from the form the bookstore provided? Rewriting the contents won’t change where they came from. |
-| 26-6, `GET /staff` | A regular member opened the staff page. | Is that person allowed to see the page? Signing in again as a regular member leaves their role unchanged. |
+| 26-6, `GET /staff` | A regular member opened the staff page. | Is that person allowed to see the page? Logging in again as a regular member leaves their role unchanged. |
 
-For a guest in Section 26-6, we got a `302` with the sign-in redirect configured and a `401` when we removed it. When you investigate a `403`, start by checking whether the request opened a page or submitted a form. That helps you separate origin checks from permissions for individual people.
+For a guest in Section 26-6, we got a `302` with the login redirect configured and a `401` when we removed it. When you investigate a `403`, start by checking whether the request opened a page or submitted a form. That helps you separate origin checks from permissions for individual people.
 
 #### Should you try again after a `429` or `500`?
 
@@ -161,7 +161,7 @@ A **301** response announces a permanent move and asks you to keep using the des
 | What you want to say about the URL | How to recognize it |
 | --- | --- |
 | Please use the new URL from now on. | A `301` and a destination. The move may be cached. |
-| Please open the sign-in page first this time. | A `302` in our member page example. You might get a different response on your next visit. |
+| Please open the login page first this time. | A `302` in our member page example. You might get a different response on your next visit. |
 | We’d like search engines to use one URL to represent pages with the same content. | The canonical URL from 39-4. Putting it in the HTML alone won’t take a visitor to another page. |
 
 #### 304 Not Modified

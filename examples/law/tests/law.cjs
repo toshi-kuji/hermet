@@ -41,6 +41,20 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
   const next = await page.locator('nav a[rel="next"]').getAttribute("href");
   const prev = await page.locator('nav a[rel="prev"]').getAttribute("href");
   check("links to the previous and next articles (articles 6 and 8)", prev === "/law/kenpo/6" && next === "/law/kenpo/8", { prev, next });
+  const navLandmarks = await page.evaluate(() => [...document.querySelectorAll("nav")].map((n) => ({
+    label: (n.getAttribute("aria-label") || "").trim(),
+    lang: n.getAttribute("lang"),
+  })));
+  const pagerLinkLangs = await page.evaluate(() => [...document.querySelectorAll('nav[aria-label="Previous and next"] a')].map((a) => a.getAttribute("lang")));
+  check(
+    "navigation landmarks have unique, non-empty aria-label names and pager links carry lang=ja",
+    navLandmarks.length === 2
+      && navLandmarks.every((n) => n.label.length > 0 && n.lang === null)
+      && new Set(navLandmarks.map((n) => n.label)).size === navLandmarks.length
+      && pagerLinkLangs.length === 2
+      && pagerLinkLangs.every((l) => l === "ja"),
+    { navLandmarks, pagerLinkLangs },
+  );
 
   // 2
   const guestLink = island("favorite").locator("a");

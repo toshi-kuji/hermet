@@ -3,6 +3,7 @@
 //  - loading / at 1280x800 fetches only the 3 eager module scripts (headline, start_commands, theme_toggle) before scrolling
 //  - anchor jumps to #cache, #rust, and #ai load and upgrade each deferred island cleanly
 //  - loading /guide/forms at 1280x800 (< 1320px) never fetches outline JS, while resizing to 1320px fetches and activates x-outline
+//  - scrolling /guide/forms updates aria-current="location", selects the last heading at page bottom, auto-scrolls an overflowing outline panel, and makes zero heading getBoundingClientRect() calls during scroll
 //  - zero console, page, CSP, or Trusted Types errors across all scenarios
 // Exits with status 1 if a check fails.
 //
@@ -163,6 +164,111 @@ const setupMonitoring = async (page) => {
           "/guide/forms (1320x800): resizing to 1320px fetches and activates x-outline",
           requestedScripts.includes("outline") && wideState.outlineDefined && wideState.outlineWidth > 0,
           { requestedScripts: [...new Set(requestedScripts)].sort(), wideState },
+        );
+
+        // Wait for fonts and initial ResizeObserver measurement to settle before spying on scroll reads.
+        await page.evaluate(async () => {
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
+
+        const outlineMeta = await page.evaluate(() => {
+          const outline = document.querySelector("x-outline");
+          const links = [...outline.querySelectorAll("a")];
+          const headings = links.map((l) => document.getElementById(l.hash.slice(1)));
+          const targets = links.map((l, i) => ({
+            hash: l.hash,
+            top: headings[i] ? headings[i].getBoundingClientRect().top + window.scrollY : null,
+          }));
+          window.__headingRectCalls = 0;
+          for (const h of headings) {
+            if (!h) continue;
+            const orig = h.getBoundingClientRect.bind(h);
+            h.getBoundingClientRect = function () {
+              window.__headingRectCalls++;
+              return orig();
+            };
+          }
+          return {
+            count: links.length,
+            mid: targets[Math.floor(links.length / 2)],
+            last: targets[targets.length - 1],
+          };
+        });
+
+        // Mid-page scroll should update aria-current="location" to the mid-page heading.
+        await page.evaluate((y) => window.scrollTo(0, y), Math.max(0, Math.round(outlineMeta.mid.top - 20)));
+        await page.waitForFunction(
+          (hash) => document.querySelector('x-outline a[aria-current="location"]')?.hash === hash,
+          outlineMeta.mid.hash,
+          { timeout: 5000 },
+        );
+        const midCurrent = await page.evaluate(() => ({
+          activeHash: document.querySelector('x-outline a[aria-current="location"]')?.hash ?? null,
+          headingRectCalls: window.__headingRectCalls,
+        }));
+        check(
+          "/guide/forms (1320x800): scrolling to mid-page heading updates aria-current=\"location\"",
+          midCurrent.activeHash === outlineMeta.mid.hash,
+          { expected: outlineMeta.mid.hash, actual: midCurrent.activeHash },
+        );
+
+        // Scrolling to the bottom of the page should select the last outline link via the atEnd fallback.
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForFunction(
+          (hash) => document.querySelector('x-outline a[aria-current="location"]')?.hash === hash,
+          outlineMeta.last.hash,
+          { timeout: 5000 },
+        );
+        const endState = await page.evaluate(() => ({
+          activeHash: document.querySelector('x-outline a[aria-current="location"]')?.hash ?? null,
+          headingRectCalls: window.__headingRectCalls,
+        }));
+        check(
+          "/guide/forms (1320x800): scrolling to page bottom selects the last heading (atEnd)",
+          endState.activeHash === outlineMeta.last.hash,
+          { expected: outlineMeta.last.hash, actual: endState.activeHash },
+        );
+        check(
+          "/guide/forms (1320x800): scrolling triggers zero heading getBoundingClientRect() calls",
+          endState.headingRectCalls === 0,
+          { headingRectCalls: endState.headingRectCalls },
+        );
+
+        // Short viewport at 1320px width makes x-outline overflow vertically so scrolling auto-scrolls the panel.
+        await page.setViewportSize({ width: 1320, height: 320 });
+        await page.evaluate(async () => {
+          window.scrollTo(0, 0);
+          const outline = document.querySelector("x-outline");
+          outline.scrollTop = 0;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForFunction(
+          (hash) => {
+            const outline = document.querySelector("x-outline");
+            const active = outline?.querySelector('a[aria-current="location"]');
+            return active?.hash === hash && (outline?.scrollTop ?? 0) > 0;
+          },
+          outlineMeta.last.hash,
+          { timeout: 5000 },
+        );
+        const autoScrollState = await page.evaluate(() => {
+          const outline = document.querySelector("x-outline");
+          const active = outline.querySelector('a[aria-current="location"]');
+          const panel = outline.getBoundingClientRect();
+          const box = active.getBoundingClientRect();
+          return {
+            overflows: outline.scrollHeight > outline.clientHeight,
+            scrollTop: outline.scrollTop,
+            activeHash: active.hash,
+            inView: box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1,
+          };
+        });
+        check(
+          "/guide/forms (1320x320): overflowing outline panel auto-scrolls to keep active link in view",
+          autoScrollState.overflows && autoScrollState.scrollTop > 0 && autoScrollState.inView,
+          autoScrollState,
         );
 
         const violations = await page.evaluate(() => window.__cspViolations || []);

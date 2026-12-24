@@ -53,8 +53,11 @@ if MODE == "default":
     for path, lang, text in [("/en", "en", "Posts"), ("/ja", "ja", "投稿"), ("/en/posts/a", "en", "Hello"), ("/ja/posts/a", "ja", "こんにちは"), ("/en/posts/b", "en", "Only in English"), ("/ja/posts/c", "ja", "日本語だけ")]:
         code, _, body = get(path)
         check(f"{path}: 200, lang={lang}", code == 200 and f'<html lang="{lang}"' in body and text in body, f"{code} {body[:200]}")
+    _, _, home_en = get("/en")
+    check("the English top page links to /en/hello in English", '<a href="/en/hello">Hello</a>' in home_en, home_en)
     _, _, home_ja = get("/ja")
     check("the Japanese top page lists the posts written in Japanese only", "/ja/posts/a" in home_ja and "/ja/posts/c" in home_ja and "posts/b" not in home_ja, home_ja)
+    check("the Japanese top page links to /ja/hello in Japanese", '<a href="/ja/hello">こんにちは</a>' in home_ja and "Hello" not in home_ja, home_ja)
 
     # 2. No translation: a 404, and no page of another language in its place
     for path in ["/ja/posts/b", "/en/posts/c", "/en/posts/zzz"]:
@@ -74,9 +77,12 @@ if MODE == "default":
     check("a post written in no language: 404, with no redirect", code == 404 and location == "", f"{code} {location}")
 
     # 4. Rendered on request, with a Server Island in the page's language
-    for path, lang, heading, greeting in [("/en/hello", "en", "Hello", "Welcome, visitor."), ("/ja/hello", "ja", "こんにちは", "ようこそ。")]:
+    for path, lang, heading, copy, greeting, absent in [
+        ("/en/hello", "en", "Hello", "<p>This copy is at <code>/en/hello</code>.</p>", "Welcome, visitor.", None),
+        ("/ja/hello", "ja", "こんにちは", "<p>このページは <code>/ja/hello</code> にあります。</p>", "ようこそ。", "This copy is at"),
+    ]:
         code, _, body = get(path)
-        check(f"{path}: 200 in {lang}, at its own URL, with the Island in {lang}", code == 200 and f'<html lang="{lang}"' in body and heading in body and f"<code>{path}</code>" in body and greeting in body, f"{code} {body[:400]}")
+        check(f"{path}: 200 in {lang}, at its own URL, with the Island in {lang}", code == 200 and f'<html lang="{lang}"' in body and heading in body and copy in body and greeting in body and (absent is None or absent not in body), f"{code} {body[:400]}")
     code, location, _ = redirect("/hello", "ja")
     check("/hello: 302 to /ja/hello", code == 302 and location == "/ja/hello", f"{code} {location}")
 

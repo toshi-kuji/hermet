@@ -28,7 +28,7 @@ When investigating “I can’t find an article,” separate the target table an
 4. Why does adding `<pre>{body}</pre>` to `submitted.html` alone fail to display the body?
 5. Why are inserting into `articles` and updating `posts` grouped inside D1’s `db.batch`? Does committing the batch immediately update an already-open reader tab?
 6. In the pre-approval CSV, `submitted,,` had two consecutive commas. Which column is empty, and when is it populated?
-7. Signing in as `aki` in another window returned a header-only CSV. Does that mean real membership sites lose a user’s records when they sign in again?
+7. Logging in as `aki` in another window returned a header-only CSV. Does that mean real membership sites lose a user’s records when they log in again?
 
 ### Answers and explanations
 
@@ -38,7 +38,7 @@ When investigating “I can’t find an article,” separate the target table an
 4. `body` must also be selected in the SQL query, deserialized into `Row`, and mapped into `SubmittedRow` before the template can render it.
 5. Without atomicity, a partial failure would leave `posts` and `articles` inconsistent. `db.batch` only covers those D1 writes; cache purging runs afterward, and already-open browser tabs only update when reloaded.
 6. The fourth column, `url`. Once approved and assigned a slug (`published`), a newly downloaded CSV includes `/articles/{slug}` (previously saved files are not modified).
-7. This sample’s local sign-in generates a fresh internal user ID on every login and filters CSV rows by `session.user.id` rather than display name. Production sites verify identity and map returning users back to their original user ID.
+7. This sample’s local login generates a fresh internal user ID on every login and filters CSV rows by `session.user.id` rather than display name. Production sites verify identity and map returning users back to their original user ID.
 
 ### Key terms
 
@@ -64,6 +64,7 @@ When investigating “I can’t find an article,” separate the target table an
 | 35-8 | date('now') | SQLite function returning the current UTC date |
 | 35-9 | not_found_ttl | Cache lifetime in seconds for 404 responses |
 | 35-9 | purge_queue | D1 binding storing failed purge requests for scheduled retries |
+| 35-10 | logged_in | How an API’s path says that any logged-in member may call it, whatever the role |
 | 35-10 | zip | Iterator method pairing elements 1-to-1 from two sequences |
 
 ### On to the next chapter

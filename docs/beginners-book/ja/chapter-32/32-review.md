@@ -78,7 +78,7 @@ GateのHMAC-SHA256署名検証と `receive` の業務検証を通過した通知
 | 初出 | 用語 | 概要 |
 |---|---|---|
 | 32-2 | WebhookBody | Gateで署名検証済みのリクエスト本文を受け取る型 |
-| 32-2 | WebhookDeps | WebhookハンドラからD1などのバインディングを利用するための依存オブジェクト |
+| 32-2 | context::Webhook | Webhookのハンドラが受け取るコンテキストの型（`ctx.bindings()` からD1などを使う） |
 | 32-2 | body.json() | リクエスト本文をJSONとして指定型へデシリアライズするメソッド |
 | 32-2 | &#124; | Rustの `match` で複数パターンに同じ処理を割り当てるOR記号 |
 | 32-2 | .dev.vars | ローカルの `hermet dev` 用に環境変数・秘密値を定義するファイル（`.gitignore` 対象） |

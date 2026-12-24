@@ -2,8 +2,6 @@
 
 The smallest form site, the step after `hermet new`: a contact page, its form, and a thank-you page. Nothing is stored.
 
-Try it: [hermet-min-form.zushi323.workers.dev](https://hermet-min-form.zushi323.workers.dev) (send the form and the browser goes to `/thanks` with a 303).
-
 | File | What it is |
 |---|---|
 | `src/manifest.rs` | `/` and `/thanks` registered with `Page::at(path, load)` (`.until_deploy()`: they show only what is deployed), and `Form::at("/", contact::receive)` |

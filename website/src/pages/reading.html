@@ -1,8 +1,9 @@
 <div class="bk-reader">
-<aside><a class="bk-back" href="{home}">← {contents}</a><p class="bk-kicker">{chapter}</p><p class="bk-name">{name}</p><nav>{list}</nav></aside>
+<aside aria-label="{sidebar_label}"><a class="bk-back" href="{home}">← {contents}</a><p class="bk-kicker">{chapter}</p><p class="bk-name">{name}</p><nav aria-label="{sections_label}">{list}</nav></aside>
+<details class="bk-chapter-nav"><summary><span class="bk-chapter-nav-label"><span class="bk-kicker">{chapter}</span><strong>{name}</strong></span><i aria-hidden="true"></i></summary><div class="bk-chapter-nav-body"><a class="bk-back" href="{home}">← {contents}</a><nav aria-label="{sections_label}">{list}</nav></div></details>
 <article><p class="bk-kicker">{chapter} &nbsp; / &nbsp; {number}</p><h1>{title}</h1>
 <div class="bk-body">{body}</div>
-<nav class="bk-pager">{prev}{next}</nav>
+<nav class="bk-pager" aria-label="{pager_label}">{prev}{next}</nav>
 <a class="bk-top" href="#top">{top} ↑</a>
 </article>
 </div>

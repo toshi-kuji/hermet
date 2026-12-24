@@ -1,6 +1,6 @@
 # Getting Started with Web Development in Rust
 
-**Hermet v0.13.0** · In Section 2-7 you’ll first run the one-page site made by `hermet new`, then use the [bookstore practice files](../practice/src). Keep the `practice` folder with both editions of the book.
+**Hermet v0.14.0** · In Section 2-7 you’ll first run the one-page site made by `hermet new`, then use the [bookstore practice files](../practice/src). Keep the `practice` folder with both editions of the book.
 
 Follow the book step by step to learn Rust and web development with Cloudflare.
 
@@ -329,7 +329,7 @@ MVP 21 — An information dashboard
 - [23-7 Handling stale information and failures](chapter-23/23-07.md)
 - [Chapter 23 review — Handing over a morning job](chapter-23/23-review.md)
 
-## Part 6 — Build a site where people can sign in
+## Part 6 — Build a site where people can log in
 
 ### Chapter 24 — How sessions work
 
@@ -364,7 +364,7 @@ MVP 24 — A members-only account page
 
 - [26-1 Deciding who gets in](chapter-26/26-01.md)
 - [26-2 Restricting access with only_for](chapter-26/26-02.md)
-- [26-3 Getting back after sign-in](chapter-26/26-03.md)
+- [26-3 Getting back after login](chapter-26/26-03.md)
 - [26-4 Showing personal information](chapter-26/26-04.md)
 - [26-5 Separating membership categories](chapter-26/26-05.md)
 - [26-6 Comparing 401 and 403](chapter-26/26-06.md)
@@ -464,7 +464,7 @@ Capstone 1 — A small online bookstore
 - [34-3 Design the tables](chapter-34/34-03.md)
 - [34-4 Choose a product](chapter-34/34-04.md)
 - [34-5 Build the cart](chapter-34/34-05.md)
-- [34-6 Add sign-in](chapter-34/34-06.md)
+- [34-6 Add login](chapter-34/34-06.md)
 - [34-7 Show each member their own details](chapter-34/34-07.md)
 - [34-8 Share product information](chapter-34/34-08.md)
 - [34-9 Let the administrator make updates](chapter-34/34-09.md)
@@ -561,6 +561,6 @@ Capstone 3 — An online dictionary
 - [Appendix H — Settings in cloudflare.rs](appendices/h.md)
 - [Appendix I — Choosing Cloudflare services](appendices/i.md)
 - [Appendix J — Reading compiler errors](appendices/j.md)
-- [Appendix K — Builder, Gate, Renderer, and Patcher](appendices/k.md)
+- [Appendix K — Builder, Gate, Shared Renderer, and Patcher](appendices/k.md)
 - [Appendix L — Working with AI and hermet agents](appendices/l.md)
 - [Appendix M — A bookstore in two languages](appendices/m.md)

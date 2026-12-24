@@ -51,7 +51,6 @@
 | 25-3 | `.secret()` | コード照合値の生成に使う秘密鍵の環境変数名を指定する |
 | 25-4 | `LoggedIn` | 認証成功時にユーザーID・ロール・セッション値をHermetへ返す型 |
 | 25-4 | `LoggedIn::value()` | 開始するセッションにキーと値の組を保存するメソッド |
-| 25-4 | `.as_ref()` | `Option` の中身を所有権を移さず参照として借りるメソッド |
 | 25-4 | `.and_then()` | `Option` が `Some` の場合のみ後続処理を実行し `Option` を返すメソッド |
 | 25-4 | `Session::value()` | セッションから指定キーの値を `Option` で取得するメソッド |
 | 25-4 | `.unwrap_or_default()` | `None` の場合にその型のデフォルト値を返すメソッド |
@@ -66,17 +65,17 @@
 
 ### 第31章と第40章のために今の状態を保存する
 
-後の実習では、いまのログインサイトを使います。教材の `samples/chapter-25/signin` が手元にない場合は、サーバーを止めて `bookshop/signin` で次を実行します。指定したファイルだけをコピーし、手元のDB、メール、秘密情報は元の場所に残します。
+後の実習では、いまのログインサイトを使います。教材の `samples/chapter-25/login` が手元にない場合は、サーバーを止めて `bookshop/login` で次を実行します。指定したファイルだけをコピーし、手元のDB、メール、秘密情報は元の場所に残します。
 
 ```sh
-mkdir -p ../samples/chapter-25/signin
-cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/signin/
+mkdir -p ../samples/chapter-25/login
+cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/login/
 ```
 
-**コピー先**の `Cargo.toml` で、3か所の `../hermet/crates/` を `../../../hermet/crates/` に変更します。コピー先に `.gitignore` を作り、`target/`、`build/`、`.hermet/`、`.dev.vars` を1行ずつ書きます。第26章は元の `bookshop/signin` で進めます。
+**コピー先**の `Cargo.toml` で、3か所の `../hermet/crates/` を `../../../hermet/crates/` に変更します。コピー先に `.gitignore` を作り、`target/`、`build/`、`.hermet/`、`.dev.vars` を1行ずつ書きます。第26章は元の `bookshop/login` で進めます。
 
 ### 次の章へ
 
-本章では `/login` から順に進んで `/account` へ到達しました。次章ではログアウト状態の `signin` プロジェクトを使い、未ログインのまま `/account` などの会員限定ページへ直接アクセスした場合の保護（認可とリダイレクト・ロール制御）を実装します。
+本章では `/login` から順に進んで `/account` へ到達しました。次章ではログアウト状態の `login` プロジェクトを使い、未ログインのまま `/account` などの会員限定ページへ直接アクセスした場合の保護（認可とリダイレクト・ロール制御）を実装します。
 
 次章　第26章　会員限定ページを作る

@@ -7,14 +7,16 @@ use crate::lang::Lang;
 
 pub struct Hello {
     heading: &'static str,
+    copy_before: &'static str,
     here: String,
+    copy_after: &'static str,
 }
 hermet::template!(Hello, "pages/hello.html", islands { "greeting": crate::components::greeting::render });
 
 pub async fn load(ctx: context::Page<Lang>) -> Result<Hello> {
-    let heading = match ctx.locale() {
-        Lang::En => "Hello",
-        Lang::Ja => "こんにちは",
+    let (heading, copy_before, copy_after) = match ctx.locale() {
+        Lang::En => ("Hello", "This copy is at ", "."),
+        Lang::Ja => ("こんにちは", "このページは ", " にあります。"),
     };
-    Ok(Hello { heading, here: ctx.url().as_str().to_string() })
+    Ok(Hello { heading, copy_before, here: ctx.url().as_str().to_string(), copy_after })
 }

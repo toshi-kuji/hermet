@@ -1,14 +1,14 @@
 ## Chapter 25 review — Three emails and one member
 
 “Three whole emails and just one member?”
-Owner Aki is looking at the three email files stored in the local folder: the first succeeded after one typo, the second signed back in after sign-out, and the third expired after 10 minutes. Although all three went to `tanaka@hidamari.example`, `members` holds just one row and both sign-ins used the same member ID (`Hidamari Member #1`).
+Owner Aki is looking at the three email files stored in the local folder: the first succeeded after one typo, the second logged back in after logout, and the third expired after 10 minutes. Although all three went to `tanaka@hidamari.example`, `members` holds just one row and both logins used the same member ID (`Hidamari Member #1`).
 
 ### Mapping questions to where we inspect state
 
 | Question | Where to check |
 | --- | --- |
 | What email wording and six-digit code were generated? | `text` in the JSON file under the local `MAIL` folder |
-| Is a sign-in request still valid (time and attempts)? | The browser’s `__Host-hermet-login` cookie and expiration/attempt counts in D1 `hermet_logins` |
+| Is a login request still valid (time and attempts)? | The browser’s `__Host-hermet-login` cookie and expiration/attempt counts in D1 `hermet_logins` |
 | Is this a returning or first-time member? | The `id` of the row matching `address` in `members` |
 | What display name and address appear on this visit? | `display_name` and `ADDRESS` read from the session by `who` |
 
@@ -20,16 +20,16 @@ Owner Aki is looking at the three email files stored in the local folder: the fi
 
 1. Why did `members` still have `0` rows after the first email file was created?
 2. When `POST /login/code` returns `422`, will retyping the six digits from the same email always succeed?
-3. After signing out following the first sign-in, why did signing in with the second email produce the same member number even though the previous session had ended?
-4. While an expired sign-in request still has `1` row in `hermet_logins`, can a user sign in by submitting the matching six digits?
+3. After logging out following the first login, why did logging in with the second email produce the same member number even though the previous session had ended?
+4. While an expired login request still has `1` row in `hermet_logins`, can a user log in by submitting the matching six digits?
 5. After running `hermet dev cron` past expiration, which records were deleted and which remained?
 6. Once Tanaka (Hidamari Member #1) completes email authentication, what determines whether Tanaka can view Suzuki’s hold list?
 
 ### Answers and explanations
 
-1. Requesting a code only creates the sign-in request rows (`hermet_logins` / `hermet_login_answers`) and the email. `members::of`, which inserts or fetches a member row, runs only after code verification succeeds.
+1. Requesting a code only creates the login request rows (`hermet_logins` / `hermet_login_answers`) and the email. `members::of`, which inserts or fetches a member row, runs only after code verification succeeds.
 2. Not always. Both a retryable typo (`wrong.html`) and a terminal failure—expired, already used, or 5-attempt limit reached (`gone.html`)—return `422`. In the terminal case, the user must request a new code.
-3. Signing out ends only the KV session; the `members` row in D1 persists. On re-login, matching `address` returns the existing `id` and starts a new session for that member.
+3. Logging out ends only the KV session; the `members` row in D1 persists. On re-login, matching `address` returns the existing `id` and starts a new session for that member.
 4. No. The browser discards `__Host-hermet-login` after 10 minutes (`Max-Age=600`), and even if a client keeps sending the cookie, the server’s D1 expiration check rejects it. Expiration enforcement is independent of row cleanup.
 5. Only the expired `hermet_logins` and `hermet_login_answers` rows were deleted. The `members` row and the local mail files under `.hermet/dev/local/mail/MAIL/` remain untouched.
 6. **Authorization**, which is separate from authentication. Under a “your own holds only” rule, authenticating as Tanaka still does not grant permission to view records tied to Suzuki’s member ID.
@@ -49,34 +49,33 @@ Owner Aki is looking at the three email files stored in the local folder: the fi
 | 25-3 | `.message()` / `.member()` | Specifies the email-builder callback and the post-verification member-resolution callback |
 | 25-3 | `.from_var()` | Names the environment variable holding the sender address |
 | 25-3 | `.secret()` | Names the environment variable holding the secret key for code verification |
-| 25-4 | `LoggedIn` | Return type providing user ID, role, and session values to Hermet upon sign-in |
+| 25-4 | `LoggedIn` | Return type providing user ID, role, and session values to Hermet upon login |
 | 25-4 | `LoggedIn::value()` | Stores a key-value pair in the session being started |
-| 25-4 | `.as_ref()` | Borrows the inner value of an `Option` without moving ownership |
 | 25-4 | `.and_then()` | Runs a closure only on `Some` and returns the resulting `Option` |
 | 25-4 | `Session::value()` | Looks up a stored session value by key, returning an `Option` |
 | 25-4 | `.unwrap_or_default()` | Returns the type’s default value when an `Option` is `None` |
 | 25-6 | `UNIQUE` | SQL constraint preventing duplicate values in a column |
 | 25-6 | `DO UPDATE` | SQL `ON CONFLICT` clause that updates the conflicting row |
 | 25-6 | `excluded` | Identifier referencing the candidate row that conflicted during `ON CONFLICT` |
-| 25-6 | `.then()` | Sets the default redirect destination after successful sign-in |
-| 25-7 | `.per_client()` | Counts by user ID when signed in and by source IP when signed out (shared counter in local `hermet dev`) |
+| 25-6 | `.then()` | Sets the default redirect destination after successful login |
+| 25-7 | `.per_client()` | Counts by user ID when logged in and by source IP when logged out (shared counter in local `hermet dev`) |
 | 25-7 | `.minutes()` | Sets one-time code lifetime in minutes (1–60; default 10) |
 
 Key commands used in this chapter: `cp -R` for recursive copy (25-2), `ls -t` for newest-first listing (25-4), and `hermet dev cron` for manually triggering scheduled cleanup (25-7, 25-8).
 
 ### Save the starting point for Chapters 31 and 40
 
-Later exercises need the sign-in site exactly as it is now. Stop the local server and run these commands from `bookshop/signin` if you don’t already have the book’s `samples/chapter-25/signin` folder. Copy only the listed files. The local database, email and secrets stay behind.
+Later exercises need the login site exactly as it is now. Stop the local server and run these commands from `bookshop/login` if you don’t already have the book’s `samples/chapter-25/login` folder. Copy only the listed files. The local database, email and secrets stay behind.
 
 ```sh
-mkdir -p ../samples/chapter-25/signin
-cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/signin/
+mkdir -p ../samples/chapter-25/login
+cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/login/
 ```
 
-In the **copy**, change all three `../hermet/crates/` paths in `Cargo.toml` to `../../../hermet/crates/`. Create a `.gitignore` in that copy with one entry per line for `target/`, `build/`, `.hermet/`, and `.dev.vars`. The original `bookshop/signin` stays where it is for Chapter 26.
+In the **copy**, change all three `../hermet/crates/` paths in `Cargo.toml` to `../../../hermet/crates/`. Create a `.gitignore` in that copy with one entry per line for `target/`, `build/`, `.hermet/`, and `.dev.vars`. The original `bookshop/login` stays where it is for Chapter 26.
 
 ### On to the next chapter
 
-So far, we always entered through `/login` before reaching `/account`. In Chapter 26, we continue with the signed-out `signin` project and implement access control (authorization, redirects, and role restrictions) when someone opens members-only pages directly.
+So far, we always entered through `/login` before reaching `/account`. In Chapter 26, we continue with the logged-out `login` project and implement access control (authorization, redirects, and role restrictions) when someone opens members-only pages directly.
 
 Next up — Chapter 26 — Building a members-only page
