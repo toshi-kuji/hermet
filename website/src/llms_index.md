@@ -28,7 +28,7 @@ Share public content. Stream personalized content. Keep ephemeral state in the D
 - [README](https://github.com/toshi-kuji/hermet/blob/main/README.md): The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, the languages of a site (`#[derive(hermet::Locale)]`, `App::locales`), trusted HTML, audio and video, the settings in `cloudflare.rs`.
 - [The whole guide in one file](https://hermet.build/llms-full.txt): Every chapter above as one Markdown file, for reading the guide in a single request.
 - [Guide front page](https://hermet.build/guide): The contents of the guide as a web page.
-- [Security](https://hermet.build/security): What Hermet protects, how it is tested, and what remains the responsibility of the site.
+- [Security](https://hermet.build/security): How Hermet handles caching, authentication, and browser security.
 - [Questions and answers](https://hermet.build/faq): Short answers to single questions: what Hermet is for, how the cache and the Islands work, and the tools it needs.
 
 ## Samples

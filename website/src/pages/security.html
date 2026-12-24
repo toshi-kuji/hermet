@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Security · Hermet</title>
-<meta name="description" content="What Hermet protects on a site, how it is tested, and what remains your responsibility.">
+<meta name="description" content="How Hermet handles caching, authentication, and browser security.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Hermet">
 <meta property="og:title" content="Security · Hermet">
-<meta property="og:description" content="What Hermet protects on a site, how it is tested, and what remains your responsibility.">
+<meta property="og:description" content="How Hermet handles caching, authentication, and browser security.">
 <meta property="og:url" content="https://hermet.build/security">
 <meta property="og:image" content="https://hermet.build/og.png">
 <meta property="og:image:width" content="1200">
@@ -28,40 +28,41 @@
 <div class="wrap page">
   <main class="doc" id="main-content" tabindex="-1">
     <h1>Security</h1>
-    <p class="intro">What Hermet protects, how it is tested, and what remains your responsibility.</p>
+    <p class="intro">How Hermet handles caching, authentication, and browser security.</p>
 
-    <h2 id="protects">What Hermet protects</h2>
-    <h3 id="shared-html">Personal data stays out of shared HTML</h3>
-    <p>HTML that is the same for everyone is made by the Shared Renderer, which never receives the visitor's cookies or session. What belongs to one visitor, such as a name or a cart, comes in Server Islands. They are rendered on every request and never cached.</p>
+    <h2 id="mechanisms">Security mechanisms</h2>
+    <h3 id="shared-html">Shared HTML and personal data</h3>
+    <p>The Shared Renderer makes the HTML that is the same for everyone. It does not receive the visitor's cookies or session. Content for one visitor, such as a name or a cart, is in Server Islands. The Gate renders them on every request, and they are not cached.</p>
     <p class="more">More: <a href="/guide/how">How it works</a>.</p>
-    <h3 id="who-may-open">Members-only pages are checked on every request</h3>
-    <p>The Gate stands in front of the cache. Where you write <code>only_for</code>, <code>logged_in</code> or <code>cloudflare_access</code>, it decides who may have the page, form or API before your handler runs and before a cached copy is used.</p>
+    <h3 id="access">Authentication and authorization</h3>
+    <p>The Gate runs in front of the cache. For a page, form or API with <code>only_for</code>, <code>logged_in</code> or <code>cloudflare_access</code>, it checks access on every request, before a handler runs or a cached copy is used.</p>
     <p class="more">More: <a href="https://github.com/toshi-kuji/hermet/blob/main/README.md#members-only-pages">Members-only pages</a> in the README.</p>
-    <h3 id="other-sites">Another website cannot send your visitors' forms</h3>
-    <p>A form or an <code>Api::post</code> sent from a page of another website gets 403 before your handler runs. So does a call to an <code>Api::get</code>, unless you made it public with <code>shared</code> or <code>bundled</code>. A public one gives everyone the same answer and cannot read cookies or the session.</p>
+    <h3 id="cross-origin">Cross-origin requests</h3>
+    <p>The Gate checks where a request to a form, an <code>Api::post</code> or an <code>Api::get</code> comes from, and answers 403 when it is a page of another website. An <code>Api::get</code> with <code>shared</code> or <code>bundled</code> is public: it answers other websites too, gives everyone the same answer, and has no access to cookies or the session.</p>
     <p class="more">More: <a href="https://github.com/toshi-kuji/hermet/blob/main/README.md#forms-apis-and-cache-purge">Forms, APIs, and cache purge</a> in the README.</p>
-    <h3 id="escaping">Text stays text</h3>
-    <p>A template escapes each value for the place it goes into, so a product name or a comment cannot add a tag or a script to the page. HTML that comes from your data must pass a check against a list of allowed tags and attributes.</p>
+    <h3 id="escaping">Context-aware escaping</h3>
+    <p>Templates escape each value for the place it goes into. HTML that comes from a site's data is checked against a list of allowed tags and attributes before a template accepts it.</p>
     <p class="more">More: <a href="https://github.com/toshi-kuji/hermet/blob/main/README.md#trusted-html">Trusted HTML</a> in the README.</p>
-    <h3 id="scripts">Unexpected scripts do not run</h3>
-    <p>The build writes a Content Security Policy (CSP) that names your site's scripts by their hashes, and the browser refuses the others. The build also refuses event handlers such as <code>onclick</code> and calls such as <code>innerHTML</code> in a Client Island.</p>
+    <h3 id="csp">Content Security Policy</h3>
+    <p>The build writes a Content Security Policy (CSP) that lists the site's scripts by their hashes. It also requires Trusted Types, in browsers that support them. Event handlers such as <code>onclick</code>, and calls such as <code>innerHTML</code> in a Client Island, stop the build.</p>
     <p class="more">More: <a href="https://github.com/toshi-kuji/hermet/blob/main/README.md#client-islands">Client Islands</a> in the README.</p>
 
-    <h2 id="yours">What remains your responsibility</h2>
+    <h2 id="application">Application-level security</h2>
+    <p>These parts depend on the site's code and settings.</p>
     <ul>
-      <li><strong>What you share.</strong> If a page's <code>load</code> reads personal data from a database you marked as shared, that data goes into the shared HTML. Hermet cannot tell a product from a customer's address.</li>
-      <li><strong>Who may do what.</strong> <code>only_for</code> knows the member type. Whether this member may see this order is for your code to check.</li>
-      <li><strong>Public files and generated pages.</strong> Files in <code>static/</code> and <code>public/</code>, and pages generated at build time, are open to everyone.</li>
-      <li><strong>Values from the browser.</strong> Check prices, quantities and IDs on the server.</li>
-      <li><strong>Your own scripts and libraries.</strong> The CSP lets them run, and does not judge what they do.</li>
-      <li><strong>Your Cloudflare account.</strong> Who can deploy, the policies of Cloudflare Access, and protection against floods of requests are set there.</li>
+      <li><strong>Shared data.</strong> Data that a page's <code>load</code> reads goes into the shared HTML, for everyone who can open the page. Personal data goes in Server Islands.</li>
+      <li><strong>Access to records.</strong> <code>only_for</code> checks the member type. The site's code checks who can see or change a record, such as an order.</li>
+      <li><strong>Public files and generated pages.</strong> Files in <code>static/</code> and <code>public/</code>, and pages generated at build time, are served without the Gate and are public by default. Cloudflare Access on the whole Worker can restrict access to them.</li>
+      <li><strong>Input values.</strong> The site's code checks prices, quantities and IDs on the server.</li>
+      <li><strong>Scripts and libraries.</strong> The CSP allows the site's own scripts, including the libraries in them.</li>
+      <li><strong>Cloudflare account.</strong> Deploy permissions, Cloudflare Access policies and firewall rules are set in Cloudflare.</li>
     </ul>
 
-    <h2 id="tests">How it is tested</h2>
-    <p>Automated tests check these protections, and <a href="https://github.com/toshi-kuji/hermet/actions/workflows/ci.yml">run in CI</a> when Hermet changes. They help to catch a protection that stops working. They do not prove that Hermet, or a site made with it, has no security problems.</p>
+    <h2 id="tests">Automated tests</h2>
+    <p>Hermet's tests cover these mechanisms and <a href="https://github.com/toshi-kuji/hermet/actions/workflows/ci.yml">run in CI</a>.</p>
 
     <h2 id="report">Reporting a vulnerability</h2>
-    <p><a href="https://github.com/toshi-kuji/hermet/blob/main/SECURITY.md">SECURITY.md</a> says how to report one in private, which versions get fixes, and how far Hermet has been reviewed.</p>
+    <p>See <a href="https://github.com/toshi-kuji/hermet/blob/main/SECURITY.md">SECURITY.md</a> for private reporting, supported versions and the current state of security review.</p>
   </main>
 </div>
 

@@ -1,4 +1,4 @@
-//! What Hermet protects and what is left to the site (static generation): `/security`. The text is the page's HTML
+//! How Hermet handles caching, authentication and browser security (static generation): `/security`. The text is the page's HTML
 //! (`security.html`).
 
 use hermet::{Markup, Result};
