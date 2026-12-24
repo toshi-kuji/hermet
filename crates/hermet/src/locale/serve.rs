@@ -378,24 +378,26 @@ pub fn __page_dir() -> &'static str {
 
 /// What the Gate and the Shared Renderer find at a path without its language: a page and its languages, something that is not
 /// a page (a text or a file of `Api::get`), or nothing.
-pub(crate) enum Found {
-    Page(PageLangs),
+pub(crate) enum Found<T = ()> {
+    Page(PageLangs, T),
     /// A page generated from a list, on a site with a prefix on every language: its path without a language is
     /// redirected only to a language its URL was written in ([`written_in`])
-    Listed(PageLangs),
+    Listed(PageLangs, T),
     /// No route, under where a folder of Markdown is served: on a site with a prefix on every language, redirected as
     /// a page generated from a list is, to a language the folder has the page in
     #[cfg(feature = "markdown")]
     Folder,
-    Other,
+    Other(T),
     Nothing,
 }
 
 /// Where a request goes on a site with languages.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Routed<'a> {
-    /// The path to look up, without the language's prefix, and the language of the page (none for what is not a page)
-    Path(&'a str, Option<PageLocale>),
+pub(crate) enum Routed<'a, T = ()> {
+    /// A matched route at the path without its language prefix, with its matched payload and optional page locale
+    Matched(&'a str, T, Option<PageLocale>),
+    /// No route matched at an unprefixed path (falls through to 405/404 in the Gate)
+    Unmatched(&'a str),
     NotFound,
     /// The page in one of its languages: a path without a language on a site with a prefix on every language
     Redirect(String),
@@ -408,11 +410,13 @@ pub(crate) enum Routed<'a> {
 /// without languages has none, and none of this code is in its Worker.
 #[doc(hidden)]
 pub struct LocaleHooks {
-    /// Where a request for this path goes, with the visitor's `Accept-Language` (the Gate) or none (the Shared Renderer)
-    pub(crate) route: for<'a> fn(&crate::App, &'a str, Option<&str>) -> Routed<'a>,
-    /// The Gate's answer for a path the routing per language does not serve: a 404, or a redirect
-    /// (`crate::runtime::gate_language`)
-    pub(crate) gate: fn(&crate::App, &worker::Request, &worker::Url, &str) -> Option<worker::Result<worker::Response>>,
+    /// Resolves a GET path in one pass (matching routes at most once), reading `Accept-Language` lazily only when an
+    /// unprefixed route on a site with a prefix on every language needs language negotiation.
+    pub(crate) resolve_get: for<'a> fn(
+        &'a crate::App,
+        &str,
+        Option<&mut dyn FnMut() -> worker::Result<Option<String>>>,
+    ) -> worker::Result<crate::runtime::ResolvedGet<'a>>,
     /// The key of a page kept across deploys, with what the declaration decides (`fingerprint`)
     pub(crate) kept_html_key: fn(&str) -> String,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -445,8 +449,20 @@ pub(crate) struct HooksOf<L>(PhantomData<L>);
 
 impl<L: Locale> HooksOf<L> {
     pub(crate) const HOOKS: &'static LocaleHooks = &LocaleHooks {
-        route: |app, path, accept| route::<L>(path, &|p| crate::runtime::found_at::<L>(app, p), accept),
-        gate: |app, req, url, path| crate::runtime::gate_language::<L>(app, HooksOf::<L>::HOOKS, req, url, path),
+        resolve_get: |app, path, mut accept| {
+            let mut read_accept = || match accept.as_deref_mut() {
+                Some(read) => read(),
+                None => Ok(None),
+            };
+            let routed = route_lazy::<L, _, worker::Error>(path, &|p| crate::runtime::found_at::<L>(app, p), &mut read_accept)?;
+            Ok(match routed {
+                Routed::Matched(_, (route, params), locale) => crate::runtime::ResolvedGet::Matched(route, params, locale),
+                Routed::Unmatched(_) => crate::runtime::ResolvedGet::Unmatched,
+                Routed::NotFound => crate::runtime::ResolvedGet::LocaleNotFound,
+                Routed::Redirect(to) => crate::runtime::ResolvedGet::Redirect(to),
+                Routed::Broken(why) => crate::runtime::ResolvedGet::Broken(why),
+            })
+        },
         kept_html_key: |html_key| format!("{html_key}-{}", fingerprint::<L>()),
         with_page,
         default_locale: || locale_of::<L>(default_index::<L>()),
@@ -458,7 +474,7 @@ impl<L: Locale> HooksOf<L> {
     };
 
     pub(crate) const LOGIN: &'static LoginHooks = &LoginHooks {
-        listed_url: |path, langs, index| match listed_by::<L>(path, langs, |written| [index, default_index::<L>()].into_iter().chain(0..L::ALL.len()).find(|i| written.has(*i))) {
+        listed_url: |path, langs, index| match listed_by::<L, ()>(path, langs, |written| [index, default_index::<L>()].into_iter().chain(0..L::ALL.len()).find(|i| written.has(*i))) {
             Routed::Redirect(url) => Some(url),
             _ => None,
         },
@@ -479,42 +495,68 @@ fn default_index<L: Locale>() -> usize {
     L::ALL.iter().position(|l| *l == L::DEFAULT).unwrap_or(0)
 }
 
-/// The language of a path and the path without it (see [`Routed`]). A prefix is matched as it is written in URLs, in
-/// lowercase: `/JA/about` is no language's path.
-fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Option<&str>) -> Routed<'a> {
+/// The language of a path and the matched route without its prefix (see [`Routed`]). A prefix is matched as it is
+/// written in URLs, in lowercase: `/JA/about` is no language's path. `accept` is invoked lazily only when an unprefixed
+/// localized route on a site with a prefix on every language needs language negotiation.
+fn route_lazy<'a, L: Locale, T, E>(
+    path: &'a str,
+    found: &dyn Fn(&str) -> Found<T>,
+    accept: &mut dyn FnMut() -> Result<Option<String>, E>,
+) -> Result<Routed<'a, T>, E> {
     let end = path[1..].find('/').map_or(path.len(), |i| i + 1);
     let first = &path[1..end];
     if let Some(index) = L::ALL.iter().position(|l| l.prefix().is_some_and(|p| p.as_str() == first)) {
         let rest = if end == path.len() { "/" } else { &path[end..] };
-        return match found(rest) {
-            Found::Page(langs) | Found::Listed(langs) if langs.has(index) => Routed::Path(rest, Some(locale_of::<L>(index))),
+        return Ok(match found(rest) {
+            Found::Page(langs, matched) | Found::Listed(langs, matched) if langs.has(index) => {
+                Routed::Matched(rest, matched, Some(locale_of::<L>(index)))
+            }
             _ => Routed::NotFound,
-        };
+        });
     }
     match found(path) {
-        Found::Listed(langs) if L::DEFAULT.prefix().is_some() => listed::<L>(path, langs, accept),
+        Found::Listed(langs, _) if L::DEFAULT.prefix().is_some() => {
+            let accept = accept()?;
+            Ok(listed::<L, T>(path, langs, accept.as_deref()))
+        }
         #[cfg(feature = "markdown")]
-        Found::Folder if L::DEFAULT.prefix().is_some() => listed::<L>(path, PageLangs::EVERY, accept),
+        Found::Folder if L::DEFAULT.prefix().is_some() => {
+            let accept = accept()?;
+            Ok(listed::<L, T>(path, PageLangs::EVERY, accept.as_deref()))
+        }
         #[cfg(feature = "markdown")]
-        Found::Folder => Routed::Path(path, None),
+        Found::Folder => Ok(Routed::Unmatched(path)),
         // One page at its path: written in the default language ({hermet:lang})
-        Found::Page(PageLangs::UNLOCALIZED) => Routed::Path(path, Some(locale_of::<L>(default_index::<L>()))),
-        Found::Page(langs) | Found::Listed(langs) => {
+        Found::Page(PageLangs::UNLOCALIZED, matched) => {
+            Ok(Routed::Matched(path, matched, Some(locale_of::<L>(default_index::<L>()))))
+        }
+        Found::Page(langs, matched) | Found::Listed(langs, matched) => {
             if L::DEFAULT.prefix().is_some() {
-                match choose::<L>(accept, langs) {
+                let accept = accept()?;
+                Ok(match choose::<L>(accept.as_deref(), langs) {
                     Some(index) => Routed::Redirect(url_in::<L>(index, path)),
                     None => Routed::NotFound,
-                }
+                })
             } else {
                 let index = default_index::<L>();
                 if langs.has(index) {
-                    Routed::Path(path, Some(locale_of::<L>(index)))
+                    Ok(Routed::Matched(path, matched, Some(locale_of::<L>(index))))
                 } else {
-                    Routed::NotFound
+                    Ok(Routed::NotFound)
                 }
             }
         }
-        Found::Other | Found::Nothing => Routed::Path(path, None),
+        Found::Other(matched) => Ok(Routed::Matched(path, matched, None)),
+        Found::Nothing => Ok(Routed::Unmatched(path)),
+    }
+}
+
+#[cfg(test)]
+fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Option<&str>) -> Routed<'a> {
+    let mut read = || Ok::<Option<String>, std::convert::Infallible>(accept.map(str::to_string));
+    match route_lazy::<L, (), std::convert::Infallible>(path, found, &mut read) {
+        Ok(routed) => routed,
+        Err(never) => match never {},
     }
 }
 
@@ -526,12 +568,12 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
 /// to the path without it (`crate::page_path`), so both spellings are looked up, the language is chosen among the
 /// languages of both, and the redirect is to the URL that was written in that language: the spelling without a `/`
 /// at its end when the list wrote both.
-fn listed<'a, L: Locale>(path: &'a str, langs: PageLangs, accept: Option<&str>) -> Routed<'a> {
-    listed_by::<L>(path, langs, |written| choose::<L>(accept, written))
+fn listed<'a, L: Locale, T>(path: &'a str, langs: PageLangs, accept: Option<&str>) -> Routed<'a, T> {
+    listed_by::<L, T>(path, langs, |written| choose::<L>(accept, written))
 }
 
 /// [`listed`], with the language chosen by `pick` among the languages the URL was written in (and the page is in)
-fn listed_by<'a, L: Locale>(path: &'a str, langs: PageLangs, pick: impl Fn(PageLangs) -> Option<usize>) -> Routed<'a> {
+fn listed_by<'a, L: Locale, T>(path: &'a str, langs: PageLangs, pick: impl Fn(PageLangs) -> Option<usize>) -> Routed<'a, T> {
     // `/` itself is the top page, written at `/en` (the empty path) or `/en/`
     let spellings: [String; 2] = match path {
         "/" => [String::new(), "/".to_string()],
@@ -603,11 +645,16 @@ std::thread_local! {
     /// Natively, the record the Gate's tests read in place of the Worker's module (none: the Worker has no record)
     #[cfg(not(target_arch = "wasm32"))]
     static RECORD: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    /// Number of `record_lookup` invocations on this thread (for regression tests).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    static RECORD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Natively, the record of the tests ([`RECORD`]), checked as `hermet-langs.js` checks it.
 #[cfg(not(target_arch = "wasm32"))]
 fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(test)]
+    RECORD_LOOKUPS.with(|n| n.set(n.get() + 1));
     RECORD.with(|record| {
         let record = record.borrow();
         let Some(bytes) = record.as_deref() else {
@@ -619,6 +666,12 @@ fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String
         }
         Ok(read.lookup(path).map(|mask| mask.to_le_bytes()[..hermet_syntax::langs_record::mask_bytes(read.languages())].to_vec()))
     })
+}
+
+/// Natively: returns and resets the `record_lookup` invocation count on this thread.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn take_record_lookups() -> usize {
+    RECORD_LOOKUPS.with(|n| n.replace(0))
 }
 
 /// Natively: the record the Gate reads, in place of the Worker's module, for the tests on this thread.
@@ -748,10 +801,10 @@ mod tests {
     /// a GET API's text
     fn site(path: &str) -> Found {
         match path {
-            "/" | "/about" => Found::Page(PageLangs::EVERY),
-            "/campaign" => Found::Page(PageLangs::only(1 << 1)),
-            "/status" => Found::Page(PageLangs::UNLOCALIZED),
-            "/feed.xml" => Found::Other,
+            "/" | "/about" => Found::Page(PageLangs::EVERY, ()),
+            "/campaign" => Found::Page(PageLangs::only(1 << 1), ()),
+            "/status" => Found::Page(PageLangs::UNLOCALIZED, ()),
+            "/feed.xml" => Found::Other(()),
             _ => Found::Nothing,
         }
     }
@@ -761,7 +814,7 @@ mod tests {
     }
 
     fn page<T: Locale>(path: &str, index: usize) -> Routed<'_> {
-        Routed::Path(path, Some(locale_of::<T>(index)))
+        Routed::Matched(path, (), Some(locale_of::<T>(index)))
     }
 
     #[test]
@@ -773,8 +826,8 @@ mod tests {
         assert_eq!(at::<L>("/ja", None), page::<L>("/", 1));
         assert_eq!(at::<L>("/", Some("ja")), page::<L>("/", 0), "no redirect when the default language has no prefix");
         // A prefix is matched as URLs are written: /JA/about is no language's path, and no page's
-        assert_eq!(at::<L>("/JA/about", None), Routed::Path("/JA/about", None));
-        assert_eq!(at::<L>("/japan/about", None), Routed::Path("/japan/about", None));
+        assert_eq!(at::<L>("/JA/about", None), Routed::Unmatched("/JA/about"));
+        assert_eq!(at::<L>("/japan/about", None), Routed::Unmatched("/japan/about"));
         // A page in Japanese only: its English path is a 404, without its load
         assert_eq!(at::<L>("/ja/campaign", None), page::<L>("/campaign", 1));
         assert_eq!(at::<L>("/campaign", Some("ja")), Routed::NotFound);
@@ -783,10 +836,10 @@ mod tests {
         assert_eq!(at::<L>("/status", None), page::<L>("/status", 0));
         assert_eq!(at::<L>("/ja/status", None), Routed::NotFound);
         // What is not a page is at its path only
-        assert_eq!(at::<L>("/feed.xml", None), Routed::Path("/feed.xml", None));
+        assert_eq!(at::<L>("/feed.xml", None), Routed::Matched("/feed.xml", (), None));
         assert_eq!(at::<L>("/ja/feed.xml", None), Routed::NotFound);
         assert_eq!(at::<L>("/ja/unknown", None), Routed::NotFound);
-        assert_eq!(at::<L>("/unknown", None), Routed::Path("/unknown", None));
+        assert_eq!(at::<L>("/unknown", None), Routed::Unmatched("/unknown"));
     }
 
     #[test]
@@ -803,20 +856,51 @@ mod tests {
         assert_eq!(at::<All>("/en/campaign", None), Routed::NotFound);
         assert_eq!(at::<All>("/campaign", Some("ja")), Routed::Redirect("/ja/campaign".into()));
         assert_eq!(at::<All>("/campaign", Some("en")), Routed::Redirect("/ja/campaign".into()));
-        assert_eq!(at::<All>("/unknown", Some("ja")), Routed::Path("/unknown", None), "no page: no redirect (the Gate answers 404)");
+        assert_eq!(at::<All>("/unknown", Some("ja")), Routed::Unmatched("/unknown"), "no page: no redirect (the Gate answers 404)");
         // An unlocalized page and what is not a page stay at their paths
         assert_eq!(at::<All>("/status", Some("ja")), page::<All>("/status", 0));
         assert_eq!(at::<All>("/en/status", None), Routed::NotFound);
-        assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Path("/feed.xml", None));
+        assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Matched("/feed.xml", (), None));
+    }
+
+    #[test]
+    fn accept_language_is_read_lazily_only_for_unprefixed_redirects() {
+        let mut reads = 0usize;
+        let mut check = |path: &'static str, expected_reads: usize| {
+            reads = 0;
+            let mut reader = || {
+                reads += 1;
+                Ok::<Option<String>, ()>(Some("ja".to_string()))
+            };
+            let _ = route_lazy::<All, (), ()>(path, &site, &mut reader).unwrap();
+            assert_eq!(reads, expected_reads, "All {path}");
+        };
+        check("/en/about", 0);
+        check("/ja/about", 0);
+        check("/en/campaign", 0);
+        check("/status", 0);
+        check("/feed.xml", 0);
+        check("/unknown", 0);
+        check("/about", 1);
+        check("/campaign", 1);
+        // Default without prefix never needs Accept-Language
+        reads = 0;
+        let mut reader = || {
+            reads += 1;
+            Ok::<Option<String>, ()>(Some("ja".to_string()))
+        };
+        let _ = route_lazy::<L, (), ()>("/about", &site, &mut reader).unwrap();
+        let _ = route_lazy::<L, (), ()>("/ja/about", &site, &mut reader).unwrap();
+        assert_eq!(reads, 0);
     }
 
     /// A site's pages generated from a list (`/posts/{slug}`, `/{page}` for `/`): the Gate finds the page, and the
     /// record says which languages each URL was written in
     fn listed_site(path: &str) -> Found {
         match path {
-            "/" => Found::Listed(PageLangs::EVERY),
-            _ if path.strip_prefix("/posts/").is_some_and(|slug| !slug.is_empty() && !slug.contains('/')) => Found::Listed(PageLangs::EVERY),
-            "/only-ja" => Found::Listed(PageLangs::only(1 << 1)),
+            "/" => Found::Listed(PageLangs::EVERY, ()),
+            _ if path.strip_prefix("/posts/").is_some_and(|slug| !slug.is_empty() && !slug.contains('/')) => Found::Listed(PageLangs::EVERY, ()),
+            "/only-ja" => Found::Listed(PageLangs::only(1 << 1), ()),
             _ => Found::Nothing,
         }
     }
