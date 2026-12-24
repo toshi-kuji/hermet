@@ -117,7 +117,7 @@ To run a site locally, `hermet dev` needs nothing more: it downloads the pinned 
 
 Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet dev` serves every sample without them). Building, static generation included, and deploying do not use them:
 
-- Node.js 22.12 or later (required by Wrangler 4.172.1; tested with v26) and Wrangler 4.172.1 (run it with `npx wrangler@4.172.1`; no sample has a `package.json` any more)
+- Node.js 22.19 or later (required by Wrangler 4.177.0; tested with v26) and Wrangler 4.177.0 (run it with `npx wrangler@4.177.0`; no sample has a `package.json` any more)
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -503,7 +503,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
 ```
 
 - It runs the same build output a deploy sends, on workerd, the runtime Cloudflare runs Workers on. Neither Node.js nor Wrangler is used, and nothing is sent to Cloudflare: the D1 and KV IDs in `cloudflare.rs` are not used.
-- workerd is one pinned version (1.20261216.1, the one Wrangler 4.176.0 ships). The local comparison tests for Static Assets, R2, D1 and KV use responses recorded with Wrangler 4.172.1. Updating workerd leaves those recordings unchanged. The first run downloads its package for your OS and CPU from the npm registry to the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/workerd/<version>/`; `%LOCALAPPDATA%` on Windows), checks its SHA-256 against the value in the CLI, and unpacks the executable with `tar`. To use a workerd already on the machine (offline, or a CI cache), set `HERMET_WORKERD_BIN` to it. Run on Linux x86-64, macOS arm64 and Windows x86-64 (GitHub's runners; `.github/workflows/cli-os.yml`, started by hand, runs the CLI's tests, the shop on `hermet dev` and the two comparison tests on the last two); the other two packages (Linux arm64, macOS x86-64) are pinned by hash and were not run.
+- workerd is one pinned version (1.20261217.1, the one Wrangler 4.177.0 ships). The local comparison tests for Static Assets, R2, D1 and KV use responses recorded with Wrangler 4.177.0. Updating workerd leaves those recordings unchanged. The first run downloads its package for your OS and CPU from the npm registry to the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/workerd/<version>/`; `%LOCALAPPDATA%` on Windows), checks its SHA-256 against the value in the CLI, and unpacks the executable with `tar`. To use a workerd already on the machine (offline, or a CI cache), set `HERMET_WORKERD_BIN` to it. Run on Linux x86-64, macOS arm64 and Windows x86-64 (GitHub's runners; `.github/workflows/cli-os.yml`, started by hand, runs the CLI's tests, the shop on `hermet dev` and the two comparison tests on the last two); the other two packages (Linux arm64, macOS x86-64) are pinned by hash and were not run.
 - What stands in for Cloudflare, each a small script the CLI hands to workerd (`crates/hermet-cli/src/dev/`):
   - **Public files** (`.hermet/public`, the pages of static generation included): answered before the Worker, as Static Assets does with its default settings. A page's `index.html` answers its folder's URL (`/notes/hello/`), and the other spellings of the same page (`/notes/hello`, `/notes/hello/index.html`) get a 307 to it. `_redirects` is applied first (static and pattern rules, the statuses 301, 302, 303, 307, 308, and 200 for another file's content); a rule that breaks a limit is left out and listed at start. `_headers` rules (patterns with `*` and `:name`) are added to every answer given here. These follow the asset worker of the Wrangler version Hermet is tested with: `crates/hermet-cli/tests/front/run.sh` compares 291 answers with the ones that Wrangler gave (its oddities included: a pattern with two `*`, or with a `:name` that begins another `:name`, matches nothing there and here; here it is listed at start). Not here: `ETag` and `If-None-Match`.
   - **D1**: each binding is a database in workerd's own SQLite, kept in `.hermet/dev/<mode>/state`. For each binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied at start, in the same order and with the same history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file changed after it was applied stops the start; `--fresh` begins again. What a Worker gets back from the binding (`exec`, `all`, `run`, `first`, `raw`, `batch`; the value types; the errors and their words; a failed batch leaves nothing) is as Wrangler's local D1 gives it: `crates/hermet-cli/tests/d1/run.sh` compares 55 answers with the ones that Wrangler gave.
@@ -541,7 +541,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
 # A site created with hermet new (configured in cloudflare.rs; no package.json, so the version Hermet is tested with is named here).
 # Wrangler has no file of its own to find: the build writes one per mode, and you pass it
 hermet build                                                       # builds mode default and writes .hermet/wrangler/default.json
-npx wrangler@4.172.1 dev --config .hermet/wrangler/default.json    # run in the site folder; serves http://localhost:8787 (--port to change)
+npx wrangler@4.177.0 dev --config .hermet/wrangler/default.json    # run in the site folder; serves http://localhost:8787 (--port to change)
 
 ```
 
