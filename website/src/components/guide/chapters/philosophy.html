@@ -1,64 +1,30 @@
-<!-- Getting started: Design philosophy (/guide/philosophy). The chapter title is the page's <h1>; headings here start at <h2>. The README has a short version of the same principles: change both. -->
-<p>This chapter explains why Hermet works the way it does. It is for developers who are deciding whether Hermet suits their site, and for contributors who are proposing a change. You do not need it to build your first site.</p>
-<p>Principles 1 to 3 say what comes first when goals compete. Principles 4 to 8 show what follows from them. They are what Hermet aims for, not a list of guarantees, so each one also says what it costs or where it stops.</p><h2 id="readability">1. Readability over brevity</h2><p>Code should say what it does to someone who knows programming and has never seen Hermet. A few extra words are worth it when they show who is responsible for what, where data goes, or what is protected.</p>
-<p><strong>In Hermet:</strong> every page explicitly declares how it is rendered and cached.</p><x-code class="doc-code"><pre><code class="language-rust"><span class="c1">// Rendered on request, cached for 300 seconds</span>
-<span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/products/&#123;id}"</span><span class="p">,</span><span class="w"> </span><span class="n">product</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span><span class="p">::</span><span class="n">Ttl</span><span class="p">(</span><span class="mi">300</span><span class="p">)))</span>
-<span class="c1">// Generated when the site is built</span>
-<span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/about"</span><span class="p">,</span><span class="w"> </span><span class="n">about</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">prerender</span><span class="p">())</span></code></pre></x-code><p>There is no default. A page without this choice does not compile, so nobody has to remember a hidden rule when they read the manifest.</p>
-<p><strong>What it costs:</strong> a small site can need more lines than it would in a framework that makes these choices for you.</p><h2 id="people-and-ai">2. Built for people and AI agents, with people in control</h2><p>A developer or an AI agent that opens a Hermet site for the first time should be able to tell where a feature belongs and how to write it. You can write a site yourself, or let an agent write it.</p>
-<p>As AI takes on more implementation work, it becomes even more important that people can understand, verify and change the result.</p>
-<p>Just as the Rust compiler catches many programming mistakes, Hermet uses its architecture, types and build-time checks to catch mistakes in web development. The goal is to let developers spend more time on ideas, design and decisions that require human judgment.</p>
-<p><strong>In Hermet:</strong></p><ul>
-<li>Pages are in <code>src/pages/</code> and components are in <code>src/components/</code>. The build refuses HTML anywhere else in <code>src/</code>.</li>
-<li>The type of a function's argument shows what the function can do. A Server Island can take <code>context::ServerIsland</code>, which has no method to log a visitor out or to purge the cache.</li>
-<li><code>hermet new</code> writes a short text for AI agents, <code>AGENTS.md</code>, into the site. It says what is different from other frameworks.</li>
-</ul><p>The checks are the same whether a person or an agent wrote the code.</p>
-<p><strong>Where it stops:</strong> the checks find specific mistakes. They do not tell you whether the site does what you wanted. That is still for a person to judge.</p><h2 id="security">3. Security comes first</h2><p>When security conflicts with convenience, with shorter code or with a common pattern, Hermet chooses security. Where possible, the protection is in the architecture, the types or the build, so that it does not depend on someone remembering it.</p>
-<p><strong>In Hermet:</strong> Hermet generates a Content Security Policy (CSP) at build time. Inline scripts are authorized by their hashes, so the browser can block unexpected inline scripts. This has a price: a template cannot have an attribute such as <code>onclick</code>, and a Client Island cannot use <code>innerHTML</code>.</p>
-<p><strong>Where it stops:</strong> Hermet protects the parts it controls. Your own code still decides who may change an order or see an invoice.</p>
-<p>Read more: <a href="/security">Security</a>.</p><h2 id="shared-and-personal">4. Separate shared and personal content</h2><p>Decide which parts of a page visitors can share, and which parts depend on the visitor. Give each part only the data it needs.</p>
-<p><strong>In Hermet:</strong> the Shared Renderer makes a product page from shared data. The function that loads the page receives no session and no cookies. The Gate reads the session, renders the visitor's cart as a Server Island, and sends it in the same response. Workers Cache can reuse the product page, and the cart stays out of that cache.</p>
-<p><strong>Where it stops:</strong> if a site writes personal data into a table that its shared pages read, Hermet cannot tell. The site decides which data is shared.</p>
-<p>Read more: <a href="/guide/what">What Hermet is</a> and <a href="/guide/how">How it works</a>.</p><h2 id="early-errors">5. Catch errors as early as possible</h2><p>Check a rule as soon as the information it needs is there. Say where the problem is and how to fix it.</p><div class="doc-table" role="region" tabindex="0" aria-label="When a mistake is found"><table>
-<thead>
-<tr>
-<th scope="col">When</th><th scope="col">What is found, for example</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td data-label="When">The code is compiled</td>
-<td data-label="What is found, for example">A template field with a misspelled name, or a page's <code>load</code> that asks for the request</td>
-</tr>
-<tr>
-<td data-label="When">The site is built</td>
-<td data-label="What is found, for example">Two routes with the same shape, or a link to a heading that a Markdown page does not have</td>
-</tr>
-<tr>
-<td data-label="When">Before a deploy sends anything</td>
-<td data-label="What is found, for example">A queue that the Worker receives from and <code>cloudflare.rs</code> does not name</td>
-</tr>
-<tr>
-<td data-label="When">A request arrives</td>
-<td data-label="What is found, for example">A visitor who may not see the page</td>
-</tr>
-</tbody>
-</table></div><p>The same idea applies inside a request. The session cookie carries a message authentication code (MAC), which only the site can make. The Gate checks the MAC before it looks up the session in Workers KV. If the MAC is wrong, the visitor is a guest, and no session is looked up.</p>
-<p><strong>Where it stops:</strong> some mistakes are found only when the site runs. The README lists the known ones at the end of <a href="https://github.com/toshi-kuji/hermet#mistakes-the-build-catches">Mistakes the build catches</a>.</p><h2 id="server-state">6. Keep authoritative state on the server</h2><p>The browser should hold what the site can afford to lose: an open menu, a selected tab, text that is not sent yet. Saved data, permissions and decisions belong on the server.</p>
-<p><strong>In Hermet:</strong> a form that changed something answers with a redirect, and the browser gets the next page from the server. There is no second copy in the browser to keep in line with the server, so most sites need no client-side store.</p>
-<p><strong>Where it stops:</strong> offline use, several people editing at the same time, and large editors do need state in the browser. Hermet has no store for them. A Client Island can hold that state.</p>
-<p>Read more: <a href="/guide/state">Where state lives</a>.</p><h2 id="the-web">7. Use what the web already has</h2><p>Hermet builds on HTML, CSS, HTTP and what browsers can do. Use links to move between pages, forms to send data, and CSS for how things look. Add JavaScript where it makes the page clearly better. What you know about the web should stay useful here, and what you learn here should be useful elsewhere.</p>
-<p><strong>In Hermet:</strong></p><ul>
-<li>A template is an HTML file.</li>
-<li>A Client Island is a Custom Element, which is a standard of the web.</li>
-<li>A form can work without JavaScript, also when its input is not accepted and the page is shown again.</li>
-</ul><p><strong>Where it stops:</strong> a Server Island needs a small script, which Hermet adds, to move its HTML into place. Without JavaScript, the visitor sees what the page itself has in that place.</p>
-<p>Read more: <a href="/guide/client">Components that run in the browser</a> and <a href="/guide/forms">Forms, APIs, and cache purge</a>.</p><h2 id="optional-features">8. Optional features stay optional</h2><p>A new feature in Hermet should cost as little as possible for a site that does not use it. The cost is in configuration, dependencies, generated code, the size of the Wasm file, and work at run time.</p>
-<p><strong>In Hermet:</strong> support for several languages is behind the Cargo feature <code>locales</code>, which is off by default. When multilingual support was introduced, we measured its impact on existing single-language sites, both with and without the feature enabled. See <a href="https://github.com/toshi-kuji/hermet/pull/397">the measurements</a>.</p>
-<p><strong>Where it stops:</strong> the cost is not always zero. A pull request that adds a feature should show what it measured.</p><h2 id="proposing-a-change">When you propose a change</h2><p>These questions follow from the principles:</p><ul>
-<li>Can someone who does not know Hermet tell what the code does?</li>
-<li>Does each part receive only the data and the operations it needs?</li>
-<li>What is the earliest step that can find a mistake in using it, and what does the message say?</li>
-<li>What does it cost a site that does not use it, and how was that measured?</li>
-<li>If it makes something less convenient, which protection is the reason?</li>
+<!-- The README summarizes this chapter. Keep the two in sync. -->
+<p>Two people open the same product page. They see the same description and price, but each sees a different cart. How much of the page can we safely reuse?</p>
+
+<h2 id="readability">Code that is easy to follow</h2>
+<p>When we open a site for the first time, we want to see which pages it caches and for how long. That's why we put the caching choice next to the route, even when a default would save a few words.</p>
+<p id="people-and-ai">Whether a person or an AI agent wrote the code, we'd like the next person who reads it to be able to follow the data from the request to the page.</p>
+
+<h2 id="shared-and-personal">Shared pages and personal content</h2>
+<p id="security">We wanted to make it harder to put someone's cart in a shared cache by mistake. The code that renders the <a href="/guide/what">shared page</a> never receives the visitor's session. A <a href="/guide/server">Server Island</a> uses the session to render the cart separately. Both arrive in the <a href="/guide/how">same response</a>.</p>
+<p>That separation is one of the <a href="/security">security measures</a> built into Hermet. The site still decides which data is safe to share.</p>
+
+<h2 id="early-errors">Finding mistakes early</h2>
+<p>When we rename a heading on a Markdown page, it's easy to miss a link to it on another page. We <a href="https://github.com/toshi-kuji/hermet#mistakes-the-build-catches">check those links at build time</a> so we can fix them while the edit is fresh in our minds.</p>
+
+<h2 id="the-web">Building on the web</h2>
+<p id="server-state">We use ordinary <a href="/guide/forms">HTML forms</a> for actions like adding a product to a cart. The server saves the change and the browser follows a redirect. With the <a href="/guide/state">cart on the server</a>, we have one copy to keep up to date.</p>
+<p>For interactions like opening a cart preview, we can add a little JavaScript in a <a href="/guide/client">Client Island</a>.</p>
+
+<h2 id="optional-features">Keeping small sites small</h2>
+<p>A site with a single contact form may never need a cart or a second language. When we add a feature, we look at what it adds to a site that leaves it off, from extra setup to the size of the Worker.</p>
+
+<h2 id="proposing-a-change">Questions we keep in mind</h2>
+<p>When we consider a change to Hermet, we try to ask ourselves a few questions.</p>
+<ul>
+<li>Would the code make sense to someone new to Hermet?</li>
+<li>Does each part have access only to what it needs?</li>
+<li>Could a mistake be caught earlier?</li>
+<li>What does this cost a site that doesn't use it?</li>
+<li>Is the added complexity worth the benefit?</li>
 </ul>

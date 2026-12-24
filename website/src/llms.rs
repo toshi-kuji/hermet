@@ -116,7 +116,7 @@ enum Node {
 /// The tags of the chapters, each with the attributes it may carry. An attribute's value is not restricted here; the
 /// ones that change the output (`class` of `<div>`, `data-lang`, `href`) are read where they are used.
 const TAGS: [(&str, &[&str]); 20] = [
-    ("p", &[]),
+    ("p", &["id"]),
     ("h2", &["id"]),
     ("h3", &["id"]),
     ("ul", &[]),
@@ -462,6 +462,7 @@ mod tests {
 
     #[test]
     fn paragraphs_headings_and_inline_markup() {
+        assert_eq!(md(r#"<p id="security">A paragraph with a bookmark.</p>"#), "A paragraph with a bookmark.");
         assert_eq!(md("<!-- note -->\n<p>Run <code>hermet check</code>, then\n  <strong>read</strong> it.</p><h2 id=\"a\">1. Build</h2><h3>More</h3>"), "Run `hermet check`, then **read** it.\n\n### 1. Build\n\n#### More");
         // Markdown's own characters in text stay text; in code they are written as they are
         assert_eq!(md("<p>a*b_c [d] &lt;e&gt; <code>&lt;x-a&gt; *b*</code></p>"), "a\\*b\\_c \\[d\\] \\<e> `<x-a> *b*`");
