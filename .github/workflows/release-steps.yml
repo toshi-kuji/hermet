@@ -14,6 +14,7 @@ on:
     branches: [main]
     paths: &release-paths
       - ".github/workflows/release.yml"
+      - ".github/workflows/website.yml"
       - ".github/workflows/publish-crate.yml"
       - ".github/workflows/release-steps.yml"
       - ".github/workflows/release-checks.yml"

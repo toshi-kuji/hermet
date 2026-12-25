@@ -220,8 +220,7 @@ for name in syntax config build cli; do
   if ! grep -Fxq "    needs: $needs" <<< "$call" ||
      ! grep -Fxq "    uses: ./.github/workflows/publish-crate.yml" <<< "$call" ||
      ! grep -Fxq "      crate: hermet-$name" <<< "$call" ||
-     ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call" ||
-     ! grep -Fxq '      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}' <<< "$call"; then
+     ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call"; then
     echo "FAIL  release chain at hermet-$name"; failed=1
   fi
   previous=$name
@@ -248,12 +247,42 @@ if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fxq '    needs: verify' <<< "$publish" &&
    grep -Fq 'VERIFIED_SHA256: ${{ needs.verify.outputs.checksum }}' <<< "$publish" &&
    [ "$(grep -c 'secrets\.' "$one")" = 1 ] &&
-   grep -Fq 'secrets.CARGO_REGISTRY_TOKEN' <<< "$publish" &&
    grep -Fq 'publish-crates.sh publish "$CRATE"' <<< "$publish"; then
   echo "ok    separate runners for builds, tagging and uploads"
 else
   echo "FAIL  check the release jobs, permissions and checksum handoff"; failed=1
 fi
+
+# A called workflow reads its environment secret in the job that needs it.
+# Deployment branch policies themselves are configured in GitHub Settings.
+website="$here/../workflows/website.yml"
+deploy=$(job "$website" deploy)
+if ! grep -Eq '^[[:space:]]*secrets:' "$workflow" "$one" "$website" &&
+   grep -Fxq '    uses: ./.github/workflows/website.yml' <<< "$(job "$workflow" website)" &&
+   grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$deploy" &&
+   grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$publish"; then
+  echo "ok    reusable workflows publish on dispatch without forwarded secrets"
+else
+  echo "FAIL  check the reusable workflows and their triggers"; failed=1
+fi
+
+check_environment() {
+  local file=$1 id=$2 environment=$3 mapping=$4 body
+  body=$(job "$file" "$id")
+  if [ "$(grep -c '^    environment:' "$file")" = 1 ] &&
+     [ "$(grep -Ec 'secrets(\.|\[)' "$file")" = 1 ] &&
+     grep -Fq "github.ref == 'refs/heads/main'" <<< "$body" &&
+     grep -Fxq "    environment: $environment" <<< "$body" &&
+     grep -Fxq "          $mapping" <<< "$body"; then
+    echo "ok    $id on main uses $environment"
+  else
+    echo "FAIL  check the environment and token mapping for $id in $file"; failed=1
+  fi
+}
+cargo_mapping='CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
+check_environment "$workflow" release crates-io "$cargo_mapping"
+check_environment "$one" publish crates-io "$cargo_mapping"
+check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}'
 
 # Re-running a failed smoke check must leave publication alone and unblock the website only on success.
 smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
