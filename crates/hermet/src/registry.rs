@@ -407,6 +407,10 @@ pub struct Revoked {
 }
 
 impl Record {
+    pub(crate) fn knows_session(&self, id: &str) -> bool {
+        self.sessions.contains_key(id)
+    }
+
     /// Registers a handshake of a session, before the site's function runs. The registration is good for one
     /// connection on this route, for 30 seconds.
     pub fn register(&mut self, now_ms: u64, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Result<Registered, Refused> {
@@ -829,6 +833,12 @@ impl Record {
             Origin::Operation(id) => operations.contains_key(id) || (o.by_alarm && !o.expired),
             Origin::Session(id) => sessions.contains_key(id),
         });
+        // Pending notices own their destinations. Keep the end itself until expiry
+        // so a registration cannot revive it, including after reading an older record.
+        for session in self.sessions.values_mut().filter(|s| s.ended) {
+            session.rooms.clear();
+            session.entered.clear();
+        }
         let (registrations, open) = (&self.registrations, &self.open);
         self.sessions.retain(|id, s| {
             // A closing that was given up is still answered for as long as an operation ID is: 24 hours from then
@@ -904,6 +914,31 @@ mod tests {
     fn connected(record: &mut Record, now: u64, session: &str, name: &str) -> u64 {
         let registered = record.register(now, session, T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
         record.use_registration(now, registered.number, &room(name), LIFE).unwrap().number
+    }
+
+    #[test]
+    fn pruning_ended_rooms_preserves_denial_notices_and_operation_retries() {
+        let mut record = Record::default();
+        connected(&mut record, T0, "s", "a");
+        connected(&mut record, T0, "other", "b");
+        let end = record.end_session(T0, "s", T0 + HOUR);
+        let old = serde_json::to_string(&record).unwrap();
+        let mut record: Record = serde_json::from_str(&old).unwrap();
+        record.prune(T0, HOUR);
+        assert!(record.rooms_of("s").is_empty());
+        assert!(record.sessions["s"].entered.is_empty());
+        assert_eq!(record.rooms_of("other"), [room("b")]);
+        assert_eq!(record.session_closing("s"), end);
+        assert!(record.knows_session("s"));
+        assert_eq!(record.register(T0, "s", T0, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+
+        let id = op(T0, 1);
+        let revoked = record.revoke(T0, &id, T0).unwrap();
+        assert!(record.to_store(T0, T0 + STORE_RETRY_FIRST_MS));
+        record.prune(T0, HOUR);
+        assert!(record.rooms_of("other").is_empty());
+        assert_eq!(record.revoke(T0 + 1, &id, T0 + 1).unwrap(), revoked);
+        assert_eq!(record.storing(), Some((T0, 0)));
     }
 
     #[test]
