@@ -699,6 +699,18 @@ with Dev("default") as dev:
               (before, got, after, more))
         watcher.close()
 
+    # A room upgraded with old attachments still reports the connection's departure.
+    watcher, _ = member("rollout", login("watcher"))
+    leaving, hello = member("rollout", login("leaving"))
+    fault("rollout", "legacy-attachment:" + hello["connection"])
+    notify("members", "rollout", text="after rollout")
+    ok, got = closed_with(leaving, 4401)
+    expected = {"kind": "left", "connection": hello["connection"], "user": "leaving"}
+    lines = [watcher.line(), watcher.line()] + lines_for(watcher, 0.5)
+    check("a legacy connection closes before delivery and reports exactly one departure",
+          ok and lines.count(expected) == 1, (got, lines))
+    watcher.close()
+
     # Permission ends when the room confirms, even while the close handshake is pending.
     for case, code in (("remove", 4403), ("logout", 4401)):
         name = "closing-" + case

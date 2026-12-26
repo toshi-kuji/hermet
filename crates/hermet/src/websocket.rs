@@ -764,6 +764,18 @@ fn refused_connection(kept: &Kept, declared: &[Member], allowed: Option<&[Member
     }
 }
 
+// Only the handshake has an HTTP status. A room on an older Worker version may
+// need to catch up with the Gate before it can confirm a newly added key.
+fn refusal_status(code: u16, kept: &Kept, newest: impl FnOnce() -> Option<u32>) -> u16 {
+    if code != WEBSOCKET_CLOSE_SESSION_ENDED {
+        return 403;
+    }
+    match kept.member.as_ref().and_then(|member| member.key_number) {
+        Some(number) if newest().is_none_or(|available| number > available) => 503,
+        _ => 401,
+    }
+}
+
 impl RoomInner {
     fn refused(&self, kept: &Kept) -> Option<u16> {
         refused_connection(kept, &self.members, self.entry.only_for.as_deref(), |number| runtime::cookie_key(&self.env, number).is_some())
@@ -1474,7 +1486,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
             runtime::plain(503, "Service Unavailable")
         }
         _ if status == 503 => {
-            console_warn!("WebSocket handshake at {path} refused: the room's object does not have the route {:?} on, or could not ask the record of the user's connections; 503", entry.id);
+            console_warn!("WebSocket handshake at {path} refused: the room could not confirm access to route {:?} on this version (503)", entry.id);
             runtime::plain(503, "Service Unavailable")
         }
         _ => {
@@ -2040,6 +2052,18 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             let fault = req.text().await?;
+            // Model an attachment written before the room stored key numbers.
+            if let Some(id) = fault.strip_prefix("legacy-attachment:") {
+                for ws in self.state.get_websockets() {
+                    let Some(mut kept) = self.kept_of(&ws).filter(|kept| kept.id == id) else { continue };
+                    let Some(member) = Rc::make_mut(&mut kept).member.as_mut() else { continue };
+                    member.key_number = None;
+                    let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+                    ws.serialize_attachment(text)?;
+                    return Response::empty();
+                }
+                return Response::error("Not Found", 404);
+            }
             let failed_clear = fault.strip_prefix("failed-clear:");
             if let Some(id) = failed_clear.or_else(|| fault.strip_prefix("connection-error:")) {
                 for ws in self.state.get_websockets() {
@@ -2096,7 +2120,8 @@ impl WebSocketRoomObject {
                     return Response::error("Invalid connection metadata", 422);
                 };
                 if let Some(code) = room.refused(&read) {
-                    return Response::error("Access changed", if code == WEBSOCKET_CLOSE_SESSION_ENDED { 401 } else { 403 });
+                    let status = refusal_status(code, &read, || runtime::newest_cookie_key(&room.env).ok().map(|(number, _)| number));
+                    return Response::error(if status == 503 { "Service Unavailable" } else { "Access changed" }, status);
                 }
                 let pair = WebSocketPair::new()?;
                 match &read.member {
@@ -2269,9 +2294,8 @@ impl WebSocketRoomObject {
         let (Some((room, route)), Some(kept)) = (self.room(), kept) else {
             return Ok(());
         };
-        if room.refused(&kept).is_some() {
-            return Ok(());
-        }
+        // Cleanup belongs to the connection that opened. take_closed already claimed its
+        // departure exactly once, and ClosedConnection has no reply method.
         if let Err(e) = route.closed(room.clone(), kept).await {
             console_error!("WebSocket route {:?}, room {:?}: the callback for a closed connection failed: {e}", room.route_id, &*room.name);
         }
@@ -2392,6 +2416,18 @@ mod tests {
         assert_eq!(decode_connection(None, &legacy).as_deref(), Some(json));
         assert!(decode_connection(Some("wrong=1"), &legacy).is_none());
         assert!(decode_connection(Some("kept=a&kept=b"), &url).is_none());
+    }
+
+    #[test]
+    fn an_older_room_postpones_the_handshake_for_a_newer_key() {
+        let mut kept = test_member("c", "s", "t", 1, 100, 2);
+        kept.member.as_mut().unwrap().key_number = Some(2);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(1)), 503);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || None), 503);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(3)), 401);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_REMOVED, &kept, || panic!()), 403);
+        kept.member.as_mut().unwrap().key_number = None;
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || panic!()), 401);
     }
 
     #[test]
