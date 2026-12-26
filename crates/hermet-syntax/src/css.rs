@@ -627,14 +627,10 @@ fn blank_strings_and_comments(css: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            q @ (b'"' | b'\'') => {
-                let start = i;
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i = (i + 1).min(b.len());
-                blank(start, i);
+            b'"' | b'\'' => {
+                let end = string_end(b, i).unwrap_or(b.len());
+                blank(i, end);
+                i = end;
             }
             b'/' if b[i..].starts_with(b"/*") => {
                 let end = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
@@ -658,6 +654,21 @@ pub struct UrlRef {
     pub font: bool,
 }
 
+// Return the byte after the closing quote. Escaped line endings continue the string.
+fn string_end(b: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'\\' if b[i..].starts_with(b"\\\r\n") => i += 3,
+            b'\\' => i += 2,
+            b'\n' | b'\r' | 0x0c => return None,
+            _ if c == b[start] => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 /// Finds every `url(…)`, each with whether it is inside a top-level `@font-face { … }` (a font) or not (an image).
 /// Only the quoted form is read; an unquoted `url(` is an error. What the path may be is the caller's check: the build
 /// rewrites it to a file in `static/` (`rewrite_static_urls`), so fonts and images are served from the same site (plan 11.2).
@@ -676,8 +687,8 @@ pub fn static_urls(css: &str) -> Result<Vec<UrlRef>, String> {
                 i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
                 continue;
             }
-            q @ (b'"' | b'\'') => {
-                let end = css[i + 1..].find(q as char).map_or(b.len(), |e| i + 1 + e + 1);
+            b'"' | b'\'' => {
+                let end = string_end(b, i).unwrap_or(b.len());
                 prelude.push_str(&css[i..end]);
                 i = end;
                 continue;
@@ -748,8 +759,8 @@ pub fn split_font_faces(css: &str) -> (String, String) {
                 i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
                 continue;
             }
-            q @ (b'"' | b'\'') => {
-                i = css[i + 1..].find(q as char).map_or(b.len(), |e| i + 1 + e + 1);
+            b'"' | b'\'' => {
+                i = string_end(b, i).unwrap_or(b.len());
                 continue;
             }
             b'{' => depth += 1,
@@ -831,20 +842,9 @@ fn bracket_problem(css: &str) -> Option<(usize, String)> {
                 i += 2;
                 continue;
             }
-            q @ (b'"' | b'\'') => {
-                let start = i;
-                i += 1;
-                loop {
-                    match b.get(i) {
-                        None | Some(b'\n') => return Some((start, "unclosed string".into())),
-                        Some(b'\\') => i += 2,
-                        Some(&c) if c == q => {
-                            i += 1;
-                            break;
-                        }
-                        _ => i += 1,
-                    }
-                }
+            b'"' | b'\'' => {
+                let Some(end) = string_end(b, i) else { return Some((i, "unclosed string".into())) };
+                i = end;
                 continue;
             }
             b'/' if b[i..].starts_with(b"/*") => {
@@ -1126,8 +1126,7 @@ impl<'a> Reader<'a> {
             }
             match c {
                 b'"' | b'\'' => {
-                    let Some(e) = self.s[self.i + 1..].find(c as char) else { return Err(self.err("unclosed string")) };
-                    self.i += 1 + e + 1;
+                    self.i = string_end(self.b, self.i).ok_or_else(|| self.err("unclosed string"))?;
                 }
                 b'/' if self.b[self.i..].starts_with(b"/*") => {
                     let Some(e) = self.s[self.i + 2..].find("*/") else { return Err(self.err("unclosed comment")) };
@@ -1298,8 +1297,7 @@ fn strip_strings_and_comments(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'"' | b'\'' => {
-                let q = b[i] as char;
-                i = s[i + 1..].find(q).map_or(b.len(), |e| i + 1 + e + 1);
+                i = string_end(b, i).unwrap_or(b.len());
                 out.push_str("\"\"");
             }
             b'/' if b[i..].starts_with(b"/*") => i = s[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2),
@@ -1385,8 +1383,7 @@ fn remove_comments(s: &str) -> Result<String, String> {
     while i < b.len() {
         match b[i] {
             b'"' | b'\'' => {
-                let q = b[i] as char;
-                let end = s[i + 1..].find(q).map_or(b.len(), |e| i + 1 + e + 1);
+                let end = string_end(b, i).ok_or("unclosed string")?;
                 out.push_str(&s[i..end]);
                 i = end;
             }
@@ -1413,9 +1410,12 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0i32;
     let mut quote: Option<u8> = None;
+    let mut escaped = false;
     let mut start = 0;
     for (i, &c) in b.iter().enumerate() {
         match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(c),
@@ -1722,11 +1722,14 @@ fn names_class_of(compound: &str, classes: &BTreeSet<String>) -> bool {
     }
     let b = compound.as_bytes();
     let mut quote: Option<u8> = None;
+    let mut escaped = false;
     let mut depth = 0usize;
     let mut k = 0;
     while k < b.len() {
         let c = b[k];
         match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(c),
@@ -1756,9 +1759,12 @@ fn names_class_of(compound: &str, classes: &BTreeSet<String>) -> bool {
 fn compound_end(sel: &str, start: usize) -> usize {
     let b = sel.as_bytes();
     let mut quote: Option<u8> = None;
+    let mut escaped = false;
     let mut depth = 0usize;
     for (k, &c) in b.iter().enumerate().skip(start) {
         match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(c),
@@ -1775,9 +1781,12 @@ fn compound_end(sel: &str, start: usize) -> usize {
 fn paren_end(sel: &str, open: usize) -> Option<usize> {
     let b = sel.as_bytes();
     let mut quote: Option<u8> = None;
+    let mut escaped = false;
     let (mut depth, mut square) = (0usize, 0usize);
     for (k, &c) in b.iter().enumerate().skip(open + 1) {
         match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(c),
@@ -1796,8 +1805,11 @@ fn paren_end(sel: &str, open: usize) -> Option<usize> {
 fn attr_end(sel: &str, open: usize) -> Option<usize> {
     let b = sel.as_bytes();
     let mut quote: Option<u8> = None;
+    let mut escaped = false;
     for (k, &c) in b.iter().enumerate().skip(open + 1) {
         match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(c),
@@ -2463,6 +2475,28 @@ mod tests {
         assert!(s.css.contains("url(\"img/a.png\") repeat") && s.css.contains("URL( 'img/b.svg' )"), "{}", s.css);
         let out = rewrite_static_urls(&s.css, &|p, font| (!font && p.starts_with("img/")).then(|| format!("/static/{p}"))).unwrap();
         assert!(out.contains("url(\"/static/img/a.png\") repeat") && out.contains("url(\"/static/img/b.svg\")"), "{out}");
+    }
+
+    #[test]
+    fn blanking_keeps_offsets_across_escaped_line_endings() {
+        for newline in ["\n", "\r\n"] {
+            let css = format!("\"a\\{newline}b\\\"c\" @import");
+            let plain = blank_strings_and_comments(&css);
+            assert_eq!(plain.find('\n'), css.find('\n'));
+            assert_eq!(plain.find("@import"), css.find("@import"));
+            assert!(plain.trim_start().starts_with("@import"));
+            assert!(check_of_folder(&format!("\"a{newline}b\""), "test.css").is_err());
+        }
+    }
+
+    #[test]
+    fn escaped_quotes_keep_the_string_boundary() {
+        let value = r#"content: "a\"b, { text }"; color: red"#;
+        assert_eq!(strip_strings_and_comments(value), r#"content: ""; color: red"#);
+        assert_eq!(remove_comments(value).unwrap(), value);
+        assert_eq!(split_top_level_commas(value), [value]);
+        scope(r#"<style>.c{content:"a\"b"; color:red}</style><p class="c">"#).unwrap();
+        assert!(scope(r#"<style>.c{content:"a\"b"; color:red !important}</style><p class="c">"#).unwrap_err().msg.contains("!important"));
     }
 
     #[test]
