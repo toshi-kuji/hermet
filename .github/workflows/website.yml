@@ -56,7 +56,8 @@ on:
       - ".github/workflows/website.yml"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
-  # The deploy job reads its own environment secret for both entry points.
+  # Release must pass the secret by name. Both entry points use the website-production
+  # environment on the deploy job to resolve its value.
   workflow_call:
     secrets:
       WEBSITE_CLOUDFLARE_API_TOKEN:
