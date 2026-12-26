@@ -16,8 +16,6 @@ hermet dev</code></pre>
 // clipboard is refused, the text is selected instead.
 customElements.define("x-copy-code", class extends HTMLElement {
   #observer = null;
-  #cancel = null;
-  #scrollable = false;
 
   connectedCallback() {
     if (!this.dataset.ready) {
@@ -57,13 +55,8 @@ customElements.define("x-copy-code", class extends HTMLElement {
     }
     const pre = this.querySelector("pre");
     if (!pre) return;
-    this.#scrollable = pre.hasAttribute("data-scrollable");
     const sync = () => {
-      if (!this.isConnected) return;
-      const scrollable = pre.scrollWidth > pre.clientWidth;
-      if (scrollable === this.#scrollable) return;
-      this.#scrollable = scrollable;
-      if (scrollable) {
+      if (pre.scrollWidth > pre.clientWidth) {
         pre.setAttribute("tabindex", "0");
         pre.setAttribute("role", "region");
         pre.setAttribute("aria-label", "Getting started commands");
@@ -75,38 +68,16 @@ customElements.define("x-copy-code", class extends HTMLElement {
         pre.removeAttribute("data-scrollable");
       }
     };
-    const schedule = () => {
-      if (this.#cancel || !this.isConnected) return;
-      const run = () => {
-        this.#cancel = null;
-        sync();
-      };
-      if (typeof requestAnimationFrame === "function") {
-        const id = requestAnimationFrame(run);
-        this.#cancel = () => cancelAnimationFrame(id);
-      } else if (typeof queueMicrotask === "function") {
-        let active = true;
-        this.#cancel = () => { active = false; };
-        queueMicrotask(() => { if (active) run(); });
-      } else {
-        const id = setTimeout(run, 0);
-        this.#cancel = () => clearTimeout(id);
-      }
-    };
-    this.#cancel?.();
-    this.#cancel = null;
-    schedule();
+    sync();
     if (typeof ResizeObserver !== "undefined") {
       this.#observer?.disconnect();
-      this.#observer = new ResizeObserver(schedule);
+      this.#observer = new ResizeObserver(sync);
       this.#observer.observe(pre);
     }
-    document.fonts?.ready?.then(() => { if (this.isConnected) schedule(); });
+    document.fonts?.ready?.then(() => { if (this.isConnected) sync(); });
   }
 
   disconnectedCallback() {
-    this.#cancel?.();
-    this.#cancel = null;
     this.#observer?.disconnect();
     this.#observer = null;
   }
