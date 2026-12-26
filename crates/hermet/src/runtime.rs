@@ -343,7 +343,7 @@ pub(crate) fn random_16() -> Result<[u8; 16]> {
 /// The value of the session key of this number (the secret `HERMET_SESSION_KEY_<number>`), when the Worker has one
 /// in the form `hermet deploy` makes. A value in another form is not a key: a short one typed in by hand would make
 /// MACs that can be guessed.
-fn cookie_key(env: &Env, number: u32) -> Option<String> {
+pub(crate) fn cookie_key(env: &Env, number: u32) -> Option<String> {
     use worker::js_sys::Reflect;
     let value = Reflect::get(env, &JsValue::from(hermet_syntax::session_key_name(number))).ok()?.as_string()?;
     hermet_syntax::session_key_value_ok(&value).then_some(value)
@@ -426,7 +426,7 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
     let SessionKvValues { text, ended, revoked } = extract_session_kv_values(values, &keys[0], &keys[1], &keys[2]).map_err(|e| Error::RustError(e.to_string()))?;
     // The cookie's ID, made once (nothing below waits): what is learned of its session is written into it, and it
     // is handed on behind one pointer, from one place
-    let mut cookie = CookieId { id: id.to_string(), stored: false, logged_out: false, tag: tag.to_string(), times: None, signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)) };
+    let mut cookie = CookieId { key_number: parsed.key, id: id.to_string(), stored: false, logged_out: false, tag: tag.to_string(), times: None, signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)) };
     // A logged-out ID is not accepted even if the session was written back (plan 7.3). Its ID is kept all the same:
     // a logout sent again asks the record of the user's WebSocket connections for the state of the closing, which
     // the earlier logout may not have told (Issue #308). The tag is the cookie's, which the MAC covers
@@ -483,6 +483,7 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
 /// ordinary state of a cookie whose session has expired (KV drops it at its TTL), and the rare one of a session created
 /// elsewhere a moment ago.
 pub(crate) struct CookieId {
+    pub(crate) key_number: u32,
     pub(crate) id: String,
     stored: bool,
     /// The ID has its logout marker: an earlier logout (or a login that replaced the session) retired it. The
@@ -10173,12 +10174,12 @@ mod tests {
 
     #[test]
     fn closing_uses_the_stored_owner_even_when_the_cookie_is_refused() {
-        let mut cookie = CookieId { id: "session".into(), stored: true, tag: crate::user_tag("other"), logged_out: false, times: None, signed_expires_ms: None };
+        let mut cookie = CookieId { key_number: 1, id: "session".into(), stored: true, tag: crate::user_tag("other"), logged_out: false, times: None, signed_expires_ms: None };
         assert!(!cookie.bind_owner("owner"));
         assert_eq!(cookie.tag, crate::user_tag("owner"));
         assert_eq!(cookie.id, "session");
 
-        let mut matching = CookieId { id: "another".into(), stored: true, tag: crate::user_tag("owner"), logged_out: false, times: None, signed_expires_ms: None };
+        let mut matching = CookieId { key_number: 1, id: "another".into(), stored: true, tag: crate::user_tag("owner"), logged_out: false, times: None, signed_expires_ms: None };
         assert!(matching.bind_owner("owner"));
         assert_eq!(matching.tag, crate::user_tag("owner"));
     }
