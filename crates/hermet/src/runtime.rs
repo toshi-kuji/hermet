@@ -510,6 +510,10 @@ impl CookieId {
 /// Starts and ends sessions and changes settings. Used from `Deps::sessions`.
 #[derive(Clone)]
 pub struct SessionCtl {
+    // Fixed before site code can look up membership. Shared by all clones in a handler.
+    decision_ms: u64,
+    // This number can postpone logout, never identify a session or authorize a write.
+    unchecked_key: Option<u32>,
     cfg: Option<std::rc::Rc<Sessions>>,
     env: Env,
     /// The request's cookie: its session ID, whether KV showed a session stored under it, its user tag and the
@@ -534,6 +538,24 @@ pub struct SessionCtl {
     /// For Hermet's own tests: which write of a logout fails in this request (see `test_marker_fault`). 0: none
     #[cfg(feature = "test-faults")]
     marker_fault: std::rc::Rc<std::cell::Cell<u8>>,
+}
+
+fn code_requested_ms(expires: u64, minutes: u32) -> u64 {
+    expires.saturating_sub(u64::from(minutes) * 60).saturating_mul(1000)
+}
+
+fn session_start_ms(decision_ms: u64, own_revocation: Option<u64>) -> u64 {
+    own_revocation.map_or(decision_ms, |at| decision_ms.max(at.saturating_add(1)))
+}
+
+// The same deadline governs the KV value, the signed expiry and the browser cookie.
+// A revocation issued here can advance created by a millisecond across a second boundary.
+fn session_deadline(created_ms: u64, ttl_secs: u64, now: u64) -> u64 {
+    (created_ms / 1000).min(now).saturating_add(ttl_secs)
+}
+
+fn awaiting_key(number: u32, newest: Option<u32>) -> bool {
+    newest.is_none_or(|available| number > available)
 }
 
 impl SessionCtl {
@@ -716,11 +738,11 @@ impl SessionCtl {
         // session that nobody could use
         let (key_number, key) = newest_cookie_key(&self.env).map_err(|why| Reject::Internal(Error::RustError(format!("session: {why}"))))?;
         let id = crate::session_id_from(&random_16()?);
-        let expires = now_secs() + ttl_secs;
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
         // can get the same millisecond. The marker means "anything created at or before this time is invalid", so create it 1 ms after the marker
         let revoked_at = self.revoked.borrow().iter().filter(|(u, _)| *u == user.id).map(|(_, at)| *at).max();
-        let created = revoked_at.map_or(now_ms(), |at| now_ms().max(at + 1));
+        let created = session_start_ms(self.decision_ms, revoked_at);
+        let expires = session_deadline(created, ttl_secs, now_secs());
         let stored = StoredSession {
             user: user.id.clone(),
             member: member.name().to_string(),
@@ -751,7 +773,9 @@ impl SessionCtl {
         };
         *self.started.borrow_mut() = Some(id.clone());
         let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key, stored.expires);
-        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32), told))
+        // Account for time spent saving the session and retiring its predecessor.
+        let remaining = stored.expires.saturating_sub(now_secs());
+        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(remaining as u32), told))
     }
 
     /// Ends the sessions a `start` replaces: the one of the request's cookie, and the one an earlier `start` made
@@ -775,7 +799,7 @@ impl SessionCtl {
     /// The marker is what ends the ID: if it cannot be placed, this fails. The deletion after it only frees the stored
     /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
     /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
-    /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
+    /// cookie. KV deletes have an allowance of their own (see `end`).
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
     ///
@@ -793,7 +817,7 @@ impl SessionCtl {
     /// Tells the record of the user's WebSocket connections that the cookie's session has ended, and answers the
     /// state of the closing with, while it is pending, the value that goes on with it. The record closes the
     /// session's connections and gives no new permission for it; where a room does not confirm, the record tries
-    /// again by itself. A site without a WebSocket route, in a mode that keeps neither class, has no such connection:
+    /// again by itself. A deployment with neither class has no record to contact:
     /// `Complete`, and nothing is called.
     ///
     /// An ID KV did not show (`!cookie.stored`) is told as well (2026-12-12; before, the record ended it only if a
@@ -808,12 +832,12 @@ impl SessionCtl {
     /// An ID with its logout marker (`cookie.logged_out`) is told as well (Issue #308; before, a logout sent again
     /// for it answered `Complete` without asking). The marker is written before the record is told, so the earlier
     /// logout may have ended without telling it, or the record may still miss a room's confirmation. It is told
-    /// as the end of a session KV showed, which it was: the record ends it if it does not have it yet, and answers
+    /// as the end of a session with a durable marker: the record ends it if it does not have it yet, and answers
     /// the state it has otherwise (a call that changes nothing writes nothing). Its expiry is the one the cookie
     /// carries, or, for a cookie of the form of before, the latest a session can last.
     async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<Told, Reject> {
-        // A Worker without the rooms' class holds no connection (one that has the record alone as well)
-        let Some(hooks) = self.websockets.filter(|hooks| hooks.rooms) else {
+        // Tell the record even when this deployment has no room binding.
+        let Some(hooks) = self.websockets else {
             return Ok((crate::Closing::Complete, None));
         };
         // The last moment at which the session could be used; for one KV did not show, the expiry the cookie
@@ -823,14 +847,13 @@ impl SessionCtl {
             (None, Some(signed_ms)) => (signed_ms, true),
             (None, None) => (crate::unseen_end_until_ms(now_ms()), false),
         };
-        // A logged-out ID is told as the end of a session KV showed: the logout marker is written only for one
-        // (`retire`), so it is not counted among the ends of sessions KV did not show
+        // A retry with a durable logout marker can finish notifying the record.
         let unseen = !cookie.stored && !cookie.logged_out;
         let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, unseen, signed).await;
         let Ok(closing) = closing else {
             // The ID is not logged: it may be a credential
             console_warn!(
-                "session: logout with an ID KV does not show here: the record of this user's WebSocket connections already keeps {} ends of sessions KV did not show, and keeps no more. The end is not recorded, so the logout fails and the cookie is kept: it can be sent again (once KV shows the session here, its logout is not one of these). Many of these lines are logouts with made-up cookies",
+                "session: logout with an ID KV does not show here: the record of this user's WebSocket connections already keeps {} ends of sessions KV did not show, and keeps no more. The end is not recorded, so the logout fails and the cookie is kept: it can be sent again (once KV shows the session here, its logout is not one of these). Retry when capacity becomes available",
                 crate::registry::UNSEEN_ENDS_MAX
             );
             return Err(Reject::TooManyRequests);
@@ -841,32 +864,35 @@ impl SessionCtl {
     /// Writes the marker a room reads for a session that has ended (`ended_ref_key`): what a room's own check of the
     /// session store closes the session's connections by, whether or not the record of the user's connections was
     /// told.
-    async fn mark_for_rooms(&self, id: &str) -> std::result::Result<(), Reject> {
+    async fn mark_for_rooms(&self, id: &str, ttl: u64) -> std::result::Result<(), Reject> {
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 1 {
             return Err(Reject::Internal(Error::RustError("test fault: the marker for the rooms is not written".into())));
         }
-        self.kv()?.put(&crate::ended_ref_key(&crate::session_ref(id)), "1").map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)
+        self.kv()?.put(&crate::ended_ref_key(&crate::session_ref(id)), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
     }
 
     /// Retires an ID: the logout marker, then the deletion of the stored session.
     ///
     /// `for_rooms`: the ID can have WebSocket connections (it is the cookie's, not one started in this request). On
-    /// a site whose Worker has Hermet's two WebSocket classes, the marker a room reads (`ended_ref_key`) is then
+    /// deployments with different bindings a room can still be active, so its marker is always
     /// written first. First, because a failure fails the logout: if the room's marker fails, nothing has changed
     /// and the logout can be sent again; if the logout marker fails after it, the session is still accepted and a
     /// room closes its connections, and the logout sent again writes both. The other order could leave a session
     /// the Gate refuses whose connections no room would ever learn of, with no cookie left to send the logout again.
     async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
         let kv = self.kv()?;
-        if for_rooms && self.websockets.is_some_and(|hooks| hooks.rooms) {
-            self.mark_for_rooms(id).await?;
+        let ttl = self.cookie.as_deref().filter(|cookie| cookie.id == id && !cookie.stored)
+            .and_then(|cookie| cookie.signed_expires_ms)
+            .map_or_else(crate::marker_ttl_secs, |ms| kv_ttl(ms / 1000).min(crate::marker_ttl_secs()));
+        if for_rooms {
+            self.mark_for_rooms(id, ttl).await?;
         }
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 2 {
             return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
         }
-        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)?;
+        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
         if let Err(e) = self.delete_stored(id).await {
             // The ID is not logged: it is the credential
             console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(&e));
@@ -888,64 +914,19 @@ impl SessionCtl {
     ///
     /// - An ID KV showed a session under is retired: the marker, then the deletion (`retire`). The marker is for a
     ///   settings save (`set`) running at the same time, which could write the deleted session back.
-    /// - An ID KV does not show is deleted, with no logout marker (2026-11-29). Such a session may have been created elsewhere
-    ///   a moment ago and not reached this location yet; the deletion reaches it as any later write does (KV keeps the
-    ///   last write of a key), so a logout soon after a login ends it too. No marker, because anyone can send a cookie of
-    ///   the right form with an ID of their own (the Origin check passes a request with neither `Origin` nor
-    ///   `Sec-Fetch-Site`, as from curl), and a marker for each would be a KV key kept 400 days at no cost to the sender.
-    ///   A deletion leaves nothing. It does cost one KV delete each time, from the delete allowance (not the write
-    ///   allowance a login uses), and a logout needs no login: where a site's login asks for a password, this is the
-    ///   KV operation anyone can cause. Such requests can use the allowance up. A deletion that fails fails the logout
-    ///   (2026-12-12; from 2026-11-29 it was logged and the logout succeeded, with the cookie deleted for a session
-    ///   that, if there was one, was not ended): the deletion is the one thing that ends such a session, and `Ok`
-    ///   says that the session has ended. While the allowance is used up, a logout with an ID KV does not show
-    ///   fails; a session KV shows is ended by its marker, and a login is not affected.
-    ///   On a site with Hermet's two WebSocket classes, the record of the user's WebSocket connections is told of
-    ///   the end first (2026-12-12; see `closing_of`): a handshake of that session that comes after the logout, at
-    ///   a location where KV still shows the session, is then refused. The record keeps the end for the limit of a
-    ///   session's TTL, and 64 such ends for one user.
-    ///
-    /// History: until 2026-11-28 every ID was retired, then for a day only a seen one, which left a session created
-    /// elsewhere a moment ago valid until it expired. Checked on production (2026-11-29): a session put into KV through
-    /// the API after this location had looked its ID up and found nothing was still invisible here, a logout here
-    /// deleted it, and it was never accepted afterwards (before the change it was accepted from 60 s on). Not checked:
-    /// the same with the write made by a Worker at another location (only one location can be reached from here). The marker
-    /// stays only where KV showed the session, so an unseen session that a concurrent settings save writes back after the
-    /// deletion is not ended. `revoke_user` ends a user's sessions without needing to see them.
-    ///
-    /// What fails a logout (the answer is `Err`, no cookie is deleted, and the logout can be sent again):
-    ///
-    /// - For a session KV showed: a marker that could not be written. On a site with Hermet's two WebSocket classes
-    ///   there are two, written in this order: the one a room reads (`ended_ref_key`), then the logout marker.
-    ///   Without the logout marker the session is still accepted, and answering as if it had ended would be wrong.
-    ///   With only the first written, the session is still accepted and its rooms close its connections (a new
-    ///   connection of it is closed at its room's next check too) until the logout is sent again and writes both.
-    /// - For an ID KV does not show, on a site with the two classes: the end could not be recorded. Either the
-    ///   record of the user's WebSocket connections did not answer **and** the marker for the rooms, written in
-    ///   that one case, could not be written either; or the record already keeps as many ends of sessions KV did
-    ///   not show as it keeps for one user (429). The end would then be written nowhere that closes or refuses a
-    ///   connection of the session. Nothing was changed in KV: the key is deleted after the record has the end.
-    /// - For an ID KV does not show, on every site: the key could not be deleted. A session created elsewhere a
-    ///   moment ago would still be accepted where KV shows it, so the logout is not confirmed. On a site without
-    ///   the two classes nothing was changed. On a site with them, what was done before the deletion stays, and
-    ///   which of these it was is not in the error:
-    ///   - the record answered (`Complete` or `Pending`, had the call succeeded): it has the end, gives the session
-    ///     no new connection and has told its rooms; a room's confirmation can still be missing;
-    ///   - the record did not answer (`Unrecorded`): the marker for the rooms is in KV, so a room's own check closes
-    ///     the session's connections, and the record is not known to have the end.
-    ///   So the session can lose its WebSocket connections while the Gate still accepts it. The value for
-    ///   `retry_session_disconnect` is not given with an `Err`: the logout sent again tells the record again, then
-    ///   deletes the key (or writes the markers, where KV shows the session by then).
-    ///
-    /// What does not fail it: a deletion of the stored session that fails after the marker of a session KV showed
-    /// is written (`retire`), and a record that does not answer while the marker for the rooms is written
-    /// (`Unrecorded`, below).
+    /// - When KV has not yet shown the session, a verified cookie with an expiry gets both markers
+    ///   for its remaining lifetime (at least 60 seconds). Legacy cookies without expiry require a
+    ///   successful deletion instead. The room marker also reaches rooms on a different deployment.
+    /// - If the key number is newer than this Worker knows, logout returns Unavailable without clearing
+    ///   the cookie. Retry once the new session key has reached this Worker.
+    /// - A failed marker write fails logout. After both writes, a failed deletion is logged and the
+    ///   markers still apply. KV propagation can delay visibility at other locations.
     ///
     /// On a site with a WebSocket route, the session's connections are closed as well: the end is told to the record
     /// of the user's connections, which gives no new permission for the session and tells the rooms. This call
     /// answers nothing about that closing; [`SessionCtl::end_with_disconnect`] does. When the record does not answer
-    /// (it is tried three times), the session is ended all the same and the log says so as an error (except in the
-    /// one case above in which the logout fails). The session's
+    /// (it is tried three times), the session is ended all the same and the log records the delivery failure if the
+    /// markers were stored. The session's
     /// connections are then closed by their rooms' own check of the session store, before a room next sends to one
     /// (see `Unrecorded` at `end_with_disconnect`); a site that must know, or that wants them closed at once, calls
     /// `end_with_disconnect`, which answers `Unrecorded` then, with the value to call again with.
@@ -984,6 +965,13 @@ impl SessionCtl {
             self.retire(&started, false).await?;
             self.started.borrow_mut().take();
         }
+        // A pending key applies only to the incoming cookie. It must not prevent retiring
+        // a session we just issued in this handler.
+        if let Some(number) = self.unchecked_key {
+            if awaiting_key(number, newest_cookie_key(&self.env).ok().map(|(key, _)| key)) {
+                return Err(Reject::Unavailable);
+            }
+        }
         let (closing, retry) = match self.cookie.as_deref() {
             // The ID has its logout marker: the session has ended already, and nothing is written in KV. The record
             // is asked for the state of the closing (Issue #308): the earlier logout may have been cut short after
@@ -996,18 +984,28 @@ impl SessionCtl {
                 // `start` retired the ID earlier in this request: the record is asked for the state as it is now
                 None => self.closing_of(cookie).await?,
             },
+            Some(cookie) if cookie.signed_expires_ms.is_some() => {
+                // Reserve space in the record first. A full record leaves the cookie retryable.
+                let told = self.closing_of(cookie).await?;
+                // A verified expiry bounds the markers before the session reaches this location.
+                if !self.cookie_retired.get() {
+                    self.retire(&cookie.id, true).await?;
+                    self.cookie_retired.set(true);
+                }
+                told
+            }
             Some(cookie) => {
                 // An ID KV does not show. The record is told first, and the stored key is deleted last. A logout
                 // that fails before the deletion has changed nothing in KV; one that fails at the deletion can have
                 // left the marker for the rooms (below). Either can be sent again
                 let told = self.closing_of(cookie).await?;
-                // No marker for an ID KV does not show (anyone can send one). The one case with a marker for the
+                // No signed expiry to bound the marker. The one case with a marker for the
                 // rooms: the record did not answer. That is not decided by what a request carries, and without the
                 // marker no room would learn of the end. If the marker cannot be written either, the end is
                 // written nowhere a room or the record reads: the logout fails (2026-12-12; before, it was logged
                 // and the logout succeeded). The cookie stays and the logout can be sent again
                 if told.0 == crate::Closing::Unrecorded {
-                    if let Err(e) = self.mark_for_rooms(&cookie.id).await {
+                    if let Err(e) = self.mark_for_rooms(&cookie.id, crate::marker_ttl_secs()).await {
                         console_error!("session: logout with an ID KV does not show here: the record of the user's WebSocket connections did not answer, and the marker for the rooms could not be written either. The end of the session is written nowhere that closes a connection of it, so the logout fails and the cookie is kept: send the logout again");
                         return Err(e);
                     }
@@ -1045,7 +1043,7 @@ impl SessionCtl {
     /// is nothing left to do. `Unrecorded`: the record did not answer this time either (three tries), so call
     /// again later. `Reject::BadRequest` for text that is not such a value.
     pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
-        let Some(hooks) = self.websockets.filter(|hooks| hooks.rooms) else {
+        let Some(hooks) = self.websockets else {
             return Ok(crate::Closing::Complete);
         };
         (hooks.session_retry)(&self.env, value.as_str()).await.ok_or(Reject::BadRequest)
@@ -2821,6 +2819,8 @@ impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     }
 
     /// For how many minutes a code can be used (default 10; from 1 to 60).
+    /// A session counts from the code request for revocation and expiry. Let outstanding codes
+    /// expire before changing this setting, since the request time is derived from the expiry.
     pub fn minutes(mut self, minutes: u32) -> Self {
         assert!((1..=60).contains(&minutes), "EmailLogin::minutes must be between 1 and 60 (got {minutes})");
         self.minutes = minutes;
@@ -3043,6 +3043,7 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
 async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, locale: L::Current, form: FormData) -> std::result::Result<Redirect, Reject> {
     #[derive(serde::Deserialize)]
     struct Tried {
+        expires: u64,
         address: String,
         tries: u32,
         next: Option<String>,
@@ -3115,9 +3116,12 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     if used.is_empty() {
         return Err(refused(crate::CodeRefused::Gone));
     }
+    // Include the time spent waiting for the code, using the D1 expiry in whole seconds.
+    let mut sessions = deps.sessions().clone();
+    sessions.decision_ms = sessions.decision_ms.min(code_requested_ms(tried.expires, flow.minutes));
     let logged_in = (flow.member)(deps.clone(), tried.address).await?;
     let values: Vec<(&str, &str)> = logged_in.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let session = deps.sessions().start(logged_in.user, logged_in.member, &values).await?;
+    let session = sessions.start(logged_in.user, logged_in.member, &values).await?;
     // `next` is the page the visitor was sent from, with its language: it is kept as it is
     let to = tried.next.as_deref().and_then(crate::LocalUrl::new).unwrap_or_else(|| flow.then_to(L::login_index(locale)));
     let done = Cookie::new(crate::LOGIN_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0);
@@ -7162,6 +7166,7 @@ impl<L: SiteLocale> App<L> {
 
     fn session_ctl(&self, env: &Env, id: Option<std::rc::Rc<CookieId>>, current: Option<Session>) -> SessionCtl {
         SessionCtl {
+            decision_ms: now_ms(), unchecked_key: None,
             cfg: self.core.sessions.clone(), env: env.clone(), cookie: id, websockets: self.core.websocket_hooks, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default(),
             #[cfg(feature = "test-faults")]
             marker_fault: Default::default(),
@@ -7281,6 +7286,8 @@ impl<L: SiteLocale> App<L> {
         let (asks, checks) = (run.clone(), run);
         let mut ask = Form::at(&ask_path, move |ctx: context::Form<Lc>, form| login_ask(asks.clone(), ctx.deps, ctx.locale, form));
         let mut check = Form::at(&code_path, move |ctx: context::Form<Lc>, form| login_check(checks.clone(), ctx.deps, ctx.locale, form));
+        ask.route.access = ask_page.access.as_ref().map(|guard| AccessGuard::new(guard.app));
+        check.route.access = code_page.access.as_ref().map(|guard| AccessGuard::new(guard.app));
         for limit in flow.limits {
             ask = ask.limit(limit);
             check = check.limit(limit);
@@ -8671,7 +8678,11 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         return plain(413, "Payload Too Large");
     };
 
-    let sessions = app.session_ctl(&env, session_id, session.clone());
+    let mut sessions = app.session_ctl(&env, session_id, session.clone());
+    if sessions.cfg.is_some() && sessions.cookie.is_none() {
+        sessions.unchecked_key = cookie_header.as_deref().and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
+            .and_then(crate::parse_session_cookie).map(|cookie| cookie.key);
+    }
     let for_islands = (session.clone(), cookie_header.clone(), access.clone());
     let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access }, session, body);
     // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
@@ -10351,6 +10362,43 @@ mod tests {
     }
 
     /// The login flow is a set of routes: its two pages (GET) and the form behind each (POST), at the pages' paths.
+    #[test]
+    fn login_forms_follow_their_own_pages_access_policy() {
+        let app = App::new(&GENERATED).email_login(login_flow()
+            .ask(login_page("/ask").cloudflare_access(STAFF), ask_refused)
+            .code(login_page("/check"), code_refused));
+        assert!(app.core.forms[0].access.is_some());
+        assert!(app.core.forms[1].access.is_none());
+    }
+
+    #[test]
+    fn session_decisions_precede_the_membership_lookup() {
+        assert_eq!(session_start_ms(100, None), 100);
+        assert_eq!(session_start_ms(100, Some(125)), 126);
+        assert_eq!(session_start_ms(100, Some(90)), 100);
+        assert_eq!(code_requested_ms(700, 10), 100_000);
+    }
+
+    #[test]
+    fn session_expiry_includes_the_wait_for_the_email_code() {
+        let created = code_requested_ms(700, 10);
+        let deadline = session_deadline(created, 86_400, 350);
+        assert_eq!(deadline, 86_500);
+        assert!(!crate::session_expired(deadline, created, 86_400, deadline - 1));
+        assert!(crate::session_expired(deadline, created, 86_400, deadline));
+        // Revoke and start in one handler at the very end of a second.
+        let created = session_start_ms(100_999, Some(100_999));
+        assert_eq!(session_deadline(created, 60, 100), 160);
+    }
+
+    #[test]
+    fn logout_waits_for_a_new_key() {
+        assert!(awaiting_key(2, None));
+        assert!(awaiting_key(2, Some(1)));
+        assert!(!awaiting_key(2, Some(2)));
+        assert!(!awaiting_key(1, Some(2)));
+    }
+
     #[test]
     fn a_login_flow_adds_its_two_pages_and_the_form_behind_each() {
         // The order of ask and code is free, and the top page can be the first page

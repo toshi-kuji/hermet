@@ -76,7 +76,7 @@ pub const LOGIN_ANSWER_SQL: &str = "INSERT INTO hermet_login_answers (login, kin
 /// and the count are one statement: answers at the same moment cannot pass the number together. Nothing comes back for
 /// a request that is unknown, over or out of answers. ?1 the request's key, ?2 now (Unix seconds), ?3 the answers a
 /// request takes.
-pub const LOGIN_TRY_SQL: &str = "UPDATE hermet_logins SET tries = tries + 1 WHERE id = ?1 AND expires > ?2 AND tries < ?3 RETURNING address, tries, next";
+pub const LOGIN_TRY_SQL: &str = "UPDATE hermet_logins SET tries = tries + 1 WHERE id = ?1 AND expires > ?2 AND tries < ?3 RETURNING address, tries, next, expires";
 /// Reads what answers a request in one way. ?1 the request's key, ?2 the kind.
 pub const LOGIN_READ_ANSWER_SQL: &str = "SELECT mac FROM hermet_login_answers WHERE login = ?1 AND kind = ?2";
 /// Uses a request: removes it and says so. Of two right answers at once, one gets the row back and the other nothing.

@@ -133,7 +133,7 @@ with Dev("default") as dev:
     before = keys("")
     status = logout(unseen)
     kept = step("the logout of a session the session KV does not show: the record keeps its end", user, {"calls": 1, "loads": 1, "record_writes": 1, "alarm_writes": 0})
-    check("... answered 200, and it leaves no key in the session KV", status == 200 and keys("") == before, (status, sorted(set(keys("")) ^ set(before))))
+    check("... answered 200, and it leaves both markers in the session KV", status == 200 and len(set(keys("")) - set(before)) == 2, (status, sorted(set(keys("")) ^ set(before))))
     statuses = [logout(unseen) for _ in range(5)]
     repeated = step("the same logout sent five more times: five calls, and nothing is written", user, {"calls": 5, "loads": 5, "saves": 5, "record_writes": 0, "alarm_writes": 0})
     check("... each answered 200, and the record holds one end for them", statuses == [200] * 5 and repeated["stored_bytes"] == kept["stored_bytes"], (statuses, repeated, kept))
