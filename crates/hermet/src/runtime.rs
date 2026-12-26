@@ -10028,7 +10028,7 @@ fn postprocess_owned_html_with_index(
 /// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
 /// Returns `(html, styles_mask)` where `styles_mask` is the hex bitset of `styles` retained in `{hermet:head}`.
 fn postprocess_owned_html(
-    mut html: String,
+    html: String,
     registered: &[&str],
     head: &str,
     scripts: &[hermet_syntax::ElementScript],
@@ -10036,25 +10036,8 @@ fn postprocess_owned_html(
     lazy_head: Option<hermet_syntax::LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> std::result::Result<(String, String), String> {
-    let (owned_or_len, styles_mask) = {
-        let out = hermet_syntax::postprocess_rendered_html_with_lazy(&html, registered, head, scripts, styles, lazy_head, canonical)?;
-        let owned_or_len = match out.html {
-            std::borrow::Cow::Borrowed(borrowed) => {
-                debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
-                Err(borrowed.len())
-            }
-            std::borrow::Cow::Owned(owned) => Ok(owned),
-        };
-        (owned_or_len, out.styles_mask)
-    };
-    let html = match owned_or_len {
-        Ok(owned) => owned,
-        Err(len) => {
-            html.truncate(len);
-            html
-        }
-    };
-    Ok((html, styles_mask))
+    let index = hermet_syntax::PostprocessIndex::new(head, scripts, styles, lazy_head);
+    postprocess_owned_html_with_index(html, registered, &index, canonical)
 }
 
 fn shared_renderer_message(message: &str) -> String {

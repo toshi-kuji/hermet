@@ -399,356 +399,7 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     lazy_head: Option<LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> Result<PostprocessedHtml<'a>, String> {
-    use std::borrow::Cow;
-
-    let b = html.as_bytes();
-    let n = b.len();
-
-    let mut last_body_close: Option<usize> = None;
-    let mut template_depth = 0usize;
-
-    // For check_head_placement (matches mask_html(html, true, false))
-    let mut head_open_any: Option<usize> = None;
-    let mut head_close_any: Option<usize> = None;
-    let mut first_body_in_head_any: Option<usize> = None;
-    let mut template_opens_in_head: Vec<usize> = Vec::new();
-    let mut template_closes_in_head: Vec<usize> = Vec::new();
-    let mut noscript_opens_in_head: Vec<usize> = Vec::new();
-    let mut noscript_closes_in_head: Vec<usize> = Vec::new();
-
-    // For insert_canonical (matches mask_html(html, true, true) + prerender::scan)
-    let mut canon_head_open: Option<usize> = None;
-    let mut canon_head_close: Option<usize> = None;
-    let mut has_canonical_link = false;
-    let mut head_raw_text_end = 0usize;
-
-    // For check_islands (matches data_islands: mask_html(html, false, true))
-    let mut islands: Vec<(usize, &'a str)> = Vec::new();
-
-    // For drop_unused_scripts (matches start tags outside comments, attributes, and <script>/<style> bodies)
-    let track_scripts = !head.is_empty() && !scripts.is_empty();
-    let mut first_used_pos: Vec<usize> = if track_scripts { vec![usize::MAX; scripts.len()] } else { Vec::new() };
-    let mut remaining_scripts = if track_scripts { scripts.len() } else { 0 };
-
-    // Collect scoped style uses with the same scanner as used_class_tokens, including classes in templates.
-    let track_styles = !head.is_empty() && !styles.is_empty();
-    let mut style_first_used_pos: Vec<usize> = if track_styles { vec![usize::MAX; styles.len()] } else { Vec::new() };
-    let mut remaining_styles = if track_styles { styles.len() } else { 0 };
-
-    // Track whether any lazy custom element start tag, data-island placeholder, or <script type="module"> appears in the page.
-    let track_lazy = !head.is_empty() && lazy_head.is_some();
-    let mut lazy_first_used_pos = usize::MAX;
-    let mut data_island_first_pos = usize::MAX;
-    let mut module_script_positions: Vec<usize> = Vec::new();
-
-    let mut cur_tag_start = 0usize;
-    let mut want_data_island = false;
-    let mut want_script_type = false;
-    let mut want_canonical_link = false;
-    let mut seen_rel = false;
-
-    scan_html(html, |ev| {
-        match ev {
-            HtmlEvent::EndTag { pos, name, ended: true } => {
-                if name.eq_ignore_ascii_case("body") {
-                    last_body_close = Some(pos);
-                } else if name.eq_ignore_ascii_case("head") {
-                    if head_open_any.is_some() && head_close_any.is_none() {
-                        head_close_any = Some(pos);
-                    }
-                    if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
-                        canon_head_close = Some(pos);
-                    }
-                } else if name.eq_ignore_ascii_case("template") {
-                    if head_open_any.is_some() && head_close_any.is_none() {
-                        template_closes_in_head.push(pos);
-                    }
-                    template_depth = template_depth.saturating_sub(1);
-                } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
-                    noscript_closes_in_head.push(pos);
-                }
-            }
-            HtmlEvent::StartTag { pos, name, ended } => {
-                if ended {
-                    if name.eq_ignore_ascii_case("head") {
-                        if head_open_any.is_none() {
-                            head_open_any = Some(pos);
-                        }
-                        if template_depth == 0 && canon_head_open.is_none() {
-                            canon_head_open = Some(pos);
-                        }
-                    } else if name.eq_ignore_ascii_case("body") {
-                        if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
-                            first_body_in_head_any = Some(pos);
-                        }
-                    } else if name.eq_ignore_ascii_case("template") {
-                        if head_open_any.is_some() && head_close_any.is_none() {
-                            template_opens_in_head.push(pos);
-                        }
-                    } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
-                        noscript_opens_in_head.push(pos);
-                    }
-
-                    if remaining_scripts > 0 {
-                        for (idx, script) in scripts.iter().enumerate() {
-                            if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
-                                first_used_pos[idx] = pos;
-                                remaining_scripts -= 1;
-                                if remaining_scripts == 0 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if track_lazy && lazy_first_used_pos == usize::MAX {
-                        if let Some(lazy) = lazy_head {
-                            if lazy.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
-                                lazy_first_used_pos = pos;
-                            }
-                        }
-                    }
-                }
-                cur_tag_start = pos;
-                want_data_island = template_depth == 0;
-                want_script_type = track_lazy && ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
-                want_canonical_link = canonical.is_some()
-                    && !has_canonical_link
-                    && template_depth == 0
-                    && canon_head_open.is_some()
-                    && canon_head_close.is_none()
-                    && pos >= head_raw_text_end
-                    && name.eq_ignore_ascii_case("link");
-                seen_rel = false;
-            }
-            HtmlEvent::Attr { name, value } => match value {
-                None => {
-                    if want_data_island && data_island_first_pos == usize::MAX && name.eq_ignore_ascii_case("data-island") {
-                        data_island_first_pos = cur_tag_start;
-                    }
-                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
-                        seen_rel = true;
-                    }
-                }
-                Some(val) => {
-                    if remaining_styles > 0 && name.eq_ignore_ascii_case("class") {
-                        for token in html[val.clone()].split_ascii_whitespace() {
-                            for (idx, style) in styles.iter().enumerate() {
-                                if style_first_used_pos[idx] == usize::MAX && style.classes.contains(&token) {
-                                    style_first_used_pos[idx] = cur_tag_start;
-                                    remaining_styles -= 1;
-                                }
-                            }
-                            if remaining_styles == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    if want_data_island && name.eq_ignore_ascii_case("data-island") {
-                        if data_island_first_pos == usize::MAX {
-                            data_island_first_pos = cur_tag_start;
-                        }
-                        islands.push((cur_tag_start, &html[val.clone()]));
-                    }
-                    if want_script_type && name.eq_ignore_ascii_case("type") && html[val.clone()].trim().eq_ignore_ascii_case("module") {
-                        module_script_positions.push(cur_tag_start);
-                        want_script_type = false;
-                    }
-                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
-                        seen_rel = true;
-                        if rel_has_canonical(&html[val]) {
-                            has_canonical_link = true;
-                        }
-                    }
-                }
-            },
-            HtmlEvent::StartTagEnd { pos, name, end } => {
-                if name.eq_ignore_ascii_case("template") {
-                    template_depth += 1;
-                } else if canonical.is_some()
-                    && !has_canonical_link
-                    && template_depth == 0
-                    && canon_head_open.is_some()
-                    && canon_head_close.is_none()
-                    && pos >= head_raw_text_end
-                {
-                    if let Some(raw_name) = head_raw_text_name(name) {
-                        let raw_end = find_end_tag_ci_or_eof(b, raw_name, end).unwrap_or(n);
-                        head_raw_text_end = head_raw_text_end.max(raw_end);
-                    }
-                }
-            }
-            HtmlEvent::Comment { .. } | HtmlEvent::RawText { .. } | HtmlEvent::EndTag { ended: false, .. } => {}
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-
-    let cut_end = last_body_close.unwrap_or(n);
-    let cut_html = &html[..cut_end];
-
-    // 1. Check Server Island placeholders against registrations (discarding any at or after cut_end)
-    let found_islands: Vec<&str> = islands.into_iter().filter(|(pos, _)| *pos < cut_end).map(|(_, v)| v).collect();
-    check_found_islands(&found_islands, registered)
-        .map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
-
-    // 2. Check {hermet:head} placement (when head is non-empty)
-    let head_pos = if head.is_empty() {
-        None
-    } else {
-        let mut matches = cut_html.match_indices(head);
-        let at = match (matches.next(), matches.next()) {
-            (None, _) => {
-                return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is missing. Write {hermet:head} inside <head>".into());
-            }
-            (Some((at, _)), None) => at,
-            (Some(_), Some(_)) => {
-                let count = 2 + matches.count();
-                return Err(format!(
-                    "the Hermet head ({{hermet:head}}: JS and CSS) is not where it can take effect: {{hermet:head}} appears {count} times. Write it exactly once inside <head>"
-                ));
-            }
-        };
-        let Some(head_open) = head_open_any.filter(|&p| p < cut_end) else {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: <head> is missing. Write {hermet:head} inside <head>".into());
-        };
-        let Some(head_close) = head_close_any.filter(|&p| p < cut_end) else {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: </head> is missing. Close <head> with </head> before <body>".into());
-        };
-        if first_body_in_head_any.is_some_and(|body| body < head_close) {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: <body> appears inside <head>. Close <head> with </head> before <body>".into());
-        }
-        if !(head_open < at && at < head_close) {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is outside <head>. Write it inside <head>".into());
-        }
-        let tmpl_opens = template_opens_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        let tmpl_closes = template_closes_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        if tmpl_opens > tmpl_closes {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is inside <template>. Scripts do not run there, so write it directly under <head>".into());
-        }
-        let ns_opens = noscript_opens_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        let ns_closes = noscript_closes_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        if ns_opens > ns_closes {
-            return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is inside <noscript>. Scripts do not run there, so write it directly under <head>".into());
-        }
-        Some(at)
-    };
-
-    // 3. Validate canonical placement (when canonical URL is present)
-    let canon_insert = match canonical {
-        Some(url) => {
-            let head_pair = canon_head_open
-                .filter(|&p| p < cut_end)
-                .and_then(|_| canon_head_close.filter(|&p| p < cut_end));
-            let Some(close) = head_pair else {
-                return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
-            };
-            if has_canonical_link {
-                return Err("the page already has <link rel=\"canonical\"> in its <head>, and the site declares its public origin, so Hermet writes one too. Take it out of the template; to name another URL for this page, use Page::canonical".into());
-            }
-            Some((close, url))
-        }
-        None => None,
-    };
-
-    // 4. Prune unused ElementScript, PageStyle, and LazyHead tags from {hermet:head} and record retained PageStyle links
-    let mut pruned_head: Option<String> = None;
-    let mut retained_style_bytes: Vec<u8> = Vec::new();
-    if head_pos.is_some() && (track_scripts || track_styles || track_lazy) {
-        if track_scripts {
-            for (idx, script) in scripts.iter().enumerate() {
-                if first_used_pos[idx] >= cut_end {
-                    let current = pruned_head.get_or_insert_with(|| head.to_string());
-                    let tag = script.head_tag();
-                    if let Some(pos) = current.find(&tag) {
-                        current.replace_range(pos..pos + tag.len(), "");
-                    }
-                }
-            }
-        }
-        if track_styles {
-            for (idx, style) in styles.iter().enumerate() {
-                let tag = style.head_tag();
-                if style_first_used_pos[idx] >= cut_end {
-                    let current = pruned_head.get_or_insert_with(|| head.to_string());
-                    if let Some(pos) = current.find(tag) {
-                        current.replace_range(pos..pos + tag.len(), "");
-                    }
-                } else if !tag.is_empty() && head.contains(tag) {
-                    if retained_style_bytes.is_empty() {
-                        retained_style_bytes.resize(styles.len().div_ceil(8), 0u8);
-                    }
-                    retained_style_bytes[idx / 8] |= 1 << (idx % 8);
-                }
-            }
-        }
-        if let Some(lazy) = lazy_head.filter(|_| track_lazy) {
-            let head_at = head_pos.unwrap();
-            let head_end = head_at + head.len();
-            let has_retained_module_script = module_script_positions
-                .iter()
-                .any(|&pos| pos < cut_end && !(head_at <= pos && pos < head_end))
-                || has_module_script(pruned_head.as_deref().unwrap_or(head));
-            let lazy_used = lazy_first_used_pos < cut_end || data_island_first_pos < cut_end || has_retained_module_script;
-            if !lazy_used {
-                if !lazy.loader_tag.is_empty() {
-                    let current = pruned_head.get_or_insert_with(|| head.to_string());
-                    if let Some(pos) = current.find(lazy.loader_tag) {
-                        current.replace_range(pos..pos + lazy.loader_tag.len(), "");
-                    }
-                }
-                if let Some(map_tag) = lazy.prunable_import_map_tag.filter(|t| !t.is_empty()) {
-                    let current = pruned_head.get_or_insert_with(|| head.to_string());
-                    if let Some(pos) = current.find(map_tag) {
-                        current.replace_range(pos..pos + map_tag.len(), "");
-                    }
-                }
-            }
-        }
-        if pruned_head.as_deref() == Some(head) {
-            pruned_head = None;
-        }
-    }
-    let styles_mask = if retained_style_bytes.is_empty() { String::new() } else { hex(&retained_style_bytes) };
-
-    // 5. Single-pass output assembly (or return the cut slice directly when no edits apply)
-    let html = match (head_pos.zip(pruned_head), canon_insert) {
-        (None, None) => Cow::Borrowed(cut_html),
-        (Some((at, page_head)), None) => {
-            let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len());
-            out.push_str(&cut_html[..at]);
-            out.push_str(&page_head);
-            out.push_str(&cut_html[at + head.len()..]);
-            Cow::Owned(out)
-        }
-        (None, Some((close, url))) => {
-            let mut out = String::with_capacity(cut_html.len() + url.len() + 40);
-            out.push_str(&cut_html[..close]);
-            out.push_str("<link rel=\"canonical\" href=\"");
-            escape_xml(url, "&#39;", &mut out);
-            out.push_str("\">");
-            out.push_str(&cut_html[close..]);
-            Cow::Owned(out)
-        }
-        (Some((at, page_head)), Some((close, url))) => {
-            let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + url.len() + 40);
-            if at + head.len() <= close {
-                out.push_str(&cut_html[..at]);
-                out.push_str(&page_head);
-                out.push_str(&cut_html[at + head.len()..close]);
-                out.push_str("<link rel=\"canonical\" href=\"");
-                escape_xml(url, "&#39;", &mut out);
-                out.push_str("\">");
-                out.push_str(&cut_html[close..]);
-                Cow::Owned(out)
-            } else {
-                // Fallback if head somehow spanned across canon_head_close
-                out.push_str(&cut_html[..at]);
-                out.push_str(&page_head);
-                out.push_str(&cut_html[at + head.len()..]);
-                Cow::Owned(insert_canonical(&out, url)?)
-            }
-        }
-    };
-    Ok(PostprocessedHtml { html, styles_mask })
+    PostprocessIndex::new(head, scripts, styles, lazy_head).postprocess(html, registered, canonical)
 }
 
 struct FallbackTags<'a> {
@@ -5995,21 +5646,6 @@ mod tests {
         let legacy = legacy_postprocess(html, registered, head, scripts, canonical);
         let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical).map(|c| c.into_owned());
         assert_eq!(single, legacy, "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}");
-        let direct = postprocess_rendered_html_with_lazy(html, registered, head, scripts, &[], None, canonical);
-        let indexed = PostprocessIndex::new(head, scripts, &[], None).postprocess(html, registered, canonical);
-        match (direct, indexed) {
-            (Ok(d), Ok(i)) => {
-                assert_eq!(i.html.as_ref(), d.html.as_ref(), "PostprocessIndex html mismatch");
-                assert_eq!(i.styles_mask, d.styles_mask, "PostprocessIndex styles_mask mismatch");
-                assert_eq!(
-                    matches!(i.html, std::borrow::Cow::Borrowed(_)),
-                    matches!(d.html, std::borrow::Cow::Borrowed(_)),
-                    "PostprocessIndex Cow::Borrowed status mismatch"
-                );
-            }
-            (Err(d), Err(i)) => assert_eq!(i, d, "PostprocessIndex error mismatch"),
-            (d, i) => panic!("PostprocessIndex result mismatch: direct={:?}, indexed={:?}", d.map(|x| x.html.into_owned()), i.map(|x| x.html.into_owned())),
-        }
     }
 
     fn build_representative_page(target_bytes: usize, head: &str) -> String {
@@ -6282,6 +5918,30 @@ mod tests {
             assert_full_parity(page, registered, &head, &scripts, &[], &styles, Some(lazy));
         }
 
+        // Direct behavioral assertions on the edge-case pages above
+        let idx = PostprocessIndex::new(&head, &scripts, &styles, Some(lazy));
+        let out0 = idx.postprocess_with_extra_scripts(&pages[0].0, &[], &[s_own], None).unwrap();
+        assert!(out0.html.contains(&s_outline.head_tag()) && out0.html.contains(&s_shared_el.head_tag()));
+        assert!(!out0.html.contains(&s_own.head_tag()));
+        assert!(out0.html.contains(&css_a) && out0.html.contains(&css_b) && !out0.html.contains(&css_c));
+        assert!(out0.html.contains(loader_tag) && out0.html.contains(import_map_tag));
+        assert_eq!(out0.styles_mask, "03");
+
+        let out1 = idx.postprocess_with_extra_scripts(&pages[1].0, &[], &[s_own], None).unwrap();
+        assert!(!out1.html.contains(&s_outline.head_tag()) && !out1.html.contains(&s_own.head_tag()));
+        assert!(!out1.html.contains(&css_a) && !out1.html.contains(&css_c));
+        assert!(!out1.html.contains(loader_tag) && !out1.html.contains(import_map_tag));
+        assert_eq!(out1.styles_mask, "");
+
+        let out2 = idx.postprocess_with_extra_scripts(&pages[2].0, &[], &[s_own], None).unwrap();
+        assert!(out2.html.contains(loader_tag) && out2.html.contains(import_map_tag));
+        assert!(out2.html.contains(&css_c) && !out2.html.contains(&css_a));
+        assert_eq!(out2.styles_mask, "04");
+
+        let out5 = idx.postprocess_with_extra_scripts(&pages[5].0, &[], &[s_own], None).unwrap();
+        assert!(matches!(out5.html, std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed when all tags are retained");
+        assert_eq!(out5.styles_mask, "07");
+
         // 2. Duplicate tags in head (single script with tag appearing twice in head, and two scripts with identical tags)
         let dup_head = format!("{}{}{}{}", s_outline.head_tag(), s_outline.head_tag(), css_a, css_a);
         let dup_page_unused = format!("<!doctype html><html><head>{dup_head}</head><body><p>plain</p></body></html>");
@@ -6302,8 +5962,8 @@ mod tests {
         assert_full_parity(&format!("<html><head>{head_div}</head><body><div></div></body></html>"), &[], &head_div, &[s_div], &[], &[], None);
     }
 
-    /// Compares `postprocess_rendered_html_with_lazy` against cached `PostprocessIndex::postprocess` on 50 KB and
-    /// 150 KB HTML pages scaling from 0 to 200 styles (10 classes each) and 0 to 50 scripts (2 custom elements each).
+    /// Compares uncached `postprocess_rendered_html_with_lazy` against cached `PostprocessIndex::postprocess` on 50 KB
+    /// and 150 KB HTML pages scaling from 0 to 200 styles (10 classes each) and 0 to 50 scripts (2 custom elements each).
     /// (run by hand: cargo test --release -p hermet-syntax postprocess_index_scaling_bench -- --ignored --nocapture).
     #[test]
     #[ignore]
