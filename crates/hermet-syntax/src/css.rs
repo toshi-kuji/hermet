@@ -627,14 +627,10 @@ fn blank_strings_and_comments(css: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            q @ (b'"' | b'\'') => {
-                let start = i;
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i = (i + 1).min(b.len());
-                blank(start, i);
+            b'"' | b'\'' => {
+                let end = string_end(b, i).unwrap_or(b.len());
+                blank(i, end);
+                i = end;
             }
             b'/' if b[i..].starts_with(b"/*") => {
                 let end = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
@@ -2479,6 +2475,18 @@ mod tests {
         assert!(s.css.contains("url(\"img/a.png\") repeat") && s.css.contains("URL( 'img/b.svg' )"), "{}", s.css);
         let out = rewrite_static_urls(&s.css, &|p, font| (!font && p.starts_with("img/")).then(|| format!("/static/{p}"))).unwrap();
         assert!(out.contains("url(\"/static/img/a.png\") repeat") && out.contains("url(\"/static/img/b.svg\")"), "{out}");
+    }
+
+    #[test]
+    fn blanking_keeps_offsets_across_escaped_line_endings() {
+        for newline in ["\n", "\r\n"] {
+            let css = format!("\"a\\{newline}b\\\"c\" @import");
+            let plain = blank_strings_and_comments(&css);
+            assert_eq!(plain.find('\n'), css.find('\n'));
+            assert_eq!(plain.find("@import"), css.find("@import"));
+            assert!(plain.trim_start().starts_with("@import"));
+            assert!(check_of_folder(&format!("\"a{newline}b\""), "test.css").is_err());
+        }
     }
 
     #[test]
