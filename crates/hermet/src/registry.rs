@@ -345,6 +345,9 @@ struct Open {
 /// The record of one user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
+    // Older records acquire their tag on the next named request. An alarm may have only an opaque ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_tag: Option<String>,
     /// The last number given out: to a registration, and to each use of one in a room. One count for both, so that
     /// the numbers of uses go up with every call that the record carries out, and no version writes the count back
     /// to an earlier value (a version from before 2026-12-14 gives numbers to registrations alone, from the same
@@ -514,16 +517,50 @@ impl Record {
         notice
     }
 
+    // Keep retry ownership with the original operation. Confirmation, however, covers every
+    // pending session end in scope, including an end initiated by a different request.
     fn fixed(&self, origin: &Origin) -> Fixed {
-        let of_origin = || self.open.iter().filter(|o| &o.origin == origin);
-        let state = if of_origin().any(|o| !o.expired) {
-            Closing::Pending
-        } else if of_origin().next().is_some() {
-            Closing::ExpiredUnconfirmed
-        } else {
-            Closing::Complete
+        let cutoff = match origin {
+            Origin::Operation(id) => self.operations.get(id).and_then(|op| match op.kind {
+                OperationKind::Revoke { at_ms } => Some(at_ms),
+                OperationKind::Disconnect { .. } => None,
+            }),
+            Origin::Session(_) => None,
         };
-        Fixed { notices: of_origin().filter(|o| !o.expired).map(|o| o.notice.clone()).collect(), state }
+        let mut state = Closing::Complete;
+        let mut notices = Vec::new();
+        for open in &self.open {
+            let own = &open.origin == origin;
+            let covered = own || open.notice.sessions.as_ref().is_some_and(|ids| match origin {
+                Origin::Session(id) => ids.contains(id),
+                Origin::Operation(_) => cutoff.is_some_and(|at| ids.iter().any(|id| {
+                    self.sessions.get(id).is_some_and(|session| session.created_ms <= at)
+                })),
+            });
+            if !covered {
+                continue;
+            }
+            if !open.expired {
+                state = Closing::Pending;
+                if own {
+                    notices.push(open.notice.clone());
+                }
+            } else if state == Closing::Complete {
+                state = Closing::ExpiredUnconfirmed;
+            }
+        }
+        Fixed { notices, state }
+    }
+
+    // Caller-supplied IDs require an exact answer on retry. Never evict a live ID for a new one.
+    pub(crate) fn accepts_operation(&self, id: &str, now: u64) -> bool {
+        self.operations.contains_key(id) || self.operations.values().filter(|op| now < op.time_ms + OPERATION_ID_MS).count() < 256
+    }
+
+    // An ordinary revoke_user has no caller-visible ID. Its marker and alarm-driven notices
+    // survive independently of the temporary ID used for transport retries.
+    pub(crate) fn forget_automatic(&mut self, id: &str) {
+        self.operations.remove(id);
     }
 
     /// The end of a session. No registration is given for it from here on, its registrations that were not used are
@@ -1044,6 +1081,59 @@ mod tests {
 
     /// The end of a session reaches every room in which it has a connection, once, and the state is `Pending` until
     /// each has confirmed: a room's confirmation is of the whole notice, not of one socket.
+    #[test]
+    fn overlapping_ends_share_confirmation_but_do_not_resend_each_others_notices() {
+        for revoke_first in [false, true] {
+            let mut record = Record::default();
+            connected(&mut record, T0, "s", "a");
+            let id = op(T0, 1);
+            let (first, second) = if revoke_first {
+                (record.revoke(T0, &id, T0).unwrap().fixed, record.end_session(T0, "s", 0))
+            } else {
+                (record.end_session(T0, "s", 0), record.revoke(T0, &id, T0).unwrap().fixed)
+            };
+            assert_eq!(second.state, Closing::Pending);
+            assert!(second.notices.is_empty());
+            assert_eq!(record.session_closing("unrelated").state, Closing::Complete);
+            let mut expired = record.clone();
+            expired.due(T0 + 24 * HOUR);
+            assert_eq!(expired.operation_closing(&id), Closing::ExpiredUnconfirmed);
+            assert_eq!(expired.session_closing("s").state, Closing::ExpiredUnconfirmed);
+            record.confirmed(first.notices[0].closing);
+            assert_eq!(record.session_closing("s").state, Closing::Complete);
+            assert_eq!(record.operation_closing(&id), Closing::Complete);
+        }
+    }
+
+    #[test]
+    fn ordinary_revocation_keeps_no_history_and_works_at_the_operation_limit() {
+        let mut record = Record::default();
+        for n in 0..=255 {
+            let id = op(T0, n);
+            assert!(record.accepts_operation(&id, T0));
+            record.revoke(T0, &id, T0).unwrap();
+        }
+        let next = op(T0 + 1, 0);
+        assert!(!record.accepts_operation(&next, T0 + 1));
+        assert!(record.accepts_operation(&op(T0, 1), T0 + 1));
+        record.revoke(T0 + 1, &next, T0 + 1).unwrap();
+        record.forget_automatic(&next);
+        assert_eq!(record.revoked_at_ms, Some(T0 + 1));
+        assert_eq!(record.operations.len(), 256);
+        assert!(record.accepts_operation(&next, T0 + OPERATION_ID_MS));
+    }
+
+    #[test]
+    fn records_keep_the_alarm_tag_across_storage_round_trips() {
+        let mut record = Record::default();
+        let old = serde_json::to_string(&record).unwrap();
+        assert!(!old.contains("owner_tag"));
+        record.owner_tag = Some("user-tag".into());
+        let saved = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&saved).unwrap().owner_tag, record.owner_tag);
+        assert!(record.is_empty());
+    }
+
     #[test]
     fn the_end_of_a_session_with_connections_in_two_rooms() {
         let mut record = Record::default();
