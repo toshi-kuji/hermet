@@ -155,6 +155,85 @@ fn section(e: &MarkdownEntry, ja: bool) -> (&str, &str) {
     title.split_once(' ').unwrap_or(("", title))
 }
 
+fn outline(ja: bool) -> &'static str {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if ja {
+            include_str!("../../../docs/beginners-book/ja/contents.md")
+        } else {
+            include_str!("../../../docs/beginners-book/en/contents.md")
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ja;
+        ""
+    }
+}
+
+fn chapter_titles(ja: bool) -> &'static [(&'static str, &'static str)] {
+    static EN: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    static JA: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    let cache = if ja { &JA } else { &EN };
+    cache.get_or_init(|| {
+        outline(ja)
+            .lines()
+            .filter_map(|s| s.strip_prefix("### "))
+            .map(split)
+            .collect()
+    })
+}
+
+// A chapter or the appendices are one contiguous run in contents.md.
+fn folder_of_url(url: &str) -> &str {
+    url.trim_end_matches('/')
+        .rsplit('/')
+        .nth(1)
+        .expect("section in a chapter or appendices")
+}
+
+fn folder(entry: &MarkdownEntry) -> &str {
+    folder_of_url(entry.url())
+}
+
+fn index_folder_ranges<'a>(
+    urls: impl IntoIterator<Item = &'a str>,
+) -> std::collections::HashMap<String, (usize, usize)> {
+    let mut ranges = std::collections::HashMap::new();
+    let mut current: Option<(&str, usize, usize)> = None;
+    for (idx, url) in urls.into_iter().enumerate() {
+        let key = folder_of_url(url);
+        match current {
+            Some((cur_key, start, len)) if cur_key == key => {
+                current = Some((cur_key, start, len + 1));
+            }
+            Some((cur_key, start, len)) => {
+                ranges.entry(cur_key.to_owned()).or_insert((start, len));
+                current = Some((key, idx, 1));
+            }
+            None => {
+                current = Some((key, idx, 1));
+            }
+        }
+    }
+    if let Some((cur_key, start, len)) = current {
+        ranges.entry(cur_key.to_owned()).or_insert((start, len));
+    }
+    ranges
+}
+
+fn folder_ranges(
+    ja: bool,
+    entries: &[MarkdownEntry],
+) -> &'static std::collections::HashMap<String, (usize, usize)> {
+    static EN: std::sync::OnceLock<std::collections::HashMap<String, (usize, usize)>> =
+        std::sync::OnceLock::new();
+    static JA: std::sync::OnceLock<std::collections::HashMap<String, (usize, usize)>> =
+        std::sync::OnceLock::new();
+    let cache = if ja { &JA } else { &EN };
+    cache.get_or_init(|| index_folder_ranges(entries.iter().map(MarkdownEntry::url)))
+}
+
 pub fn page(p: &MarkdownPage<Lang>) -> Book {
     let ja = p.locale() == Lang::Ja;
     let tr = |en: &'static str, jp: &'static str| if ja { jp } else { en };
@@ -163,13 +242,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
     let other = p
         .url_in(if ja { Lang::En } else { Lang::Ja })
         .expect("the book requires all languages");
-    #[cfg(not(target_arch = "wasm32"))]
-    let outline = tr(
-        include_str!("../../../docs/beginners-book/en/contents.md"),
-        include_str!("../../../docs/beginners-book/ja/contents.md"),
-    );
-    #[cfg(target_arch = "wasm32")]
-    let outline = "";
+    let outline = outline(ja);
     let entries = &p.pages()[1..];
     let list = |group: &[MarkdownEntry]| {
         Markup::each(group.iter().map(|e| {
@@ -273,27 +346,14 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             toc,
         })
     } else {
-        // A chapter or the appendices are one contiguous run in contents.md.
-        fn folder(entry: &MarkdownEntry) -> &str {
-            entry
-                .url()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .nth(1)
-                .expect("section in a chapter or appendices")
-        }
         let key = folder(p.entry());
-        let start = entries.iter().position(|e| folder(e) == key).unwrap();
-        let n = entries[start..].iter().take_while(|e| folder(e) == key).count();
+        let &(start, n) = folder_ranges(ja, entries).get(key).unwrap();
         let (chapter, name) = if let Some(num) = key.strip_prefix("chapter-") {
             let num = num.parse::<usize>().expect("numbered chapter directory");
-            split(
-                outline
-                    .lines()
-                    .filter_map(|s| s.strip_prefix("### "))
-                    .nth(num - 1)
-                    .expect("chapter in contents.md"),
-            )
+            chapter_titles(ja)
+                .get(num - 1)
+                .copied()
+                .expect("chapter in contents.md")
         } else {
             (tr("Appendices", "付録"), tr("Reference", "資料集"))
         };
@@ -370,6 +430,7 @@ pub fn prepare() -> std::io::Result<&'static figures::Figures> {
     fs::create_dir_all(&stage)?;
     fs::write(stage.join("style.css"), concat!(include_str!("book.css"), "\n", include_str!("figures.css")))?;
     let mut figures = figures::Figures::default();
+    let mut source_kinds = std::collections::HashMap::new();
     for lang in ["en", "ja"] {
         let root = site.join("../docs/beginners-book").join(lang);
         let out = stage.join(lang);
@@ -391,7 +452,7 @@ pub fn prepare() -> std::io::Result<&'static figures::Figures> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = adapt_body(body).and_then(|body| figures.illustrate(&body, lang)).map_err(|err| {
+            let body = rewrite_body(body, Some((&mut figures, lang)), &mut source_kinds).map_err(|err| {
                 std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
             })?;
             let path = out.join(name);
@@ -422,8 +483,12 @@ fn book_source_ref(site_version: &str) -> &'static str {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn adapt_body(body: &str) -> std::io::Result<String> {
-    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+fn rewrite_body(
+    body: &str,
+    mut figures: Option<(&mut figures::Figures, &str)>,
+    source_kinds: &mut std::collections::HashMap<String, &'static str>,
+) -> std::io::Result<String> {
+    use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
     // Promote print headings by one level. In headings, <h1> and Vec<Book>
     // are literal text. Keep the manuscript's relative source links usable on
@@ -432,7 +497,17 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
     let mut cursor = 0;
     let mut heading = false;
     for (event, range) in Parser::new(body).into_offset_iter() {
+        if !heading && range.start < cursor {
+            continue;
+        }
         match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if !heading && info.as_ref() == "text" =>
+            {
+                if let Some((ref mut figures, lang)) = figures {
+                    figures.replace_figure(body, range, lang, &mut out, &mut cursor)?;
+                }
+            }
             Event::Start(Tag::Link { dest_url, .. }) if !heading => {
                 let path = match (dest_url.strip_prefix("../../../../"), dest_url.strip_prefix("../../practice/")) {
                     (Some(path), _) if path.starts_with("examples/") => path.to_string(),
@@ -443,11 +518,17 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
                 let Some(label) = body[range.clone()].strip_suffix(&format!("({dest_url})")) else {
                     continue;
                 };
-                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&path);
-                let metadata = source.metadata().map_err(|err| {
-                    std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
-                })?;
-                let kind = if metadata.is_dir() { "tree" } else { "blob" };
+                let kind = if let Some(&kind) = source_kinds.get(&path) {
+                    kind
+                } else {
+                    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&path);
+                    let metadata = source.metadata().map_err(|err| {
+                        std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
+                    })?;
+                    let kind = if metadata.is_dir() { "tree" } else { "blob" };
+                    source_kinds.insert(path.clone(), kind);
+                    kind
+                };
                 out.push_str(&body[cursor..range.start]);
                 out.push_str(label);
                 let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
@@ -477,6 +558,11 @@ fn adapt_body(body: &str) -> std::io::Result<String> {
     }
     out.push_str(&body[cursor..]);
     Ok(out)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn adapt_body(body: &str) -> std::io::Result<String> {
+    rewrite_body(body, None, &mut std::collections::HashMap::new())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -538,5 +624,71 @@ mod tests {
         let table: toml::Table = toml::from_str(front).unwrap();
         assert_eq!(table["title"].as_str(), Some(title));
         assert_eq!(table["order"].as_integer(), Some(7));
+    }
+
+    #[test]
+    fn single_pass_rewrites_headings_links_and_figures_including_caption_links() {
+        let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
+        let body = concat!(
+            "### Vec<T> and `<U>`\n\n",
+            "See [login](../../../../examples/login).\n\n",
+            "```text\n",
+            "A → [Send]\n",
+            "```\n\n",
+            "Figure 1-3  Flow in [src](../../practice/src) and [login](../../../../examples/login).\n\n",
+            "#### Next <step>\n",
+        );
+        let mut figures = figures::Figures::default();
+        let mut source_kinds = std::collections::HashMap::new();
+        let out = rewrite_body(body, Some((&mut figures, "en")), &mut source_kinds).unwrap();
+        let expected = format!(
+            concat!(
+                "## Vec&lt;T> and `<U>`\n\n",
+                "See [login](https://github.com/toshi-kuji/hermet/tree/{rev}/examples/login).\n\n",
+                "![A → \\[Send\\]](/figures/en-1-3.svg)\n\n",
+                "**Figure 1-3** Flow in [src](https://github.com/toshi-kuji/hermet/tree/{rev}/docs/beginners-book/practice/src) ",
+                "and [login](https://github.com/toshi-kuji/hermet/tree/{rev}/examples/login).\n\n",
+                "### Next &lt;step>\n",
+            ),
+            rev = revision,
+        );
+        assert_eq!(out, expected);
+        assert_eq!(source_kinds.len(), 2);
+        assert_eq!(source_kinds.get("examples/login").copied(), Some("tree"));
+        assert_eq!(source_kinds.get("docs/beginners-book/practice/src").copied(), Some("tree"));
+    }
+
+    #[test]
+    fn cached_folder_ranges_and_chapter_titles_match_linear_scan() {
+        for (ja, base) in [(false, "/book/"), (true, "/ja/book/")] {
+            let toc = outline(ja);
+            let urls: Vec<String> = toc
+                .lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(|line| {
+                    let name = line.split_once("](").unwrap().1.split(')').next().unwrap();
+                    let stem = name.strip_suffix(".md").unwrap();
+                    format!("{base}{stem}/")
+                })
+                .collect();
+            let ranges = index_folder_ranges(urls.iter().map(String::as_str));
+            for url in &urls {
+                let key = folder_of_url(url);
+                let expected_start = urls.iter().position(|u| folder_of_url(u) == key).unwrap();
+                let expected_len = urls[expected_start..]
+                    .iter()
+                    .take_while(|u| folder_of_url(u) == key)
+                    .count();
+                assert_eq!(ranges.get(key).copied(), Some((expected_start, expected_len)));
+            }
+            let expected_titles: Vec<(&str, &str)> = toc
+                .lines()
+                .filter_map(|s| s.strip_prefix("### "))
+                .map(split)
+                .collect();
+            assert_eq!(chapter_titles(ja), expected_titles.as_slice());
+            assert_eq!(expected_titles.len(), 40);
+            assert!(ranges.contains_key("appendices"));
+        }
     }
 }

@@ -1,11 +1,24 @@
 //! Native render program only. Keep the printable figures in the manuscripts.
 //! A caption alone is not enough: the book numbers tables and transcripts too.
 use hermet::markdown::Image;
+#[cfg(test)]
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
-use std::{collections::BTreeMap, fmt::Write, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+    fs, io,
+    ops::Range,
+    path::Path,
+    sync::OnceLock,
+};
 use unicode_width::UnicodeWidthChar;
 
 const DIAGRAMS: &str = include_str!("diagrams.txt");
+
+fn diagram_ids() -> &'static HashSet<&'static str> {
+    static IDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    IDS.get_or_init(|| DIAGRAMS.split_ascii_whitespace().collect())
+}
 
 #[derive(Default)]
 pub struct Figures {
@@ -15,60 +28,76 @@ pub struct Figures {
 }
 
 impl Figures {
-    pub fn illustrate(&mut self, body: &str, lang: &str) -> io::Result<String> {
-        let mut out = String::new();
-        let mut cursor = 0;
+    pub(super) fn replace_figure(
+        &mut self,
+        body: &str,
+        range: Range<usize>,
+        lang: &str,
+        out: &mut String,
+        cursor: &mut usize,
+    ) -> io::Result<bool> {
         let (prefix, sep) = if lang == "ja" {
             ("図", "　")
         } else {
             ("Figure ", "  ")
         };
+        let tail = body[range.end..].trim_start();
+        let Some((id, caption)) = tail
+            .strip_prefix(prefix)
+            .and_then(|line| line.split_once(sep))
+        else {
+            return Ok(false);
+        };
+        if !diagram_ids().contains(id) {
+            return Ok(false);
+        }
+        let block = &body[range.clone()];
+        let Some(source) = block
+            .strip_prefix("```text")
+            .and_then(|s| s.strip_suffix("```"))
+            .map(|s| s.trim_matches(['\r', '\n']))
+        else {
+            return Ok(false);
+        };
+        let name = format!("{lang}-{id}");
+        let (alt, file, image, svg) = if let Some(alt) = illustration(lang, id) {
+            let wide = format!("{name}-wide.svg");
+            let small = format!("{name}-small.svg");
+            let (w, h) = svg_dimensions(&wide).map_err(io::Error::other)?;
+            let (sw, sh) = svg_dimensions(&small).map_err(io::Error::other)?;
+            let image = Image::new(w, h).small(700, format!("/figures/{small}"), sw, sh);
+            (alt.to_owned(), wide, image, None)
+        } else {
+            let (svg, w, h) = draw(source, lang);
+            let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
+            (alternative(source), format!("{name}.svg"), image, Some(svg))
+        };
+        let path = format!("/figures/{file}");
+        self.images.insert(path.clone(), image.lazy());
+        if self.files.insert(name, svg).is_some() {
+            return Err(io::Error::other(format!("duplicate diagram {id}")));
+        }
+        out.push_str(&body[*cursor..range.start]);
+        write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
+        *cursor = body.len() - caption.len();
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn illustrate(&mut self, body: &str, lang: &str) -> io::Result<String> {
+        let mut out = String::with_capacity(body.len());
+        let mut cursor = 0;
         for (event, range) in Parser::new(body).into_offset_iter() {
+            if range.start < cursor {
+                continue;
+            }
             let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
                 continue;
             };
             if info.as_ref() != "text" {
                 continue;
             }
-            let tail = body[range.end..].trim_start();
-            let Some((id, caption)) = tail
-                .strip_prefix(prefix)
-                .and_then(|line| line.split_once(sep))
-            else {
-                continue;
-            };
-            if !DIAGRAMS.split_ascii_whitespace().any(|n| n == id) {
-                continue;
-            }
-            let block = &body[range.clone()];
-            let Some(source) = block
-                .strip_prefix("```text")
-                .and_then(|s| s.strip_suffix("```"))
-                .map(|s| s.trim_matches(['\r', '\n']))
-            else {
-                continue;
-            };
-            let name = format!("{lang}-{id}");
-            let (alt, file, image, svg) = if let Some(alt) = illustration(lang, id) {
-                let wide = format!("{name}-wide.svg");
-                let small = format!("{name}-small.svg");
-                let (w, h) = svg_dimensions(&wide).map_err(io::Error::other)?;
-                let (sw, sh) = svg_dimensions(&small).map_err(io::Error::other)?;
-                let image = Image::new(w, h).small(700, format!("/figures/{small}"), sw, sh);
-                (alt.to_owned(), wide, image, None)
-            } else {
-                let (svg, w, h) = draw(source, lang);
-                let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
-                (alternative(source), format!("{name}.svg"), image, Some(svg))
-            };
-            let path = format!("/figures/{file}");
-            self.images.insert(path.clone(), image.lazy());
-            if self.files.insert(name, svg).is_some() {
-                return Err(io::Error::other(format!("duplicate diagram {id}")));
-            }
-            out.push_str(&body[cursor..range.start]);
-            write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
-            cursor = body.len() - caption.len();
+            self.replace_figure(body, range, lang, &mut out, &mut cursor)?;
         }
         out.push_str(&body[cursor..]);
         Ok(out)
