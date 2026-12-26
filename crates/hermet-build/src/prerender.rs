@@ -833,10 +833,33 @@ struct Pages {
     bytes: usize,
 }
 
+/// The final output may also contain files written by a custom generator.
+/// Only lowercase .html has a known page URL for CSP checks. SVG and XML
+/// have their own checks. Only the two root control files may lack a type.
+fn supported_public_file(rel: &str) -> bool {
+    if matches!(rel, "_headers" | "_redirects") {
+        return true;
+    }
+    // Match the uploader's treatment of dotfiles and extension case.
+    let Some(ext) = Path::new(rel).extension().and_then(|e| e.to_str()) else { return false };
+    if ext == "html" {
+        return true;
+    }
+    let lower = ext.to_ascii_lowercase();
+    hermet_syntax::static_kind(rel).is_some() || matches!(lower.as_str(),
+        "xml" | "txt" | "webmanifest" | "js" | "mjs" | "css" | "json" | "map" | "wasm" |
+        "pdf" | "csv" | "md" | "zip" | "gz" | "bin" | "mp3" | "mp4" | "ogg" | "wav" | "webm" | "vtt")
+}
+
 /// Runs `check_page` on the HTML files among `files` (paths relative to `base`) under `base`.
 /// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
 fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerender::HeaderValidator, exists: &dyn Fn(&str) -> bool) -> Pages {
     let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
+    for rel in files {
+        if !supported_public_file(rel) {
+            pages.problems.push(Diagnostic::new("public.type", rel.as_str(), format!("{rel} has no supported public file type. Use lowercase .html for pages or remove the file from the public output.")));
+        }
+    }
     // The page CSP check uses the headers Wrangler and Cloudflare actually attach to that URL (including additions from other rules and removal lines)
     let urls: Vec<String> = files.iter().filter_map(|r| served_url(r)).collect();
     if urls.is_empty() {
@@ -872,6 +895,7 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
 /// - `_headers` fits the limits (2,000 characters per line, 100 rules) (`public.headers`)
 /// - Each HTML file passes `check_page` (the `_headers` rules for its URL include `content-security-policy`, the page's
 ///   `<script>` and `<style>` are allowed by CSP hashes, and the same-site files it references exist in `dir`) (`public.page`)
+/// - Only supported public file types (`public.type`)
 /// - No symbolic links (`public.symlink`). Unreadable files or folders are `public.unreadable`
 ///
 /// A diagnostic's `file` is the path relative to `dir` (`_headers` for `_headers` problems).
@@ -2363,6 +2387,35 @@ mod tests {
         assert!(!crate::assets_answer_unknown_paths(base));
         assert!(!crate::assets_answer_unknown_paths(&format!("{base}not_found_handling = \"none\"\n")));
         assert!(crate::assets_answer_unknown_paths(&format!("{base}not_found_handling = \"404-page\"\n")));
+    }
+
+    #[test]
+    fn public_types_are_checked_even_without_html_pages() {
+        let dir = tmp("public-types");
+        for name in ["_headers", "_redirects", "assets/app.js", "app.css", "logo.PNG", "font.woff2", ".well-known/security.txt", "data.json", "app.webmanifest"] {
+            write(&dir.join(name), "");
+        }
+        assert_eq!(diagnose_public(&dir).len(), 0);
+        for name in ["a.htm", "a.HTML", "a.xhtml", "a.xht", "a.shtml", "a", "a.unknown", "dir/.png", "dir/_headers"] {
+            write(&dir.join(name), "");
+            let errors = diagnose_public(&dir);
+            assert_eq!(errors.len(), 1, "{name}");
+            assert_eq!(errors[0].code, "public.type");
+            assert_eq!(errors[0].file, name);
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn public_types_are_checked_before_replacing_output() {
+        let (out, public, _) = setup("public-types-reflect", "<p>b</p>");
+        for dir in [&out, &public] {
+            write(&dir.join("guide/extra.htm"), "");
+            let errors = reflect(&out, &public).err().expect("unsupported output type");
+            assert!(errors.iter().any(|e| e.message.contains("guide/extra.htm")));
+            assert!(!public.join("guide/a/index.html").exists());
+            fs::remove_file(dir.join("guide/extra.htm")).unwrap();
+        }
     }
 
     /// The public directory check also uses the headers actually attached: another rule removing the page's CSP, an SVG name containing `#` (2026-11-23. Review of 91a7690)
