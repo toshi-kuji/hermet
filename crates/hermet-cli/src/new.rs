@@ -124,9 +124,6 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 /// ([`in_the_way`]), and a file is only ever made new: the command overwrites nothing and merges nothing. A new
 /// folder is made by the command itself ([`new_folder`]), so it holds nothing that the command did not write.
 fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return Ok(help());
-    }
     let (mut project, mut hermet_path, mut template) = (None, None, None);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
@@ -199,37 +196,31 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
 /// A starting point `hermet new --template <name>` writes in place of the smallest site.
 pub(crate) struct Template {
     pub(crate) name: &'static str,
-    /// One line for `hermet new --help`: what the project has
-    pub(crate) about: &'static str,
     /// The files, by their paths in the project, for a project of that name
     files: fn(&str, Option<&str>) -> Result<Vec<(&'static str, String)>, String>,
     /// One more line after the steps `hermet new` prints: where to start in this project
     first: &'static str,
 }
 
-/// The templates, in the order `hermet new --help` lists them.
+/// The templates, in the order `hermet new --help` lists them (`crate::help` says what each one is).
 pub(crate) const TEMPLATES: [Template; 4] = [
     Template {
         name: "blog",
-        about: "an HTML home page, and a blog of Markdown posts at /blog/: the .md files of content/blog/, in a page of the site's own",
         files: blog_files,
         first: "The posts are the Markdown files in content/blog/, and src/pages/post.rs puts each one into src/pages/post.html: add a post, or change the words of the links there.",
     },
     Template {
         name: "docs",
-        about: "a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout",
         files: docs_files,
         first: "The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.",
     },
     Template {
         name: "i18n",
-        about: "a site in English and Japanese: the .md files of content/en/ and content/ja/, at /… and /ja/…, in a page with its words in each language",
         files: i18n_files,
         first: "The pages are the Markdown files in content/en/ and content/ja/, and the words around them are in src/lang.rs: change a Japanese word there, or translate content/en/translate.md.",
     },
     Template {
         name: "todo",
-        about: "one page with a list of tasks, a Client Island: add a task and mark it done, in the browser's memory",
         files: todo_files,
         first: "The list is the Client Island src/components/todo.html, with its HTML, CSS and JavaScript: change how a task that is done looks, or what adding a task does.",
     },
@@ -238,25 +229,6 @@ pub(crate) const TEMPLATES: [Template; 4] = [
 /// The names of the templates, for a message about a name that is not one.
 fn templates_listed() -> String {
     format!("The templates: {} (hermet new --help says what each one is)", TEMPLATES.iter().map(|template| template.name).collect::<Vec<_>>().join(", "))
-}
-
-/// What `hermet new --help` prints: the two places a project can go, and each template with what it has.
-fn help() -> Vec<String> {
-    let width = TEMPLATES.iter().map(|template| template.name.len()).max().unwrap_or(0);
-    let mut lines = vec![
-        "Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]".to_string(),
-        String::new(),
-        "  hermet new my-site    a new folder my-site, with the project my-site in it".to_string(),
-        "  hermet new .          the project in the current folder, named after it. No file is written over".to_string(),
-        String::new(),
-        "Without --template, the project is the smallest site that runs: one page at / that says \"Hello, Hermet!\",".to_string(),
-        "its layout and CSS, and the notes for AI coding agents (AGENTS.md). Start a site of your own from it.".to_string(),
-        String::new(),
-        "Templates (--template <name>): other files to start from, written once. The project is yours to change".to_string(),
-        "afterwards, like any other.".to_string(),
-    ];
-    lines.extend(TEMPLATES.iter().map(|template| format!("  {:width$}  {}", template.name, template.about)));
-    lines
 }
 
 /// What stops the files of a project from being written under `dir` as new files, one line for each path: a file that
@@ -1892,26 +1864,6 @@ mod tests {
             assert_eq!(tree(&dir.join("a")), expected);
             assert_eq!(printed.last().unwrap(), template.first);
         }
-        fs::remove_dir_all(&base).unwrap();
-    }
-
-    /// `hermet new --help` lists every template with what it has, and writes nothing, whatever else is given. The
-    /// usage of the whole CLI (printed with an error) has the same lines.
-    #[test]
-    fn help_lists_each_template_and_writes_nothing() {
-        let base = temp("help");
-        let help = create(&base, &args(&["--help"])).unwrap();
-        assert_eq!(help[0], "Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]");
-        for template in &TEMPLATES {
-            assert_eq!(help.iter().filter(|line| line.trim_start().starts_with(&format!("{} ", template.name)) && line.ends_with(template.about)).count(), 1, "{help:?}");
-            assert!(crate::USAGE.contains(&format!("\n        {}  {}\n", template.name, template.about)), "the usage does not list {}", template.name);
-            assert!(!template.about.contains('\n') && !template.about.ends_with('.'));
-        }
-        assert_eq!(help.iter().filter(|line| line.starts_with("  ") && !line.starts_with("  hermet new ")).count(), TEMPLATES.len(), "{help:?}");
-        assert!(help.iter().any(|line| line.contains("Hello, Hermet!")) && help.iter().any(|line| line.contains("hermet new .")));
-        assert_eq!(create(&base, &args(&["my-site", "-h"])).unwrap(), help);
-        assert!(crate::USAGE.contains("hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]"));
-        assert!(entries(&base).is_empty());
         fs::remove_dir_all(&base).unwrap();
     }
 

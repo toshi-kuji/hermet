@@ -1,0 +1,451 @@
+//! What `hermet --help` and `hermet <command> --help` print. `hermet --help` is the list of the commands; the options and
+//! the details of one are in its own help. A mistake in the arguments prints the message and one line that names the help
+//! to read ([`hint`]), so that the message stays in sight.
+
+/// `hermet --help`: the commands, one line each.
+pub(crate) const COMMANDS: &str = r#"Usage: hermet <command> [options]
+
+Create and update a site
+  new            Create a project
+  update         Move the site to the version of this hermet
+  agents         Print the notes for AI coding agents
+
+Develop
+  dev            Build the site and serve it on this machine
+  check          Check the site
+  check-public   Check the finished HTML and _headers
+  build          Build one mode, without a Cloudflare token
+
+Deploy and operate
+  deploy         Build and deploy to Cloudflare
+  secret put     Set a secret on the Worker
+  session-key    Add or remove a key that signs session cookies
+  d1 migrate     Apply SQL files to a D1 database
+
+Options
+  -h, --help     Print this list, or the help of a command
+  -V, --version  Print the version of hermet, then the workerd and the
+                 worker-build pinned in it (not read from the executables that
+                 run: HERMET_WORKERD_BIN or the build command can change those)
+
+Exit codes: 0 no problems, 1 problems found, 2 invalid arguments and the like
+
+Run "hermet <command> --help" for the options of a command."#;
+
+/// The help of each command, by its words. A command comes before the longer ones that start with the same word.
+const TOPICS: [(&str, &str); 16] = [
+    ("new", NEW),
+    ("update", UPDATE),
+    ("agents", AGENTS),
+    ("dev", DEV),
+    ("dev d1", DEV_DATA),
+    ("dev kv", DEV_DATA),
+    ("dev r2", DEV_DATA),
+    ("dev cron", DEV_DATA),
+    ("dev queue", DEV_DATA),
+    ("check", CHECK),
+    ("check-public", CHECK_PUBLIC),
+    ("build", BUILD),
+    ("deploy", DEPLOY),
+    ("secret put", SECRET_PUT),
+    ("session-key", SESSION_KEY),
+    ("d1 migrate", D1_MIGRATE),
+];
+
+/// The command `args` start with: by its two words, or by the first alone (`hermet secret` is `secret put`).
+fn topic(args: &[String]) -> Option<&'static (&'static str, &'static str)> {
+    let first = args.first()?;
+    let both = args.get(1).map(|second| format!("{first} {second}"));
+    TOPICS.iter().find(|(name, _)| both.as_deref() == Some(*name)).or_else(|| TOPICS.iter().find(|(name, _)| name.split(' ').next() == Some(first.as_str())))
+}
+
+/// The help of the command, when the arguments ask for it (`--help` or `-h`, not after a `--`). The command is then not
+/// run, whatever else is given. In the commands that take a key or a value of the site (`hermet dev kv`), `-h` can be
+/// that value, so it counts only where the first one would be.
+pub(crate) fn asked(args: &[String]) -> Option<&'static str> {
+    let (name, text) = topic(args)?;
+    let own: Vec<&str> = args.iter().map(String::as_str).take_while(|arg| *arg != "--").collect();
+    let short = if name.starts_with("dev ") { own.get(2) == Some(&"-h") } else { own.contains(&"-h") };
+    (short || own.contains(&"--help")).then_some(*text)
+}
+
+/// The line after the message of a mistake in the arguments: which help to read.
+pub(crate) fn hint(args: &[String]) -> String {
+    match topic(args) {
+        Some((name, _)) => format!("Run \"hermet {name} --help\" for its options."),
+        None => "Run \"hermet --help\" for the list of commands.".to_string(),
+    }
+}
+
+const NEW: &str = r#"Usage: hermet new <project> [options]
+
+Create a Hermet project: the smallest site that runs (one page at / that says
+"Hello, Hermet!", with its layout and CSS), with the notes for AI coding agents
+in AGENTS.md.
+
+  hermet new my-site    A new folder my-site, with the project my-site in it
+  hermet new .          The project in the current folder, named after it. For
+                        example, after mkdir my-site && cd my-site && git init
+
+What the current folder holds (.git/, files of yours) is left as it is, and no
+file is written over: when a path the project writes is taken, the command names
+it and writes nothing.
+
+Options:
+  --template <name>     Start from other files (see below)
+  --hermet-path <path>  Use the Hermet repository at this path
+
+Templates, written once. The project is yours to change afterwards, like any
+other:
+  blog  an HTML home page, and a blog of Markdown posts at /blog/: the .md files
+        of content/blog/, in a page of the site's own
+  docs  a documentation site of Markdown pages: the .md files of content/,
+        served at /, in Hermet's standard layout
+  i18n  a site in English and Japanese: the .md files of content/en/ and
+        content/ja/, at /… and /ja/…, in a page with its words in each language
+  todo  one page with a list of tasks, a Client Island: add a task and mark it
+        done, in the browser's memory"#;
+
+const UPDATE: &str = r#"Usage: hermet update [options]
+
+Move the site to the version of this hermet. Read the release notes, then run
+hermet check --full, which compiles the code with the new version.
+
+Options:
+  --plan          Show the lines and write nothing (or --dry-run)
+  --dir <folder>  Site folder (default: the current folder)
+
+Dependencies: in every Cargo.toml of the site (the packages of its workspace and
+the workspace's root), the dependencies on Hermet are set to what hermet new of
+this version writes (the tag of hermet, hermet-build and hermet-config, the
+commit of worker). All of them or none: a dependency that is not as hermet new
+wrote it (a path, a branch, a commit, another repository) or is at a newer tag
+is named, and nothing is written. Calls no network and builds nothing;
+Cargo.lock follows at the next build.
+
+Code: not touched, except for the entry point Renderer, which is now
+SharedRenderer. A src/lib.rs as hermet new wrote it gets the new name, and in
+any other file the lines to change are printed.
+
+Notes for AI coding agents (hermet agents): the ones in the files under the site
+folder are replaced with the ones of this hermet. Notes whose text was changed
+are named and kept as they are."#;
+
+const AGENTS: &str = r#"Usage: hermet agents
+
+Print the notes for AI coding agents that work on a Hermet site: the rules that
+differ from other frameworks, the commands, and where the whole guide is.
+hermet new writes the same text to AGENTS.md.
+
+Writes no file. Send it where the site keeps such notes:
+  hermet agents > AGENTS.md
+  hermet agents >> CLAUDE.md"#;
+
+const CHECK: &str = r#"Usage: hermet check [options]
+
+Check the site. Its own code is not compiled without --full.
+
+Options:
+  --mode <name>          Check this mode, and that hermet deploy can deploy it
+  --deploy               Also check that hermet deploy can deploy it
+  --full                 Also build the site's code afterwards (cargo build, a
+                         debug build for wasm32), also when the checks found
+                         problems
+  --format <text|json>   Output format (default: text)
+  --dir <folder>         Site folder (default: the current folder)
+
+Without --mode, every mode of cloudflare.rs is evaluated and the site-wide
+checks run on default. --env is another name for --mode.
+
+The site's configuration is cloudflare.rs at the site root, and only that file:
+every command stops before anything else (config.missing) when it is not there,
+and (config.wrangler_file) when wrangler.toml, wrangler.json or wrangler.jsonc
+is next to it. Diagnostics name cloudflare.rs and the mode, and the
+configuration checks have config.* codes. In --format json the name of the mode
+is in the env field."#;
+
+const CHECK_PUBLIC: &str = r#"Usage: hermet check-public [<public folder>]
+
+Check the finished HTML and _headers of the public folder (default:
+.hermet/public) as static generation does before it publishes them: the CSP and
+its hashes, the files a page refers to, the limits of _headers."#;
+
+const BUILD: &str = r#"Usage: hermet build [options]
+
+Run the checks of check --deploy and the build (worker-build, or static
+generation) for one mode, and write the build record
+(.hermet/build-record.json). Needs no Cloudflare token and calls no API.
+Deploy the result with hermet deploy --no-build --mode <name>.
+
+Options:
+  --mode <name>   Mode to build (default: "default")
+  --dir <folder>  Site folder (default: the current folder)
+
+Manifest: before the record is written, the built Worker is started once in
+workerd (as hermet dev runs it) and its Shared Renderer is asked whether it
+completed its manifest. A manifest that stops (a route declared twice, …) stops
+the build, with its message. Only the Shared Renderer runs, with no storage, no
+secrets and no network; the middleware, Loads, forms and APIs are not called.
+The builds of hermet deploy and hermet dev check it in the same way.
+
+Wrangler: the Worker build also writes that mode's configuration for Wrangler,
+.hermet/wrangler/<name>.json. To run the site locally, pass it to Wrangler in
+the site folder:
+  npx wrangler dev --config .hermet/wrangler/<name>.json
+Wrangler rebuilds with the hermet build --mode <name> written in that file."#;
+
+const DEV: &str = r#"Usage: hermet dev [options]
+       hermet dev d1|kv|r2|cron|queue ...
+
+Build one mode as hermet build does and serve it on this machine with workerd
+alone, at http://127.0.0.1:8787: no Node.js, no Wrangler, nothing sent to
+Cloudflare. While it runs, hermet dev d1, kv, r2, cron and queue work with its
+local data (hermet dev d1 --help).
+
+Options:
+  --mode <name>             Mode to build and serve (default: "default")
+  --port <n>                Port to serve on (default: 8787)
+  --fresh                   Empty the local data first
+  --no-build                Use the build in place. Also turns watching off
+  --no-watch                Do not build again when a file changes
+  --watch <path>            Also watch this path. May be repeated
+  --allow-host <name>       Also answer requests for this host name (a name in
+                            the hosts file, a tunnel). May be repeated
+  --access-email <address>  Let every request in as this person where
+                            cloudflare_access is required
+  --dir <folder>            Site folder (default: the current folder)
+
+Changes: a change in the site folder (or under a --watch path) is built. The
+version from before answers meanwhile, a build that passes is served in its
+place, a build that fails leaves it.
+
+Local data: public files, each D1, KV and R2 binding, and the Shared Renderer's
+cache and purge are local stand-ins. Their data stays in
+.hermet/dev/<name>/state. The files of db/migrations/<BINDING> not applied yet
+are applied to the local database. Local secret values come from .dev.vars
+(NAME=value lines) in the site folder. The pages of static generation are served
+as public files (with _headers and _redirects).
+
+Cron triggers: not fired on their schedule. hermet dev cron runs the scheduled
+job once.
+
+Queues: kept in memory. A queue the site receives from is delivered to it
+without waiting, a retry is delivered again at once, and each delivery is
+printed. hermet dev queue puts one message in by hand.
+
+Durable Objects: the classes run in the same local Worker, and their objects are
+kept with the local storage. A class declared as renamed or deleted is not
+renamed or deleted here: that is done at Cloudflare, by hermet deploy.
+
+Host names: requests are answered for localhost, 127.0.0.1 and [::1] only;
+another host name gets 403.
+
+Cloudflare Access: pages, forms and APIs with cloudflare_access answer 403 here
+without --access-email. With it, a stand-in for Cloudflare Access signs the
+token, with a key made in memory for the run, and the Worker checks it as it
+checks a real one.
+
+workerd: the pinned version, downloaded once to the cache folder and checked by
+SHA-256, or the executable named by HERMET_WORKERD_BIN."#;
+
+const DEV_DATA: &str = r#"Usage: hermet dev d1 <BINDING> <SQL> [options]
+       hermet dev d1 <BINDING> --file <file> [options]
+       hermet dev kv <BINDING> get <key> [options]
+       hermet dev kv <BINDING> put <key> <value> [--ttl <seconds>] [options]
+       hermet dev kv <BINDING> put <key> --path <file> [--ttl <seconds>]
+                     [options]
+       hermet dev kv <BINDING> delete <key> [options]
+       hermet dev kv <BINDING> list [--prefix <p>] [options]
+       hermet dev r2 <BINDING> get <key> [options]
+       hermet dev r2 <BINDING> put <key> --path <file> [--content-type <type>]
+                     [options]
+       hermet dev r2 <BINDING> delete <key> [options]
+       hermet dev r2 <BINDING> list [--prefix <p>] [options]
+       hermet dev cron [--cron <expression>] [options]
+       hermet dev queue <CONSUMER> '<JSON>' [options]
+
+Work with the local data of the hermet dev that is running, never Cloudflare's.
+Fails when no hermet dev of that mode is running.
+
+Options:
+  --mode <name>   Mode of the running hermet dev (default: "default")
+  --dir <folder>  Site folder (default: the current folder)
+
+d1: prints the result as JSON. --file runs every statement of an SQL file or
+none.
+
+kv, r2: get prints the value as stored (no newline added), list prints the keys
+as JSON. An empty key is refused (in kv, also . and ..).
+
+cron: runs the scheduled job once as a cron trigger of that mode would. --cron
+names which, when the mode has several.
+
+queue: puts one message into the queue of a consumer (a triggers::queue name of
+that mode) and waits until it is finished. Exit code 0 when the consumer
+finished it, 1 when it was moved to the dead letter queue or dropped.
+
+Put -- before SQL or a value that starts with --.
+
+hermet dev leaves the way in (.hermet/dev/<name>/admin.json: a port on 127.0.0.1
+and a token, for this user only) while it runs."#;
+
+const DEPLOY: &str = r#"Usage: hermet deploy [options]
+
+Run the checks of check --deploy, build, and deploy the Worker of one mode
+through the Cloudflare REST API.
+
+Options:
+  --mode <name>   Mode to deploy (default: "default")
+  --no-build      Deploy the build in place (for separate build and deploy jobs)
+  --dir <folder>  Site folder (default: the current folder)
+
+--no-build: skips the build and static generation and deploys the existing
+artifacts (the folder of main and .hermet/public) after the same checks. They
+must be what hermet build (or a deploy that built) left: the build record must
+be there and match the mode, its configuration, the Worker's files and the
+public files, or no API is called.
+
+Durable Objects: the classes are created, renamed and deleted by Cloudflare from
+what cloudflare.rs declares (Worker::exports). The deploy prints what was done
+as soon as the Worker is uploaded, also when a later step fails. A deletion
+removes the class's objects and their data.
+
+Session keys: a Worker that has no session key gets its first one with the
+upload: 32 random bytes made here, set as the secret HERMET_SESSION_KEY_1 and
+written nowhere else. The cookies of sessions are signed with it. A Worker that
+has one keeps it: no deploy changes or replaces a session key.
+
+Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
+Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
+variable, then the single account visible to the token (the same order as
+Wrangler)."#;
+
+const SECRET_PUT: &str = r#"Usage: hermet secret put <KEY> [options]
+
+Set one secret on the Worker of one mode. The value is read from standard input.
+Deploy first.
+
+Options:
+  --mode <name>   Mode of the Worker (default: "default")
+  --dir <folder>  Site folder (default: the current folder)
+
+The names of Hermet's session keys (HERMET_SESSION_KEY_<number>) are refused:
+those are made by deploy and session-key add.
+
+Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
+Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
+variable, then the single account visible to the token (the same order as
+Wrangler)."#;
+
+const SESSION_KEY: &str = r#"Usage: hermet session-key add [options]
+       hermet session-key remove <number> [options]
+
+Change the key used to sign session cookies. No manual deploy is needed.
+Changes can take time to reach all locations and active Durable Objects.
+
+Options:
+  --mode <name>   Mode of the Worker (default: "default")
+  --dir <folder>  Site folder (default: the current folder)
+
+add: makes the key of the next number (a secret, HERMET_SESSION_KEY_<number>)
+and sets it on the Worker, which signs new sessions with its highest-numbered
+key from then on and still accepts the cookies signed with the others: nobody is
+logged out.
+
+remove: takes one of the other keys away. The sessions signed with it end (those
+visitors log in again). The key new sessions are signed with cannot be removed:
+add the next one first.
+
+Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
+Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
+variable, then the single account visible to the token (the same order as
+Wrangler)."#;
+
+const D1_MIGRATE: &str = r#"Usage: hermet d1 migrate <BINDING> [options]
+
+Apply the numbered SQL files that are not applied yet to the D1 database that
+cloudflare.rs binds to <BINDING> in one mode, in order. The database must exist
+(Hermet does not create D1 databases).
+
+Options:
+  --mode <name>    Mode whose database is used (default: "default")
+  --from <folder>  Folder of the SQL files (default: db/migrations/<BINDING>)
+  --plan           Show the database and the files not applied yet, and write
+                   nothing (or --dry-run)
+  --check          --plan with an exit code: 1 while a file is not applied (for
+                   a deploy job to stop on)
+  --mark-applied   Record the files as applied without running them (see below).
+                   With --plan, show the comparison only
+  --dir <folder>   Site folder (default: the current folder)
+
+--check and --mark-applied cannot be used together.
+
+Records: each file and its record in the table hermet_d1_migrations go in one
+batch, so a file that fails leaves neither. A recorded file whose content
+changed stops everything.
+
+--mark-applied: for a database whose tables were made from the same SQL some
+other way. It is also the way onto a database with Wrangler's history and none
+of Hermet's, where the other forms stop. Before anything is recorded, the files
+are compared with the database:
+  - Every CREATE TABLE and CREATE INDEX of the files must be the same in the
+    database, and every view, trigger and virtual table there under its name, or
+    nothing is recorded.
+  - What a later statement drops must be gone.
+  - A table a later statement alters must be there with the columns it adds,
+    without the ones it drops.
+  - A table whose foreign keys name what a later statement renames is compared
+    under the new names.
+  - Rows, and changes to a table that no file makes, are not checked.
+
+Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
+Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
+variable, then the single account visible to the token (the same order as
+Wrangler)."#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// The list and the helps are kept together: each command of the list has a help, each help is short enough for a
+    /// terminal of 80 columns, and a template that is added is named.
+    #[test]
+    fn every_command_has_its_help() {
+        let listed: Vec<&str> = COMMANDS.lines().filter_map(|line| line.strip_prefix("  ")).filter(|line| !line.starts_with([' ', '-'])).map(|line| line.split("  ").next().unwrap()).collect();
+        assert_eq!(listed.len(), 11, "{listed:?}");
+        for name in &listed {
+            assert!(asked(&args(&format!("{name} --help"))).is_some_and(|text| text.starts_with(&format!("Usage: hermet {name}"))), "{name}");
+        }
+        for (name, text) in TOPICS.iter().chain([&("--help", COMMANDS)]) {
+            assert!(name.starts_with("dev ") || *name == "--help" || listed.contains(name), "{name}");
+            for line in text.lines() {
+                assert!(line.chars().count() <= 80, "{name}: {line}");
+            }
+        }
+        for template in &crate::new::TEMPLATES {
+            assert!(NEW.contains(&format!("\n  {}  ", template.name)), "{}", template.name);
+        }
+    }
+
+    #[test]
+    fn help_is_asked_for_by_a_flag_and_not_by_a_value() {
+        for line in ["deploy --help", "deploy --mode preview --help", "deploy -h", "new my-site -h"] {
+            assert!(asked(&args(line)).is_some(), "{line}");
+        }
+        assert_eq!(asked(&args("secret --help")), Some(SECRET_PUT));
+        assert_eq!(asked(&args("dev --help")), Some(DEV));
+        assert_eq!(asked(&args("dev kv -h")), Some(DEV_DATA));
+        // A value of the site's own
+        for line in ["dev kv SESSIONS put key -h", "dev kv SESSIONS put key -- --help", "deploy", "no-such --help"] {
+            assert_eq!(asked(&args(line)), None, "{line}");
+        }
+        assert_eq!(hint(&args("d1 apply")), "Run \"hermet d1 migrate --help\" for its options.");
+        assert_eq!(hint(&args("dev queue NOTIFY")), "Run \"hermet dev queue --help\" for its options.");
+        assert_eq!(hint(&args("dev --prot 1")), "Run \"hermet dev --help\" for its options.");
+        assert_eq!(hint(&args("chek")), "Run \"hermet --help\" for the list of commands.");
+    }
+}

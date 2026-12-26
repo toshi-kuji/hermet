@@ -241,10 +241,10 @@ mod tests {
         let commands: Vec<&str> = named.iter().filter_map(|n| n.strip_prefix("hermet ")).collect();
         assert_eq!(commands, ["check", "check --full", "build", "dev", "update", "check"]);
         for command in commands {
-            // The command is the first word; what follows it is a flag of that command, named in the usage too
+            // The command is the first word; what follows it is a flag of that command, named in its help too
             let (name, flag) = command.split_once(' ').unwrap_or((command, ""));
-            assert!(crate::USAGE.contains(&format!("\n  hermet {name} ")), "{command}");
-            assert!(crate::USAGE.contains(flag), "{command}");
+            let help = crate::help::asked(&[name.to_string(), "--help".to_string()]).expect(command);
+            assert!(help.contains(flag), "{command}");
         }
         // Every file is one hermet new writes, except the one the notes say not to add, and the layout a folder of
         // Markdown can have (a site adds that folder itself)

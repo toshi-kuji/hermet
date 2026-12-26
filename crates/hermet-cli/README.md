@@ -25,7 +25,7 @@ hermet dev            # build it and serve it at http://127.0.0.1:8787
 | `hermet dev` | Builds and serves the site on your machine, with local stand-ins for D1, KV and R2 |
 | `hermet deploy` | Deploys the site to Cloudflare |
 
-No Node.js, npm or Wrangler is needed. `hermet --help` lists every command and option. The guide at <https://hermet.build/guide> starts from here.
+No Node.js, npm or Wrangler is needed. `hermet --help` lists the commands, and `hermet <command> --help` the options of one. The guide at <https://hermet.build/guide> starts from here.
 
 The site you create depends on the Hermet runtime from the repository, at the tag of this command's version (`hermet new` writes that): the runtime is not on crates.io yet.
 

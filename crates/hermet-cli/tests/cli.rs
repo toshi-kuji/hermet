@@ -136,6 +136,24 @@ fn usage_errors_exit_2() {
     assert_eq!(run(&["secret", "put", "KEY"]), Some(2));
 }
 
+/// The help goes to standard output with exit code 0, and the command is not run. A mistake in the arguments prints its
+/// message and the help to read, and not the help itself, which would push the message out of sight.
+#[test]
+fn help_is_per_command_and_a_mistake_names_it() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(std::env::temp_dir()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, list, err) = run(&["--help"]);
+    assert!(code == Some(0) && err.is_empty() && list.starts_with("Usage: hermet <command> [options]\n") && list.contains("\n  check          Check the site\n"), "{list}{err}");
+    let (code, deploy, err) = run(&["deploy", "--help"]);
+    assert!(code == Some(0) && err.is_empty() && deploy.starts_with("Usage: hermet deploy [options]\n") && deploy.contains("\n  --no-build "), "{deploy}{err}");
+    let message = |text: &str| (Some(2), String::new(), format!("hermet: {text}\n"));
+    assert_eq!(run(&["check", "--ful"]), message("check: unknown argument: --ful\nRun \"hermet check --help\" for its options."));
+    assert_eq!(run(&["chek"]), message("unknown command: chek\nRun \"hermet --help\" for the list of commands."));
+    assert_eq!(run(&[]), message("missing command\nRun \"hermet --help\" for the list of commands."));
+}
+
 /// A site that really depends on a hermet-build of another version (from a git repository; here one on this machine) gets
 /// the warning `site.hermet_version`; the checks still run and the exit code stays 0. A site as `hermet new --hermet-path`
 /// makes it (path dependencies) gets none. Once the manifest is back in step, the very next check says nothing: the
@@ -308,8 +326,8 @@ fn version_is_printed() {
     let rev = lines[2].strip_prefix("worker-build ").and_then(|l| l.strip_suffix(" (workers-rs)")).expect("worker-build line");
     assert!(rev.len() == 7 && rev.bytes().all(|c| c.is_ascii_hexdigit()), "{rev}");
     assert_eq!(run(&["-V"]), (code, text.clone(), errors));
-    // The usage names it, and it takes no arguments
-    assert!(run(&["--help"]).1.contains("hermet --version"));
+    // The help names it, and it takes no arguments
+    assert!(run(&["--help"]).1.contains("-V, --version"));
     assert_eq!(run(&["--version", "extra"]).0, Some(2));
 }
 
@@ -528,15 +546,10 @@ fn hermet_new_takes_a_template_by_name() {
     // The help: on standard output, exit code 0, with each template and what it has, and nothing made
     let (code, help, err) = hermet(&["new", "--help"], &dir);
     assert!(code == Some(0) && err.is_empty(), "{err}");
-    assert!(help.starts_with("Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]\n"), "{help}");
+    assert!(help.starts_with("Usage: hermet new <project> [options]\n"), "{help}");
     assert!(help.contains("\n  blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!"), "{help}");
     assert!(help.contains("\n  i18n  a site in English and Japanese: ") && help.contains("\n  todo  one page with a list of tasks, a Client Island: "), "{help}");
     assert_eq!(hermet(&["new", "my-site", "-h"], &dir).1, help);
-    // The usage printed with an error lists them too
-    let (code, _, usage) = hermet(&["new"], &dir);
-    assert!(code == Some(2) && usage.contains("hermet new <project> [--template <name>]") && usage.contains("\n        blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && usage.contains("\n        docs  a documentation site of Markdown pages: "), "{usage}");
-    assert!(usage.contains("\n        i18n  a site in English and Japanese: ") && usage.contains("\n        todo  one page with a list of tasks, a Client Island: "), "{usage}");
-
     // A name that is no template
     let (code, out, err) = hermet(&["new", "my-site", "--template", "shop"], &dir);
     assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: blog, docs, i18n, todo (hermet new --help says what each one is)\n"), "{err}");
