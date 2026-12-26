@@ -651,7 +651,7 @@ pub struct WebSocketRegistryObject {
     state: State,
     env: Env,
     /// The site's manifest: it names the session store (`Sessions::kv`)
-    app: fn() -> crate::App,
+    app: fn() -> std::rc::Rc<crate::App>,
     /// The turn of the one write to the session store that is under way
     storing: Turn,
     /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
@@ -687,7 +687,7 @@ pub struct WebSocketRegistryObject {
 }
 
 impl WebSocketRegistryObject {
-    pub fn new(state: State, env: Env, app: fn() -> crate::App) -> Self {
+    pub fn new(state: State, env: Env, app: fn() -> std::rc::Rc<crate::App>) -> Self {
         WebSocketRegistryObject {
             state,
             env,
