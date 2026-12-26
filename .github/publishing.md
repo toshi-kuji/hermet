@@ -17,8 +17,9 @@ any secrets. A workflow that names a missing environment can create it with no r
 | `website-production` | `WEBSITE_CLOUDFLARE_API_TOKEN` | The Website deploy job for `hermet-website` |
 
 Use a crates.io token scoped to publishing `hermet-syntax`, `hermet-config`, `hermet-build`
-and `hermet-cli`. The Cloudflare token needs Workers Scripts edit access on the site's
-account. Keep `CLOUDFLARE_ACCOUNT_ID` as a repository variable.
+and `hermet-cli`. For Cloudflare, scope the token to updating the existing `hermet-website`
+Worker. The deployment leaves its domain assignment in place. Keep `CLOUDFLARE_ACCOUNT_ID`
+as a repository variable.
 
 Keep the two new names exclusive to their environments. GitHub can resolve a missing
 environment secret from a repository or organization secret with the same name.

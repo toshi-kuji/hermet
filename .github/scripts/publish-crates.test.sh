@@ -266,6 +266,15 @@ fi
 # Deployment branch policies themselves are configured in GitHub Settings.
 website="$here/../workflows/website.yml"
 deploy=$(job "$website" deploy)
+plan=$(job "$website" plan)
+if grep -Fq 'REF: ${{ github.ref }}' <<< "$plan" &&
+   grep -Fq 'if [ "$REF" != refs/heads/main ]; then' <<< "$plan" &&
+   grep -Fq "needs.plan.result == 'success'" <<< "$deploy"; then
+  echo "ok    website deployment requires the exact main branch checked in the plan"
+else
+  echo "FAIL  check the website plan and deploy branch checks"; failed=1
+fi
+
 site_call=$(job "$workflow" website)
 if grep -Fxq '    uses: ./.github/workflows/website.yml' <<< "$site_call" &&
    [ "$(secrets_block <<< "$site_call")" = "$website_secret" ] &&

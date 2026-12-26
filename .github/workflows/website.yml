@@ -89,7 +89,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       built_run: ${{ steps.plan.outputs.built_run }}
     steps:
-      # Whatever fails here, the answer is "build": the look-up only ever saves a build
+      # A failed artifact lookup falls back to a build. The branch check must pass first.
       - id: plan
         shell: bash
         env:
@@ -101,7 +101,12 @@ jobs:
         run: |
           build=true
           built_run=""
-          if [ "$EVENT" = workflow_dispatch ] && [ "$REF" = refs/heads/main ]; then
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # GitHub expressions compare strings without regard to case.
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::Run Website on the main branch."
+              exit 1
+            fi
             # A build of this very commit, made by a push to main, whose outputs are still there
             runs=$(gh api "repos/$REPO/actions/workflows/website.yml/runs?head_sha=$SHA&event=push&branch=main&status=success&per_page=20" --jq '.workflow_runs[].id' || true)
             for run in $runs; do
