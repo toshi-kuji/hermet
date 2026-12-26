@@ -2340,8 +2340,11 @@ macro_rules! websocket_classes {
         mod hermet_websocket_app {
             #[allow(unused_imports)]
             use super::*;
-            pub(super) fn app() -> $crate::App {
-                $crate::__erase_app($app)
+            // One function for both classes, so that they share one manifest. `cached_app` completes the manifest, so it is
+            // given as the site wrote it, with its language type: completed twice, a site with languages would be taken for
+            // one without them
+            pub(super) fn app() -> ::std::rc::Rc<$crate::App> {
+                $crate::cached_app(|| $app)
             }
         }
 
@@ -2359,7 +2362,7 @@ macro_rules! websocket_classes {
 
             impl ::worker::DurableObject for HermetWebSocketRoom {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRoomObject::new(state, env, || $crate::cached_app(hermet_websocket_app::app)))
+                    Self($crate::WebSocketRoomObject::new(state, env, hermet_websocket_app::app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
@@ -2394,7 +2397,7 @@ macro_rules! websocket_classes {
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
                     // The record is given the manifest for the name of the session store, which it writes
-                    Self($crate::WebSocketRegistryObject::new(state, env, || $crate::cached_app(hermet_websocket_app::app)))
+                    Self($crate::WebSocketRegistryObject::new(state, env, hermet_websocket_app::app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await

@@ -6344,8 +6344,8 @@ fn without_query(url: &str) -> (&str, &str) {
     url.split_at(url.find(['?', '#']).unwrap_or(url.len()))
 }
 
-/// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
-/// classes of `hermet::websocket_classes!` call it, and the render program. A site does not.
+/// The manifest of a site with the language type `L`, as the entry points take it: [`cached_app`] (also for the classes
+/// of `hermet::websocket_classes!`) and the render program call it, once for a manifest. A site does not.
 ///
 /// The manifest is complete here: on a site without languages, a page whose template writes `{hermet:lang}` or
 /// `{hermet:dir}` stops it, before any page is rendered (`App::page` cannot tell, since `App::locales` may come after

@@ -107,18 +107,18 @@ mod websocket_classes_expansion {
 }
 
 #[test]
-fn cached_app_erased_loader_builds_once_across_callers() {
+fn cached_app_with_an_expression_builds_once_across_callers() {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
-    fn manifest_app() -> App {
-        COUNT.fetch_add(1, Ordering::SeqCst);
-        build_manifest(25)
-    }
-    fn erased() -> App {
-        hermet::__erase_app(manifest_app())
+    // The form `websocket_classes!` writes: one function that both classes are given
+    fn app() -> Rc<App> {
+        hermet::cached_app(|| {
+            COUNT.fetch_add(1, Ordering::SeqCst);
+            build_manifest(25)
+        })
     }
 
-    let room_loader: fn() -> Rc<App> = || hermet::cached_app(erased);
-    let registry_loader: fn() -> Rc<App> = || hermet::cached_app(erased);
+    let room_loader: fn() -> Rc<App> = app;
+    let registry_loader: fn() -> Rc<App> = app;
 
     let from_room = room_loader();
     let from_registry = registry_loader();
