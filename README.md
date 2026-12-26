@@ -110,7 +110,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.14.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.14.1 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -2159,7 +2159,7 @@ let cookie = ctx.sessions().end().await?;
 
 `{:?}` of a `Cookie` prints its name and its `Max-Age`, and not its value: the session cookie's value holds the session's ID, and a debug line in a log does not get it.
 
-**A login that fails leaves the visitor as they were.** `start` checks the session's values first, then stores the new session, and ends the session of the request's cookie last. Values that are refused (a key that is empty, longer than 64 characters or has a character other than ASCII letters, digits and `- _ : .`, or keys and values of more than 2 KB in total) answer 400 with nothing written. When a write to KV fails, the answer is an error and the earlier session is still accepted: if the new session is stored and the earlier one cannot be ended, the new session is deleted again, and its ID was given to nobody. No cookie is set in either case, and the login can be sent again. (Up to 0.11.0 the earlier session was ended first, so a login that failed left the visitor logged out.) On a site with WebSocket routes the earlier session has two markers, as at a logout: when the first was stored and the second was not, the login fails with the earlier session still accepted, and its rooms close its connections ("When a logout fails", below).
+**A login that fails leaves the visitor as they were.** `start` checks the session's values first, then stores the new session, and ends the session of the request's cookie last. Values that are refused (a key that is empty, longer than 64 characters or has a character other than ASCII letters, digits and `- _ : .`, or keys and values of more than 2 KB in total) answer 400 with nothing written. When a write to KV fails, the answer is an error and the earlier session is still accepted: if the new session is stored and the earlier one cannot be ended, the new session is deleted again, and its ID was given to nobody. No cookie is set in either case, and the login can be sent again. (Up to 0.11.0 the earlier session was ended first, so a login that failed left the visitor logged out.) Ending the earlier session writes two markers, as at logout. If only the first is stored, login fails and the earlier session is still accepted. On a site with WebSocket routes, its rooms close its connections (see "When a logout fails" below).
 
 A session's first values go in `start`, not in a `sessions().set(…)` after it in the same request. `start` has just written the session, and KV takes one write a second to a key: the second write would be refused in production (429) with the session already stored, while the local KV of `hermet dev` would let it pass. So `set` after `start` is refused everywhere: the handler answers 500, and the log says to give the values to `start`. In a later request `set` works as usual.
 
@@ -2211,6 +2211,8 @@ A stored session records the version of the protection scheme. When a Hermet upg
 
 The session TTL (`ttl_days`) is at most 400 days. Hermet keeps revocation markers and logout markers for stored sessions for 400 days. For email login the session clock starts when the code is requested. Let outstanding codes expire before changing the code lifetime.
 
+**When a logout fails**
+
 Logout writes a room marker and a session marker before deleting a stored session. Both writes are required even when this deployment has no WebSocket routes. This costs one extra KV write on those sites and lets rooms on another deployment learn about the logout at their next check. A marker also covers a concurrent settings save. KV propagation still takes time.
 
 When KV does not show a session yet, Hermet tells the connection record first if available. A full record can return 429. For a verified cookie with an expiry, Hermet then stores both markers for the remaining lifetime (at least 60 seconds). Once both markers are written, a failed deletion is logged and logout can succeed. Legacy cookies without an expiry still require successful deletion.
@@ -2228,7 +2230,7 @@ If this Worker has not received a newer session key, logout returns 503 and keep
 
 What does not fail a logout: a deletion that fails after the markers of a session KV showed are stored (above), and a record that does not answer while the marker for the rooms is stored.
 
-**Telling the visitor that a logout failed.** `end` and `end_with_disconnect` answer `Err` then (on a site without WebSocket routes as well). What `Err` says for certain: the logout was not completed, or could not be confirmed as complete; Hermet has deleted no cookie; and the same logout can be sent again. It does not say whether the session is still accepted. Often it is: nothing was changed, or only the marker for the rooms was stored. It can also be a session that is not accepted where the request arrived, with its cookie kept: the session KV does not show it there, which is the case of the 429 above and of a key that could not be deleted. On a site with WebSocket routes its connections may be closed already, whether or not it is still accepted. So the page does not say "you are still logged in". Passed on with `?`, the error is answered as a bare status (429 or 500, one line of plain text), which tells a visitor nothing of what to do. A form that says it handles the error itself:
+**Telling the visitor that a logout failed.** `end` and `end_with_disconnect` answer `Err` then (on a site without WebSocket routes as well). What `Err` says for certain: the logout was not completed, or could not be confirmed as complete; Hermet has deleted no cookie; and the same logout can be sent again. It does not say whether the session is still accepted. Often it is: nothing was changed, or only the marker for the rooms was stored. It can also be a session that is not accepted where the request arrived, with its cookie kept: the session KV does not show it there, which is the case of the 429 above and of a key that could not be deleted. On a site with WebSocket routes its connections may be closed already, whether or not it is still accepted. So the page does not say "you are still logged in". Passed on with `?`, the error is answered as a bare status (429, 500 or 503, one line of plain text), which tells a visitor nothing of what to do. A form that says it handles the error itself:
 
 ```rust
 pub async fn logout(ctx: context::Form, _form: FormData) -> Result<Redirect, Reject> {
