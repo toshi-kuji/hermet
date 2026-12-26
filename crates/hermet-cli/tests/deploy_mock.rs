@@ -671,10 +671,13 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(ok, "{out}");
     assert!(out.contains("Target: plain (mode default)"), "{out}");
     let routes = mock.routes();
-    // The account's queues are read first, also for a mode that names none: a queue the Worker still receives from
-    // is looked for. With none, nothing is said about queues. Then the names of the Worker's secrets, for its
-    // session keys (`session_keys_against_a_mock_api`)
-    assert_eq!(routes[..5], ["GET /queues?page=1&per_page=100", "GET /workers/scripts/plain/secrets", "PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
+    // The account's queues and the Worker's secret names are read concurrently before anything is written (also for a
+    // mode that names no queues: a queue the Worker still receives from is looked for, and with none, nothing is said
+    // about queues).
+    let mut preflight = routes[..2].to_vec();
+    preflight.sort();
+    assert_eq!(preflight, ["GET /queues?page=1&per_page=100", "GET /workers/scripts/plain/secrets"], "{routes:?}");
+    assert_eq!(routes[2..5], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
     assert!(!out.contains("queue"), "nothing is said about queues: {out}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!routes.iter().any(|r| r.contains("/domains")), "without Worker::domains the domains API is not called: {routes:?}");
@@ -723,7 +726,8 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // The mock API splits the files into 2 batches if there are 2 or more, 1 batch if there is one
     let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
     assert!(files >= 1, "{routes:?}");
-    assert!(session == 2 && routes[0].starts_with("GET /queues?") && routes[1].ends_with("/secrets") && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "the two reads -> session -> upload per batch -> Worker: {routes:?}");
+    let preflight_ok = routes[..2].iter().any(|r| r.starts_with("GET /queues?")) && routes[..2].iter().any(|r| r.ends_with("/secrets"));
+    assert!(session == 2 && preflight_ok && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "the two reads -> session -> upload per batch -> Worker: {routes:?}");
     // Uploads authenticate with the JWT from the session; everything else uses the account token
     for r in mock.log.lock().unwrap().iter() {
         let want = if r.route().starts_with("POST /workers/assets/upload") { UPLOAD_JWT } else { TOKEN };
@@ -1119,8 +1123,11 @@ fn queue_consumers_against_a_mock_api() {
     let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
-    assert_eq!(mock.routes()[0], read, "the queues are read before anything is written: {:?}", mock.routes());
-    assert_eq!(routes[..3], [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}")], "{routes:?}");
+    let all_routes = mock.routes();
+    let preflight = [read.clone(), format!("GET {script}/secrets")];
+    assert_same_set(&all_routes[..2], &preflight, &all_routes);
+    assert_same_set(&routes[..2], &preflight, &routes);
+    assert_eq!(routes[2], format!("PUT {script}"), "{routes:?}");
     assert_same_set(&routes[3..6], &[format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string()], &routes);
     assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
     assert!(metadata(&mock.find(&format!("PUT {script}"))[0]).contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#), "{}", metadata(&mock.find(&format!("PUT {script}"))[0]));
@@ -1145,14 +1152,16 @@ fn queue_consumers_against_a_mock_api() {
         "{out}"
     );
     assert!(out.contains("Nothing was written to Cloudflare") && !out.contains("someone-elses"), "{out}");
-    assert_eq!(mock.routes(), [read.clone()], "nothing is removed and nothing is sent");
+    let preflight_routes = mock.routes();
+    assert_same_set(&preflight_routes, &preflight, &preflight_routes);
 
     // 2a. With every queue it receives from named, the two consumers are updated in place
     let mock = Mock::start_queues(UPDATED);
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
-    assert_eq!(routes[..3], [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}")], "{routes:?}");
+    assert_same_set(&routes[..2], &preflight, &routes);
+    assert_eq!(routes[2], format!("PUT {script}"), "{routes:?}");
     assert_same_set(&routes[3..6], &[format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string()], &routes);
     assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
     assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
@@ -1174,7 +1183,8 @@ fn queue_consumers_against_a_mock_api() {
     let uploads = all.iter().rposition(|r| r.contains("/assets")).expect("the sample's public files are uploaded");
     assert!(uploads < at("DELETE /queues/q-old/consumers/c-old") && at("DELETE /queues/q-old/consumers/c-old") < at(&format!("PUT {script}")), "detached after the public files and before the Worker: {all:?}");
     let routes = steps(&mock);
-    assert_eq!(routes[..4], [read.clone(), format!("GET {script}/secrets"), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}")], "{routes:?}");
+    assert_same_set(&routes[..2], &preflight, &routes);
+    assert_eq!(routes[2..4], ["DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}")], "{routes:?}");
     assert_same_set(&routes[4..7], &[format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string()], &routes);
     assert_eq!(routes[7], format!("POST {script}/subdomain"), "{routes:?}");
     assert_eq!(all.iter().filter(|r| r.starts_with("DELETE ")).count(), 1, "{all:?}");
@@ -1218,25 +1228,25 @@ fn queue_consumers_against_a_mock_api() {
     assert!(!ok, "{out}");
     assert!(out.contains("Failed: queues (a queue this mode names is not in this account: hermet-queue-dead. hermet deploy uses queues that are there and creates none."), "{out}");
     assert!(out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert_eq!(mock.routes(), [read.clone()]);
+    assert_same_set(&mock.routes(), &preflight, &mock.routes());
     // ... and with none of them, both are named
     let mock = Mock::start_queues("[]");
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(!ok && out.contains("queues this mode names are not in this account: hermet-queue-dead, hermet-queue-jobs."), "{out}");
-    assert_eq!(mock.routes(), [read.clone()]);
+    assert_same_set(&mock.routes(), &preflight, &mock.routes());
 
     // 4. A queue the mode receives from has another Worker as its consumer: it is not taken over, and nothing is written
     let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-x","script":"other-worker","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-y","type":"http_pull"}]}]"#);
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(!ok, "{out}");
     assert!(out.contains("Failed: queues (hermet-queue-jobs has the Worker other-worker as its consumer; hermet-queue-dead has a consumer that is not a Worker. A queue has one consumer, and hermet deploy does not take over another one's."), "{out}");
-    assert_eq!(mock.routes(), [read.clone()]);
+    assert_same_set(&mock.routes(), &preflight, &mock.routes());
 
     // 5. The queues cannot be read: a mode that names queues stops before anything is written
     let mock = Mock::start_queues("refused");
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(!ok && out.contains("Failed: queues (HTTP 403: Authentication error") && out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert_eq!(mock.routes(), [read.clone()]);
+    assert_same_set(&mock.routes(), &preflight, &mock.routes());
 
     // 6. Cloudflare refuses a consumer (the mock refuses max_retries 99): the deploy stops there and says what was applied
     let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
@@ -1271,6 +1281,13 @@ fn a_mode_without_queues_is_checked_too() {
     plain(&site);
     let script = "/workers/scripts/plain-site";
     let read = "GET /queues?page=1&per_page=100";
+    let assert_preflight = |actual: &[String], all: &[String]| {
+        let mut a = actual.to_vec();
+        let mut e = vec![read.to_string(), format!("GET {script}/secrets")];
+        a.sort();
+        e.sort();
+        assert_eq!(a, e, "{all:?}");
+    };
     const QUEUES: &str = r#"[{"queue_id":"q-1","queue_name":"jobs","consumers":[{"consumer_id":"c-1","script":"plain-site","type":"worker"}]},{"queue_id":"q-2","queue_name":"other","consumers":[{"consumer_id":"c-2","script":"other-worker","type":"worker"}]},{"queue_id":"q-3","queue_name":"kept","consumers":[{"consumer_id":"c-3","script":"plain-site","type":"worker"}]}]"#;
 
     // The Worker is the consumer of two queues, and cloudflare.rs names none: the deploy stops and names both
@@ -1282,7 +1299,7 @@ fn a_mode_without_queues_is_checked_too() {
         "{out}"
     );
     assert!(out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert_eq!(mock.routes(), [read]);
+    assert_preflight(&mock.routes(), &mock.routes());
 
     // The queues cannot be read (a token that may not): a mode that names none is deployed as before, and the result
     // says that the check was not made
@@ -1290,7 +1307,8 @@ fn a_mode_without_queues_is_checked_too() {
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..5], [read, &format!("GET {script}/secrets"), &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert_preflight(&routes[..2], &routes);
+    assert_eq!(routes[2..5], [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{routes:?}");
     assert!(out.contains("  queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at\n"), "{out}");
 
     // One of the two is declared as detached and the other is not named: still stopped, for the other one
@@ -1302,7 +1320,7 @@ fn a_mode_without_queues_is_checked_too() {
     let mock = Mock::start_queues(QUEUES);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok && out.contains("is the consumer of a queue, which this mode does not name: kept.") && out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert_eq!(mock.routes(), [read]);
+    assert_preflight(&mock.routes(), &mock.routes());
 
     // Both are declared as detached: the Worker is removed from them before it is sent; another Worker's consumer
     // is not touched
@@ -1311,7 +1329,7 @@ fn a_mode_without_queues_is_checked_too() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..2], [read, &format!("GET {script}/secrets")], "{routes:?}");
+    assert_preflight(&routes[..2], &routes);
     let mut detaches = routes[2..4].to_vec();
     detaches.sort();
     assert_eq!(detaches, ["DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3"], "{routes:?}");
@@ -1323,7 +1341,7 @@ fn a_mode_without_queues_is_checked_too() {
     let mock = Mock::start_queues("refused");
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(!ok && out.contains("Failed: queues (HTTP 403: Authentication error") && out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert_eq!(mock.routes(), ["GET /queues?page=1&per_page=100"]);
+    assert_preflight(&mock.routes(), &mock.routes());
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -1854,7 +1872,10 @@ fn session_keys_against_a_mock_api() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes()[before..].to_vec();
-    assert_eq!(routes[..3], ["GET /queues?page=1&per_page=100", "GET /workers/scripts/keys/secrets", "PUT /workers/scripts/keys"], "{routes:?}");
+    let mut preflight = routes[..2].to_vec();
+    preflight.sort();
+    assert_eq!(preflight, ["GET /queues?page=1&per_page=100", "GET /workers/scripts/keys/secrets"], "{routes:?}");
+    assert_eq!(routes[2], "PUT /workers/scripts/keys", "{routes:?}");
     let first = secret_bindings(&metadata(uploads().last().unwrap()));
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].0, "HERMET_SESSION_KEY_1");

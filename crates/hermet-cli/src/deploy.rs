@@ -566,9 +566,11 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let public = dir.join(PUBLIC_DIR);
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
-    // Queues: what is there is read before anything is sent. A queue the mode names that is not in the account, one
-    // that another consumer has, and a queue this Worker receives from that the mode does not name stop the deploy here
-    let queue_plan = match plan_queues(&api, &me, &name) {
+    // Pre-flight checks (queues and the Worker's session keys): both are read-only and independent, so they run
+    // concurrently before anything is sent. Queue failures are checked before session-key failures to keep deterministic
+    // error precedence.
+    let (queue_res, keys_res) = preflight(&api, &me, &name, &script);
+    let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
             println!("Failed: queues ({why}). {NOTHING_WRITTEN}");
@@ -581,7 +583,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // its first one in the upload below, with the code that reads it. The names that cannot be read stop the deploy
     // here: a key made on a guess would replace the one the Worker's sessions were signed with
     let mut worker_exists = true;
-    let first_key = match session_keys(&api, &script) {
+    let first_key = match keys_res {
         Ok(SessionKeys::Numbers(numbers)) if !numbers.is_empty() => None,
         Ok(keys) => {
             worker_exists = !matches!(keys, SessionKeys::NoWorker);
@@ -1085,39 +1087,89 @@ struct QueuePlan {
 /// consumer that is a Worker).
 type QueueAt = (String, String, Vec<(String, Option<String>)>);
 
+/// Total number of pages reported by Cloudflare's `result_info`, if present.
+/// Uses `total_pages` when available, or computes `ceil(total_count / per_page)` (defaulting `per_page` to
+/// `default_per_page` when omitted). Returns `None` when neither `total_pages` nor `total_count` is present.
+fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
+    let info = reply.json.as_ref()?.get("result_info")?;
+    let uint = |key: &str| -> Option<u64> {
+        let n = info.get(key)?.number()?;
+        (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= u64::MAX as f64).then_some(n as u64)
+    };
+    if let Some(total_pages) = uint("total_pages") {
+        return Some(usize::try_from(total_pages).unwrap_or(usize::MAX));
+    }
+    let total_count = uint("total_count")?;
+    let per_page = match info.get("per_page") {
+        Some(_) => uint("per_page").filter(|&pp| pp > 0)?,
+        None => default_per_page as u64,
+    };
+    Some(usize::try_from(total_count.div_ceil(per_page)).unwrap_or(usize::MAX))
+}
+
+/// Fetches and parses a single page of `GET /queues`.
+fn fetch_queues_page(api: &Api, page: usize, per_page: usize) -> Result<(Vec<QueueAt>, Option<usize>), String> {
+    let reply = api.call("GET", &format!("/queues?page={page}&per_page={per_page}"), &[], Body::None)?;
+    if !reply.ok() {
+        return Err(reply.describe());
+    }
+    let Some(Json::Arr(items)) = reply.result() else {
+        return Err("Cloudflare's answer about the queues was not a list".to_string());
+    };
+    let mut queues = Vec::with_capacity(items.len());
+    for item in items {
+        let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
+        let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
+            return Err("Cloudflare's answer about the queues has a queue without its name or its ID".to_string());
+        };
+        let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
+        let consumers = consumers
+            .iter()
+            .filter_map(|c| {
+                // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
+                let worker = ["script", "script_name", "service"].iter().find_map(|key| c.get(key).and_then(Json::str)).map(str::to_string);
+                Some((c.get("consumer_id").and_then(Json::str)?.to_string(), worker))
+            })
+            .collect();
+        queues.push((name, id, consumers));
+    }
+    Ok((queues, queue_total_pages(&reply, per_page)))
+}
+
 /// The queues of the account (`GET /queues`, every page). `Err` when a page cannot be read or is not in the expected form.
 fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
     const PER_PAGE: usize = 100;
-    let mut queues = Vec::new();
-    for page in 1..=100 {
-        let reply = api.call("GET", &format!("/queues?page={page}&per_page={PER_PAGE}"), &[], Body::None)?;
-        if !reply.ok() {
-            return Err(reply.describe());
+    const MAX_PAGES: usize = 100;
+    const TOO_MANY: &str = "the account has more queues than hermet deploy reads (10000)";
+
+    let (mut queues, total_pages) = fetch_queues_page(api, 1, PER_PAGE)?;
+    if let Some(total_pages) = total_pages {
+        if total_pages > MAX_PAGES {
+            return Err(TOO_MANY.to_string());
         }
-        let Some(Json::Arr(items)) = reply.result() else {
-            return Err("Cloudflare's answer about the queues was not a list".to_string());
-        };
-        for item in items {
-            let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
-            let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
-                return Err("Cloudflare's answer about the queues has a queue without its name or its ID".to_string());
-            };
-            let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
-            let consumers = consumers
-                .iter()
-                .filter_map(|c| {
-                    // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
-                    let worker = ["script", "script_name", "service"].iter().find_map(|key| c.get(key).and_then(Json::str)).map(str::to_string);
-                    Some((c.get("consumer_id").and_then(Json::str)?.to_string(), worker))
-                })
-                .collect();
-            queues.push((name, id, consumers));
+        if total_pages <= 1 {
+            return Ok(queues);
         }
-        if items.len() < PER_PAGE {
+        let pages: Vec<usize> = (2..=total_pages).collect();
+        let rest = run_bounded(&pages, |&page| fetch_queues_page(api, page, PER_PAGE).map(|(items, _)| items))?;
+        for page_items in rest {
+            queues.extend(page_items);
+        }
+        return Ok(queues);
+    }
+
+    if queues.len() < PER_PAGE {
+        return Ok(queues);
+    }
+    for page in 2..=MAX_PAGES {
+        let (items, _) = fetch_queues_page(api, page, PER_PAGE)?;
+        let done = items.len() < PER_PAGE;
+        queues.extend(items);
+        if done {
             return Ok(queues);
         }
     }
-    Err("the account has more queues than hermet deploy reads (10000)".to_string())
+    Err(TOO_MANY.to_string())
 }
 
 /// Decides what the deploy does about queues. The account's queues are read for every mode, also one that names
@@ -1205,6 +1257,15 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         plan.detach.extend(own);
     }
     Ok(plan)
+}
+
+/// Runs the independent read-only pre-flight checks (`plan_queues` and `session_keys`) concurrently.
+fn preflight(api: &Api, me: &Resolved, name: &str, script: &str) -> (Result<QueuePlan, String>, Result<SessionKeys, String>) {
+    std::thread::scope(|s| {
+        let keys = s.spawn(|| session_keys(api, script));
+        let queues = plan_queues(api, me, name);
+        (queues, keys.join().expect("session keys lookup thread panicked"))
+    })
 }
 
 /// Makes the Worker's custom domains the list in `origins` (`[{"hostname":"…"}]`), with the calls Wrangler makes: the
@@ -2146,5 +2207,224 @@ mod tests {
         assert_eq!(sub, None);
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
         assert_eq!(subdomain_calls.load(Ordering::SeqCst), 0, "expected /workers/subdomain not to be called when workers_dev is false");
+    }
+
+    fn queue_items_json(start: usize, count: usize) -> String {
+        (start..start + count)
+            .map(|i| format!(r#"{{"queue_id":"qid-{i}","queue_name":"q-{i}","consumers":[]}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn preflight_runs_plan_queues_and_session_keys_in_parallel_and_preserves_error_precedence() {
+        use std::sync::Arc;
+
+        // Both pre-flight reads are answered once both are in flight at the same time.
+        let overlap = Arc::new(crate::overlap::Overlap::new(2));
+        let overlap_srv = Arc::clone(&overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            overlap_srv.call(|| {
+                if path.contains("/secrets") {
+                    (200, r#"{"success":true,"errors":[],"result":[{"name":"HERMET_SESSION_KEY_1","type":"secret_text"}]}"#.to_string())
+                } else {
+                    (200, r#"{"success":true,"errors":[],"result":[],"result_info":{"page":1,"per_page":100,"total_count":0,"total_pages":0}}"#.to_string())
+                }
+            })
+        });
+
+        let me = Resolved::from_config_json(r#"{"mode":"default","wrangler":{"name":"app"}}"#, false).unwrap();
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let (queue_res, keys_res) = preflight(&api, &me, "app", "/workers/scripts/app");
+        assert!(queue_res.unwrap().unread.is_none());
+        assert!(matches!(keys_res.unwrap(), SessionKeys::Numbers(v) if v == [1]));
+        assert_eq!(overlap.peak(), 2, "expected plan_queues and session_keys to be in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
+
+        // Error precedence: when both pre-flight calls fail, both errors are returned and matching queue_res first
+        // reports the queue failure before the session-key failure.
+        let server = MockServer::start(|_method, path| {
+            if path.contains("/secrets") {
+                (500, r#"{"success":false,"errors":[{"code":10000,"message":"secrets boom"}],"result":null}"#.to_string())
+            } else {
+                (403, r#"{"success":false,"errors":[{"code":10000,"message":"queues refused"}],"result":null}"#.to_string())
+            }
+        });
+        let me_with_queue = Resolved::from_config_json(
+            r#"{"mode":"default","wrangler":{"name":"app","queues":{"producers":[{"binding":"JOBS","queue":"jobs"}]}}}"#,
+            false,
+        )
+        .unwrap();
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let (queue_res, keys_res) = preflight(&api, &me_with_queue, "app", "/workers/scripts/app");
+        let first_err = match queue_res {
+            Err(why) => format!("Failed: queues ({why})"),
+            Ok(_) => match keys_res {
+                Err(ref why) => format!("Failed: session key ({why})"),
+                Ok(_) => panic!("expected failure"),
+            },
+        };
+        assert!(first_err.contains("Failed: queues (HTTP 403: queues refused (10000))"), "{first_err}");
+        assert!(keys_res.err().unwrap().contains("secrets boom"));
+    }
+
+    #[test]
+    fn list_queues_paginates_with_result_info_and_bounded_concurrency() {
+        use std::sync::Arc;
+
+        // 6 pages (520 queues): page 1 runs first, then pages 2..=6 run via run_bounded with MAX_API_CONCURRENCY (4)
+        // in flight at once. Page 2 finishes after the other 3 in its wave, proving result order is preserved.
+        let overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let overlap_srv = Arc::clone(&overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let start = (page - 1) * 100;
+            let count = (520usize.saturating_sub(start)).min(100);
+            let body = format!(
+                r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":{page},"per_page":100,"total_count":520,"total_pages":6}}}}"#,
+                queue_items_json(start, count)
+            );
+            if page == 1 {
+                return (200, body);
+            }
+            overlap_srv.call(|| {
+                if page == 2 {
+                    overlap_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                }
+                (200, body)
+            })
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let queues = list_queues(&api).expect("multi-page list succeeds");
+        assert_eq!(queues.len(), 520);
+        for (i, (name, id, _)) in queues.iter().enumerate() {
+            assert_eq!(name, &format!("q-{i}"));
+            assert_eq!(id, &format!("qid-{i}"));
+        }
+        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY page fetches in flight");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
+
+        // result_info with total_count + per_page (without total_pages) also paginates concurrently.
+        let overlap = Arc::new(crate::overlap::Overlap::new(2));
+        let overlap_srv = Arc::clone(&overlap);
+        let server = MockServer::start(move |_method, path| {
+            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let start = (page - 1) * 100;
+            let count = (250usize.saturating_sub(start)).min(100);
+            let body = format!(
+                r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":{page},"per_page":100,"total_count":250}}}}"#,
+                queue_items_json(start, count)
+            );
+            if page == 1 {
+                (200, body)
+            } else {
+                overlap_srv.call(|| (200, body))
+            }
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let queues = list_queues(&api).expect("total_count pagination succeeds");
+        assert_eq!(queues.len(), 250);
+        assert_eq!(queues[0].0, "q-0");
+        assert_eq!(queues[249].0, "q-249");
+        assert_eq!(overlap.peak(), 2);
+        assert!(overlap.kept());
+
+        // Error precedence across concurrent pages: page 3 fails before page 2, but page 2's error wins.
+        let both = Arc::new(crate::overlap::Overlap::new(2));
+        let both_srv = Arc::clone(&both);
+        let server = MockServer::start(move |_method, path| {
+            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            if page == 1 {
+                return (
+                    200,
+                    format!(
+                        r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":1,"per_page":100,"total_count":300,"total_pages":3}}}}"#,
+                        queue_items_json(0, 100)
+                    ),
+                );
+            }
+            both_srv.call(|| {
+                if page == 2 {
+                    both_srv.wait_done(1);
+                    (500, r#"{"success":false,"errors":[{"code":10000,"message":"page 2 boom"}],"result":null}"#.to_string())
+                } else {
+                    (500, r#"{"success":false,"errors":[{"code":10000,"message":"page 3 boom"}],"result":null}"#.to_string())
+                }
+            })
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let err = list_queues(&api).unwrap_err();
+        assert!(err.contains("page 2 boom"), "expected lowest-page error, got: {err}");
+        assert!(both.kept());
+    }
+
+    #[test]
+    fn list_queues_stops_after_page_one_on_exact_100_and_fails_fast_over_limit() {
+        use std::sync::Arc;
+
+        // Exact 100 queues with total_pages: 1 -> 1 request, 0 extra empty-page requests.
+        for result_info in [
+            r#""result_info":{"page":1,"per_page":100,"total_count":100,"total_pages":1}"#,
+            r#""result_info":{"page":1,"per_page":100,"total_count":100}"#,
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_srv = Arc::clone(&calls);
+            let server = MockServer::start(move |_method, _path| {
+                calls_srv.fetch_add(1, Ordering::SeqCst);
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#, queue_items_json(0, 100)))
+            });
+            let api = Api::for_test(server.base.clone(), "acc", "tok");
+            let queues = list_queues(&api).expect("exact 100 succeeds");
+            assert_eq!(queues.len(), 100);
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "expected 1 request with {result_info}");
+        }
+
+        // total_pages > 100 (or total_count > 10000) fails fast after page 1 without fetching pages 2..100.
+        for result_info in [
+            r#""result_info":{"page":1,"per_page":100,"total_count":10100,"total_pages":101}"#,
+            r#""result_info":{"page":1,"per_page":100,"total_count":10001}"#,
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_srv = Arc::clone(&calls);
+            let server = MockServer::start(move |_method, _path| {
+                calls_srv.fetch_add(1, Ordering::SeqCst);
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#, queue_items_json(0, 100)))
+            });
+            let api = Api::for_test(server.base.clone(), "acc", "tok");
+            let err = list_queues(&api).unwrap_err();
+            assert_eq!(err, "the account has more queues than hermet deploy reads (10000)");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "expected fail-fast after page 1 with {result_info}");
+        }
+    }
+
+    #[test]
+    fn list_queues_falls_back_to_sequential_when_result_info_missing() {
+        use std::sync::Arc;
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        let server = MockServer::start(move |_method, path| {
+            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            seen_srv.lock().unwrap().push(page);
+            let (start, count) = match page {
+                1 => (0, 100),
+                2 => (100, 100),
+                3 => (200, 3),
+                _ => (0, 0),
+            };
+            (200, format!(r#"{{"success":true,"errors":[],"result":[{}]}}"#, queue_items_json(start, count)))
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let queues = list_queues(&api).expect("fallback pagination succeeds");
+        assert_eq!(queues.len(), 203);
+        assert_eq!(queues[0].0, "q-0");
+        assert_eq!(queues[202].0, "q-202");
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
     }
 }
