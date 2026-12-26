@@ -7,10 +7,15 @@ use unicode_width::UnicodeWidthChar;
 
 const DIAGRAMS: &str = include_str!("diagrams.txt");
 
+enum FigureFiles {
+    Generated { file: String, svg: String },
+    Illustrated { wide: String, small: String },
+}
+
 #[derive(Default)]
 pub struct Figures {
     // The illustrated figures have their own artwork in art/figures.
-    files: BTreeMap<String, Option<String>>,
+    files: BTreeMap<String, FigureFiles>,
     images: BTreeMap<String, Image>,
 }
 
@@ -49,21 +54,22 @@ impl Figures {
                 continue;
             };
             let name = format!("{lang}-{id}");
-            let (alt, file, image, svg) = if let Some(alt) = illustration(lang, id) {
-                let wide = format!("{name}-wide.svg");
-                let small = format!("{name}-small.svg");
-                let (w, h) = svg_dimensions(&wide).map_err(io::Error::other)?;
-                let (sw, sh) = svg_dimensions(&small).map_err(io::Error::other)?;
-                let image = Image::new(w, h).small(700, format!("/figures/{small}"), sw, sh);
-                (alt.to_owned(), wide, image, None)
+            let (alt, file, image, entry) = if let Some(alt) = illustration(lang, id) {
+                let (wide_svg, w, h) = read_artwork(&format!("{name}-wide.svg")).map_err(io::Error::other)?;
+                let (small_svg, sw, sh) = read_artwork(&format!("{name}-small.svg")).map_err(io::Error::other)?;
+                let wide = hashed_svg_name(&format!("{name}-wide"), wide_svg.as_bytes());
+                let small = hashed_svg_name(&format!("{name}-small"), small_svg.as_bytes());
+                let image = Image::new(w, h).small(700, format!("/assets/figures/{small}"), sw, sh);
+                (alt.to_owned(), wide.clone(), image, FigureFiles::Illustrated { wide, small })
             } else {
                 let (svg, w, h) = draw(source, lang);
+                let file = hashed_svg_name(&name, svg.as_bytes());
                 let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
-                (alternative(source), format!("{name}.svg"), image, Some(svg))
+                (alternative(source), file.clone(), image, FigureFiles::Generated { file, svg })
             };
-            let path = format!("/figures/{file}");
+            let path = format!("/assets/figures/{file}");
             self.images.insert(path.clone(), image.lazy());
-            if self.files.insert(name, svg).is_some() {
+            if self.files.insert(name, entry).is_some() {
                 return Err(io::Error::other(format!("duplicate diagram {id}")));
             }
             out.push_str(&body[cursor..range.start]);
@@ -80,18 +86,18 @@ impl Figures {
 
     pub fn write(&self, root: &Path) -> io::Result<()> {
         let artwork = Path::new(env!("CARGO_MANIFEST_DIR")).join("art/figures");
-        let dir = root.join("figures");
+        let dir = root.join("assets/figures");
         fs::create_dir_all(&dir)?;
         for lang in ["en", "ja"] {
             for id in DIAGRAMS.split_ascii_whitespace() {
                 let name = format!("{lang}-{id}");
                 match self.files.get(&name) {
-                    Some(Some(svg)) => fs::write(dir.join(format!("{name}.svg")), svg)?,
-                    Some(None) => {
-                        for size in ["wide", "small"] {
-                            let file = format!("{name}-{size}.svg");
-                            fs::copy(artwork.join(&file), dir.join(&file)).map_err(|e| {
-                                io::Error::new(e.kind(), format!("art/figures/{file}: {e}"))
+                    Some(FigureFiles::Generated { file, svg }) => fs::write(dir.join(file), svg)?,
+                    Some(FigureFiles::Illustrated { wide, small }) => {
+                        for (size, dest) in [("wide", wide), ("small", small)] {
+                            let src = format!("{name}-{size}.svg");
+                            fs::copy(artwork.join(&src), dir.join(dest)).map_err(|e| {
+                                io::Error::new(e.kind(), format!("art/figures/{src}: {e}"))
                             })?;
                         }
                     }
@@ -101,6 +107,11 @@ impl Figures {
         }
         Ok(())
     }
+}
+
+fn hashed_svg_name(stem: &str, bytes: &[u8]) -> String {
+    let hash = hermet_syntax::hex(&hermet_syntax::sha256(bytes)[..8]);
+    format!("{stem}.{hash}.svg")
 }
 
 fn parse_view_box(svg: &str) -> Result<(u32, u32), String> {
@@ -135,12 +146,13 @@ fn parse_view_box(svg: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
-fn svg_dimensions(file: &str) -> Result<(u32, u32), String> {
+fn read_artwork(file: &str) -> Result<(String, u32, u32), String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("art/figures")
         .join(file);
     let svg = fs::read_to_string(&path).map_err(|e| format!("art/figures/{file}: {e}"))?;
-    parse_view_box(&svg).map_err(|e| format!("art/figures/{file}: {e}"))
+    let (w, h) = parse_view_box(&svg).map_err(|e| format!("art/figures/{file}: {e}"))?;
+    Ok((svg, w, h))
 }
 
 fn illustration(lang: &str, id: &str) -> Option<&'static str> {
@@ -379,16 +391,47 @@ plain text
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
         let page = figures.illustrate(ja, "ja").unwrap();
-        assert!(page.contains(r"![本A → \[注文\]](/figures/ja-1-3.svg)"));
+        let FigureFiles::Generated { file: ja_file, svg: ja_svg } = &figures.files["ja-1-3"] else {
+            panic!("expected generated diagram for ja-1-3");
+        };
+        let expected_ja_hash = hermet_syntax::hex(&hermet_syntax::sha256(ja_svg.as_bytes())[..8]);
+        assert_eq!(ja_file, &format!("ja-1-3.{expected_ja_hash}.svg"));
+        assert!(page.contains(&format!(r"![本A → \[注文\]](/assets/figures/{ja_file})")));
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
+        assert!(figures.image(&format!("/assets/figures/{ja_file}")).is_some());
+
         let page = figures.illustrate(en, "en").unwrap();
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
-        let svg = figures.files["en-1-3"].as_ref().unwrap();
+        let FigureFiles::Generated { file: en_file, svg } = &figures.files["en-1-3"] else {
+            panic!("expected generated diagram for en-1-3");
+        };
+        let expected_en_hash = hermet_syntax::hex(&hermet_syntax::sha256(svg.as_bytes())[..8]);
+        assert_eq!(en_file, &format!("en-1-3.{expected_en_hash}.svg"));
+        assert!(page.contains(&format!("/assets/figures/{en_file}")));
         assert!(svg.contains("&lt;form&gt; &amp; B"));
         assert!(!svg.contains('→'));
         assert!(svg.contains(r#"<path class="next""#));
         assert_eq!(width("本A"), 3 * CELL);
         assert!(figures.illustrate(ja, "ja").is_err());
+    }
+
+    #[test]
+    fn illustrated_figures_emit_deterministic_content_hashed_paths() {
+        let mut figures = Figures::default();
+        let en = "```text\nedge -> store\n```\n\nFigure 1-11  Edge cache\n";
+        let page = figures.illustrate(en, "en").unwrap();
+        let FigureFiles::Illustrated { wide, small } = &figures.files["en-1-11"] else {
+            panic!("expected illustrated figure for en-1-11");
+        };
+        let (wide_svg, _, _) = read_artwork("en-1-11-wide.svg").unwrap();
+        let (small_svg, _, _) = read_artwork("en-1-11-small.svg").unwrap();
+        let wide_hash = hermet_syntax::hex(&hermet_syntax::sha256(wide_svg.as_bytes())[..8]);
+        let small_hash = hermet_syntax::hex(&hermet_syntax::sha256(small_svg.as_bytes())[..8]);
+        assert_eq!(wide, &format!("en-1-11-wide.{wide_hash}.svg"));
+        assert_eq!(small, &format!("en-1-11-small.{small_hash}.svg"));
+        assert!(page.contains(&format!("/assets/figures/{wide}")));
+        assert!(figures.image(&format!("/assets/figures/{wide}")).is_some());
+        assert!(figures.illustrate(en, "en").is_err());
     }
     #[test]
     fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
