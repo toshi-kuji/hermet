@@ -1,24 +1,10 @@
 //! Native render program only. Keep the printable figures in the manuscripts.
 //! A caption alone is not enough: the book numbers tables and transcripts too.
 use hermet::markdown::Image;
-#[cfg(test)]
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
-use std::{
-    collections::{BTreeMap, HashSet},
-    fmt::Write,
-    fs, io,
-    ops::Range,
-    path::Path,
-    sync::OnceLock,
-};
+use std::{collections::BTreeMap, fmt::Write, fs, io, ops::Range, path::Path};
 use unicode_width::UnicodeWidthChar;
 
 const DIAGRAMS: &str = include_str!("diagrams.txt");
-
-fn diagram_ids() -> &'static HashSet<&'static str> {
-    static IDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    IDS.get_or_init(|| DIAGRAMS.split_ascii_whitespace().collect())
-}
 
 #[derive(Default)]
 pub struct Figures {
@@ -48,7 +34,7 @@ impl Figures {
         else {
             return Ok(false);
         };
-        if !diagram_ids().contains(id) {
+        if !DIAGRAMS.split_ascii_whitespace().any(|n| n == id) {
             return Ok(false);
         }
         let block = &body[range.clone()];
@@ -81,26 +67,6 @@ impl Figures {
         write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
         *cursor = body.len() - caption.len();
         Ok(true)
-    }
-
-    #[cfg(test)]
-    pub fn illustrate(&mut self, body: &str, lang: &str) -> io::Result<String> {
-        let mut out = String::with_capacity(body.len());
-        let mut cursor = 0;
-        for (event, range) in Parser::new(body).into_offset_iter() {
-            if range.start < cursor {
-                continue;
-            }
-            let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
-                continue;
-            };
-            if info.as_ref() != "text" {
-                continue;
-            }
-            self.replace_figure(body, range, lang, &mut out, &mut cursor)?;
-        }
-        out.push_str(&body[cursor..]);
-        Ok(out)
     }
 
     pub fn image(&self, path: &str) -> Option<Image> {
@@ -365,6 +331,10 @@ fn connector(ch: char) -> Option<(&'static str, &'static str)> {
 mod tests {
     use super::*;
 
+    fn rewrite(figures: &mut Figures, body: &str, lang: &str) -> io::Result<String> {
+        super::super::rewrite_body(body, Some((figures, lang)), &mut std::collections::HashMap::new())
+    }
+
     #[test]
     fn only_selected_text_blocks_with_a_numbered_caption_become_figures() {
         let manuscript = r#"```text
@@ -398,7 +368,7 @@ plain text
 図1-3はこの次です。
 "#;
         let mut figures = Figures::default();
-        assert_eq!(figures.illustrate(manuscript, "ja").unwrap(), manuscript);
+        assert_eq!(rewrite(&mut figures, manuscript, "ja").unwrap(), manuscript);
         assert!(figures.files.is_empty());
     }
 
@@ -407,17 +377,17 @@ plain text
         let mut figures = Figures::default();
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
-        let page = figures.illustrate(ja, "ja").unwrap();
+        let page = rewrite(&mut figures, ja, "ja").unwrap();
         assert!(page.contains(r"![本A → \[注文\]](/figures/ja-1-3.svg)"));
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
-        let page = figures.illustrate(en, "en").unwrap();
+        let page = rewrite(&mut figures, en, "en").unwrap();
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
         let svg = figures.files["en-1-3"].as_ref().unwrap();
         assert!(svg.contains("&lt;form&gt; &amp; B"));
         assert!(!svg.contains('→'));
         assert!(svg.contains(r#"<path class="next""#));
         assert_eq!(width("本A"), 3 * CELL);
-        assert!(figures.illustrate(ja, "ja").is_err());
+        assert!(rewrite(&mut figures, ja, "ja").is_err());
     }
     #[test]
     fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
