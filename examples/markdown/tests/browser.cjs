@@ -22,8 +22,8 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
 
 (async () => {
   const browser = await chromium.launch();
-  const open = async (url) => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const open = async (url, viewport = { width: 1280, height: 800 }) => {
+    const page = await browser.newPage({ viewport });
     const errors = [];
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -197,6 +197,72 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
   }
   for (const url of ["/docs/", "/docs/writing/"]) {
     await checkSkipLink(url, { hasFocusableInMain: true, bypassedSelector: 'nav[aria-label="Pages"]' });
+  }
+
+  // Reflow and aspect-ratio checks for /docs/writing/ images (WCAG 2.2 SC 1.4.10 Reflow / Technique C37)
+  for (const width of [320, 641, 768, 800, 1280]) {
+    const { page, errors } = await open("/docs/writing/", { width, height: 800 });
+    try {
+      const images = page.locator("main img");
+      const count = await images.count();
+      for (let i = 0; i < count; i++) {
+        await images.nth(i).scrollIntoViewIfNeeded();
+      }
+      await page.waitForFunction(() => {
+        const imgs = [...document.querySelectorAll("main img")];
+        return imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+      }, null, { timeout: 10000 });
+      const metrics = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        const mainRect = main.getBoundingClientRect();
+        const imgs = [...main.querySelectorAll("img")].map((img) => {
+          const rect = img.getBoundingClientRect();
+          return {
+            src: new URL(img.currentSrc || img.src).pathname,
+            naturalWidth: img.naturalWidth,
+            naturalHeight: img.naturalHeight,
+            width: rect.width,
+            height: rect.height,
+            fitsContainer: rect.width <= mainRect.width + 0.5 && rect.right <= window.innerWidth + 0.5,
+          };
+        });
+        return {
+          viewportWidth: window.innerWidth,
+          docScrollWidth: document.documentElement.scrollWidth,
+          imgs,
+        };
+      });
+      check(
+        `/docs/writing/ (${width}px): no horizontal overflow`,
+        metrics.docScrollWidth <= metrics.viewportWidth,
+        { viewportWidth: metrics.viewportWidth, docScrollWidth: metrics.docScrollWidth },
+      );
+      const expectedDiagramRatio = width <= 640 ? 320 / 200 : 800 / 400;
+      const expectedDiagramSrc = width <= 640 ? "/images/diagram-small.svg" : "/images/diagram-wide.svg";
+      const diagram = metrics.imgs.find((img) => img.src === expectedDiagramSrc);
+      check(
+        `/docs/writing/ (${width}px): responsive diagram fits container and preserves intrinsic aspect ratio`,
+        Boolean(diagram) &&
+          diagram.fitsContainer &&
+          diagram.width > 0 &&
+          diagram.height > 0 &&
+          Math.abs(diagram.width / diagram.height - expectedDiagramRatio) < 0.02,
+        { expectedDiagramSrc, expectedDiagramRatio, diagram },
+      );
+      const plain = metrics.imgs.find((img) => img.src === "/images/plain.svg");
+      check(
+        `/docs/writing/ (${width}px): plain image keeps natural size and aspect ratio without upscaling`,
+        Boolean(plain) &&
+          plain.fitsContainer &&
+          plain.width === plain.naturalWidth &&
+          plain.height === plain.naturalHeight &&
+          Math.abs(plain.width / plain.height - 120 / 80) < 0.02,
+        plain,
+      );
+      check(`/docs/writing/ (${width}px): reflow check raised no error`, errors.length === 0, errors);
+    } finally {
+      await page.close();
+    }
   }
 
   await browser.close();
