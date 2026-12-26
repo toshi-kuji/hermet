@@ -416,11 +416,6 @@ fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
 }
 
 async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool, signed: bool) -> std::result::Result<Closing, EndRefused> {
-    // A Worker that has the record and not the rooms (`Worker::revocation_record` without WebSocket routes): no
-    // room of it holds a connection, and the record keeps nothing of a session
-    if namespace(env, WEBSOCKET_REGISTRY_BINDING).is_some() && namespace(env, WEBSOCKET_ROOM_BINDING).is_none() {
-        return Ok(Closing::Complete);
-    }
     Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen, signed }), "the end of a session").await {
         Told::Done(closing) => closing,
         Told::Refused(refused) => return Err(refused),
@@ -454,17 +449,6 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
             }
         })
     })
-}
-
-/// The end of a session where the Worker has the record and no room (`websocket::REVOCATION_RECORD`): there is no
-/// connection to close, and the record is not told.
-pub(crate) fn nothing_to_close<'a>(_env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool, _signed: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
-    Box::pin(async move { (Ok(Closing::Complete), retry_value(tag, &crate::session_ref(id), expires_ms, unseen)) })
-}
-
-/// [`session_retry`] where the Worker has the record and no room. `None`: not such a value.
-pub(crate) fn nothing_to_close_again<'a>(_env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
-    Box::pin(async move { retry_parts(value).map(|_| Closing::Complete) })
 }
 
 /// A revocation of a user's sessions, told to the user's record under an operation ID (one is made when the caller

@@ -1169,8 +1169,7 @@ struct WebSocketEntry {
 /// handshake is not in its Worker.
 pub(crate) struct WebSocketHooks {
     /// Whether a room of this Worker can hold a connection: the Worker has the rooms' class. `false` where it has
-    /// the record alone ([`REVOCATION_RECORD`]): the end of a session then has no connection to close and no marker
-    /// to leave for a room
+    /// the record alone ([`REVOCATION_RECORD`]): the record can still receive session ends
     pub(crate) rooms: bool,
     /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
     pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
@@ -1207,14 +1206,13 @@ pub struct WebSocketClasses(pub(crate) &'static WebSocketHooks);
 pub static WEBSOCKET_CLASSES: WebSocketClasses = WebSocketClasses(&HOOKS);
 
 /// What a manifest carries in a mode whose Worker has the record and not the rooms (`Worker::revocation_record`
-/// without WebSocket routes): the revocation of a user goes through the record, and nothing else of the routes'
-/// code is in the Worker. No room of such a Worker holds a connection, so the end of a session has nothing to close.
+/// without WebSocket routes). Both session ends and user revocations reach the record.
 static RECORD_HOOKS: WebSocketHooks = WebSocketHooks {
     rooms: false,
     answer: |_, _, _, _, _| None,
     refuse_same_shape: |_, _, _| {},
-    session_ended: members::nothing_to_close,
-    session_retry: members::nothing_to_close_again,
+    session_ended: members::session_ended,
+    session_retry: members::session_retry,
     user_revoked: members::user_revoked,
 };
 
