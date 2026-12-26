@@ -1,11 +1,71 @@
 // Check the actual files produced by hermet build against both manuscripts.
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const read = (file) => fs.readFileSync(path.join(__dirname, "..", ".hermet/public", file), "utf8");
+const publicDir = path.join(__dirname, "..", ".hermet/public");
+const read = (file) => fs.readFileSync(path.join(publicDir, file), "utf8");
 const sitemap = read("sitemap.xml");
-const rules = read("_headers").split("\n").filter(line => line.startsWith("/"));
+const headersText = read("_headers");
+const rules = headersText.split("\n").filter(line => line.startsWith("/"));
 assert.ok(rules.length <= 100, rules.length + " header rules");
+assert.ok(!fs.existsSync(path.join(publicDir, "figures")), "legacy unhashed figures/ directory must not be emitted");
+
+// Parse _headers rules and resolve headers for any path using Cloudflare's wildcard matching.
+const headerBlocks = [];
+for (const rawLine of headersText.split(/\r?\n/)) {
+  const line = rawLine.trim();
+  if (!line || line.startsWith("#")) continue;
+  if (line.startsWith("/") || line.includes("://")) {
+    headerBlocks.push({ pattern: line, headers: [] });
+  } else if (headerBlocks.length) {
+    const idx = line.indexOf(":");
+    if (line.startsWith("!")) {
+      headerBlocks[headerBlocks.length - 1].headers.push({ unset: line.slice(1).trim().toLowerCase() });
+    } else if (idx !== -1) {
+      headerBlocks[headerBlocks.length - 1].headers.push({
+        name: line.slice(0, idx).trim().toLowerCase(),
+        value: line.slice(idx + 1).trim(),
+      });
+    }
+  }
+}
+const matchesHeaderPattern = (pattern, pathname) => {
+  if (!pattern.startsWith("/")) return false;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(pathname);
+};
+const resolveHeaders = (pathname) => {
+  const resolved = new Map();
+  for (const block of headerBlocks) {
+    if (!matchesHeaderPattern(block.pattern, pathname)) continue;
+    for (const entry of block.headers) {
+      if (entry.unset) resolved.delete(entry.unset);
+      else resolved.set(entry.name, entry.value);
+    }
+  }
+  return resolved;
+};
+const sampleFigureHeaders = resolveHeaders("/assets/figures/en-1-3.0123456789abcdef.svg");
+assert.equal(
+  sampleFigureHeaders.get("cache-control"),
+  "public, max-age=31536000, immutable",
+  "_headers must serve /assets/figures/*.svg with 1-year immutable Cache-Control via /assets/*",
+);
+assert.equal(
+  sampleFigureHeaders.get("content-security-policy"),
+  "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  "_headers must keep the /*.svg CSP rule on /assets/figures/*.svg",
+);
+assert.equal(
+  sampleFigureHeaders.get("x-content-type-options"),
+  "nosniff",
+  "_headers must set X-Content-Type-Options: nosniff on /assets/figures/*.svg",
+);
+assert.ok(
+  !headerBlocks.some(block => block.pattern.includes("figures")),
+  "_headers must reuse /assets/* without adding a dedicated figures rule",
+);
 assert.match(read("index.html"), /<a [^>]*href="\/book\/" target="_blank" rel="noopener">Book /);
 assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")));
 
@@ -53,6 +113,7 @@ const illustrated = [
   "1-11", "1-18", "1-19", "1-20", "1-21", "1-22",
   "10-12", "10-13", "11-5", "13-3", "29-9", "33-3", "34-1",
 ];
+const emittedHashedFiles = new Set();
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
   const seen = new Set();
   const image = "og-book-" + lang + ".png";
@@ -143,12 +204,20 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         return [parts[2], parts[3]];
       };
       const checkSvg = (file, isArt) => {
-        assert.ok(file.startsWith(lang + "-"), url + " " + file);
-        assert.ok(!seen.has(file), "duplicate figure " + file);
-        seen.add(file);
-        const svg = read("figures/" + file);
+        const match = file.match(/^(.+)\.([0-9a-f]{16})\.svg$/);
+        assert.ok(match, url + " expected 16-hex content hash in " + file);
+        const [, stem, hash] = match;
+        const canonical = stem + ".svg";
+        assert.ok(stem.startsWith(lang + "-"), url + " " + file);
+        assert.ok(!seen.has(canonical), "duplicate figure " + canonical);
+        seen.add(canonical);
+        emittedHashedFiles.add(file);
+        const bytes = fs.readFileSync(path.join(publicDir, "assets/figures", file));
+        const actualHash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+        assert.equal(hash, actualHash, file + " content hash mismatch");
+        const svg = bytes.toString("utf8");
         if (isArt) {
-          const source = fs.readFileSync(path.join(__dirname, "../art/figures", file), "utf8");
+          const source = fs.readFileSync(path.join(__dirname, "../art/figures", canonical), "utf8");
           assert.equal(svg, source, file + " artwork in the rendered site");
         }
         assert.ok(svg.includes(`lang="${lang}"`), file);
@@ -156,16 +225,17 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bhref=/i, file);
         return svg;
       };
-      // No article may emit a standalone -small.svg <img> or two <img> tags for one illustrated figure.
-      assert.doesNotMatch(body, /<img\b[^>]*\bsrc="\/figures\/[^"]+-small\.svg"/, url + " must not emit -small.svg as <img>");
-      const picturePattern = /<div><picture><source media="\(max-width: 700px\)" srcset="\/figures\/([^"]+-small\.svg)" width="(\d+)" height="(\d+)"><img src="\/figures\/([^"]+-wide\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/picture><\/div>/g;
+      // No article may emit legacy /figures/ paths, a standalone -small.<hash>.svg <img>, or two <img> tags for one illustrated figure.
+      assert.doesNotMatch(body, /\b(?:src|srcset)="\/figures\//, url + " must not reference legacy unhashed /figures/ paths");
+      assert.doesNotMatch(body, /<img\b[^>]*\bsrc="\/assets\/figures\/[^"]+-small\.[0-9a-f]{16}\.svg"/, url + " must not emit -small.svg as <img>");
+      const picturePattern = /<div><picture><source media="\(max-width: 700px\)" srcset="\/assets\/figures\/([^"]+-small\.[0-9a-f]{16}\.svg)" width="(\d+)" height="(\d+)"><img src="\/assets\/figures\/([^"]+-wide\.[0-9a-f]{16}\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/picture><\/div>/g;
       let pictureCount = 0;
       for (const [, smallFile, smallW, smallH, wideFile, alt, wideW, wideH] of body.matchAll(picturePattern)) {
         pictureCount += 1;
         assert.ok(alt.trim(), url + " figure description");
         assert.equal(
-          smallFile.slice(0, -"-small.svg".length),
-          wideFile.slice(0, -"-wide.svg".length),
+          smallFile.replace(/-small\.[0-9a-f]{16}\.svg$/, ""),
+          wideFile.replace(/-wide\.[0-9a-f]{16}\.svg$/, ""),
           url + " mismatched picture pair " + smallFile + " vs " + wideFile,
         );
         const smallSvg = checkSvg(smallFile, true);
@@ -173,22 +243,22 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         assert.deepEqual([smallW, smallH], parseViewBox(smallSvg, smallFile), smallFile + " dimensions");
         assert.deepEqual([wideW, wideH], parseViewBox(wideSvg, wideFile), wideFile + " dimensions");
       }
-      const wideImgCount = Array.from(body.matchAll(/<img\b[^>]*\bsrc="\/figures\/[^"]+-wide\.svg"/g)).length;
+      const wideImgCount = Array.from(body.matchAll(/<img\b[^>]*\bsrc="\/assets\/figures\/[^"]+-wide\.[0-9a-f]{16}\.svg"/g)).length;
       assert.equal(wideImgCount, pictureCount, url + " every illustrated figure must be wrapped in <picture>");
       const withoutPictures = body.replace(picturePattern, "");
       assert.doesNotMatch(withoutPictures, /<picture\b/, url + " unexpected <picture> markup");
-      const diagramPattern = /<div role="region" aria-label="([^"]+)" tabindex="0"><img src="\/figures\/([^"]+\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/div>/g;
+      const diagramPattern = /<div role="region" aria-label="([^"]+)" tabindex="0"><img src="\/assets\/figures\/([^"]+\.[0-9a-f]{16}\.svg)" alt="([^"]*)" width="(\d+)" height="(\d+)" loading="lazy" decoding="async"><\/div>/g;
       for (const [, label, file, alt, w, h] of withoutPictures.matchAll(diagramPattern)) {
         assert.ok(alt.trim(), url + " figure description");
-        assert.doesNotMatch(file, /-(wide|small)\.svg$/, url + " standalone illustrated variant " + file);
-        const id = file.slice((lang + "-").length, -".svg".length);
+        assert.doesNotMatch(file, /-(wide|small)\.[0-9a-f]{16}\.svg$/, url + " standalone illustrated variant " + file);
+        const id = file.slice((lang + "-").length).replace(/\.[0-9a-f]{16}\.svg$/, "");
         const expectedLabel = lang === "ja" ? `図${id}` : `Figure ${id}`;
         assert.equal(label, expectedLabel, url + " " + file + " localized region label");
         const svg = checkSvg(file, false);
         assert.deepEqual([w, h], parseViewBox(svg, file), file + " dimensions");
       }
       const withoutFigures = withoutPictures.replace(diagramPattern, "");
-      assert.doesNotMatch(withoutFigures, /<img\b[^>]*\bsrc="\/figures\//, url + " unexpected unwrapped figure <img>");
+      assert.doesNotMatch(withoutFigures, /<img\b[^>]*\bsrc="\/assets\/figures\//, url + " unexpected unwrapped figure <img>");
       // Numbered tables and annotated commands are still selectable text.
       if (page === "chapter-27/27-02/" || page === "chapter-27/27-05/") {
         assert.match(body, /<table>.*?<td>/s, url);
@@ -253,3 +323,5 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
   assert.deepEqual(seen, new Set(expected), root + " illustrated figures");
   console.log(`${lang} book verified, ${urls.length} pages, ${rules.length} site header rules`);
 }
+const onDiskFigures = new Set(fs.readdirSync(path.join(publicDir, "assets/figures")));
+assert.deepEqual(onDiskFigures, emittedHashedFiles, ".hermet/public/assets/figures/ must contain only the emitted hashed SVGs");
