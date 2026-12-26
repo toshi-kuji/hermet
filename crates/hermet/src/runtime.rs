@@ -9321,8 +9321,9 @@ enum ExactLimitPlan {
 
 const EXACT_LIMIT_SWEEP_TRACKER_CAP: usize = 64;
 
-/// Tracks the highest `oldest_kept` window swept per `(db_name, period)` within one Worker isolate so
-/// `LIMITS_SWEEP_SQL` runs at most once per window rollover instead of on every exact rate limit batch.
+/// Tracks the highest `oldest_kept` window swept per `(db_name, period)` within one Worker isolate (up to
+/// `EXACT_LIMIT_SWEEP_TRACKER_CAP` entries, FIFO-evicted) so `LIMITS_SWEEP_SQL` is skipped for the rest of a
+/// window once a sweep succeeds instead of running on every exact rate limit batch.
 struct ExactLimitSweepTracker {
     entries: Vec<((&'static str, u64), u64)>,
 }
@@ -9393,7 +9394,8 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str], include_
 }
 
 /// Takes one place of an exact limit for each key in `keys`, in the limit's D1, in one batch, appending a trailing
-/// sweep of old windows at most once per `(db, period, oldest_kept)` rollover in this isolate.
+/// sweep of old windows once per `(db, period, oldest_kept)` rollover in this isolate after a sweep succeeds
+/// (concurrent rollover requests or FIFO eviction past 64 `(db, period)` entries may each include an idempotent sweep).
 ///
 /// Each entry in the returned vector corresponds to the key at the same index: `None` when within the limit,
 /// `Some(seconds)` when the window's number is used up (with the seconds to the window's end). `Err`: D1 did not do it
