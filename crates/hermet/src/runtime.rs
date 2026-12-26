@@ -5741,6 +5741,9 @@ pub(crate) struct AppCore {
     /// How the Shared Renderer calls a page's `load` on a site with languages ([`load_in_language`]); `None` without
     #[cfg(feature = "locales")]
     load_in: Option<LoadPage>,
+    /// Lazily built reusable postprocessing index for `{hermet:head}`, site-wide `page_scripts`, `page_styles`,
+    /// and `lazy_head` so SSR requests avoid quadratic scans per page.
+    postprocess_index: std::cell::OnceCell<hermet_syntax::PostprocessIndex<'static>>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -5751,7 +5754,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, postprocess_index: std::cell::OnceCell::new(), generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -8743,15 +8746,7 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let (mut body, styles_mask) = match postprocess_owned_html(
-        page.html,
-        &registered,
-        crate::head(),
-        app.core.generated.page_scripts,
-        app.core.generated.page_styles,
-        app.core.generated.lazy_head,
-        None,
-    ) {
+    let (mut body, styles_mask) = match postprocess_app_html(app, page.html, &registered, None) {
         // As on a page from the Shared Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(out) => out,
         Err(problem) => {
@@ -9941,15 +9936,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
             // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
             // the element: the others are taken out of its head here, so the cached page is without them
-            let (html, styles_mask) = match postprocess_owned_html(
-                html,
-                &registered,
-                crate::head(),
-                app.core.generated.page_scripts,
-                app.core.generated.page_styles,
-                app.core.generated.lazy_head,
-                canonical.as_deref(),
-            ) {
+            let (html, styles_mask) = match postprocess_app_html(app, html, &registered, canonical.as_deref()) {
                 Ok(out) => out,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
@@ -9973,6 +9960,68 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "")
         }
     }
+}
+
+/// Runs postprocessing for an SSR response using the lazily cached [`hermet_syntax::PostprocessIndex`] on `app.core`
+/// when `crate::head()` matches the cached head (always true in a Worker isolate), falling back to
+/// [`postprocess_owned_html`] if a test overrides `crate::head()`.
+fn postprocess_app_html(
+    app: &App,
+    html: String,
+    registered: &[&str],
+    canonical: Option<&str>,
+) -> std::result::Result<(String, String), String> {
+    let head = crate::head();
+    let index = app.core.postprocess_index.get_or_init(|| {
+        hermet_syntax::PostprocessIndex::new(
+            head,
+            app.core.generated.page_scripts,
+            app.core.generated.page_styles,
+            app.core.generated.lazy_head,
+        )
+    });
+    if index.head() == head {
+        postprocess_owned_html_with_index(html, registered, index, canonical)
+    } else {
+        postprocess_owned_html(
+            html,
+            registered,
+            head,
+            app.core.generated.page_scripts,
+            app.core.generated.page_styles,
+            app.core.generated.lazy_head,
+            canonical,
+        )
+    }
+}
+
+/// Runs [`hermet_syntax::PostprocessIndex::postprocess`] on an owned HTML buffer, reusing its allocation
+/// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
+fn postprocess_owned_html_with_index(
+    mut html: String,
+    registered: &[&str],
+    index: &hermet_syntax::PostprocessIndex<'_>,
+    canonical: Option<&str>,
+) -> std::result::Result<(String, String), String> {
+    let (owned_or_len, styles_mask) = {
+        let out = index.postprocess(&html, registered, canonical)?;
+        let owned_or_len = match out.html {
+            std::borrow::Cow::Borrowed(borrowed) => {
+                debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
+                Err(borrowed.len())
+            }
+            std::borrow::Cow::Owned(owned) => Ok(owned),
+        };
+        (owned_or_len, out.styles_mask)
+    };
+    let html = match owned_or_len {
+        Ok(owned) => owned,
+        Err(len) => {
+            html.truncate(len);
+            html
+        }
+    };
+    Ok((html, styles_mask))
 }
 
 /// Runs [`hermet_syntax::postprocess_rendered_html_with_lazy`] on an owned HTML buffer, reusing its allocation
@@ -10908,6 +10957,54 @@ mod tests {
         let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
         assert_eq!(out_lazy.as_ptr(), ptr_lazy);
         assert!(out_lazy.contains(LOADER) && out_lazy.contains(MAP), "{out_lazy}");
+    }
+
+    #[test]
+    fn app_core_caches_postprocess_index_and_matches_direct() {
+        const STYLE_A: &str = r#"<link rel="stylesheet" href="/assets/a.1.css" integrity="sha256-A=">"#;
+        const STYLE_B: &str = r#"<link rel="stylesheet" href="/assets/b.2.css" integrity="sha256-B=">"#;
+        const SCRIPT_X: hermet_syntax::ElementScript<'static> = hermet_syntax::ElementScript {
+            elements: &["x-outline"],
+            src: "/assets/outline.1.js",
+            integrity: "OUT=",
+        };
+        const HEAD: &str = concat!(
+            r#"<script type="module" src="/assets/outline.1.js" integrity="sha256-OUT="></script>"#,
+            r#"<link rel="stylesheet" href="/assets/a.1.css" integrity="sha256-A=">"#,
+            r#"<link rel="stylesheet" href="/assets/b.2.css" integrity="sha256-B=">"#,
+        );
+        static GEN: Generated = Generated {
+            head: HEAD,
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[SCRIPT_X],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[
+                hermet_syntax::PageStyle { classes: &["cls-a"], tag: STYLE_A },
+                hermet_syntax::PageStyle { classes: &["cls-b"], tag: STYLE_B },
+            ],
+            lazy_head: None,
+        };
+        let app = App::new(&GEN);
+        assert!(app.core.postprocess_index.get().is_none());
+
+        crate::with_head(Some(HEAD), || {
+            let page1 = format!("<!doctype html><html><head>{HEAD}</head><body><X-Outline class=\"cls-a\"></X-Outline></body></html>");
+            let expected1 = postprocess_owned_html(page1.clone(), &[], HEAD, GEN.page_scripts, GEN.page_styles, GEN.lazy_head, Some("https://example.com/1")).unwrap();
+            let actual1 = postprocess_app_html(&app, page1, &[], Some("https://example.com/1")).unwrap();
+            assert_eq!(actual1, expected1);
+            let cached_ptr = app.core.postprocess_index.get().expect("index initialized") as *const _;
+
+            let page2 = format!("<!doctype html><html><head>{HEAD}</head><body><div class=\"cls-b\"></div></body></html>");
+            let expected2 = postprocess_owned_html(page2.clone(), &[], HEAD, GEN.page_scripts, GEN.page_styles, GEN.lazy_head, None).unwrap();
+            let actual2 = postprocess_app_html(&app, page2, &[], None).unwrap();
+            assert_eq!(actual2, expected2);
+            assert_eq!(app.core.postprocess_index.get().unwrap() as *const _, cached_ptr, "expected cached index to be reused");
+        });
     }
 
     #[test]

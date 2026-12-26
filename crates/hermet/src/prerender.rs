@@ -255,6 +255,36 @@ fn write_file(out: &std::path::Path, path: &str, body: &str) -> Result<(), Strin
     std::fs::write(&file, body).map_err(io)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PostprocessCacheKey {
+    head: (*const u8, usize),
+    scripts: (*const crate::ElementScript<'static>, usize),
+    styles: (*const crate::PageStyle<'static>, usize),
+    lazy_elements: Option<(*const &'static str, usize)>,
+    lazy_loader: Option<(*const u8, usize)>,
+    lazy_import_map: Option<(*const u8, usize)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PostprocessCacheKey {
+    fn new(
+        head: &'static str,
+        scripts: &'static [crate::ElementScript<'static>],
+        styles: &'static [crate::PageStyle<'static>],
+        lazy_head: Option<crate::LazyHead<'static>>,
+    ) -> Self {
+        Self {
+            head: (head.as_ptr(), head.len()),
+            scripts: (scripts.as_ptr(), scripts.len()),
+            styles: (styles.as_ptr(), styles.len()),
+            lazy_elements: lazy_head.map(|l| (l.elements.as_ptr(), l.elements.len())),
+            lazy_loader: lazy_head.map(|l| (l.loader_tag.as_ptr(), l.loader_tag.len())),
+            lazy_import_map: lazy_head.and_then(|l| l.prunable_import_map_tag.map(|m| (m.as_ptr(), m.len()))),
+        }
+    }
+}
+
 /// Session writer for static generation (`App::write_prerendered`): keeps buffered append handles for `out/_headers`
 /// and `PAGE_SCRIPTS_ENV`, and remembers which static assets in `generated.files` have already been verified on disk
 /// so a multi-page build scales linearly in page count.
@@ -271,6 +301,7 @@ pub(crate) struct PrerenderWriter<'a> {
     headers: Option<std::io::BufWriter<std::fs::File>>,
     scripts: Option<std::io::BufWriter<std::fs::File>>,
     written_files: std::collections::HashMap<&'static str, &'static str>,
+    postprocess_cache: std::collections::HashMap<PostprocessCacheKey, hermet_syntax::PostprocessIndex<'static>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -293,6 +324,7 @@ impl<'a> PrerenderWriter<'a> {
             headers: None,
             scripts: None,
             written_files: std::collections::HashMap::new(),
+            postprocess_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -337,10 +369,18 @@ impl<'a> PrerenderWriter<'a> {
         // Same shape as rendering in the Worker: run the Shared Renderer checks (no Server Island placeholders, placement of {hermet:head}),
         // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
         // insert the canonical URL, and append the closing tags the Gate streams
-        let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
-        let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
+        let head = crate::head();
+        let site_scripts: &'static [crate::ElementScript<'static>] = if self.scripts_list.is_some() { &[] } else { generated.page_scripts };
+        let extra_scripts = if self.scripts_list.is_some() { &[][..] } else { own };
+        let page_styles: &'static [crate::PageStyle<'static>] = if self.styles_list.is_some() { &[] } else { generated.page_styles };
         let lazy_head = if self.scripts_list.is_some() { None } else { generated.lazy_head };
-        let body = hermet_syntax::postprocess_rendered_html_with_lazy(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
+        let cache_key = PostprocessCacheKey::new(head, site_scripts, page_styles, lazy_head);
+        let index = self
+            .postprocess_cache
+            .entry(cache_key)
+            .or_insert_with(|| hermet_syntax::PostprocessIndex::new(head, site_scripts, page_styles, lazy_head));
+        let body = index
+            .postprocess_with_extra_scripts(html, &[], extra_scripts, canonical)
             .map(|out| out.html)
             .map_err(|why| format!("{path}: {why}"))?;
         let body = match alternates {
@@ -830,6 +870,69 @@ mod tests {
         // built_modules marks the import map non-prunable when modules are added
         let with_mod = built_modules(&generated, &[("search", "export const ok = 1;")]).unwrap();
         assert_eq!(with_mod.lazy_head.unwrap().prunable_import_map_tag, None);
+    }
+
+    #[test]
+    fn prerender_writer_caches_postprocess_index_with_own_scripts() {
+        const STYLE_A: &str = r#"<link rel="stylesheet" href="/assets/a.1.css" integrity="sha256-A=">"#;
+        const STYLE_B: &str = r#"<link rel="stylesheet" href="/assets/b.2.css" integrity="sha256-B=">"#;
+        const SITE_SCRIPT: crate::ElementScript<'static> = crate::ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "CHR=",
+        };
+        const OWN_SCRIPT: crate::ElementScript<'static> = crate::ElementScript {
+            elements: &["x-toc"],
+            src: "/assets/toc.2.js",
+            integrity: "TOC=",
+        };
+        const HEAD: &str = concat!(
+            r#"<script type="module" src="/assets/chart.1.js" integrity="sha256-CHR="></script>"#,
+            r#"<script type="module" src="/assets/toc.2.js" integrity="sha256-TOC="></script>"#,
+            r#"<link rel="stylesheet" href="/assets/a.1.css" integrity="sha256-A=">"#,
+            r#"<link rel="stylesheet" href="/assets/b.2.css" integrity="sha256-B=">"#,
+        );
+        let generated = crate::Generated {
+            head: HEAD,
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[SITE_SCRIPT],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[
+                crate::PageStyle { classes: &["cls-a"], tag: STYLE_A },
+                crate::PageStyle { classes: &["cls-b"], tag: STYLE_B },
+            ],
+            lazy_head: None,
+        };
+
+        let out = out_dir("cached-index-own");
+        crate::with_head(Some(HEAD), || {
+            let mut writer = PrerenderWriter::with_scripts_list(&out, None);
+            let p1 = format!("<!doctype html><html><head>{HEAD}</head><body><X-Chart class=\"cls-a\"></X-Chart></body></html>");
+            let p2 = format!("<!doctype html><html><head>{HEAD}</head><body><x-toc class=\"cls-b\"></x-toc></body></html>");
+            let p3 = format!("<!doctype html><html><head>{HEAD}</head><body><p>plain</p></body></html>");
+
+            writer.write_html(&generated, &[], "/p1", &p1, None).unwrap();
+            assert_eq!(writer.postprocess_cache.len(), 1);
+            writer.write_html(&generated, &[OWN_SCRIPT], "/p2", &p2, Some("https://example.com/p2")).unwrap();
+            assert_eq!(writer.postprocess_cache.len(), 1, "own scripts must reuse the cached site PostprocessIndex");
+            writer.write_html(&generated, &[OWN_SCRIPT], "/p3", &p3, None).unwrap();
+            assert_eq!(writer.postprocess_cache.len(), 1);
+            writer.finish().unwrap();
+
+            let all_scripts = [SITE_SCRIPT, OWN_SCRIPT];
+            let exp1 = hermet_syntax::postprocess_rendered_html_with_lazy(&p1, &[], HEAD, &[SITE_SCRIPT], generated.page_styles, None, None).unwrap().html;
+            let exp2 = hermet_syntax::postprocess_rendered_html_with_lazy(&p2, &[], HEAD, &all_scripts, generated.page_styles, None, Some("https://example.com/p2")).unwrap().html;
+            let exp3 = hermet_syntax::postprocess_rendered_html_with_lazy(&p3, &[], HEAD, &all_scripts, generated.page_styles, None, None).unwrap().html;
+            assert_eq!(std::fs::read_to_string(out.join("p1.html")).unwrap(), format!("{exp1}</body></html>\n"));
+            assert_eq!(std::fs::read_to_string(out.join("p2.html")).unwrap(), format!("{exp2}</body></html>\n"));
+            assert_eq!(std::fs::read_to_string(out.join("p3.html")).unwrap(), format!("{exp3}</body></html>\n"));
+        });
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// Two folders of Markdown with the same JS in their `layout.html` share the file, and each keeps its own word on
