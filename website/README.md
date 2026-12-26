@@ -29,7 +29,7 @@ hermet dev --no-build        # serves it at http://127.0.0.1:8787, with the page
 ```
 
 A site outside this repository depends on a released Hermet instead (`hermet new` writes that): install the CLI with
-`cargo install hermet-cli --version 0.14.0 --locked`.
+`cargo install hermet-cli --version 0.14.1 --locked`.
 
 ## What is where
 
