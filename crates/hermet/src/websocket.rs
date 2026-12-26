@@ -307,6 +307,9 @@ struct Kept {
 /// A member's connection: who it is, and what its permission rests on.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct KeptMember {
+    /// Only the number of the key used at admission. Older attachments require a new handshake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_number: Option<u32>,
     /// The user ID
     user: String,
     /// The user tag: what the user's record is named with
@@ -716,7 +719,11 @@ async fn send_to_all(room: &RoomInner, text: &str) {
     let members = room.state.get_websockets_with_tag(TAG_MEMBER);
     let (since, kepts) = check_members(room, &members).await;
     for ws in room.state.get_websockets_with_tag(TAG_GUEST) {
-        send_text(&ws, text);
+        if room.entry.only_for.is_some() {
+            let _ = ws.close(Some(WEBSOCKET_CLOSE_REMOVED), Some("membership required"));
+        } else {
+            send_text(&ws, text);
+        }
     }
     let now = runtime::now_ms();
     for (ws, kept) in members.into_iter().zip(kepts) {
@@ -729,6 +736,7 @@ async fn send_to_all(room: &RoomInner, text: &str) {
 /// The room a callback runs in: what [`context::Room`] holds.
 #[derive(Clone)]
 pub(crate) struct RoomInner {
+    entry: Rc<WebSocketEntry>,
     state: Rc<State>,
     env: Env,
     pub(crate) route_id: &'static str,
@@ -743,7 +751,36 @@ pub(crate) struct RoomInner {
     deserializations: Rc<Cell<usize>>,
 }
 
+fn refused_connection(kept: &Kept, declared: &[Member], allowed: Option<&[Member]>, has_key: impl FnOnce(u32) -> bool) -> Option<u16> {
+    let Some(member) = &kept.member else {
+        return allowed.map(|_| WEBSOCKET_CLOSE_REMOVED);
+    };
+    if !member.key_number.is_some_and(has_key) {
+        return Some(WEBSOCKET_CLOSE_SESSION_ENDED);
+    }
+    match member_of(kept, declared) {
+        Some(kind) if allowed.is_none_or(|list| list.contains(&kind)) => None,
+        _ => Some(WEBSOCKET_CLOSE_REMOVED),
+    }
+}
+
+// Only the handshake has an HTTP status. A room on an older Worker version may
+// need to catch up with the Gate before it can confirm a newly added key.
+fn refusal_status(code: u16, kept: &Kept, newest: impl FnOnce() -> Option<u32>) -> u16 {
+    if code != WEBSOCKET_CLOSE_SESSION_ENDED {
+        return 403;
+    }
+    match kept.member.as_ref().and_then(|member| member.key_number) {
+        Some(number) if newest().is_none_or(|available| number > available) => 503,
+        _ => 401,
+    }
+}
+
 impl RoomInner {
+    fn refused(&self, kept: &Kept) -> Option<u16> {
+        refused_connection(kept, &self.members, self.entry.only_for.as_deref(), |number| runtime::cookie_key(&self.env, number).is_some())
+    }
+
     /// [`context::Room::send_to_room`]
     pub(crate) async fn send<S: Serialize>(&self, message: &S) -> std::result::Result<(), RoomSendError> {
         send_to_all(self, &write_message(message)?).await;
@@ -762,7 +799,13 @@ impl RoomInner {
     fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
         #[cfg(feature = "test-faults")]
         self.deserializations.set(self.deserializations.get().saturating_add(1));
-        kept_of(ws)
+        let kept = kept_of(ws)?;
+        if let Some(code) = self.refused(&kept) {
+            // Preserve the room departure information for the close handler.
+            let _ = ws.close(Some(code), Some("reconnect to check access"));
+            return None;
+        }
+        Some(kept)
     }
 }
 
@@ -1360,6 +1403,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
             let name = crate::session_ref(&cookie.id);
             match members::register(env, &cookie.tag, &name, created_ms, expires_ms, entry.id).await {
                 Told::Done(registered) => Some(KeptMember {
+                    key_number: Some(cookie.key_number),
                     user: session.user.id.clone(),
                     tag: cookie.tag.clone(),
                     member: session.member.name().to_string(),
@@ -1440,7 +1484,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
             runtime::plain(503, "Service Unavailable")
         }
         _ if status == 503 => {
-            console_warn!("WebSocket handshake at {path} refused: the room's object does not have the route {:?} on, or could not ask the record of the user's connections; 503", entry.id);
+            console_warn!("WebSocket handshake at {path} refused: the room could not confirm access to route {:?} on this version (503)", entry.id);
             runtime::plain(503, "Service Unavailable")
         }
         _ => {
@@ -1692,7 +1736,7 @@ pub struct WebSocketRoomObject {
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
-    route: OnceCell<(Rc<[Member]>, Option<Rc<runtime::Sessions>>, Option<(&'static str, Rc<dyn RoomRoute>)>)>,
+    route: OnceCell<(Rc<[Member]>, Option<Rc<runtime::Sessions>>, Option<Rc<WebSocketEntry>>)>,
     /// When a check of the members' sessions last could not read a marker (`check_members`)
     check_failed: Rc<Cell<u64>>,
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
@@ -1966,15 +2010,16 @@ impl WebSocketRoomObject {
         let (route_id, room) = websocket_object_name_parts(&name)?;
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
-            let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
+            let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id);
             (app.declared_members().into(), app.core.sessions, route)
         });
         match (routes_on(&self.env), route) {
-            (true, Some((id, route))) => Some((
+            (true, Some(entry)) => Some((
                 RoomInner {
                     state: self.state.clone(),
                     env: self.env.clone(),
-                    route_id: id,
+                    route_id: entry.id,
+                    entry: entry.clone(),
                     name: Rc::from(room),
                     members: members.clone(),
                     sessions: sessions.clone(),
@@ -1982,7 +2027,7 @@ impl WebSocketRoomObject {
                     #[cfg(feature = "test-faults")]
                     deserializations: self.deserializations.clone(),
                 },
-                route.clone(),
+                entry.room.clone(),
             )),
             _ => {
                 for ws in self.state.get_websockets() {
@@ -2005,6 +2050,18 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             let fault = req.text().await?;
+            // Model an attachment written before the room stored key numbers.
+            if let Some(id) = fault.strip_prefix("legacy-attachment:") {
+                for ws in self.state.get_websockets() {
+                    let Some(mut kept) = self.kept_of(&ws).filter(|kept| kept.id == id) else { continue };
+                    let Some(member) = Rc::make_mut(&mut kept).member.as_mut() else { continue };
+                    member.key_number = None;
+                    let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+                    ws.serialize_attachment(text)?;
+                    return Response::empty();
+                }
+                return Response::error("Not Found", 404);
+            }
             let failed_clear = fault.strip_prefix("failed-clear:");
             if let Some(id) = failed_clear.or_else(|| fault.strip_prefix("connection-error:")) {
                 for ws in self.state.get_websockets() {
@@ -2060,6 +2117,10 @@ impl WebSocketRoomObject {
                 let Ok(read) = serde_json::from_str::<Kept>(&kept) else {
                     return Response::error("Invalid connection metadata", 422);
                 };
+                if let Some(code) = room.refused(&read) {
+                    let status = refusal_status(code, &read, || runtime::newest_cookie_key(&room.env).ok().map(|(number, _)| number));
+                    return Response::error(if status == 503 { "Service Unavailable" } else { "Access changed" }, status);
+                }
                 let pair = WebSocketPair::new()?;
                 match &read.member {
                     Some(member) => {
@@ -2231,6 +2292,8 @@ impl WebSocketRoomObject {
         let (Some((room, route)), Some(kept)) = (self.room(), kept) else {
             return Ok(());
         };
+        // Cleanup belongs to the connection that opened. take_closed already claimed its
+        // departure exactly once, and ClosedConnection has no reply method.
         if let Err(e) = route.closed(room.clone(), kept).await {
             console_error!("WebSocket route {:?}, room {:?}: the callback for a closed connection failed: {e}", room.route_id, &*room.name);
         }
@@ -2354,11 +2417,40 @@ mod tests {
     }
 
     #[test]
+    fn an_older_room_postpones_the_handshake_for_a_newer_key() {
+        let mut kept = test_member("c", "s", "t", 1, 100, 2);
+        kept.member.as_mut().unwrap().key_number = Some(2);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(1)), 503);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || None), 503);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(3)), 401);
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_REMOVED, &kept, || panic!()), 403);
+        kept.member.as_mut().unwrap().key_number = None;
+        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || panic!()), 401);
+    }
+
+    #[test]
+    fn existing_connections_follow_the_current_route_and_key_set() {
+        let paid = Member::new("paid");
+        let staff = Member::new("staff");
+        let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
+        let mut kept = test_member("c", "s", "t", 1, 100, 2);
+        let check = |who: &Kept, only: Option<&[Member]>| refused_connection(who, &[paid, staff], only, |n| n == 1);
+        assert_eq!(check(&guest, None), None);
+        assert_eq!(check(&guest, Some(&[paid])), Some(WEBSOCKET_CLOSE_REMOVED));
+        assert_eq!(check(&kept, Some(&[paid])), None);
+        assert_eq!(check(&kept, Some(&[staff])), Some(WEBSOCKET_CLOSE_REMOVED));
+        assert_eq!(refused_connection(&kept, &[staff], None, |_| true), Some(WEBSOCKET_CLOSE_REMOVED));
+        assert_eq!(refused_connection(&kept, &[paid], None, |_| false), Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+        kept.member.as_mut().unwrap().key_number = None;
+        assert_eq!(check(&kept, None), Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+    }
+
+    #[test]
     fn which_connection_a_message_goes_to() {
         let member = |expires_ms, checked_ms| Kept {
             id: "c".into(),
             params: Vec::new(),
-            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0, lifetime: 0 }),
+            member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0, lifetime: 0 }),
         };
         let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
         let now = 1_000_000;
@@ -2392,7 +2484,7 @@ mod tests {
         let kept = Kept {
             id: "c".into(),
             params: vec![("room".into(), "a".into())],
-            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0, lifetime: 0 }),
+            member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0, lifetime: 0 }),
         };
         // The Gate sends this to the room at the handshake, and the room attaches it to the socket, where it stays
         // across a change of code: its form is fixed like the messages' (the rule is at `Ask` in members.rs)
@@ -2720,6 +2812,7 @@ mod tests {
             id: id.into(),
             params: Vec::new(),
             member: Some(KeptMember {
+                key_number: Some(1),
                 user: format!("user-{id}"),
                 tag: tag.into(),
                 member: "paid".into(),
