@@ -1732,7 +1732,7 @@ pub struct WebSocketRoomObject {
     state: Rc<State>,
     env: Env,
     /// The site's manifest
-    app: fn() -> App,
+    app: fn() -> Rc<App>,
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
@@ -1767,7 +1767,7 @@ fn refusal(status: u16) -> Result<Response> {
 }
 
 impl WebSocketRoomObject {
-    pub fn new(state: State, env: Env, app: fn() -> App) -> Self {
+    pub fn new(state: State, env: Env, app: fn() -> Rc<App>) -> Self {
         WebSocketRoomObject {
             state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
             #[cfg(feature = "test-faults")]
@@ -2011,7 +2011,7 @@ impl WebSocketRoomObject {
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
             let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id);
-            (app.declared_members().into(), app.core.sessions, route)
+            (app.declared_members().into(), app.core.sessions.clone(), route)
         });
         match (routes_on(&self.env), route) {
             (true, Some(entry)) => Some((
@@ -2335,7 +2335,31 @@ impl WebSocketRoomObject {
 /// The site's package needs `worker` among its dependencies, as it does for the Gate and the Shared Renderer.
 #[macro_export]
 macro_rules! websocket_classes {
-    ($app:expr) => {
+    // Path call (e.g. `manifest::app()`): pass the function item directly to `cached_app` so
+    // Durable Objects share the same isolate `APP_CACHE` entry as `hermet::cached_app!(manifest::app)`.
+    (@dispatch ($($cb:tt)+) $($path:ident)::+ ()) => {
+        $crate::websocket_classes!($($cb)+ || $crate::cached_app($($path)::+));
+    };
+    (@dispatch ($($cb:tt)+) ::$($path:ident)::+ ()) => {
+        $crate::websocket_classes!($($cb)+ || $crate::cached_app(::$($path)::+));
+    };
+    // Fallback for arbitrary expressions (e.g. turbofish calls or arguments): wrap in one
+    // shared helper function so both Durable Object classes share one `APP_CACHE` entry.
+    (@dispatch ($($cb:tt)+) $app:expr) => {
+        $crate::websocket_classes!($($cb)+ @fallback $app);
+    };
+    (@emit @fallback $app:expr) => {
+        #[cfg(any(hermet_websocket_classes, hermet_revocation_record))]
+        mod hermet_websocket_app {
+            #[allow(unused_imports)]
+            use super::*;
+            pub(super) fn app() -> $crate::App {
+                $crate::__erase_app($app)
+            }
+        }
+        $crate::websocket_classes!(@emit || $crate::cached_app(hermet_websocket_app::app));
+    };
+    (@emit $app:expr) => {
         // Set by the site's build script (hermet_build::run_site) for a mode whose Worker exports the two classes
         #[cfg(hermet_websocket_classes)]
         mod hermet_websocket_classes {
@@ -2350,7 +2374,7 @@ macro_rules! websocket_classes {
 
             impl ::worker::DurableObject for HermetWebSocketRoom {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRoomObject::new(state, env, || $crate::__erase_app($app)))
+                    Self($crate::WebSocketRoomObject::new(state, env, $app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
@@ -2385,7 +2409,7 @@ macro_rules! websocket_classes {
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
                     // The record is given the manifest for the name of the session store, which it writes
-                    Self($crate::WebSocketRegistryObject::new(state, env, || $crate::__erase_app($app)))
+                    Self($crate::WebSocketRegistryObject::new(state, env, $app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
@@ -2395,6 +2419,42 @@ macro_rules! websocket_classes {
                 }
             }
         }
+    };
+    // For integration tests on native hosts (where `worker::durable_object` and cfg flags
+    // are inactive): exercises the exact same `@dispatch` arms and two-module resolution.
+    (@test_loaders $($input:tt)*) => {
+        $crate::websocket_classes!(@dispatch (@emit_test) $($input)*);
+    };
+    (@emit_test @fallback $app:expr) => {
+        mod hermet_websocket_app {
+            #[allow(unused_imports)]
+            use super::*;
+            pub(super) fn app() -> $crate::App {
+                $crate::__erase_app($app)
+            }
+        }
+        $crate::websocket_classes!(@emit_test || $crate::cached_app(hermet_websocket_app::app));
+    };
+    (@emit_test $app:expr) => {
+        mod hermet_websocket_classes {
+            #[allow(unused_imports)]
+            use super::*;
+            pub(super) fn room_app() -> ::std::rc::Rc<$crate::App> {
+                let f: fn() -> ::std::rc::Rc<$crate::App> = $app;
+                f()
+            }
+        }
+        mod hermet_revocation_record {
+            #[allow(unused_imports)]
+            use super::*;
+            pub(super) fn registry_app() -> ::std::rc::Rc<$crate::App> {
+                let f: fn() -> ::std::rc::Rc<$crate::App> = $app;
+                f()
+            }
+        }
+    };
+    ($($input:tt)*) => {
+        $crate::websocket_classes!(@dispatch (@emit) $($input)*);
     };
 }
 

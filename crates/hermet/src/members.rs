@@ -651,11 +651,13 @@ pub struct WebSocketRegistryObject {
     state: State,
     env: Env,
     /// The site's manifest: it names the session store (`Sessions::kv`)
-    app: fn() -> crate::App,
+    app: fn() -> std::rc::Rc<crate::App>,
     /// The turn of the one write to the session store that is under way
     storing: Turn,
     /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
     no_rooms: std::cell::OnceCell<bool>,
+    /// The session store KV binding name (`Sessions::kv`), read from the manifest once
+    session_kv: std::cell::OnceCell<Option<&'static str>>,
     /// Whether the record as last read had something its alarm was to try ([`Record::next_alarm_ms`]): the alarm
     /// set then was for that work. Every save follows a read with nothing waited for in between
     work_at_load: std::cell::Cell<bool>,
@@ -687,12 +689,13 @@ pub struct WebSocketRegistryObject {
 }
 
 impl WebSocketRegistryObject {
-    pub fn new(state: State, env: Env, app: fn() -> crate::App) -> Self {
+    pub fn new(state: State, env: Env, app: fn() -> std::rc::Rc<crate::App>) -> Self {
         WebSocketRegistryObject {
             state,
             env,
             app,
             no_rooms: Default::default(),
+            session_kv: Default::default(),
             work_at_load: Default::default(),
             stored: Default::default(),
             storing: Turn::default(),
@@ -852,7 +855,8 @@ impl WebSocketRegistryObject {
                 _ => {}
             }
         }
-        let binding = (self.app)().core.sessions.as_ref().map(|sessions| sessions.kv).ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
+        let binding = (*self.session_kv.get_or_init(|| (self.app)().core.sessions.as_ref().map(|sessions| sessions.kv)))
+            .ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
         let kv = self.env.kv(binding).map_err(|e| e.to_string())?;
         kv.put(&crate::revoked_key(tag), at_ms.to_string()).map_err(|e| e.to_string())?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(|e| e.to_string())
     }
