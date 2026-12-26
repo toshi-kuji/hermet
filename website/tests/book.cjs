@@ -16,7 +16,7 @@ const headerBlocks = [];
 for (const rawLine of headersText.split(/\r?\n/)) {
   const line = rawLine.trim();
   if (!line || line.startsWith("#")) continue;
-  if (line.startsWith("/") || line.includes("://")) {
+  if (rawLine.startsWith("/") || /^https?:\/\//.test(rawLine)) {
     headerBlocks.push({ pattern: line, headers: [] });
   } else if (headerBlocks.length) {
     const idx = line.indexOf(":");
