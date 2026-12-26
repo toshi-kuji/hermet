@@ -184,6 +184,50 @@ pub(crate) fn base64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// How long a list of keys is used. A key the team takes away is refused after this at the latest.
+const FRESH_SECS: u64 = 600;
+/// How long after a list was read a `kid` it does not have is refused without asking again, so that tokens with
+/// made-up keys do not become a request each.
+const COOLDOWN_SECS: u64 = 30;
+/// Header carrying the Unix timestamp (seconds) when a cached JWKS response was fetched from origin.
+const FETCHED_AT_HEADER: &str = "x-hermet-fetched-at";
+
+/// Parses the `x-hermet-fetched-at` header value as a Unix timestamp in seconds.
+fn parse_fetched_at(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse::<u64>().ok()
+}
+
+/// Whether a JWKS fetched at `fetched_at` is still within [`FRESH_SECS`] at `now`.
+fn is_fresh(fetched_at: u64, now: u64) -> bool {
+    now.saturating_sub(fetched_at) < FRESH_SECS
+}
+
+/// Whether a JWKS fetched at `fetched_at` is still within [`COOLDOWN_SECS`] at `now`.
+fn in_cooldown(fetched_at: u64, now: u64) -> bool {
+    now.saturating_sub(fetched_at) < COOLDOWN_SECS
+}
+
+/// Whether a parsed JWKS JSON document contains an eligible RSA/RS256 key with the given `kid`.
+fn jwks_has_kid(body: &serde_json::Value, kid: &str) -> bool {
+    body.get("keys").and_then(|k| k.as_array()).is_some_and(|keys| {
+        keys.iter().any(|k| {
+            let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
+            f("kty") == "RSA" && f("kid") == kid && matches!(f("alg"), "RS256" | "")
+        })
+    })
+}
+
+/// Whether a cached JWKS fetched at `fetched_at` may be used for `kid` at `now` without refetching from origin.
+fn can_use_cached_jwks(fetched_at: u64, now: u64, has_kid: bool) -> bool {
+    is_fresh(fetched_at, now) && (has_kid || in_cooldown(fetched_at, now))
+}
+
+/// Whether `key()` should bypass the edge cache read based on the isolate's cached state:
+/// `None` (cold isolate) or `Some((at, has_kid))`.
+fn should_bypass_edge_cache(isolate_cached: Option<(u64, bool)>, now: u64) -> bool {
+    matches!(isolate_cached, Some((at, false)) if !in_cooldown(at, now))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod check {
     use super::*;
@@ -191,11 +235,6 @@ mod check {
     use wasm_bindgen_futures::JsFuture;
     use worker::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 
-    /// How long a list of keys is used. A key the team takes away is refused after this at the latest.
-    const FRESH_SECS: u64 = 600;
-    /// How long after a list was read a `kid` it does not have is refused without asking again, so that tokens with
-    /// made-up keys do not become a request each.
-    const COOLDOWN_SECS: u64 = 30;
     /// How long the team's keys may take to arrive, in milliseconds.
     const TIMEOUT_MS: u32 = 3000;
 
@@ -218,60 +257,109 @@ mod check {
         o.into()
     }
 
-    async fn subtle(name: &str, args: &Array) -> Result<JsValue, JsValue> {
+    fn subtle_method(name: &str) -> Result<(JsValue, Function), JsValue> {
         let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into())?;
         let subtle = Reflect::get(&crypto, &"subtle".into())?;
         let f = Reflect::get(&subtle, &name.into())?.dyn_into::<Function>()?;
+        Ok((subtle, f))
+    }
+
+    async fn subtle(name: &str, args: &Array) -> Result<JsValue, JsValue> {
+        let (subtle, f) = subtle_method(name)?;
         JsFuture::from(f.apply(&subtle, args)?.dyn_into::<Promise>()?).await
     }
 
-    async fn fetch_keys(issuer: &str) -> Result<Vec<(String, JsValue)>, JsValue> {
+    async fn import_keys(issuer: &str, body: &serde_json::Value) -> Result<Vec<(String, JsValue)>, JsValue> {
+        let (subtle, import_key) = subtle_method("importKey")?;
+        let alg = obj(&[("name", "RSASSA-PKCS1-v1_5".into()), ("hash", "SHA-256".into())]);
+        let format: JsValue = "jwk".into();
+        let usages = Array::of1(&"verify".into());
+        let mut pending = Vec::new();
+        for k in body.get("keys").and_then(|k| k.as_array()).into_iter().flatten() {
+            let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
+            if f("kty") != "RSA" || f("kid").is_empty() || !matches!(f("alg"), "RS256" | "") {
+                continue;
+            }
+            let kid = f("kid").to_string();
+            let jwk = obj(&[("kty", "RSA".into()), ("alg", "RS256".into()), ("n", f("n").into()), ("e", f("e").into())]);
+            let args = Array::of5(&format, &jwk, &alg, &false.into(), &usages);
+            // One key that cannot be read does not take the others with it: a token of that key alone is refused
+            match import_key.apply(&subtle, &args).and_then(|p| p.dyn_into::<Promise>()) {
+                Ok(promise) => pending.push((kid, JsFuture::from(promise))),
+                Err(e) => worker::console_error!("the key {kid} of {issuer} cannot be read: {e:?}"),
+            }
+        }
+        let results = futures_util::future::join_all(pending.into_iter().map(|(kid, fut)| async move { (kid, fut.await) })).await;
+        let mut out = Vec::with_capacity(results.len());
+        for (kid, res) in results {
+            match res {
+                Ok(key) => out.push((kid, key)),
+                Err(e) => worker::console_error!("the key {kid} of {issuer} cannot be read: {e:?}"),
+            }
+        }
+        Ok(out)
+    }
+
+    async fn fetch_keys(issuer: &str, kid: &str, now: u64, bypass_cache: bool) -> Result<(Vec<(String, JsValue)>, u64), JsValue> {
+        let url = format!("{issuer}/cdn-cgi/access/certs");
+        let cache = worker::Cache::default();
+        if !bypass_cache {
+            if let Ok(Some(mut cached_res)) = cache.get(&url, false).await {
+                if cached_res.status_code() == 200 {
+                    let fetched_at = parse_fetched_at(cached_res.headers().get(FETCHED_AT_HEADER).ok().flatten().as_deref());
+                    if let Some(fetched_at) = fetched_at.filter(|&at| is_fresh(at, now)) {
+                        if let Ok(body) = cached_res.json::<serde_json::Value>().await {
+                            if can_use_cached_jwks(fetched_at, now, jwks_has_kid(&body, kid)) {
+                                return Ok((import_keys(issuer, &body).await?, fetched_at));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let mut init = worker::RequestInit::new();
         init.with_redirect(worker::RequestRedirect::Manual);
-        let req = worker::Request::new_with_init(&format!("{issuer}/cdn-cgi/access/certs"), &init)?;
+        let req = worker::Request::new_with_init(&url, &init)?;
         let signal = Reflect::get(&worker::js_sys::global(), &"AbortSignal".into())?;
         let timeout = Reflect::get(&signal, &"timeout".into())?.dyn_into::<Function>()?.call1(&signal, &TIMEOUT_MS.into())?;
         let mut res = worker::Fetch::Request(req).send_with_signal(&timeout.unchecked_into::<worker::web_sys::AbortSignal>().into()).await?;
         if res.status_code() != 200 {
             return Err("the keys answered another status than 200".into());
         }
-        let body: serde_json::Value = res.json().await?;
-        let alg = obj(&[("name", "RSASSA-PKCS1-v1_5".into()), ("hash", "SHA-256".into())]);
-        let mut out = Vec::new();
-        for k in body.get("keys").and_then(|k| k.as_array()).into_iter().flatten() {
-            let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
-            if f("kty") != "RSA" || f("kid").is_empty() || !matches!(f("alg"), "RS256" | "") {
-                continue;
-            }
-            let jwk = obj(&[("kty", "RSA".into()), ("alg", "RS256".into()), ("n", f("n").into()), ("e", f("e").into())]);
-            let args = Array::of5(&"jwk".into(), &jwk, &alg, &false.into(), &Array::of1(&"verify".into()));
-            // One key that cannot be read does not take the others with it: a token of that key alone is refused
-            match subtle("importKey", &args).await {
-                Ok(key) => out.push((f("kid").to_string(), key)),
-                Err(e) => worker::console_error!("the key {} of {issuer} cannot be read: {e:?}", f("kid")),
-            }
+        let text = res.text().await?;
+        let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        let headers = worker::Headers::new();
+        let _ = headers.set("content-type", "application/json");
+        let _ = headers.set("cache-control", &format!("public, max-age={FRESH_SECS}"));
+        let _ = headers.set(FETCHED_AT_HEADER, &now.to_string());
+        if let Ok(cached_res) = worker::Response::ok(text).map(|r| r.with_headers(headers)) {
+            let _ = cache.put(&url, cached_res).await;
         }
-        Ok(out)
+
+        Ok((import_keys(issuer, &body).await?, now))
     }
 
-    /// The key of this `kid`: from the list kept in this isolate, or from the team when the list is old
+    /// The key of this `kid`: from the list kept in this isolate, or from the edge cache or team when the list is old
     /// ([`FRESH_SECS`]) or does not have it ([`COOLDOWN_SECS`]). An old list is never used in place of one that cannot be
     /// read. No promise is kept between requests: Workers does not let one wait for another's.
     async fn key(issuer: &str, kid: &str, now: u64) -> Result<JsValue, NoIdentity> {
         let cached = KEYS.with_borrow(|all| all.iter().find(|k| k.issuer == issuer).map(|k| (k.at, k.keys.iter().find(|(id, _)| id == kid).map(|(_, v)| v.clone()))));
-        match cached {
-            Some((at, Some(key))) if now.saturating_sub(at) < FRESH_SECS => return Ok(key),
-            Some((at, None)) if now.saturating_sub(at) < COOLDOWN_SECS => return Err(NoIdentity::Signature),
+        match &cached {
+            Some((at, Some(key))) if is_fresh(*at, now) => return Ok(key.clone()),
+            Some((at, None)) if in_cooldown(*at, now) => return Err(NoIdentity::Signature),
             _ => {}
         }
-        let keys = fetch_keys(issuer).await.map_err(|e| {
+        let bypass_cache = should_bypass_edge_cache(cached.as_ref().map(|(at, key)| (*at, key.is_some())), now);
+        let (keys, fetched_at) = fetch_keys(issuer, kid, now, bypass_cache).await.map_err(|e| {
             worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
             NoIdentity::Keys
         })?;
         let found = keys.iter().find(|(id, _)| id == kid).map(|(_, v)| v.clone());
         KEYS.with_borrow_mut(|all| {
             all.retain(|k| k.issuer != issuer);
-            all.push(Keys { issuer: issuer.into(), at: now, keys });
+            all.push(Keys { issuer: issuer.into(), at: fetched_at, keys });
         });
         found.ok_or(NoIdentity::Signature)
     }
@@ -415,5 +503,71 @@ mod tests {
     #[should_panic(expected = "the AUD tag is 64 hexadecimal digits")]
     fn an_application_id_is_not_an_aud_tag() {
         AccessApp::new("bookstore", "2f675fc1-5c3b-4bf1-8709-e879caee75c0");
+    }
+
+    #[test]
+    fn fetched_at_timestamp_parsing() {
+        assert_eq!(parse_fetched_at(Some("1800000000")), Some(1_800_000_000));
+        assert_eq!(parse_fetched_at(Some(" 42 ")), Some(42));
+        assert_eq!(parse_fetched_at(Some("0")), Some(0));
+        for bad in [None, Some(""), Some("   "), Some("-1"), Some("abc"), Some("18446744073709551616")] {
+            assert_eq!(parse_fetched_at(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn cache_freshness_and_cooldown_bounds() {
+        assert!(is_fresh(NOW, NOW));
+        assert!(is_fresh(NOW - (FRESH_SECS - 1), NOW));
+        assert!(!is_fresh(NOW - FRESH_SECS, NOW));
+        assert!(!is_fresh(NOW - FRESH_SECS - 1, NOW));
+        // Clock skew slightly ahead of `now` saturates to 0
+        assert!(is_fresh(NOW + 5, NOW));
+
+        assert!(in_cooldown(NOW, NOW));
+        assert!(in_cooldown(NOW - (COOLDOWN_SECS - 1), NOW));
+        assert!(!in_cooldown(NOW - COOLDOWN_SECS, NOW));
+        assert!(!in_cooldown(NOW - COOLDOWN_SECS - 1, NOW));
+    }
+
+    #[test]
+    fn jwks_kid_lookup_matches_eligible_rs256_keys_only() {
+        let body = json!({
+            "keys": [
+                { "kty": "RSA", "kid": "a", "alg": "RS256", "n": "x", "e": "AQAB" },
+                { "kty": "RSA", "kid": "no-alg", "n": "x", "e": "AQAB" },
+                { "kty": "RSA", "kid": "rs512", "alg": "RS512", "n": "x", "e": "AQAB" },
+                { "kty": "EC", "kid": "ec", "alg": "ES256" }
+            ]
+        });
+        assert!(jwks_has_kid(&body, "a"));
+        assert!(jwks_has_kid(&body, "no-alg"));
+        assert!(!jwks_has_kid(&body, "rs512"));
+        assert!(!jwks_has_kid(&body, "ec"));
+        assert!(!jwks_has_kid(&body, "missing"));
+        assert!(!jwks_has_kid(&json!({}), "a"));
+        assert!(!jwks_has_kid(&json!({ "keys": "x" }), "a"));
+    }
+
+    #[test]
+    fn unknown_kid_and_edge_cache_bypass_rules() {
+        // Cold isolate checks edge cache
+        assert!(!should_bypass_edge_cache(None, NOW));
+        // Expired isolate entry that previously knew `kid` still checks edge cache
+        assert!(!should_bypass_edge_cache(Some((NOW - FRESH_SECS, true)), NOW));
+        // Isolate entry missing `kid` within cooldown does not bypass (handled before fetch)
+        assert!(!should_bypass_edge_cache(Some((NOW - (COOLDOWN_SECS - 1), false)), NOW));
+        // Isolate entry missing `kid` past cooldown bypasses edge cache
+        assert!(should_bypass_edge_cache(Some((NOW - COOLDOWN_SECS, false)), NOW));
+        assert!(should_bypass_edge_cache(Some((NOW - COOLDOWN_SECS - 10, false)), NOW));
+
+        // Cached JWKS with the requested kid is usable while fresh, rejected once expired
+        assert!(can_use_cached_jwks(NOW - 10, NOW, true));
+        assert!(can_use_cached_jwks(NOW - (FRESH_SECS - 1), NOW, true));
+        assert!(!can_use_cached_jwks(NOW - FRESH_SECS, NOW, true));
+        // Cached JWKS omitting kid is usable within cooldown, bypassed at/past cooldown
+        assert!(can_use_cached_jwks(NOW - (COOLDOWN_SECS - 1), NOW, false));
+        assert!(!can_use_cached_jwks(NOW - COOLDOWN_SECS, NOW, false));
+        assert!(!can_use_cached_jwks(NOW - (FRESH_SECS - 1), NOW, false));
     }
 }
