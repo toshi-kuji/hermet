@@ -239,7 +239,7 @@ with Dev("record") as dev:
     cookie = login("f-2")
     status, answer, _ = post("/logout", {"with": True}, cookie)
     check("a logout answers complete, with nothing to go on with", status == 200 and answer.get("closing") == "complete" and not answer.get("retry"), (status, answer))
-    check("the session is refused, and no marker for a room is written", whoami(cookie) == "guest" and keys("record", "ended-ref:") == [] and len(keys("record", "ended:")) == 1, (whoami(cookie), keys("record", "ended-ref:"), keys("record", "ended:")))
+    check("the session is refused and the room marker is available across deployments", whoami(cookie) == "guest" and len(keys("record", "ended-ref:")) == 1 and len(keys("record", "ended:")) == 1, (whoami(cookie), keys("record", "ended-ref:"), keys("record", "ended:")))
     cookie = login("g-2")
     status, answer = revoke("g-2", with_state=True)
     check("revoke_user_with_disconnect answers complete", status == 200 and answer.get("closing") == "complete" and whoami(cookie) == "guest", (status, answer))

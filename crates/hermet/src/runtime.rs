@@ -791,7 +791,7 @@ impl SessionCtl {
     /// The marker is what ends the ID: if it cannot be placed, this fails. The deletion after it only frees the stored
     /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
     /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
-    /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
+    /// cookie. KV deletes have an allowance of their own (see `end`).
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
     ///
@@ -917,8 +917,8 @@ impl SessionCtl {
     /// On a site with a WebSocket route, the session's connections are closed as well: the end is told to the record
     /// of the user's connections, which gives no new permission for the session and tells the rooms. This call
     /// answers nothing about that closing; [`SessionCtl::end_with_disconnect`] does. When the record does not answer
-    /// (it is tried three times), the session is ended all the same and the log says so as an error (except in the
-    /// one case above in which the logout fails). The session's
+    /// (it is tried three times), the session is ended all the same and the log records the delivery failure if the
+    /// markers were stored. The session's
     /// connections are then closed by their rooms' own check of the session store, before a room next sends to one
     /// (see `Unrecorded` at `end_with_disconnect`); a site that must know, or that wants them closed at once, calls
     /// `end_with_disconnect`, which answers `Unrecorded` then, with the value to call again with.

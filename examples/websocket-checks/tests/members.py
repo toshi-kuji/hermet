@@ -26,9 +26,7 @@
 #  - a session store that cannot be read, at the room's real interval: who is held back in the 10 seconds a room
 #    waits after a failed read, and what waits for a room while a read does not answer (3 seconds)
 #  - a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent
-#    again does; and a logout whose deletion of the stored session fails: it fails for an ID the session KV does
-#    not show, and succeeds for a session it shows; when the record did not answer either, the marker for the
-#    rooms that was written before the deletion stays, and closes the session's connection
+#    again does. Durable markers still cover a late session after a failed deletion.
 #  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
 #    user's record keeps; and that a cookie the site did not issue (a made-up ID, tag or MAC) is no session's
@@ -1173,7 +1171,7 @@ with Dev("default") as dev:
           status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and cleared is not None and closed, (status, out, cleared, was))
     lines_for(other, 1.0)
 
-    # ... the record does not answer, and the marker for the rooms cannot be written: the end is written nowhere
+    # ... the record does not answer and the room marker cannot be written
     m4 = login("m4")
     kept, _ = member("mark", m4)
     forget(m4)
@@ -1193,7 +1191,6 @@ with Dev("default") as dev:
     check("... and the room's check closes the connection at the next send (4401)", closed and ok, (was, got))
 
     # Once the markers are durable the deletion can fail.
-
     m6 = login("m6")
     forget(m6)
     status, out, cleared = logout_with(m6, "delete")
@@ -1201,6 +1198,7 @@ with Dev("default") as dev:
     check("... the deletion failure is logged", "the stored session could not be deleted" in dev.said(), dev.said()[-1500:])
     remember(m6)
     check("... the marker covers a session arriving later", whoami(m6) == '"guest"', whoami(m6))
+    m6 = login("m6-again")
     status, to, cleared = logout_form(m6, "delete")
     check("... a session the session KV shows, whose stored session cannot be deleted: the logout succeeds, because the marker ends it (303 to the top page, the cookie deleted, the session no longer accepted)",
           status == 303 and to == "/" and cleared is not None and "Max-Age=0" in cleared and whoami(m6) == '"guest"', (status, to, cleared, whoami(m6)))
@@ -1211,7 +1209,7 @@ with Dev("default") as dev:
           status == 303 and to == "/logout-failed" and cleared is None, (status, to, cleared))
     status, out, cleared = logout_with(m7)
     remember(m7)
-    check("... sent again, with the key deleted this time, the logout succeeds; and the session is not accepted where the session KV still shows it only through the record (a handshake is refused; 401)",
+    check("... sent again, with the key deleted this time, the logout succeeds; and a later session write is ignored (a handshake is refused; 401)",
           status == 200 and cleared is not None and Client("/members/late/ws", headers=[f"Cookie: {m7}"]).status == 401, (status, out, cleared))
 
     # The markers remain effective even when delivery and deletion both fail.
@@ -1226,7 +1224,7 @@ with Dev("default") as dev:
           status == 200 and cleared is not None and out.get("closing") == "unrecorded" and out.get("retry"), (status, out, cleared))
     remember(m8)
     check("... the marker covers the restored session", whoami(m8) == '"guest"', whoami(m8))
-    ok, got = hears(other, "mark", "after a logout that failed at the deletion")
+    ok, got = hears(other, "mark", "after a logout with a durable marker")
     closed, was = closed_with(kept, 4401)
     check("... and the marker for the rooms was written before the failure: the room's check closes the session's connection at the next send (4401), and the other member receives",
           closed and ok, (was, got))
