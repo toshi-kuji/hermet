@@ -202,6 +202,13 @@ try {
   await w.cold();
   await w.keys([{ ...B, n: "" }, A]);
   is("a broken key beside a good one", [await as(a, "a"), await as(b, "b")], [200, 403]);
+  // Many RSA keys plus a malformed one imported in parallel: every valid key works and the malformed one is refused
+  const multiPairs = await Promise.all(Array.from({ length: 8 }, () => pair()));
+  const multiJwks = await Promise.all(multiPairs.map((p, i) => jwk(p, `m${i}`)));
+  await w.cold();
+  await w.keys([...multiJwks.slice(0, 4), { ...A, kid: "broken", n: "" }, ...multiJwks.slice(4)]);
+  const multiStatuses = await Promise.all(multiPairs.map((p, i) => as(p, `m${i}`)));
+  is("8 RSA keys beside a malformed one", [multiStatuses.every((s) => s === 200), await as(a, "broken")], [true, 403]);
 
   // The log says why, and nothing of the token
   is("the log says why someone was not let in", /\/staff\/price: no one from Cloudflare Access \(Audience\)/.test(w.log()), true);
