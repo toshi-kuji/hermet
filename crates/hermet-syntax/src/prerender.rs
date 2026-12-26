@@ -1506,6 +1506,10 @@ pub fn format_rule(url: &str, headers: &[(String, String)]) -> String {
 pub fn headers_problems(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
+        // Accept LF and CRLF. Reject separators whose interpretation differs between parsers.
+        if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}']) {
+            out.push(format!("line {} of _headers contains ambiguous whitespace or a line separator", i + 1));
+        }
         if line.chars().count() > HEADERS_MAX_LINE {
             out.push(format!("line {} of _headers is {} characters long (the limit is {HEADERS_MAX_LINE})", i + 1, line.chars().count()));
         }
@@ -1956,6 +1960,14 @@ mod tests {
     }
 
     /// Wrangler's URL normalization (expected values are Node 26's new URL("//" + path, "relative://").pathname)
+    #[test]
+    fn header_line_boundaries_are_unambiguous() {
+        assert!(headers_problems("/\r\n  X-Test: yes\r\n").is_empty());
+        for c in ['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}'] {
+            assert!(!headers_problems(&format!("/\n  X-Test: one{c}two")).is_empty());
+        }
+    }
+
     #[test]
     fn rule_urls_are_normalized_like_wrangler() {
         for (input, want) in [
