@@ -2142,7 +2142,7 @@ pub const VIP: Member = Member::new("vip");
 
 Hermet provides the session machinery: unguessable IDs, an HttpOnly cookie with the `__Host-` prefix, storage and expiry in KV, a new ID on every login, and deletion on logout. Your site decides, at login, which member type a session has.
 
-**When checking a session, if a cookie in the expected format is present, Hermet reads three KV keys** (the session, the logout marker, and the user's revocation marker). It looks up the same three keys for any value in the right format, even one Hermet never issued. IDs are 128 random bits, so this does not lead to session hijacking, but it does consume read quota. KV counts reads of keys that do not exist.
+**Hermet checks the session cookie before reading KV.** It skips the lookup if the cookie is missing, has an invalid MAC (message authentication code) or has expired. Otherwise, it reads the session, the logout marker and the user's revocation marker in one KV request. Each of the three keys counts toward the read quota, even if it does not exist.
 
 - On the Workers free plan, once KV reads exceed the daily limit they fail until the reset (00:00 UTC each day). During that time, session checks fail even for correctly logged-in users, and members-only pages and the like become unavailable.
 - On a paid plan, reads beyond the included amount are billed.
