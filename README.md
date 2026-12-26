@@ -100,7 +100,7 @@ Needed for either development workflow (see [Development workflow](#development-
 
 - Rust (stable) with the `wasm32-unknown-unknown` target
 - The `hermet` command, installed with Cargo (one line, below)
-- A network connection for the first run, which takes a few minutes: the first command that builds (`hermet build`, `hermet dev`, `hermet deploy`) installs the worker-build Hermet is verified with (1–2 minutes, once), and the first site build takes about 30 seconds (it also downloads wasm-bindgen and wasm-opt)
+- A network connection for the first run, which takes a few minutes: the first command that builds (`hermet build`, `hermet dev`, `hermet deploy`) installs the worker-build Hermet is verified with (1–2 minutes, once), and the first site build takes about a minute (57 seconds for a site made with `hermet new`, on Linux with 4 cores, without the time for downloads; it also downloads wasm-bindgen and wasm-opt)
 
 To run a site locally, `hermet dev` needs nothing more: it downloads the pinned workerd (Cloudflare's Workers runtime, one executable; about 45 MB, once, checked by SHA-256) and unpacks it with the system's `tar`.
 
@@ -134,7 +134,7 @@ A site made by `hermet new` carries notes for agents in `AGENTS.md`, a file an a
 hermet new my-site
 cd my-site
 hermet check                # checks configuration, templates, CSS, and Client Island JS (the site's own code is not compiled; the first run downloads dependencies)
-hermet build                # builds the Worker (worker-build) without a Cloudflare token; about 30 seconds the first time
+hermet build                # builds the Worker (worker-build) without a Cloudflare token; about a minute the first time
 hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
 ```
 
