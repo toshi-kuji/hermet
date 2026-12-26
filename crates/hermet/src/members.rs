@@ -98,6 +98,8 @@ enum Ask {
         at_ms: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         store: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     Disconnect { operation: String, room: RoomRef },
     /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
@@ -387,17 +389,8 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 /// show the session: a retry is then counted as such too. A site can keep the value (in a queue) across a deploy,
 /// so its form is fixed like the messages' ([`Ask`]).
 ///
-/// A value without the fifth part is read as one of a session the store showed. That is what it is when this
-/// version wrote it. A Gate of before 2026-12-12 wrote four parts for both kinds, so a value of that time does not
-/// say which it was: it is read, and what it was is not known. One of an ID the store did not show is then carried
-/// out as the end of a session the store showed: the record keeps it until the expiry in the value (that Gate's:
-/// the logout's time plus the configured TTL) and not for as long as a session can last, and does not count it
-/// among the ends of sessions the store did not show.
-///
-/// The value does not say whether the expiry came signed in a cookie (Issue #322), and a retry is told as one whose
-/// did not: the value is the site's to keep and pass, and nothing in it is signed. Where the first call recorded the
-/// end, the record keeps the expiry it has; where it did not, the retry's end is kept for as long as a session can
-/// last (longer than needed, never shorter).
+/// Both shapes remain readable. A retry uses the record's own expiry for known sessions.
+/// Unknown sessions always count against the limit, regardless of the stored flag.
 fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
     format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
 }
@@ -439,8 +432,9 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: boo
 /// such a value.
 pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
     Box::pin(async move {
-        let (tag, session, expires_ms, unseen) = retry_parts(value)?;
-        Some(match end(env, tag, session.to_string(), expires_ms, unseen, false).await {
+        let (tag, session, expires_ms, _) = retry_parts(value)?;
+        let until = expires_ms.min(crate::unseen_end_until_ms(runtime::now_ms()));
+        Some(match end(env, tag, session.to_string(), until, true, false).await {
             Ok(closing) => closing,
             // The record has not got the end and has no room for it now: the answer of before stands
             Err(EndRefused::Full) => {
@@ -457,6 +451,7 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
 /// The record writes the time to the session store within the call, and the answer says what became of that write.
 pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option<&'a str>, at_ms: u64) -> Hooked<'a, Told<RevokedAt, OperationRefused>> {
     Box::pin(async move {
+        let automatic = operation.is_none();
         let operation = match operation {
             Some(operation) => operation.to_string(),
             None => match OperationId::generate() {
@@ -464,7 +459,7 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
                 Err(e) => return Told::Unreachable(e.to_string()),
             },
         };
-        tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: true }, "a revocation").await
+        tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: true, automatic }, "a revocation").await
     })
 }
 
@@ -476,7 +471,7 @@ pub(crate) async fn test_user_revoked_as_before(env: &Env, user_id: &str, at_ms:
         Ok(operation) => operation.0,
         Err(e) => return Told::Unreachable(e.to_string()),
     };
-    tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: false }, "a revocation").await
+    tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: false, automatic: false }, "a revocation").await
 }
 
 /// The ID of one operation that closes connections (`disconnect_member`, `revoke_user_with_disconnect`): a UUIDv7.
@@ -517,7 +512,7 @@ impl std::fmt::Display for OperationId {
 /// What goes on with the closing of one ended session's connections (`SessionCtl::retry_session_disconnect`), and
 /// does nothing else: it names the session that was ended, not the user, so a session made by logging in again is
 /// not covered. It can be saved as text (a queue's message), and it is no cookie's value: it does not hold the
-/// session ID.
+/// session ID. Keep this value on the server. Only retry values from your own trusted storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionDisconnect(pub(crate) String);
 
@@ -935,6 +930,12 @@ impl WebSocketRegistryObject {
         }
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        record.owner_tag = Some(tag.to_owned());
+        if let Ask::Revoke { operation, automatic: false, .. } | Ask::Disconnect { operation, .. } = &ask {
+            if !record.accepts_operation(operation, now) {
+                return Response::error("Operation history is full", 503);
+            }
+        }
         // A Worker that keeps the record without the rooms: what the record kept of rooms is dropped before the
         // call is carried out, so that it finds no room to tell
         if self.no_rooms() {
@@ -991,31 +992,37 @@ impl WebSocketRegistryObject {
                 self.carry(tag, &mut record, fixed.notices).await?;
                 answer(Answer::<Closing, EndRefused>::Done(record.session_closing(&session).state))
             }
-            Ask::Revoke { operation, at_ms, store } => match record.revoke(now, &operation, at_ms) {
-                Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
-                Ok(revoked) => {
-                    // The time is to be in the session store. For a Gate that asks, the record writes it now, and
-                    // the alarm is set for the case that this call does not get to the end of the write. A Gate of
-                    // before writes the store itself after this answer, outside the record's order: the record
-                    // writes the latest time once more later, which puts it back if that write came after a later
-                    // one. That write is kept apart from the record's own: one the store takes meanwhile does not
-                    // end it
-                    let to_write = if store {
-                        record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
-                    } else {
-                        record.repair_from(now + STORE_AFTER_GATE_MS);
-                        false
-                    };
-                    self.save(&mut record, now).await?;
-                    let stored = match (store, to_write) {
-                        (false, _) => None,
-                        (true, false) => Some(Stored::Stored),
-                        (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
-                    };
-                    self.carry(tag, &mut record, revoked.fixed.notices).await?;
-                    let closing = record.operation_closing(&operation);
-                    answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
-                }
+            Ask::Revoke { operation, at_ms, store, automatic } => {
+                let result = if automatic {
+                    record.revoke_automatic(now, &operation, at_ms)
+                } else {
+                    record.revoke(now, &operation, at_ms)
+                };
+                let revoked = match result {
+                    Err(refused) => return answer(Answer::<RevokedAt, _>::Refused(refused)),
+                    Ok(revoked) => revoked,
+                };
+                // The time is to be in the session store. For a Gate that asks, the record writes it now, and
+                // the alarm is set for the case that this call does not get to the end of the write. A Gate of
+                // before writes the store itself after this answer, outside the record's order: the record
+                // writes the latest time once more later, which puts it back if that write came after a later
+                // one. That write is kept apart from the record's own: one the store takes meanwhile does not
+                // end it
+                let to_write = if store {
+                    record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
+                } else {
+                    record.repair_from(now + STORE_AFTER_GATE_MS);
+                    false
+                };
+                self.save(&mut record, now).await?;
+                let stored = match (store, to_write) {
+                    (false, _) => None,
+                    (true, false) => Some(Stored::Stored),
+                    (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
+                };
+                self.carry(tag, &mut record, revoked.fixed.notices).await?;
+                let closing = record.revocation_closing(&operation, revoked.at_ms);
+                answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
             },
             Ask::Disconnect { operation, room } => match record.disconnect(now, &operation, &room) {
                 Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
@@ -1034,12 +1041,16 @@ impl WebSocketRegistryObject {
     /// to be done, tries the notices of an ended session again that their rooms have not confirmed, and drops what
     /// the record no longer needs. It closes nothing itself.
     pub async fn alarm(&self) -> Result<Response> {
-        let Some(tag) = self.tag() else {
-            return Response::empty();
-        };
         self.count(3);
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        let Some(tag) = self.tag().or_else(|| record.owner_tag.clone()) else {
+            if record.is_empty() {
+                return Response::empty();
+            }
+            console_error!("WebSocket registry alarm could not resolve the record owner");
+            return Err(Error::RustError("missing WebSocket registry owner".into()));
+        };
         if self.no_rooms() {
             record.rooms_deleted();
         }
@@ -1115,8 +1126,8 @@ mod tests {
         // ... with the expiry its cookie carried (Issue #322)
         holds(&end(true, true), r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"signed_expiry":true}}"#);
         // A revocation: as a Gate of before the record wrote the session store says it, and with the request to write
-        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: false }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
-        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: true }, r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#);
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: false, automatic: false }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: true, automatic: false }, r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#);
         holds(&Ask::Disconnect { operation: "o".into(), room: room() }, r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#);
 
         // The record's answers
