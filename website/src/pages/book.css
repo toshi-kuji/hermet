@@ -9,7 +9,7 @@
 .bk-row,.bk-brand,.bk-tools,.bk-tools a,.bk-title,.bk-button {display:flex;align-items:center}
 .bk-row {justify-content:space-between;height:82px}
 .bk-brand {gap:20px; font-size:17px;letter-spacing:-.025em;font-weight:580}
-.bk-brand img {width:112px}
+.bk-brand img {width:112px;height:auto}
 .bk-brand span {border-left:1px solid var(--divider);padding-left:20px}
 .bk-dark {display:var(--logo-dark)}
 .bk-light {display:var(--logo-light)}
