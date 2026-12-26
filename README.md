@@ -4049,6 +4049,7 @@ hermet new my-blog --template blog          # blog is an HTML home page and a bl
 hermet new my-guide --template i18n         # i18n is a site in English and Japanese (content/en/*.md, content/ja/*.md)
 hermet new my-list --template todo          # todo is one page with a list of tasks, a Client Island
 hermet new --help                           # lists the templates
+hermet --help                               # lists the commands (hermet <command> --help: the options of one)
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
