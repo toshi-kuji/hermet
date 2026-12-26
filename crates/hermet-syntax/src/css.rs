@@ -12,8 +12,8 @@
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
 //! that is in the CSS but never appears in a `class` attribute in the same file (a typo, or a class meant to be toggled by JS) is an error.
 
-use crate::{hex, html, sha256, SyntaxError};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::{html, sha256, SyntaxError};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The result of converting one HTML file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,45 +33,67 @@ pub struct Scoped {
 /// The renamed name of a local class, derived from the path relative to the project's `src/` and the original name.
 pub fn local_class_name(rel: &str, class: &str) -> String {
     let digest = sha256(format!("{rel}\0{class}").as_bytes());
-    format!("{class}_{}", &hex(&digest)[..6])
+    format!("{class}_{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2])
 }
 
 /// Converts one file. `src` is the HTML after `<script>` has been extracted (it may contain template interpolation `{…}`).
 pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
-    let (html, styles, inline_styles) = extract_light_styles(src)?;
+    let scan = scan_html(src)?;
     let mut classes = BTreeSet::new();
     let mut page_classes = BTreeSet::new();
     let mut keyframes = BTreeSet::new();
-    let root_classes = root_class_tokens(&html);
+    let root_classes: BTreeSet<&str> = scan
+        .root_class_ranges
+        .iter()
+        .flat_map(|&(a, b)| scan.html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])))
+        .collect();
     // First pass: check that it can be read, and collect local classes
-    for (css, line) in &styles {
-        parse_stylesheet(css, *line, &root_classes, &mut |c, of| {
-            match of {
-                ClassOf::File => classes.insert(c.to_string()),
-                ClassOf::Page => page_classes.insert(c.to_string()),
-            };
-            c.to_string()
-        }, &mut keyframes)?;
+    for (css, line) in &scan.styles {
+        parse_stylesheet(
+            css,
+            *line,
+            &root_classes,
+            &mut |c, of, out| {
+                match of {
+                    ClassOf::File => classes.insert(c.to_string()),
+                    ClassOf::Page => page_classes.insert(c.to_string()),
+                };
+                out.push_str(c);
+            },
+            &mut keyframes,
+        )?;
     }
     // A class cannot be both: the file's own is renamed in its class attributes, and the condition would look for the name
     // as written, on <html> or <body>, and never find it
     if let Some(c) = page_classes.intersection(&classes).next() {
         return Err(SyntaxError {
-            line: styles.first().map_or(1, |(_, l)| *l),
+            line: scan.styles.first().map_or(1, |(_, l)| *l),
             msg: format!(
                 "the class .{c} is a class of this file in one rule and a class of the page (on html, body or :root) in another. A class of the file is renamed, so the condition on the page would never match. Use another name for one of them; in the file that has the element, start the rule from the class (.{c} .card)"
             ),
         });
     }
     // An unquoted class attribute is not rewritten, so its styles would silently stop applying. Reject it
-    if let Some(&at) = unquoted_class_attrs(&html).first() {
-        return Err(SyntaxError { line: html[..at].matches('\n').count() + 1, msg: "quote the class attribute (an unquoted class cannot be rewritten to local class names)".into() });
+    if let Some(&at) = scan.unquoted_classes.first() {
+        return Err(SyntaxError { line: scan.html[..at].matches('\n').count() + 1, msg: "quote the class attribute (an unquoted class cannot be rewritten to local class names)".into() });
+    }
+    if classes.is_empty() {
+        let mut css = String::new();
+        let mut ignore = BTreeSet::new();
+        for (text, line) in &scan.styles {
+            css.push_str(&parse_stylesheet(text, *line, &root_classes, &mut |c, _, out| out.push_str(c), &mut ignore)?);
+        }
+        return Ok(Scoped { html: scan.html, css, classes, keyframes, inline_styles: scan.inline_styles });
     }
     // Words that appear in the HTML class attributes
-    let used = class_tokens(&html);
+    let used: HashSet<&str> = scan
+        .class_ranges
+        .iter()
+        .flat_map(|&(a, b)| scan.html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])))
+        .collect();
     for c in &classes {
-        if !used.contains(c) {
-            let line = styles.first().map_or(1, |(_, l)| *l);
+        if !used.contains(c.as_str()) {
+            let line = scan.styles.first().map_or(1, |(_, l)| *l);
             return Err(SyntaxError {
                 line,
                 msg: format!(
@@ -81,14 +103,26 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
         }
     }
     // Second pass: build the renamed CSS
-    let rename = |c: &str| local_class_name(rel, c);
+    let renamed: HashMap<&str, String> = classes.iter().map(|c| (c.as_str(), local_class_name(rel, c))).collect();
     let mut css = String::new();
     let mut ignore = BTreeSet::new();
-    for (text, line) in &styles {
-        css.push_str(&parse_stylesheet(text, *line, &root_classes, &mut |c, of| if of == ClassOf::File { rename(c) } else { c.to_string() }, &mut ignore)?);
+    for (text, line) in &scan.styles {
+        css.push_str(&parse_stylesheet(
+            text,
+            *line,
+            &root_classes,
+            &mut |c, of, out| {
+                if of == ClassOf::File {
+                    out.push_str(renamed.get(c).map(String::as_str).unwrap_or(c));
+                } else {
+                    out.push_str(c);
+                }
+            },
+            &mut ignore,
+        )?);
     }
-    let html = rewrite_class_attrs(&html, &classes, &rename);
-    Ok(Scoped { html, css, classes, keyframes, inline_styles })
+    let html = rewrite_class_attrs(&scan.html, &scan.class_ranges, &renamed);
+    Ok(Scoped { html, css, classes, keyframes, inline_styles: scan.inline_styles })
 }
 
 /// The names that cannot be used twice in the CSS of a site, each problem as `file: why`: a local class with the name of
@@ -586,7 +620,7 @@ pub fn check_layout_style(css: &str) -> Result<(), String> {
 
 /// The `<style>` elements of a file that [`scope_file`] reads as the file's CSS, each with the line its CSS starts at.
 pub fn light_styles(src: &str) -> Result<Vec<(String, usize)>, SyntaxError> {
-    extract_light_styles(src).map(|(_, styles, _)| styles)
+    scan_html(src).map(|scan| scan.styles)
 }
 
 fn check_of_folder(css: &str, written_in: &str) -> Result<(), String> {
@@ -892,16 +926,34 @@ pub fn layer_of(rel: &str) -> &'static str {
 
 // ---- HTML side ----
 
-/// Extracts the `<style>` for Light DOM. A `<style>` inside `<template>` is kept if it is declarative Shadow DOM (`shadowrootmode`)
-/// (hashed for CSP), and is an error inside an ordinary `<template>` (when cloned, unrenamed styles would end up in Light DOM).
-/// Returns (the HTML without `<style>`, the extracted CSS and lines, the contents of the kept `<style>`).
+/// Single-pass HTML scan output: stripped HTML, extracted Light DOM styles, kept DSD inline styles,
+/// and byte offsets (in `html` coordinates) for quoted `class` values, unquoted `class` attributes,
+/// and `<html>`/`<body>` `class` values.
+struct HtmlScan {
+    html: String,
+    styles: Vec<(String, usize)>,
+    inline_styles: Vec<String>,
+    class_ranges: Vec<(usize, usize)>,
+    unquoted_classes: Vec<usize>,
+    root_class_ranges: Vec<(usize, usize)>,
+}
+
+/// Scans `src` in a single pass with one lowercased copy:
+/// - Extracts `<style>` for Light DOM. A `<style>` inside `<template>` is kept if it is declarative Shadow DOM (`shadowrootmode`)
+///   (hashed for CSP), and is an error inside an ordinary `<template>` (when cloned, unrenamed styles would end up in Light DOM).
+/// - Collects `class` attribute value ranges (quoted), unquoted `class` positions, and `<html>`/`<body>` `class` ranges
+///   in `html` coordinates, excluding tags inside declarative Shadow DOM (while still checking the DSD `<template>` start tag itself).
+///
 /// Tags are read with `html::start_tag` (`<style>` inside an attribute value is text. 2026-11-18).
-fn extract_light_styles(src: &str) -> Result<(String, Vec<(String, usize)>, Vec<String>), SyntaxError> {
+fn scan_html(src: &str) -> Result<HtmlScan, SyntaxError> {
     let lower = src.to_ascii_lowercase();
     let b = lower.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut styles = Vec::new();
-    let mut inline = Vec::new();
+    let mut inline_styles = Vec::new();
+    let mut class_ranges = Vec::new();
+    let mut unquoted_classes = Vec::new();
+    let mut root_class_ranges = Vec::new();
     // For each open <template>, whether it is DSD
     let mut templates: Vec<bool> = Vec::new();
     let mut last = 0;
@@ -925,129 +977,65 @@ fn extract_light_styles(src: &str) -> Result<(String, Vec<(String, usize)>, Vec<
             i += 1;
             continue;
         };
-        match tag.name {
-            "template" => {
-                templates.push(html::is_dsd(&lower, &tag));
-                i = tag.end;
-            }
-            "style" => {
-                let Some(close) = html::find_end_tag(&lower, "style", tag.end) else {
-                    return Err(SyntaxError { line: line_at(i), msg: "<style> is not closed".into() });
-                };
-                let Some(end) = html::plain_end_tag_end(&lower, close, "style") else {
-                    return Err(SyntaxError { line: line_at(close), msg: html::broken_end_tag("style") });
-                };
-                let body = &src[tag.end..close];
-                match templates.last() {
-                    Some(true) => inline.push(body.to_string()),
-                    Some(false) => {
-                        return Err(SyntaxError { line: line_at(i), msg: "<style> is not allowed inside an ordinary <template> (cloning it would insert untransformed styles)".into() })
-                    }
-                    None => {
-                        // Reject attributes (any kind of whitespace). <style > with no attributes is allowed
-                        if !tag.attrs.is_empty() {
-                            return Err(SyntaxError { line: line_at(i), msg: "attributes are not allowed on <style>".into() });
-                        }
-                        out.push_str(&src[last..i]);
-                        // Keep as many newlines as were removed (so template error line numbers do not shift)
-                        out.push_str(&"\n".repeat(src[i..end].matches('\n').count()));
-                        styles.push((body.to_string(), line_at(tag.end)));
-                        last = end;
-                    }
+        if tag.name == "style" {
+            let Some(close) = html::find_end_tag(&lower, "style", tag.end) else {
+                return Err(SyntaxError { line: line_at(i), msg: "<style> is not closed".into() });
+            };
+            let Some(end) = html::plain_end_tag_end(&lower, close, "style") else {
+                return Err(SyntaxError { line: line_at(close), msg: html::broken_end_tag("style") });
+            };
+            let body = &src[tag.end..close];
+            match templates.last() {
+                Some(true) => inline_styles.push(body.to_string()),
+                Some(false) => {
+                    return Err(SyntaxError { line: line_at(i), msg: "<style> is not allowed inside an ordinary <template> (cloning it would insert untransformed styles)".into() })
                 }
-                i = end;
+                None => {
+                    // Reject attributes (any kind of whitespace). <style > with no attributes is allowed
+                    if !tag.attrs.is_empty() {
+                        return Err(SyntaxError { line: line_at(i), msg: "attributes are not allowed on <style>".into() });
+                    }
+                    out.push_str(&src[last..i]);
+                    // Keep as many newlines as were removed (so template error line numbers do not shift)
+                    out.push_str(&"\n".repeat(src[i..end].matches('\n').count()));
+                    styles.push((body.to_string(), line_at(tag.end)));
+                    last = end;
+                }
             }
-            // Skip other start tags whole, including attribute values (<style> or <template> inside an attribute value is text)
-            _ => i = tag.end,
-        }
-    }
-    out.push_str(&src[last..]);
-    Ok((out, styles, inline))
-}
-
-/// Returns the value ranges of (quoted) `class` attributes on start tags, in order. Excludes the inside of declarative Shadow DOM
-/// (styles there are not renamed, so classes are not renamed either).
-fn class_attr_ranges(html: &str) -> Vec<(usize, usize)> {
-    class_attrs(html).0
-}
-
-/// Position of an unquoted `class` attribute (if any, `scope_file` rejects it).
-fn unquoted_class_attrs(html: &str) -> Vec<usize> {
-    class_attrs(html).1
-}
-
-/// The classes the file puts on its own `<html>` and `<body>` (a template that is a whole document, such as the layout).
-/// In a selector that starts with `html`, `body` or `:root`, such a class is the file's own, not a class of the page around it.
-fn root_class_tokens(html: &str) -> BTreeSet<String> {
-    class_attrs(html).2.into_iter().flat_map(|(a, b)| html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])).map(str::to_string).collect::<Vec<_>>()).collect()
-}
-
-/// The value ranges of quoted `class` attributes, the positions of unquoted ones, and the ranges that are on `<html>` or `<body>`.
-#[allow(clippy::type_complexity)]
-fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>, Vec<(usize, usize)>) {
-    let lower = html.to_ascii_lowercase();
-    let b = lower.as_bytes();
-    let mut out = Vec::new();
-    let mut unquoted = Vec::new();
-    let mut root = Vec::new();
-    // For each open <template>, whether it is DSD
-    let mut tpl: Vec<bool> = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'<' {
-            i += 1;
+            i = end;
             continue;
         }
-        if b[i..].starts_with(b"<!--") {
-            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
-            continue;
-        }
-        if html::is_end_tag(&lower, i, "template") {
-            tpl.pop();
-            i = html::end_tag_end(&lower, i);
-            continue;
-        }
-        let Some(tag) = html::start_tag(&lower, i) else {
-            i += 1;
-            continue;
-        };
         // Ignore tags inside DSD (when any open template is DSD). The start tag of the DSD template itself is checked
-        let inside_dsd = tpl.contains(&true);
-        if !inside_dsd {
+        if !templates.contains(&true) {
             if let Some(class) = tag.attr("class") {
                 match class.value {
-                    Some(range) if class.quoted => {
-                        out.push(range);
+                    Some((start, end)) if class.quoted => {
+                        let range = (start - last + out.len(), end - last + out.len());
+                        class_ranges.push(range);
                         if matches!(tag.name, "html" | "body") {
-                            root.push(range);
+                            root_class_ranges.push(range);
                         }
                     }
-                    Some((start, _)) => unquoted.push(start),
+                    Some((start, _)) => unquoted_classes.push(start - last + out.len()),
                     None => {}
                 }
             }
         }
         if tag.name == "template" {
-            tpl.push(html::is_dsd(&lower, &tag));
+            templates.push(html::is_dsd(&lower, &tag));
         }
+        // Skip other start tags whole, including attribute values (<style> or <template> inside an attribute value is text)
         i = tag.end;
     }
-    (out, unquoted, root)
-}
-
-/// Words that appear in `class` attributes (excluding words containing interpolation `{…}`).
-fn class_tokens(html: &str) -> BTreeSet<String> {
-    class_attr_ranges(html)
-        .into_iter()
-        .flat_map(|(a, b)| html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])).map(str::to_string).collect::<Vec<_>>())
-        .collect()
+    out.push_str(&src[last..]);
+    Ok(HtmlScan { html: out, styles, inline_styles, class_ranges, unquoted_classes, root_class_ranges })
 }
 
 /// Renames local classes in a `class` attribute. Other words (`global.css` classes, interpolation) stay as they are.
-fn rewrite_class_attrs(html: &str, local: &BTreeSet<String>, rename: &dyn Fn(&str) -> String) -> String {
+fn rewrite_class_attrs(html: &str, ranges: &[(usize, usize)], renamed: &HashMap<&str, String>) -> String {
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
-    for (a, b) in class_attr_ranges(html) {
+    for &(a, b) in ranges {
         out.push_str(&html[last..a]);
         let value = &html[a..b];
         let mut k = 0;
@@ -1060,8 +1048,8 @@ fn rewrite_class_attrs(html: &str, local: &BTreeSet<String>, rename: &dyn Fn(&st
             let rest = &value[k..];
             let word_len = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
             let word = &rest[..word_len];
-            if local.contains(word) {
-                out.push_str(&rename(word));
+            if let Some(new_name) = renamed.get(word) {
+                out.push_str(new_name);
             } else {
                 out.push_str(word);
             }
@@ -1075,16 +1063,16 @@ fn rewrite_class_attrs(html: &str, local: &BTreeSet<String>, rename: &dyn Fn(&st
 
 // ---- CSS side ----
 
-struct Reader<'a> {
+struct Reader<'a, 'r> {
     s: &'a str,
     b: &'a [u8],
     i: usize,
     line0: usize,
-    /// The classes the file puts on its own `<html>` and `<body>` (`root_class_tokens`)
-    root_classes: &'a BTreeSet<String>,
+    /// The classes the file puts on its own `<html>` and `<body>`
+    root_classes: &'r BTreeSet<&'r str>,
 }
 
-impl<'a> Reader<'a> {
+impl<'a, 'r> Reader<'a, 'r> {
     /// Returns an error at the line of `pos` (byte offset in the CSS).
     fn err_at(&self, pos: usize, msg: impl Into<String>) -> SyntaxError {
         SyntaxError { line: self.line0 + self.s[..pos.min(self.s.len())].matches('\n').count(), msg: msg.into() }
@@ -1141,7 +1129,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Reads CSS and returns it with local classes renamed by `rename`. Adds `@keyframes` names to `keyframes`.
-fn parse_stylesheet(css: &str, line0: usize, root_classes: &BTreeSet<String>, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
+fn parse_stylesheet(css: &str, line0: usize, root_classes: &BTreeSet<&str>, rename: &mut dyn FnMut(&str, ClassOf, &mut String), keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
     let mut r = Reader { s: css, b: css.as_bytes(), i: 0, line0, root_classes };
     let out = parse_items(&mut r, rename, keyframes, false)?;
     if r.i < r.b.len() {
@@ -1150,7 +1138,7 @@ fn parse_stylesheet(css: &str, line0: usize, root_classes: &BTreeSet<String>, re
     Ok(out)
 }
 
-fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>, nested: bool) -> Result<String, SyntaxError> {
+fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str, ClassOf, &mut String), keyframes: &mut BTreeSet<String>, nested: bool) -> Result<String, SyntaxError> {
     let mut out = String::new();
     loop {
         r.skip()?;
@@ -1362,7 +1350,7 @@ fn starts_with_page_root(part: &str) -> bool {
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
 /// Reads a selector list and returns it with local classes renamed.
-fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str, ClassOf) -> String) -> Result<String, SyntaxError> {
+fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str, ClassOf, &mut String)) -> Result<String, SyntaxError> {
     // Remove comments (not replaced with whitespace: .card/**/:hover is the card's own hover, not a descendant). Split the list on , only outside [ ], ( ), and quotes
     let text = remove_comments(text).map_err(|msg| r.err(format!("selector {:?}: {msg}", text.trim())))?;
     let mut out = Vec::new();
@@ -1434,7 +1422,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 
 const SIBLING_WITHOUT_CLASS: &str = "the part after + or ~ has no local class (the element beside a component can belong to the template around it; give the element a class of this file: .row + .row)";
 
-fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf) -> String, within: Within) -> Result<String, SyntaxError> {
+fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf, &mut String), within: Within) -> Result<String, SyntaxError> {
     let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
     if sel.is_empty() {
         return Err(err("empty".into()));
@@ -1541,7 +1529,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
                 // A class of html or body is the page's: no file has it as a local class
                 // In a condition on the page, a class is the page's, unless the file has it on its own <html> or <body>
                 let page = within == Within::Page && !r.root_classes.contains(name);
-                out.push_str(&rename(name, if page { ClassOf::Page } else { ClassOf::File }));
+                rename(name, if page { ClassOf::Page } else { ClassOf::File }, &mut out);
             }
             b'#' => return Err(err("ID selectors are not allowed (use a class)".into())),
             b'*' if within == Within::Page => return Err(err("* is not allowed in a condition on the page (name html, body or :root)".into())),
@@ -1716,7 +1704,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
 }
 
 /// Whether the compound has a `.class` that is in `classes` (outside `[ ]`, `( )` and quotes).
-fn names_class_of(compound: &str, classes: &BTreeSet<String>) -> bool {
+fn names_class_of(compound: &str, classes: &BTreeSet<&str>) -> bool {
     if classes.is_empty() {
         return false;
     }
@@ -2730,5 +2718,197 @@ mod tests {
         assert!(!split.scoped[0].css.contains("@keyframes"), "scoped sheet must not duplicate @keyframes: {}", split.scoped[0].css);
         assert!(split.scoped[0].css.contains("animation:spin 1s"), "scoped class rule kept: {}", split.scoped[0].css);
         assert!(split.scoped[0].css.contains("content:\"}\""), "brace inside string preserved: {}", split.scoped[0].css);
+    }
+
+    #[test]
+    fn interleaved_light_styles_and_class_attrs_preserve_offsets_and_root_classes() {
+        let src = concat!(
+            "<html class=\"shell\">\n",
+            "<style>\n.shell .a { color: red; }\n</style>\n",
+            "<div class=\"a global\">one</div>\n",
+            "<style>\n.b { font-weight: bold; }\n.b:hover { opacity: 0.8; }\n</style>\n",
+            "<body class=\"doc\">\n",
+            "<p class=\"  b   a  {dyn}\">two</p>\n",
+            "<style>\nbody.doc .c { margin: 0; }\n</style>\n",
+            "<span class=\"c\">three</span>\n",
+            "</body></html>",
+        );
+        let rel = "components/Layout.html";
+        let scoped = scope_file(rel, src).unwrap();
+        let shell = local_class_name(rel, "shell");
+        let doc = local_class_name(rel, "doc");
+        let a = local_class_name(rel, "a");
+        let b = local_class_name(rel, "b");
+        let c = local_class_name(rel, "c");
+
+        assert_eq!(scoped.classes, BTreeSet::from(["a".into(), "b".into(), "c".into(), "doc".into(), "shell".into()]));
+        assert!(scoped.html.contains(&format!("<html class=\"{shell}\">")), "{}", scoped.html);
+        assert!(scoped.html.contains(&format!("<div class=\"{a} global\">one</div>")), "{}", scoped.html);
+        assert!(scoped.html.contains(&format!("<body class=\"{doc}\">")), "{}", scoped.html);
+        assert!(scoped.html.contains(&format!("<p class=\"  {b}   {a}  {{dyn}}\">two</p>")), "{}", scoped.html);
+        assert!(scoped.html.contains(&format!("<span class=\"{c}\">three</span>")), "{}", scoped.html);
+        assert!(!scoped.html.contains("<style>"), "{}", scoped.html);
+        assert_eq!(scoped.html.matches('\n').count(), src.matches('\n').count(), "line count preserved");
+        assert!(scoped.css.contains(&format!(".{shell} .{a}")), "{}", scoped.css);
+        assert!(scoped.css.contains(&format!(".{b}:hover")), "{}", scoped.css);
+        assert!(scoped.css.contains(&format!("body.{doc} .{c}")), "{}", scoped.css);
+    }
+
+    #[test]
+    fn dsd_template_tag_class_is_scoped_while_dsd_inner_is_ignored_and_nested_ordinary_template_style_errors() {
+        let rel = "components/Card.html";
+        let src = concat!(
+            "<style>.host { display: block; } .after { color: blue; }</style>",
+            "<template shadowrootmode=\"open\" class=\"host\">",
+            "<style>.inner { color: green; }</style>",
+            "<div class=\"inner host\" class=unquoted_ignored>inside</div>",
+            "<span class=also_ignored>still inside</span>",
+            "</template>",
+            "<p class=\"after\">outside</p>",
+        );
+        let scoped = scope_file(rel, src).unwrap();
+        let host = local_class_name(rel, "host");
+        let after = local_class_name(rel, "after");
+        assert!(scoped.html.contains(&format!("<template shadowrootmode=\"open\" class=\"{host}\">")), "{}", scoped.html);
+        assert!(scoped.html.contains("<div class=\"inner host\" class=unquoted_ignored>inside</div>"), "{}", scoped.html);
+        assert!(scoped.html.contains("<span class=also_ignored>still inside</span>"), "{}", scoped.html);
+        assert!(scoped.html.contains(&format!("<p class=\"{after}\">outside</p>")), "{}", scoped.html);
+        assert_eq!(scoped.inline_styles, vec![".inner { color: green; }".to_string()]);
+
+        // An ordinary <template> nested inside a DSD <template> still rejects <style>
+        let nested_err = scope_file(
+            rel,
+            "<template shadowrootmode=\"open\"><template><style>.x{color:red}</style></template></template>",
+        )
+        .unwrap_err();
+        assert!(nested_err.msg.contains("ordinary <template>"), "{nested_err:?}");
+    }
+
+    #[test]
+    fn unquoted_class_error_line_after_removed_light_styles() {
+        let src = concat!(
+            "<style>\n",
+            ".card {\n",
+            "  color: red;\n",
+            "}\n",
+            "</style>\n",
+            "<div class=\"card\">\n",
+            "  <span class=bad>oops</span>\n",
+            "</div>\n",
+        );
+        let err = scope_file("components/Card.html", src).unwrap_err();
+        assert_eq!(err.line, 7, "{err:?}");
+        assert!(err.msg.contains("quote the class attribute"), "{err:?}");
+
+        // Also rejected when there are no local classes at all (empty <style> / no <style>)
+        let err_no_style = scope_file("components/Plain.html", "<div>\n\n<span class=bad>x</span>\n</div>").unwrap_err();
+        assert_eq!(err_no_style.line, 3, "{err_no_style:?}");
+        assert!(err_no_style.msg.contains("quote the class attribute"), "{err_no_style:?}");
+    }
+
+    #[test]
+    fn style_and_css_errors_take_precedence_over_unquoted_class_errors() {
+        // Light DOM <style> attribute error wins even when unquoted class appears earlier in the file
+        let err = scope_file("components/A.html", "<div class=early></div>\n<style media=\"screen\">.a{color:red}</style>").unwrap_err();
+        assert_eq!(err.line, 2, "{err:?}");
+        assert!(err.msg.contains("attributes are not allowed on <style>"), "{err:?}");
+
+        // Unclosed <style> wins over earlier unquoted class
+        let err = scope_file("components/A.html", "<div class=early></div>\n<style>.a{color:red}").unwrap_err();
+        assert_eq!(err.line, 2, "{err:?}");
+        assert!(err.msg.contains("<style> is not closed"), "{err:?}");
+
+        // page_classes conflict wins over unquoted class
+        let err = scope_file(
+            "components/A.html",
+            "<style>.dark { color: black; }\n:where(html.dark) .dark { color: white; }</style><div class=early></div>",
+        )
+        .unwrap_err();
+        assert!(err.msg.contains("is a class of this file in one rule and a class of the page"), "{err:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn scope_file_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let mut styled = String::with_capacity(16 * 1024);
+        styled.push_str(
+            "<style>\n\
+             .page { display: grid; gap: 1rem; }\n\
+             .header { display: flex; justify-content: space-between; }\n\
+             .title { font-size: 1.5rem; font-weight: 700; }\n\
+             .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }\n\
+             </style>\n\
+             <section class=\"page\">\n\
+             <header class=\"header\"><h1 class=\"title\">Catalog</h1></header>\n\
+             <div class=\"grid\">\n",
+        );
+        for i in 0..60 {
+            styled.push_str(&format!(
+                "<article class=\"card featured\" data-id=\"{i}\">\
+                 <div class=\"card-head\"><span class=\"badge\">New</span><h2 class=\"card-title\">Item {i}</h2></div>\
+                 <p class=\"card-body\">Description for item {i} with realistic markup.</p>\
+                 <footer class=\"card-foot\"><a class=\"btn primary\" href=\"/item/{i}\">View</a><span class=\"meta\">In stock</span></footer>\
+                 </article>\n"
+            ));
+        }
+        styled.push_str(
+            "</div>\n\
+             <style>\n\
+             .card { border: 1px solid #ddd; padding: 1rem; }\n\
+             .card.featured { border-color: #333; }\n\
+             .card-head { display: flex; gap: 0.5rem; }\n\
+             .badge { font-size: 0.75rem; }\n\
+             .card-title { margin: 0; }\n\
+             .card-body { color: #444; }\n\
+             .card-foot { display: flex; justify-content: space-between; }\n\
+             </style>\n\
+             <template shadowrootmode=\"open\"><style>.shadow { color: green; }</style><div class=\"shadow\">Shadow</div></template>\n\
+             <style>\n\
+             .btn { padding: 0.5rem 1rem; }\n\
+             .btn.primary { background: #111; color: #fff; }\n\
+             .btn.primary:hover { opacity: 0.9; }\n\
+             .meta { font-size: 0.875rem; }\n\
+             @media (min-width: 720px) { .card { padding: 1.5rem; } .grid { gap: 1.5rem; } }\n\
+             </style>\n\
+             </section>\n",
+        );
+
+        let mut plain = String::with_capacity(12 * 1024);
+        plain.push_str("<main class=\"wrap\">");
+        for i in 0..80 {
+            plain.push_str(&format!("<div class=\"row item\" data-i=\"{i}\"><span class=\"label\">Label {i}</span><span class=\"val\">Value {i}</span></div>\n"));
+        }
+        plain.push_str("</main>");
+
+        let iters = 1000;
+        for _ in 0..20 {
+            black_box(scope_file("pages/Catalog.html", black_box(&styled)).unwrap());
+            black_box(scope_file("pages/Plain.html", black_box(&plain)).unwrap());
+        }
+
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            black_box(scope_file("pages/Catalog.html", black_box(&styled)).unwrap());
+        }
+        let d_styled = t0.elapsed();
+
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            black_box(scope_file("pages/Plain.html", black_box(&plain)).unwrap());
+        }
+        let d_plain = t1.elapsed();
+
+        eprintln!(
+            "scope_file_bench (iters={iters}): styled={}B -> {:.2}ms ({:.2}us/iter); plain={}B -> {:.2}ms ({:.2}us/iter)",
+            styled.len(),
+            d_styled.as_secs_f64() * 1000.0,
+            d_styled.as_secs_f64() * 1_000_000.0 / iters as f64,
+            plain.len(),
+            d_plain.as_secs_f64() * 1000.0,
+            d_plain.as_secs_f64() * 1_000_000.0 / iters as f64,
+        );
     }
 }
