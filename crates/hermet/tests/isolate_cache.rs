@@ -100,6 +100,38 @@ fn cached_middleware_runs_builder_once_across_repeated_requests() {
     }
 }
 
+#[allow(unexpected_cfgs, unused_imports)]
+mod websocket_classes_expansion {
+    use super::manifest_25;
+    hermet::websocket_classes!(manifest_25());
+}
+
+#[test]
+fn cached_app_with_an_expression_builds_once_across_callers() {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    // The form `websocket_classes!` writes: one function that both classes are given
+    fn app() -> Rc<App> {
+        hermet::cached_app(|| {
+            COUNT.fetch_add(1, Ordering::SeqCst);
+            build_manifest(25)
+        })
+    }
+
+    let room_loader: fn() -> Rc<App> = app;
+    let registry_loader: fn() -> Rc<App> = app;
+
+    let from_room = room_loader();
+    let from_registry = registry_loader();
+    assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+    assert!(Rc::ptr_eq(&from_room, &from_registry));
+
+    for _ in 0..50 {
+        assert!(Rc::ptr_eq(&from_room, &room_loader()));
+        assert!(Rc::ptr_eq(&from_room, &registry_loader()));
+    }
+    assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 #[ignore]
 fn bench_manifest_rebuild_vs_cached_app() {

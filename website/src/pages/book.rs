@@ -581,16 +581,28 @@ mod tests {
         let mut figures = figures::Figures::default();
         let mut source_kinds = std::collections::HashMap::new();
         let out = rewrite_body(body, Some((&mut figures, "en")), &mut source_kinds).unwrap();
+        let fig_prefix = "![A → \\[Send\\]](";
+        let fig_start = out.find(fig_prefix).expect("figure image missing") + fig_prefix.len();
+        let fig_end = fig_start + out[fig_start..].find(')').expect("figure image unclosed");
+        let fig_path = &out[fig_start..fig_end];
+        let hash = fig_path
+            .strip_prefix("/assets/figures/en-1-3.")
+            .and_then(|s| s.strip_suffix(".svg"))
+            .expect("figure path should be content-hashed under /assets/figures/");
+        assert_eq!(hash.len(), 16);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(figures.image(fig_path).is_some());
         let expected = format!(
             concat!(
                 "## Vec&lt;T> and `<U>`\n\n",
                 "See [login](https://github.com/toshi-kuji/hermet/tree/{rev}/examples/login).\n\n",
-                "![A → \\[Send\\]](/figures/en-1-3.svg)\n\n",
+                "![A → \\[Send\\]]({fig_path})\n\n",
                 "**Figure 1-3** Flow in [src](https://github.com/toshi-kuji/hermet/tree/{rev}/docs/beginners-book/practice/src) ",
                 "and [login](https://github.com/toshi-kuji/hermet/tree/{rev}/examples/login).\n\n",
                 "### Next &lt;step>\n",
             ),
             rev = revision,
+            fig_path = fig_path,
         );
         assert_eq!(out, expected);
         assert_eq!(source_kinds.len(), 2);

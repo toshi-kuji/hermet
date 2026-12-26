@@ -6344,8 +6344,8 @@ fn without_query(url: &str) -> (&str, &str) {
     url.split_at(url.find(['?', '#']).unwrap_or(url.len()))
 }
 
-/// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
-/// classes of `hermet::websocket_classes!` call it, and the render program. A site does not.
+/// The manifest of a site with the language type `L`, as the entry points take it: [`cached_app`] (also for the classes
+/// of `hermet::websocket_classes!`) and the render program call it, once for a manifest. A site does not.
 ///
 /// The manifest is complete here: on a site without languages, a page whose template writes `{hermet:lang}` or
 /// `{hermet:dir}` stops it, before any page is rendered (`App::page` cannot tell, since `App::locales` may come after
@@ -9319,9 +9319,53 @@ enum ExactLimitPlan {
     },
 }
 
+const EXACT_LIMIT_SWEEP_TRACKER_CAP: usize = 64;
+
+/// Tracks the highest `oldest_kept` window swept per `(db_name, period)` within one Worker isolate (up to
+/// `EXACT_LIMIT_SWEEP_TRACKER_CAP` entries, FIFO-evicted) so `LIMITS_SWEEP_SQL` is skipped for the rest of a
+/// window once a sweep succeeds instead of running on every exact rate limit batch.
+struct ExactLimitSweepTracker {
+    entries: Vec<((&'static str, u64), u64)>,
+}
+
+impl ExactLimitSweepTracker {
+    const fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    fn needs_sweep(&self, db_name: &'static str, period: u64, oldest_kept: u64) -> bool {
+        if oldest_kept == 0 {
+            return false;
+        }
+        match self.entries.iter().find(|(key, _)| *key == (db_name, period)) {
+            Some((_, last_swept)) => oldest_kept > *last_swept,
+            None => true,
+        }
+    }
+
+    fn record_sweep(&mut self, db_name: &'static str, period: u64, oldest_kept: u64) {
+        if oldest_kept == 0 {
+            return;
+        }
+        if let Some((_, last_swept)) = self.entries.iter_mut().find(|(key, _)| *key == (db_name, period)) {
+            *last_swept = (*last_swept).max(oldest_kept);
+            return;
+        }
+        if self.entries.len() >= EXACT_LIMIT_SWEEP_TRACKER_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push(((db_name, period), oldest_kept));
+    }
+}
+
+thread_local! {
+    static EXACT_LIMIT_SWEEPS: std::cell::RefCell<ExactLimitSweepTracker> = const { std::cell::RefCell::new(ExactLimitSweepTracker::new()) };
+}
+
 /// Plans the D1 statements for [`exact_passes_many`]: short-circuits empty keys or a zero limit without touching D1,
-/// otherwise emits one `LIMITS_TAKE_SQL` per key in order followed by a single trailing `LIMITS_SWEEP_SQL`.
-fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str]) -> ExactLimitPlan {
+/// otherwise emits one `LIMITS_TAKE_SQL` per key in order and appends a trailing `LIMITS_SWEEP_SQL` only when
+/// `include_sweep` is true and `oldest_kept > 0`.
+fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str], include_sweep: bool) -> ExactLimitPlan {
     if keys.is_empty() {
         return ExactLimitPlan::Immediate(Vec::new());
     }
@@ -9329,7 +9373,9 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str]) -> Exact
     if exact.limit() == 0 {
         return ExactLimitPlan::Immediate(vec![Some(at.seconds_left); keys.len()]);
     }
-    let mut statements = Vec::with_capacity(keys.len() + 1);
+    let oldest_kept = at.oldest_kept();
+    let should_sweep = include_sweep && oldest_kept > 0;
+    let mut statements = Vec::with_capacity(keys.len() + usize::from(should_sweep));
     for key in keys {
         statements.push(ExactLimitStatement::Take {
             period: at.period,
@@ -9338,15 +9384,18 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str]) -> Exact
             limit: exact.limit(),
         });
     }
-    statements.push(ExactLimitStatement::Sweep {
-        period: at.period,
-        oldest_kept: at.oldest_kept(),
-    });
+    if should_sweep {
+        statements.push(ExactLimitStatement::Sweep {
+            period: at.period,
+            oldest_kept,
+        });
+    }
     ExactLimitPlan::Batch { seconds_left: at.seconds_left, statements }
 }
 
-/// Takes one place of an exact limit for each key in `keys`, in the limit's D1, in one batch with a single trailing
-/// sweep of old windows.
+/// Takes one place of an exact limit for each key in `keys`, in the limit's D1, in one batch, appending a trailing
+/// sweep of old windows once per `(db, period, oldest_kept)` rollover in this isolate after a sweep succeeds
+/// (concurrent rollover requests or FIFO eviction past 64 `(db, period)` entries may each include an idempotent sweep).
 ///
 /// Each entry in the returned vector corresponds to the key at the same index: `None` when within the limit,
 /// `Some(seconds)` when the window's number is used up (with the seconds to the window's end). `Err`: D1 did not do it
@@ -9357,11 +9406,16 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Res
         #[allow(dead_code)]
         count: u32,
     }
-    let (seconds_left, plan) = match plan_exact_passes_many(now_secs(), exact, keys) {
+    let now = now_secs();
+    let at = crate::ExactWindow::at(now, exact.per());
+    let db_name = exact.db().name();
+    let oldest_kept = at.oldest_kept();
+    let include_sweep = EXACT_LIMIT_SWEEPS.with(|tracker| tracker.borrow().needs_sweep(db_name, at.period, oldest_kept));
+    let (seconds_left, plan) = match plan_exact_passes_many(now, exact, keys, include_sweep) {
         ExactLimitPlan::Immediate(outcomes) => return Ok(outcomes),
         ExactLimitPlan::Batch { seconds_left, statements } => (seconds_left, statements),
     };
-    let db = env.d1(exact.db().name()).map_err(|e| Error::RustError(format!("{} is not a D1 binding of this Worker ({e})", exact.db().name())))?;
+    let db = env.d1(db_name).map_err(|e| Error::RustError(format!("{db_name} is not a D1 binding of this Worker ({e})")))?;
     // The numbers are far below 2^53, so they are exact as JS numbers
     let mut statements = Vec::with_capacity(plan.len());
     for stmt in plan {
@@ -9379,6 +9433,9 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Res
     if results.len() < keys.len() {
         return Err(Error::RustError("D1 answered nothing".to_string()));
     }
+    if include_sweep && results.len() > keys.len() {
+        EXACT_LIMIT_SWEEPS.with(|tracker| tracker.borrow_mut().record_sweep(db_name, at.period, oldest_kept));
+    }
     let mut outcomes = Vec::with_capacity(keys.len());
     for result in results.iter().take(keys.len()) {
         let taken: Vec<Taken> = result.results()?;
@@ -9393,7 +9450,8 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Res
 /// the window's end. `Err`: D1 did not do it (no such binding, no table, an error of the database). The caller refuses
 /// the request then: a limit that cannot be counted must not let everything pass.
 ///
-/// The take and the removal of old windows go in one batch. The key is stored as its SHA-256.
+/// When a window rollover has not yet been swept by this isolate, the take and the removal of old windows go in one
+/// batch; subsequent calls in the same window run only the take. The key is stored as its SHA-256.
 async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Option<u32>> {
     exact_passes_many(env, exact, &[key]).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
 }
@@ -12231,17 +12289,18 @@ mod tests {
 
         // Empty keys short-circuit immediately without touching D1.
         let exact = crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
-        assert_eq!(plan_exact_passes_many(now, exact, &[]), ExactLimitPlan::Immediate(Vec::new()));
+        assert_eq!(plan_exact_passes_many(now, exact, &[], true), ExactLimitPlan::Immediate(Vec::new()));
+        assert_eq!(plan_exact_passes_many(now, exact, &[], false), ExactLimitPlan::Immediate(Vec::new()));
 
         // Zero limit short-circuits immediately with seconds_left per key.
         let zero = crate::Limit::exact(db, 0, crate::Per::Hour);
         assert_eq!(
-            plan_exact_passes_many(now, zero, &["a", "b"]),
+            plan_exact_passes_many(now, zero, &["a", "b"], true),
             ExactLimitPlan::Immediate(vec![Some(window.seconds_left), Some(window.seconds_left)])
         );
 
-        // Single key matches exact_passes: 1 Take + 1 Sweep.
-        let single_plan = plan_exact_passes_many(now, exact, &["only-key"]);
+        // Single key with include_sweep=true: 1 Take + 1 Sweep.
+        let single_plan = plan_exact_passes_many(now, exact, &["only-key"], true);
         assert_eq!(
             single_plan,
             ExactLimitPlan::Batch {
@@ -12258,11 +12317,42 @@ mod tests {
             }
         );
 
+        // Single key with include_sweep=false: 1 Take and no Sweep.
+        let single_no_sweep = plan_exact_passes_many(now, exact, &["only-key"], false);
+        assert_eq!(
+            single_no_sweep,
+            ExactLimitPlan::Batch {
+                seconds_left: window.seconds_left,
+                statements: vec![ExactLimitStatement::Take {
+                    period: window.period,
+                    window: window.window,
+                    key_hash: crate::limit_key_hash("only-key"),
+                    limit: crate::LOGIN_WRONG_PER_HOUR,
+                }],
+            }
+        );
+
+        // Initial window zero (oldest_kept == 0): skips no-op `window < 0` sweep even when include_sweep=true.
+        let epoch_zero_window = crate::ExactWindow::at(123, crate::Per::Hour);
+        assert_eq!(epoch_zero_window.oldest_kept(), 0);
+        assert_eq!(
+            plan_exact_passes_many(123, exact, &["only-key"], true),
+            ExactLimitPlan::Batch {
+                seconds_left: epoch_zero_window.seconds_left,
+                statements: vec![ExactLimitStatement::Take {
+                    period: epoch_zero_window.period,
+                    window: epoch_zero_window.window,
+                    key_hash: crate::limit_key_hash("only-key"),
+                    limit: crate::LOGIN_WRONG_PER_HOUR,
+                }],
+            }
+        );
+
         // Wrong login code keys (address + client IP): 1 batch with 2 ordered Takes + 1 trailing Sweep (3 statements)
-        // instead of 2 sequential single-key batches (4 statements).
+        // when sweeping, or 2 Takes (2 statements) when already swept in this window.
         let addr_key = "hermet login wrong code for ada@example.com";
         let client_key = "hermet login wrong code from 203.0.113.10";
-        let batched_plan = plan_exact_passes_many(now, exact, &[addr_key, client_key]);
+        let batched_plan = plan_exact_passes_many(now, exact, &[addr_key, client_key], true);
         let ExactLimitPlan::Batch { seconds_left, statements } = batched_plan else {
             panic!("expected batched D1 plan");
         };
@@ -12285,17 +12375,132 @@ mod tests {
                 ExactLimitStatement::Sweep { period: window.period, oldest_kept: window.oldest_kept() },
             ]
         );
-        // Compare statement counts: 2 single-key batches (4 statements) vs 1 multi-key batch (3 statements).
-        let single_a = match plan_exact_passes_many(now, exact, &[addr_key]) {
-            ExactLimitPlan::Batch { statements, .. } => statements.len(),
-            ExactLimitPlan::Immediate(_) => 0,
+        let batched_no_sweep = plan_exact_passes_many(now, exact, &[addr_key, client_key], false);
+        let ExactLimitPlan::Batch { statements: no_sweep_stmts, .. } = batched_no_sweep else {
+            panic!("expected batched D1 plan");
         };
-        let single_b = match plan_exact_passes_many(now, exact, &[client_key]) {
-            ExactLimitPlan::Batch { statements, .. } => statements.len(),
-            ExactLimitPlan::Immediate(_) => 0,
+        assert_eq!(no_sweep_stmts.len(), 2);
+        assert!(no_sweep_stmts.iter().all(|s| matches!(s, ExactLimitStatement::Take { .. })));
+    }
+
+    #[test]
+    fn exact_limit_sweep_tracker_gates_sweeps_to_once_per_window_rollover() {
+        let mut tracker = ExactLimitSweepTracker::new();
+        let db = crate::D1::binding("DB");
+        let other_db = crate::D1::binding("OTHER_DB");
+        let exact = crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
+        let now = 1_700_000_123u64;
+        let window = crate::ExactWindow::at(now, crate::Per::Hour);
+        let oldest = window.oldest_kept();
+
+        // Initial window zero never needs a sweep.
+        assert!(!tracker.needs_sweep(db.name(), window.period, 0));
+        tracker.record_sweep(db.name(), window.period, 0);
+        assert!(tracker.entries.is_empty());
+
+        // First call for (db, period, oldest_kept) emits Take + Sweep.
+        assert!(tracker.needs_sweep(db.name(), window.period, oldest));
+        let first_plan = plan_exact_passes_many(now, exact, &["k1"], tracker.needs_sweep(db.name(), window.period, oldest));
+        let ExactLimitPlan::Batch { statements, .. } = first_plan else {
+            panic!("expected batch");
         };
-        assert_eq!(single_a + single_b, 4);
-        assert_eq!(statements.len(), 3);
+        assert_eq!(statements.len(), 2);
+        assert!(matches!(statements[1], ExactLimitStatement::Sweep { period, oldest_kept } if period == window.period && oldest_kept == oldest));
+
+        // A failed D1 batch does not call record_sweep, so the next call retries the sweep.
+        assert!(tracker.needs_sweep(db.name(), window.period, oldest));
+
+        // After the batch succeeds, subsequent calls in the same window emit only Take.
+        tracker.record_sweep(db.name(), window.period, oldest);
+        assert!(!tracker.needs_sweep(db.name(), window.period, oldest));
+        let second_plan = plan_exact_passes_many(now + 10, exact, &["k2"], tracker.needs_sweep(db.name(), window.period, oldest));
+        let ExactLimitPlan::Batch { statements, .. } = second_plan else {
+            panic!("expected batch");
+        };
+        assert_eq!(statements.len(), 1);
+        assert!(matches!(statements[0], ExactLimitStatement::Take { .. }));
+
+        // Different DB or period is tracked independently.
+        assert!(tracker.needs_sweep(other_db.name(), window.period, oldest));
+        assert!(tracker.needs_sweep(db.name(), crate::Per::Minute.seconds(), oldest));
+
+        // Window rollover (oldest_kept + 1) triggers a sweep again.
+        let next_now = now + window.period;
+        let next_window = crate::ExactWindow::at(next_now, crate::Per::Hour);
+        assert_eq!(next_window.oldest_kept(), oldest + 1);
+        assert!(tracker.needs_sweep(db.name(), next_window.period, next_window.oldest_kept()));
+        tracker.record_sweep(db.name(), next_window.period, next_window.oldest_kept());
+        assert!(!tracker.needs_sweep(db.name(), next_window.period, next_window.oldest_kept()));
+
+        // Out-of-order completion with an older window never regresses last_swept.
+        tracker.record_sweep(db.name(), window.period, oldest);
+        assert!(!tracker.needs_sweep(db.name(), next_window.period, next_window.oldest_kept()));
+
+        // Distinct dynamic periods are capped at EXACT_LIMIT_SWEEP_TRACKER_CAP.
+        let mut capped = ExactLimitSweepTracker::new();
+        for period in 1..=(EXACT_LIMIT_SWEEP_TRACKER_CAP as u64 + 16) {
+            capped.record_sweep(db.name(), period, 10);
+        }
+        assert_eq!(capped.entries.len(), EXACT_LIMIT_SWEEP_TRACKER_CAP);
+        // Oldest evicted entry needs a sweep again; most recent entry is retained.
+        assert!(capped.needs_sweep(db.name(), 1, 10));
+        assert!(!capped.needs_sweep(db.name(), EXACT_LIMIT_SWEEP_TRACKER_CAP as u64 + 16, 10));
+    }
+
+    #[test]
+    fn plan_exact_passes_many_window_statement_counts_with_sweep_gating() {
+        let db = crate::D1::binding("DB");
+        let exact = crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
+        let now = 1_700_000_123u64;
+        let window = crate::ExactWindow::at(now, crate::Per::Hour);
+
+        // 100 single-key calls in one hourly window: 101 D1 statements (100 Takes + 1 Sweep) vs 200 without gating.
+        let mut tracker = ExactLimitSweepTracker::new();
+        let mut single_stmts = 0usize;
+        let mut single_sweeps = 0usize;
+        let mut ungated_single_stmts = 0usize;
+        for i in 0..100u64 {
+            let key = format!("k-{i}");
+            let include_sweep = tracker.needs_sweep(db.name(), window.period, window.oldest_kept());
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, &[key.as_str()], include_sweep) {
+                single_stmts += statements.len();
+                single_sweeps += statements.iter().filter(|s| matches!(s, ExactLimitStatement::Sweep { .. })).count();
+                if include_sweep {
+                    tracker.record_sweep(db.name(), window.period, window.oldest_kept());
+                }
+            }
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, &[key.as_str()], true) {
+                ungated_single_stmts += statements.len();
+            }
+        }
+        assert_eq!(ungated_single_stmts, 200);
+        assert_eq!(single_stmts, 101);
+        assert_eq!(single_sweeps, 1);
+
+        // 100 two-key login calls in one hourly window: 201 D1 statements (200 Takes + 1 Sweep) vs 300 without gating.
+        let mut login_tracker = ExactLimitSweepTracker::new();
+        let mut login_stmts = 0usize;
+        let mut login_sweeps = 0usize;
+        let mut ungated_login_stmts = 0usize;
+        for i in 0..100u64 {
+            let addr = format!("hermet login wrong code for user{i}@example.com");
+            let ip = format!("hermet login wrong code from 203.0.113.{i}");
+            let keys = [addr.as_str(), ip.as_str()];
+            let include_sweep = login_tracker.needs_sweep(db.name(), window.period, window.oldest_kept());
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, &keys, include_sweep) {
+                login_stmts += statements.len();
+                login_sweeps += statements.iter().filter(|s| matches!(s, ExactLimitStatement::Sweep { .. })).count();
+                if include_sweep {
+                    login_tracker.record_sweep(db.name(), window.period, window.oldest_kept());
+                }
+            }
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, &keys, true) {
+                ungated_login_stmts += statements.len();
+            }
+        }
+        assert_eq!(ungated_login_stmts, 300);
+        assert_eq!(login_stmts, 201);
+        assert_eq!(login_sweeps, 1);
     }
 
     #[test]

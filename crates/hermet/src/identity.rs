@@ -218,11 +218,47 @@ mod check {
         o.into()
     }
 
-    async fn subtle(name: &str, args: &Array) -> Result<JsValue, JsValue> {
+    fn subtle_method(name: &str) -> Result<(JsValue, Function), JsValue> {
         let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into())?;
         let subtle = Reflect::get(&crypto, &"subtle".into())?;
         let f = Reflect::get(&subtle, &name.into())?.dyn_into::<Function>()?;
+        Ok((subtle, f))
+    }
+
+    async fn subtle(name: &str, args: &Array) -> Result<JsValue, JsValue> {
+        let (subtle, f) = subtle_method(name)?;
         JsFuture::from(f.apply(&subtle, args)?.dyn_into::<Promise>()?).await
+    }
+
+    async fn import_keys(issuer: &str, body: &serde_json::Value) -> Result<Vec<(String, JsValue)>, JsValue> {
+        let (subtle, import_key) = subtle_method("importKey")?;
+        let alg = obj(&[("name", "RSASSA-PKCS1-v1_5".into()), ("hash", "SHA-256".into())]);
+        let format: JsValue = "jwk".into();
+        let usages = Array::of1(&"verify".into());
+        let mut pending = Vec::new();
+        for k in body.get("keys").and_then(|k| k.as_array()).into_iter().flatten() {
+            let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
+            if f("kty") != "RSA" || f("kid").is_empty() || !matches!(f("alg"), "RS256" | "") {
+                continue;
+            }
+            let kid = f("kid").to_string();
+            let jwk = obj(&[("kty", "RSA".into()), ("alg", "RS256".into()), ("n", f("n").into()), ("e", f("e").into())]);
+            let args = Array::of5(&format, &jwk, &alg, &false.into(), &usages);
+            // One key that cannot be read does not take the others with it: a token of that key alone is refused
+            match import_key.apply(&subtle, &args).and_then(|p| p.dyn_into::<Promise>()) {
+                Ok(promise) => pending.push((kid, JsFuture::from(promise))),
+                Err(e) => worker::console_error!("the key {kid} of {issuer} cannot be read: {e:?}"),
+            }
+        }
+        let results = futures_util::future::join_all(pending.into_iter().map(|(kid, fut)| async move { (kid, fut.await) })).await;
+        let mut out = Vec::with_capacity(results.len());
+        for (kid, res) in results {
+            match res {
+                Ok(key) => out.push((kid, key)),
+                Err(e) => worker::console_error!("the key {kid} of {issuer} cannot be read: {e:?}"),
+            }
+        }
+        Ok(out)
     }
 
     async fn fetch_keys(issuer: &str) -> Result<Vec<(String, JsValue)>, JsValue> {
@@ -236,22 +272,7 @@ mod check {
             return Err("the keys answered another status than 200".into());
         }
         let body: serde_json::Value = res.json().await?;
-        let alg = obj(&[("name", "RSASSA-PKCS1-v1_5".into()), ("hash", "SHA-256".into())]);
-        let mut out = Vec::new();
-        for k in body.get("keys").and_then(|k| k.as_array()).into_iter().flatten() {
-            let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
-            if f("kty") != "RSA" || f("kid").is_empty() || !matches!(f("alg"), "RS256" | "") {
-                continue;
-            }
-            let jwk = obj(&[("kty", "RSA".into()), ("alg", "RS256".into()), ("n", f("n").into()), ("e", f("e").into())]);
-            let args = Array::of5(&"jwk".into(), &jwk, &alg, &false.into(), &Array::of1(&"verify".into()));
-            // One key that cannot be read does not take the others with it: a token of that key alone is refused
-            match subtle("importKey", &args).await {
-                Ok(key) => out.push((f("kid").to_string(), key)),
-                Err(e) => worker::console_error!("the key {} of {issuer} cannot be read: {e:?}", f("kid")),
-            }
-        }
-        Ok(out)
+        import_keys(issuer, &body).await
     }
 
     /// The key of this `kid`: from the list kept in this isolate, or from the team when the list is old

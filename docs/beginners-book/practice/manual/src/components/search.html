@@ -1,6 +1,7 @@
 <x-search class="search">
   <label>{label} <input type="search" autocomplete="off"></label>
-  <p role="status">保存を確認しています</p>
+  <p data-save-status role="status">保存を確認しています</p>
+  <p data-search-status role="status" aria-live="polite"></p>
   <ul></ul>
 </x-search>
 <style>
@@ -9,14 +10,15 @@
 <script type="module">
 customElements.define("x-search", class extends HTMLElement {
   connectedCallback() {
-    this.showSaved(this.querySelector("p"));
+    this.showSaved(this.querySelector("[data-save-status]"));
 
     // The index is a module that src/bin/render.rs makes from the articles. It is loaded at the first input
-    const input = this.querySelector("input"), list = this.querySelector("ul");
+    const input = this.querySelector("input"), status = this.querySelector("[data-search-status]"), list = this.querySelector("ul");
     let pages = null;
     input.addEventListener("input", async () => {
       if (!pages) ({ pages } = await import("search-index"));
-      const word = input.value.trim().toLowerCase();
+      const query = input.value.trim();
+      const word = query.toLowerCase();
       const found = word ? pages.filter((page) => page.text.includes(word)) : [];
       list.replaceChildren(...found.map((page) => {
         const item = document.createElement("li"), link = document.createElement("a");
@@ -25,11 +27,19 @@ customElements.define("x-search", class extends HTMLElement {
         item.append(link);
         return item;
       }));
+      if (status) {
+        status.textContent = !query
+          ? ""
+          : found.length === 0
+            ? `「${query}」に合う手引きは見つかりませんでした。`
+            : `「${query}」の検索結果は${found.length}件です。`;
+      }
     });
   }
 
   // Hermet registers the Service Worker. This only reports how far it is
   async showSaved(status) {
+    if (!status) return;
     if (!navigator.serviceWorker) {
       status.textContent = "この環境では保存できません";
       return;

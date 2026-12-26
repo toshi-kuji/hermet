@@ -1732,7 +1732,7 @@ pub struct WebSocketRoomObject {
     state: Rc<State>,
     env: Env,
     /// The site's manifest
-    app: fn() -> App,
+    app: fn() -> Rc<App>,
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
@@ -1767,7 +1767,7 @@ fn refusal(status: u16) -> Result<Response> {
 }
 
 impl WebSocketRoomObject {
-    pub fn new(state: State, env: Env, app: fn() -> App) -> Self {
+    pub fn new(state: State, env: Env, app: fn() -> Rc<App>) -> Self {
         WebSocketRoomObject {
             state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
             #[cfg(feature = "test-faults")]
@@ -2011,7 +2011,7 @@ impl WebSocketRoomObject {
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
             let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id);
-            (app.declared_members().into(), app.core.sessions, route)
+            (app.declared_members().into(), app.core.sessions.clone(), route)
         });
         match (routes_on(&self.env), route) {
             (true, Some(entry)) => Some((
@@ -2336,6 +2336,18 @@ impl WebSocketRoomObject {
 #[macro_export]
 macro_rules! websocket_classes {
     ($app:expr) => {
+        #[cfg(any(hermet_websocket_classes, hermet_revocation_record))]
+        mod hermet_websocket_app {
+            #[allow(unused_imports)]
+            use super::*;
+            // One function for both classes, so that they share one manifest. `cached_app` completes the manifest, so it is
+            // given as the site wrote it, with its language type: completed twice, a site with languages would be taken for
+            // one without them
+            pub(super) fn app() -> ::std::rc::Rc<$crate::App> {
+                $crate::cached_app(|| $app)
+            }
+        }
+
         // Set by the site's build script (hermet_build::run_site) for a mode whose Worker exports the two classes
         #[cfg(hermet_websocket_classes)]
         mod hermet_websocket_classes {
@@ -2350,7 +2362,7 @@ macro_rules! websocket_classes {
 
             impl ::worker::DurableObject for HermetWebSocketRoom {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRoomObject::new(state, env, || $crate::__erase_app($app)))
+                    Self($crate::WebSocketRoomObject::new(state, env, hermet_websocket_app::app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
@@ -2385,7 +2397,7 @@ macro_rules! websocket_classes {
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
                     // The record is given the manifest for the name of the session store, which it writes
-                    Self($crate::WebSocketRegistryObject::new(state, env, || $crate::__erase_app($app)))
+                    Self($crate::WebSocketRegistryObject::new(state, env, hermet_websocket_app::app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await

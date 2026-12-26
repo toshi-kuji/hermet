@@ -1,7 +1,7 @@
 // Runtime regression checks for deferred Client Island loading in Playwright against hermet dev.
 // Verifies:
-//  - loading / at 1280x800 fetches only the 3 eager module scripts (headline, start_commands, theme_toggle) before scrolling
-//  - anchor jumps to #cache, #rust, and #ai load and upgrade each deferred island cleanly
+//  - loading / at 1280x800 fetches only the 2 eager module scripts (headline, theme_toggle) before scrolling
+//  - anchor jumps to #cache, #rust, #ai, and #start load and upgrade each deferred island cleanly
 //  - loading /guide/forms at 1280x800 (< 1320px) never fetches outline JS, while resizing to 1320px fetches and activates x-outline
 //  - scrolling /guide/forms updates aria-current="location", selects the last heading at page bottom, auto-scrolls an overflowing outline panel, and makes zero heading getBoundingClientRect() calls during scroll
 //  - zero console, page, CSP, or Trusted Types errors across all scenarios
@@ -60,7 +60,7 @@ const setupMonitoring = async (page) => {
   const launchOpts = exePath ? { executablePath: exePath } : {};
   const browser = await browserType.launch(launchOpts);
   try {
-    // 1. Homepage initial load + anchor jumps to #cache, #rust, #ai
+    // 1. Homepage initial load + anchor jumps to #cache, #rust, #ai, #start
     {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
@@ -71,17 +71,15 @@ const setupMonitoring = async (page) => {
         check("/: answers 200", res !== null && res.status() === 200, res && res.status());
         await page.waitForFunction(() =>
           document.querySelector("x-theme-toggle")?.dataset.ready === "1" &&
-          document.querySelector("x-headline")?.dataset.ready === "1" &&
-          document.querySelector("x-copy-code")?.dataset.ready === "1",
+          document.querySelector("x-headline")?.dataset.ready === "1",
         );
 
         const initialScripts = [...new Set(requestedScripts)].sort();
         check(
-          "/: initial load at 1280x800 fetches only headline, start_commands, and theme_toggle",
-          initialScripts.length === 3 &&
+          "/: initial load at 1280x800 fetches only headline and theme_toggle",
+          initialScripts.length === 2 &&
             initialScripts[0] === "headline" &&
-            initialScripts[1] === "start_commands" &&
-            initialScripts[2] === "theme_toggle",
+            initialScripts[1] === "theme_toggle",
           initialScripts,
         );
 
@@ -90,6 +88,7 @@ const setupMonitoring = async (page) => {
           islandDemo: customElements.get("x-island-demo") !== undefined,
           terminal: customElements.get("x-terminal") !== undefined,
           codeCheck: customElements.get("x-code-check") !== undefined,
+          copyCode: customElements.get("x-copy-code") !== undefined,
         }));
         check(
           "/: below-the-fold deferred custom elements stay undefined before scrolling",
@@ -101,6 +100,7 @@ const setupMonitoring = async (page) => {
           { hash: "#cache", tags: ["x-stage", "x-island-demo"], scripts: ["stage", "island_demo"] },
           { hash: "#rust", tags: ["x-terminal"], scripts: ["terminal"] },
           { hash: "#ai", tags: ["x-code-check"], scripts: ["code_check"] },
+          { hash: "#start", tags: ["x-copy-code"], scripts: ["start_commands"] },
         ];
         for (const { hash, tags, scripts } of jumps) {
           await page.evaluate((h) => { location.hash = h; }, hash);

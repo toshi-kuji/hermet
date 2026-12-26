@@ -88,7 +88,9 @@ To add one, put a fenced `text` block immediately before its numbered caption in
 add its number to the list. The build checks that each number occurs once in each edition.
 Tables, code samples, command output and unlisted text blocks stay selectable. Wide diagrams scroll
 within their frame on small screens. Some figures use custom illustrations in `art/figures/`. The render
-program copies them to `/figures/` alongside the diagrams it draws from the manuscripts. Each has
+program writes both the custom illustrations and the diagrams it draws from the manuscripts to
+`/assets/figures/` with 16-character SHA-256 content hashes in their filenames, so they inherit
+immutable caching from `/assets/*` alongside the `/*.svg` security headers. Each custom illustration has
 a wide and a narrow SVG in both English and Japanese. When an example changes, update the artwork
 and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.cjs`
 checks that both layouts appear in both editions.

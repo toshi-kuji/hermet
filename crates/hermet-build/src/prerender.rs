@@ -27,6 +27,8 @@
 //! The step 5 check can also run on a whole folder before deploy ([`diagnose_public`], the `hermet-check-public` command).
 
 use std::{
+    borrow::Cow,
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -675,8 +677,9 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     let is_svg = |rel: &String| rel.to_ascii_lowercase().ends_with(".svg");
     // Every SVG served after publishing: the SVGs being placed, and SVGs already in public (from static/, etc.). The new _headers could lift the restrictions on either
     let mut public_files = Vec::new();
+    let mut public_dirs = Vec::new();
     if public.is_dir() {
-        walk(public, public, &mut public_files).map_err(|e| vec![Failure::new(Step::Check, e)])?;
+        walk_entries(public, public, &mut public_files, Some(&mut public_dirs)).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     }
     let mut svgs: Vec<&String> = files.iter().chain(public_files.iter()).filter(|r| is_svg(r)).collect();
     svgs.sort();
@@ -737,24 +740,28 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         problems.extend(unfolded.into_iter().map(|m| Failure::new(Step::Check, m)));
     }
     // Paths relative to the public directory (as resolved by check_page against the page URL)
-    let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
+    let out_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let public_file_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
+    let public_dir_set: HashSet<&str> = public_dirs.iter().map(String::as_str).collect();
+    let public_exists = |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
+    let exists = |rel: &str| indexed_file_exists(rel, &out_set, Some(&public_file_set));
     // Whether static generation wrote sitemap.xml as a sitemap index: then sitemap-1.xml, … in `out` are the files it names
     let index = || origin && fs::read_to_string(out.join("sitemap.xml")).is_ok_and(|xml| xml.starts_with(hermet_syntax::SITEMAP_INDEX_START));
     for rel in &files {
-        if origin && rel == "sitemap.xml" && public.join(rel).exists() {
+        if origin && rel == "sitemap.xml" && public_exists(rel) {
             // Two sources for one list: the site's own file (public/sitemap.xml) and the one written from the manifest
             problems.push(Failure { step: Step::Check, url: Some("/sitemap.xml".to_string()), message: "sitemap.xml is already in .hermet/public (from public/sitemap.xml?), and the site declares its public origin, so static generation writes one from the generated pages. Remove the file, or the public origin".to_string() });
-        } else if hermet_syntax::is_sitemap_part(rel) && public.join(rel).exists() && index() {
+        } else if hermet_syntax::is_sitemap_part(rel) && public_exists(rel) && index() {
             // The same for a file the index names (public/sitemap-1.xml)
             problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: format!("{rel} is already in .hermet/public (from public/{rel}?), and the site declares its public origin and has more URLs than one sitemap file holds, so static generation writes sitemap.xml as a sitemap index and {rel} as one of the files it names. Remove the file, or the public origin") });
-        } else if rel != "_headers" && public.join(rel).exists() {
+        } else if rel != "_headers" && public_exists(rel) {
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} already exists in .hermet/public (a file written by hermet-build cannot be overwritten)") });
         }
     }
     // A page whose URL is the URL of a file already in public (public/robots.txt and a page at /robots.txt): Static Assets would serve only one of them
     for rel in &files {
         if let Some(url) = served_url(rel).filter(|u| u.len() > 1 && !u.ends_with('/')) {
-            if public.join(&url[1..]).is_file() {
+            if public_file_set.contains(&url[1..]) {
                 problems.push(Failure { step: Step::Check, url: Some(url.clone()), message: format!("{url} is both this page and the file {} already in .hermet/public. Remove one of them", &url[1..]) });
             }
         }
@@ -762,8 +769,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     // An output under a path that is a file already in public (public/robots.txt and a page at /robots.txt/ or /robots.txt/sub): it could not be
     // written, and the reason would be an error of the file system that names neither of them
     for rel in files.iter().filter(|r| *r != "_headers") {
-        if let Some(file) = Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).find(|a| public.join(a).is_file()) {
-            let file = file.to_string_lossy().replace('\\', "/");
+        if let Some(file) = rel.rmatch_indices('/').map(|(i, _)| &rel[..i]).find(|a| public_file_set.contains(a)) {
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public. Remove one of them") });
         }
     }
@@ -914,7 +920,8 @@ pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
     };
     let mut problems: Vec<Diagnostic> = headers_problems(&headers).into_iter().map(|m| Diagnostic::new("public.headers", "_headers", m)).collect();
     let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
-    let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
+    let file_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let exists = |rel: &str| indexed_file_exists(rel, &file_set, None);
     problems.extend(check_pages(dir, &files, &validator, &exists).problems);
     // Whether each SVG gets the required restrictions (the SVG CSP and nosniff) (`public.svg`)
     for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
@@ -1051,8 +1058,45 @@ pub fn assets_problems(wrangler: &str) -> Vec<String> {
     }))
 }
 
+/// Collapses consecutive `/` segments only when present so normal paths perform zero allocations
+/// while matching POSIX `Path::join` semantics for URLs like `/assets//x.js`.
+fn normalize_slashes(rel: &str) -> Cow<'_, str> {
+    if !rel.contains("//") {
+        return Cow::Borrowed(rel);
+    }
+    let mut out = String::with_capacity(rel.len());
+    let mut prev_slash = false;
+    for ch in rel.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Checks whether a normalized relative path exists in the walked file index(es).
+fn indexed_file_exists(rel: &str, primary: &HashSet<&str>, secondary: Option<&HashSet<&str>>) -> bool {
+    if rel.is_empty() {
+        return false;
+    }
+    let key = normalize_slashes(rel);
+    let key = key.as_ref();
+    primary.contains(key) || secondary.is_some_and(|s| s.contains(key))
+}
+
 /// Collects the files under `dir` as paths relative to `root` (`/`-separated). Symbolic links are an error.
 pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    walk_entries(root, dir, out, None)
+}
+
+/// Recursive directory walk collecting file paths into `files` and optionally subdirectory paths into `dirs`.
+fn walk_entries(root: &Path, dir: &Path, files: &mut Vec<String>, mut dirs: Option<&mut Vec<String>>) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
@@ -1063,9 +1107,12 @@ pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(),
             return Err(format!("{rel} is a symbolic link (not allowed)"));
         }
         if meta.is_dir() {
-            walk(root, &path, out)?;
+            if let Some(dirs) = dirs.as_deref_mut() {
+                dirs.push(rel);
+            }
+            walk_entries(root, &path, files, dirs.as_deref_mut())?;
         } else {
-            out.push(rel);
+            files.push(rel);
         }
     }
     Ok(())
@@ -2795,6 +2842,192 @@ https://one.example/detached/*
             "[prerender_validation] pages={pages} svgs={svgs} xmls={xmls} baseline={base_ms:8.2} ms  opt={opt_ms:7.2} ms  speedup={speedup:5.2}x"
         );
         assert!(opt_ms < base_ms, "expected optimized validation ({opt_ms:.2} ms) to be faster than baseline ({base_ms:.2} ms)");
+    }
+
+    #[test]
+    fn indexed_exists_covers_servable_forms_and_consecutive_slashes() {
+        let dir = tmp("indexed-servable-and-slashes");
+        write(&dir.join("index.html"), "<!doctype html><title>home</title><p>home</p>");
+        write(&dir.join("assets/app.js"), "console.log(1);");
+        write(&dir.join("about.html"), "<!doctype html><title>about</title><p>about</p>");
+        write(&dir.join("docs/index.html"), "<!doctype html><title>docs</title><p>docs</p>");
+        write(
+            &dir.join("page/index.html"),
+            concat!(
+                "<!doctype html><title>page</title>",
+                "<script type=\"module\" src=\"/assets/app.js\"></script>",
+                "<script type=\"module\" src=\"/assets//app.js\"></script>",
+                "<script type=\"module\" src=\"/assets///app.js\"></script>",
+                "<link rel=\"canonical\" href=\"/\">",
+                "<link rel=\"stylesheet\" href=\"/about\">",
+                "<link rel=\"stylesheet\" href=\"/docs\">",
+                "<link rel=\"stylesheet\" href=\"/docs/\">",
+                "<link rel=\"stylesheet\" href=\"/docs//\">",
+                "<img src=\"/missing//file.png\">",
+            ),
+        );
+        write(
+            &dir.join("_headers"),
+            concat!(
+                "/\n  Content-Security-Policy: default-src 'none'\n",
+                "/about\n  Content-Security-Policy: default-src 'none'\n",
+                "/docs/\n  Content-Security-Policy: default-src 'none'\n",
+                "/page/\n  Content-Security-Policy: default-src 'none'\n",
+            ),
+        );
+
+        let problems = diagnose_public(&dir);
+        assert_eq!(problems.len(), 1, "expected only the missing asset diagnostic, got: {problems:?}");
+        assert_eq!(problems[0].code, "public.page");
+        assert_eq!(problems[0].file, "page/index.html");
+        assert!(problems[0].message.contains("/missing//file.png"), "unexpected message: {}", problems[0].message);
+    }
+
+    #[test]
+    fn reflect_detects_empty_dir_collision_in_public() {
+        let dir = tmp("reflect-empty-dir-collision");
+        let public = dir.join("public");
+        let out = dir.join("out");
+        fs::create_dir_all(public.join("empty-dir")).unwrap();
+        write(&public.join("_headers"), "");
+        write(&out.join("empty-dir"), "not a directory");
+        write(&out.join("index.html"), "<!doctype html><title>ok</title><p>hi</p>");
+        write(&out.join("_headers"), "/\n  Content-Security-Policy: default-src 'none'\n");
+
+        let errs = reflect(&out, &public).expect_err("staged file colliding with empty dir in public must fail");
+        assert!(
+            errs.iter().any(|f| f.message.contains("empty-dir already exists in .hermet/public")),
+            "expected empty directory collision error, got: {errs:?}"
+        );
+    }
+
+    #[test]
+    fn reflect_detects_innermost_ancestor_file_collision() {
+        let dir = tmp("reflect-ancestor-file-collision");
+        let public = dir.join("public");
+        let out = dir.join("out");
+        write(&public.join("nested/leaf"), "already a file");
+        write(&public.join("_headers"), "");
+        write(&out.join("nested/leaf/deep/index.html"), "<!doctype html><title>deep</title><p>hi</p>");
+        write(&out.join("_headers"), "/nested/leaf/deep/\n  Content-Security-Policy: default-src 'none'\n");
+
+        let errs = reflect(&out, &public).expect_err("staged file under existing public file must fail");
+        assert!(
+            errs.iter().any(|f| f.message == "nested/leaf/deep/index.html is under nested/leaf, which is a file already in .hermet/public. Remove one of them"),
+            "expected innermost ancestor file collision error, got: {errs:?}"
+        );
+    }
+
+    /// Reproducible release benchmark comparing disk-backed `exists` and conflict loops
+    /// against in-memory `HashSet<&str>` lookups on a 350-page fixture with 20 references per page.
+    /// Run: `cargo test --release -p hermet-build prerender_indexed_lookup_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn prerender_indexed_lookup_bench() {
+        let root = tmp("indexed-lookup-bench");
+        let public = root.join("public");
+        let out = root.join("out");
+        let pages = 350usize;
+        let folders = 18usize;
+        let refs_per_page = 20usize;
+
+        for r in 0..refs_per_page {
+            write(&public.join(format!("assets/r{r:02}.js")), &format!("console.log({r});"));
+        }
+        write(&public.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+
+        let mut staged_headers = String::new();
+        for f in 0..folders {
+            staged_headers.push_str(&format!("/sec-{f:02}/:p/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n"));
+        }
+        let mut refs = String::new();
+        for r in 0..(refs_per_page - 2) {
+            refs.push_str(&format!("<script type=\"module\" src=\"/assets/r{r:02}.js\"></script>"));
+        }
+        // Include clean-URL references that probe `rel`, `{rel}.html`, and `{rel}/index.html`
+        refs.push_str("<link rel=\"stylesheet\" href=\"/sec-00/page-0000\"><img src=\"/sec-01/page-0001/\">");
+        let html = format!("<!doctype html><title>p</title>{refs}<p>hello</p>");
+        for i in 0..pages {
+            let folder = i % folders;
+            write(&out.join(format!("sec-{folder:02}/page-{i:04}/index.html")), &html);
+        }
+        write(&out.join("_headers"), &staged_headers);
+
+        let combined = format!("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{staged_headers}");
+        let validator = hermet_syntax::prerender::HeaderValidator::new(&combined);
+
+        let mut files = Vec::new();
+        walk(&out, &out, &mut files).unwrap();
+        let mut public_files = Vec::new();
+        let mut public_dirs = Vec::new();
+        walk_entries(&public, &public, &mut public_files, Some(&mut public_dirs)).unwrap();
+
+        // Disk-backed baseline (old `exists` closure + old 3 conflict loops)
+        let t_disk = std::time::Instant::now();
+        let disk_pages = {
+            let mut conflicts = 0usize;
+            for rel in &files {
+                if rel != "_headers" && public.join(rel).exists() {
+                    conflicts += 1;
+                }
+            }
+            for rel in &files {
+                if let Some(url) = served_url(rel).filter(|u| u.len() > 1 && !u.ends_with('/')) {
+                    if public.join(&url[1..]).is_file() {
+                        conflicts += 1;
+                    }
+                }
+            }
+            for rel in files.iter().filter(|r| *r != "_headers") {
+                if Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).any(|a| public.join(a).is_file()) {
+                    conflicts += 1;
+                }
+            }
+            assert_eq!(conflicts, 0);
+            let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
+            check_pages(&out, &files, &validator, &exists)
+        };
+        let disk_ms = t_disk.elapsed().as_secs_f64() * 1000.0;
+
+        // In-memory HashSet index (new `exists` closure + indexed conflict loops)
+        let t_mem = std::time::Instant::now();
+        let mem_pages = {
+            let out_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+            let public_file_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
+            let public_dir_set: HashSet<&str> = public_dirs.iter().map(String::as_str).collect();
+            let public_exists = |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
+            let mut conflicts = 0usize;
+            for rel in &files {
+                if rel != "_headers" && public_exists(rel) {
+                    conflicts += 1;
+                }
+            }
+            for rel in &files {
+                if let Some(url) = served_url(rel).filter(|u| u.len() > 1 && !u.ends_with('/')) {
+                    if public_file_set.contains(&url[1..]) {
+                        conflicts += 1;
+                    }
+                }
+            }
+            for rel in files.iter().filter(|r| *r != "_headers") {
+                if rel.rmatch_indices('/').map(|(i, _)| &rel[..i]).any(|a| public_file_set.contains(a)) {
+                    conflicts += 1;
+                }
+            }
+            assert_eq!(conflicts, 0);
+            let exists = |rel: &str| indexed_file_exists(rel, &out_set, Some(&public_file_set));
+            check_pages(&out, &files, &validator, &exists)
+        };
+        let mem_ms = t_mem.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(mem_pages.html, disk_pages.html);
+        assert_eq!(mem_pages.bytes, disk_pages.bytes);
+        assert_eq!(mem_pages.problems, disk_pages.problems);
+        assert!(mem_pages.problems.is_empty(), "unexpected problems: {:?}", mem_pages.problems);
+        let speedup = disk_ms / mem_ms.max(0.001);
+        eprintln!(
+            "[indexed_lookup]      pages={pages} refs={refs_per_page} disk={disk_ms:7.2} ms  mem={mem_ms:7.2} ms  speedup={speedup:5.2}x"
+        );
     }
 }
 

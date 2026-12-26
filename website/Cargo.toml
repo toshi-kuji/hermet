@@ -34,6 +34,7 @@ worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db
 
 # Prepare the book with the same Markdown and TOML parsers as Hermet.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hermet-syntax = { path = "../crates/hermet-syntax" }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 toml = "1.2"
 unicode-width = "0.2"
