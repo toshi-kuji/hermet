@@ -37,6 +37,61 @@ const REGISTRY_ORIGIN: &str = "https://registry.internal";
 /// The key of the record in its object's storage.
 const RECORD_KEY: &str = "record";
 
+// Bound ordinary growth by serialized bytes, including room names and pending
+// notices. Leave room for closing existing sessions and recording revocations.
+const ADMISSION_BYTES: usize = 256 * 1024;
+// Keep ordinary records as a single JSON string. A legacy record or its new
+// closing notices can be larger. Store those atomically in bounded pieces,
+// allowing for a two-byte JS string representation and storage overhead.
+const PART_BYTES: usize = 512 * 1024;
+const MAX_PARTS: usize = 32;
+const PARTS_PREFIX: &str = "parts-v1:";
+
+fn record_parts(mut text: &str) -> Result<Vec<&str>> {
+    let mut parts = Vec::new();
+    while !text.is_empty() {
+        if parts.len() == MAX_PARTS {
+            return Err(failed("WebSocket registry record exceeds storage budget"));
+        }
+        let (part, rest) = text.split_at(text.floor_char_boundary(PART_BYTES));
+        parts.push(part);
+        text = rest;
+    }
+    Ok(parts)
+}
+
+// Empty tails overwrite obsolete pieces in the same atomic write. A single
+// entry retains the original storage representation.
+fn storage_rows<'a>(text: &'a str, previous: Option<&str>, admission: bool) -> Result<Vec<(String, std::borrow::Cow<'a, str>)>> {
+    use std::borrow::Cow;
+    if admission && text.len() > ADMISSION_BYTES {
+        return Err(failed("WebSocket registry at capacity"));
+    }
+    let mut rows = Vec::new();
+    if text.len() <= PART_BYTES {
+        rows.push((RECORD_KEY.to_string(), Cow::Borrowed(text)));
+    } else {
+        let parts = record_parts(text)?;
+        rows.push((RECORD_KEY.to_string(), Cow::Owned(format!("{PARTS_PREFIX}{}", parts.len()))));
+        rows.extend(parts.into_iter().enumerate().map(|(i, part)| (part_key(i), Cow::Borrowed(part))));
+    }
+    if let Some(old) = previous.filter(|old| old.len() > PART_BYTES) {
+        for i in rows.len() - 1..record_parts(old)?.len() {
+            rows.push((part_key(i), Cow::Borrowed("")));
+        }
+    }
+    Ok(rows)
+}
+
+fn part_count(header: &str) -> Result<usize> {
+    let Some(n) = header.strip_prefix(PARTS_PREFIX) else { return Ok(0) };
+    n.parse().ok().filter(|n| (2..=MAX_PARTS).contains(n)).ok_or_else(|| failed("invalid registry part count"))
+}
+
+fn part_key(i: usize) -> String {
+    format!("record-part-{i}")
+}
+
 /// How long the record waits for a room to answer a notice, before it counts the notice as not confirmed.
 const NOTICE_TIMEOUT_MS: u64 = 10_000;
 
@@ -685,9 +740,30 @@ impl WebSocketRegistryObject {
         self.state.id().name()?.strip_prefix("v1:").map(str::to_string)
     }
 
+    async fn read_text(&self) -> Result<Option<String>> {
+        let storage = self.state.storage();
+        let Some(header) = storage.get::<String>(RECORD_KEY).await? else { return Ok(None) };
+        let n = part_count(&header)?;
+        if n == 0 {
+            return Ok(Some(header));
+        }
+        let mut keys = vec![RECORD_KEY.to_string()];
+        keys.extend((0..n).map(part_key));
+        let values = storage.get_multiple(keys.clone()).await?;
+        if values.get(&RECORD_KEY.into()).as_string().as_deref() != Some(&header) {
+            return Err(failed("registry changed while reading its parts"));
+        }
+        let mut text = String::new();
+        for key in &keys[1..] {
+            let part = values.get(&key.as_str().into()).as_string().filter(|s| !s.is_empty()).ok_or_else(|| failed("missing registry part"))?;
+            text.push_str(&part);
+        }
+        Ok(Some(text))
+    }
+
     async fn load(&self) -> Result<Record> {
         self.count(6);
-        let text = self.state.storage().get::<String>(RECORD_KEY).await?;
+        let text = self.read_text().await?;
         let record: Record = match &text {
             Some(text) => serde_json::from_str(text).map_err(|e| Error::RustError(format!("the record of a user's WebSocket connections cannot be read: {e}")))?,
             None => Record::default(),
@@ -712,6 +788,10 @@ impl WebSocketRegistryObject {
     /// the same or later (another connection registered, a session that ends later). It does no harm when it
     /// runs: it finds nothing due, saves, and that save sets the time, since a running alarm is no longer set.
     async fn save(&self, record: &mut Record, now: u64) -> Result<()> {
+        self.save_inner(record, now, false).await
+    }
+
+    async fn save_inner(&self, record: &mut Record, now: u64, admission: bool) -> Result<()> {
         let marker_ms = crate::marker_ttl_secs() * 1000;
         record.prune(now, marker_ms);
         let storage = self.state.storage();
@@ -724,8 +804,20 @@ impl WebSocketRegistryObject {
         let text = serde_json::to_string(record).map_err(failed)?;
         self.count(4);
         if self.stored.borrow().as_deref() != Some(text.as_str()) {
+            let rows = storage_rows(&text, self.stored.borrow().as_deref(), admission)?;
             *self.stored.borrow_mut() = None;
-            storage.put(RECORD_KEY, &text).await?;
+            if rows.len() == 1 {
+                storage.put(RECORD_KEY, &text).await?;
+            } else {
+                use worker::js_sys::{Object, Reflect};
+                let values = Object::new();
+                for (key, value) in rows {
+                    if !Reflect::set(&values, &key.as_str().into(), &value.as_ref().into())? {
+                        return Err(failed("cannot prepare registry write"));
+                    }
+                }
+                storage.put_multiple_raw(values).await?;
+            }
             self.count(1);
             *self.stored.borrow_mut() = Some(text);
         }
@@ -887,7 +979,7 @@ impl WebSocketRegistryObject {
                 }
                 if kind == "counts" {
                     let [calls, record_writes, alarm_writes, alarm_runs, saves, notices, loads] = self.counts.take();
-                    let stored_bytes = self.state.storage().get::<String>(RECORD_KEY).await?.map_or(0, |text| text.len());
+                    let stored_bytes = self.read_text().await?.map_or(0, |text| text.len());
                     let counts = format!("{{\"calls\":{calls},\"loads\":{loads},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"notices\":{notices},\"stored_bytes\":{stored_bytes}}}");
                     return Response::ok(serde_json::to_string(&Answer::<String, ()>::Done(counts)).map_err(failed)?);
                 }
@@ -953,17 +1045,17 @@ impl WebSocketRegistryObject {
         match ask {
             Ask::Register { session, created_ms, expires_ms, route } => {
                 let registered = record.register(now, &session, created_ms, expires_ms, &route);
-                self.save(&mut record, now).await?;
+                self.save_inner(&mut record, now, true).await?;
                 answer(of(registered))
             }
             Ask::Use { number, room } => {
                 let used = record.use_registration(now, number, &room, fresh_lifetime(now)).map(|_| ());
-                self.save(&mut record, now).await?;
+                self.save_inner(&mut record, now, true).await?;
                 answer(of(used))
             }
             Ask::Enter { number, room } => {
                 let used = record.use_registration(now, number, &room, fresh_lifetime(now));
-                self.save(&mut record, now).await?;
+                self.save_inner(&mut record, now, true).await?;
                 answer(of(used))
             }
             Ask::Leave { session, room, upto, lifetime } => {
@@ -978,6 +1070,9 @@ impl WebSocketRegistryObject {
                 answer(Answer::<(), ()>::Done(()))
             }
             Ask::End(SessionEnd { session, expires_ms, unseen, signed }) => {
+                // A known session must still be allowed to close. Unseen ends
+                // have their own independent bound, including for retries.
+                let admission = !unseen && !record.knows_session(&session);
                 let fixed = if unseen {
                     match record.end_unseen_session(now, &session, expires_ms, signed) {
                         Ok(fixed) => fixed,
@@ -988,7 +1083,7 @@ impl WebSocketRegistryObject {
                     record.end_session(now, &session, expires_ms)
                 };
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
-                self.save(&mut record, now).await?;
+                self.save_inner(&mut record, now, admission).await?;
                 self.carry(tag, &mut record, fixed.notices).await?;
                 answer(Answer::<Closing, EndRefused>::Done(record.session_closing(&session).state))
             }
@@ -1082,6 +1177,56 @@ pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_reserves_space_for_existing_sessions_and_revocation() {
+        let at_limit = "a".repeat(ADMISSION_BYTES);
+        assert_eq!(storage_rows(&at_limit, None, true).unwrap().len(), 1);
+        let larger = at_limit + "a";
+        assert!(storage_rows(&larger, None, true).is_err());
+        assert_eq!(storage_rows(&larger, None, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn large_existing_record_keeps_the_revocation_and_returns_to_one_value() {
+        let now = 1_800_000_000_000;
+        let mut record = Record::default();
+        let reg = record.register(now, "s", now, now + 60_000, "chat").unwrap();
+        let room = RoomRef { route: "chat".into(), room: "x".repeat(PART_BYTES) };
+        record.use_registration(now, reg.number, &room, 1).unwrap();
+        let old = serde_json::to_string(&record).unwrap();
+        let op = uuid_v7(now, &[1; 10]);
+        let revoked = record.revoke(now, &op, now).unwrap();
+        assert!(record.to_store(now, now + STORE_RETRY_FIRST_MS));
+        record.prune(now, 60_000);
+        let text = serde_json::to_string(&record).unwrap();
+        let rows = storage_rows(&text, Some(&old), false).unwrap();
+        let n = part_count(&rows[0].1).unwrap();
+        assert_eq!(n, 2);
+        let joined: String = rows[1..=n].iter().map(|(_, s)| s.as_ref()).collect();
+        let mut restored: Record = serde_json::from_str(&joined).unwrap();
+        assert_eq!(restored.storing(), Some((now, 0)));
+        assert_eq!(restored.revoke(now + 1, &op, now + 1).unwrap(), revoked);
+        restored.confirmed(revoked.fixed.notices[0].closing);
+        let smaller = serde_json::to_string(&restored).unwrap();
+        let rows = storage_rows(&smaller, Some(&text), false).unwrap();
+        assert_eq!(rows[0].1, smaller);
+        assert_eq!(rows.len(), n + 1);
+        assert!(rows[1..].iter().all(|(_, s)| s.is_empty()));
+    }
+
+    #[test]
+    fn registry_parts_preserve_unicode_and_reject_invalid_counts() {
+        assert_eq!(part_count("{}").unwrap(), 0);
+        assert!(part_count("parts-v1:1").is_err());
+        assert!(part_count("parts-v1:33").is_err());
+        assert_eq!(part_count("parts-v1:3").unwrap(), 3);
+        let text = "x".repeat(PART_BYTES - 1) + "本" + &"a".repeat(PART_BYTES);
+        let parts = record_parts(&text).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.len() <= PART_BYTES));
+        assert_eq!(parts.concat(), text);
+    }
 
     #[test]
     fn the_waits_between_the_tries() {
