@@ -199,11 +199,14 @@ pub fn allow_header(get: bool, post: bool) -> &'static str {
 
 /// Gets the value of a named cookie from the Cookie header.
 pub fn cookie_value<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
+    // Only space and tab are HTTP optional whitespace. Trimming Unicode whitespace
+    // could turn a different cookie name into the session cookie's name.
+    const OWS: [char; 2] = [' ', '\t'];
     cookie_header
         .split(';')
-        .filter_map(|pair| pair.trim().split_once('='))
+        .filter_map(|pair| pair.trim_start_matches(OWS).split_once('='))
         .find(|(n, _)| *n == name)
-        .map(|(_, v)| v.trim())
+        .map(|(_, v)| v.trim_matches(OWS))
 }
 
 /// Set-Cookie. Defaults to `Path=/; HttpOnly; Secure; SameSite=Lax`.
@@ -468,6 +471,19 @@ mod tests {
         for (name, value) in [("", "x"), ("a b", "x"), ("a", "x;y"), ("a", "x y"), ("a", "\"x\""), ("a", "あ")] {
             assert!(Cookie::new(name, value).is_none(), "{name:?} {value:?}");
         }
+    }
+
+    #[test]
+    fn cookie_names_are_compared_after_http_whitespace_only() {
+        assert_eq!(cookie_value("a=1;\t cart=2\t ; b=3", "cart"), Some("2"));
+        assert_eq!(cookie_value("\u{2000}cart=1", "cart"), None);
+        assert_eq!(cookie_value("a=1; \u{a0}cart=2; cart=3", "cart"), Some("3"));
+        assert_eq!(cookie_value("cart=1; cart=2", "cart"), Some("1"));
+    }
+
+    #[test]
+    fn cookie_values_keep_non_http_whitespace() {
+        assert_eq!(cookie_value("cart= \t\u{a0}2\u{2000} ", "cart"), Some("\u{a0}2\u{2000}"));
     }
 
     #[test]
