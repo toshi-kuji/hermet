@@ -1008,34 +1008,37 @@ impl WebSocketRegistryObject {
                 self.carry(tag, &mut record, fixed.notices).await?;
                 answer(Answer::<Closing, EndRefused>::Done(record.session_closing(&session).state))
             }
-            Ask::Revoke { operation, at_ms, store, automatic } => match record.revoke(now, &operation, at_ms) {
-                Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
-                Ok(revoked) => {
-                    if automatic {
-                        record.forget_automatic(&operation);
-                    }
-                    // The time is to be in the session store. For a Gate that asks, the record writes it now, and
-                    // the alarm is set for the case that this call does not get to the end of the write. A Gate of
-                    // before writes the store itself after this answer, outside the record's order: the record
-                    // writes the latest time once more later, which puts it back if that write came after a later
-                    // one. That write is kept apart from the record's own: one the store takes meanwhile does not
-                    // end it
-                    let to_write = if store {
-                        record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
-                    } else {
-                        record.repair_from(now + STORE_AFTER_GATE_MS);
-                        false
-                    };
-                    self.save(&mut record, now).await?;
-                    let stored = match (store, to_write) {
-                        (false, _) => None,
-                        (true, false) => Some(Stored::Stored),
-                        (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
-                    };
-                    self.carry(tag, &mut record, revoked.fixed.notices).await?;
-                    let closing = record.operation_closing(&operation);
-                    answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
-                }
+            Ask::Revoke { operation, at_ms, store, automatic } => {
+                let result = if automatic {
+                    record.revoke_automatic(now, &operation, at_ms)
+                } else {
+                    record.revoke(now, &operation, at_ms)
+                };
+                let revoked = match result {
+                    Err(refused) => return answer(Answer::<RevokedAt, _>::Refused(refused)),
+                    Ok(revoked) => revoked,
+                };
+                // The time is to be in the session store. For a Gate that asks, the record writes it now, and
+                // the alarm is set for the case that this call does not get to the end of the write. A Gate of
+                // before writes the store itself after this answer, outside the record's order: the record
+                // writes the latest time once more later, which puts it back if that write came after a later
+                // one. That write is kept apart from the record's own: one the store takes meanwhile does not
+                // end it
+                let to_write = if store {
+                    record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
+                } else {
+                    record.repair_from(now + STORE_AFTER_GATE_MS);
+                    false
+                };
+                self.save(&mut record, now).await?;
+                let stored = match (store, to_write) {
+                    (false, _) => None,
+                    (true, false) => Some(Stored::Stored),
+                    (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
+                };
+                self.carry(tag, &mut record, revoked.fixed.notices).await?;
+                let closing = record.revocation_closing(&operation, revoked.at_ms);
+                answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
             },
             Ask::Disconnect { operation, room } => match record.disconnect(now, &operation, &room) {
                 Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
