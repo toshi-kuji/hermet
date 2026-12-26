@@ -58,6 +58,9 @@ on:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
   # The deploy job reads its own environment secret for both entry points.
   workflow_call:
+    secrets:
+      WEBSITE_CLOUDFLARE_API_TOKEN:
+        required: true
 
 # actions: read lets the plan job find the push build of this commit, and the deploy job download its outputs
 permissions:

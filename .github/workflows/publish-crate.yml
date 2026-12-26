@@ -2,6 +2,9 @@ name: Publish one crate
 
 on:
   workflow_call:
+    secrets:
+      CRATES_IO_PUBLISH_TOKEN:
+        required: true
     inputs:
       crate:
         type: string

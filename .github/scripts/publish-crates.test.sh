@@ -211,7 +211,15 @@ out=$(VERSION=v9.9.9 bash "$here/publish-crates.sh" publish hermet 2>&1); rc=$?
 # The workflow runs these steps in this order, and gives the token to the publish steps only
 workflow="$here/../workflows/release.yml"
 one="$here/../workflows/publish-crate.yml"
-job() { awk -v id="$2:" '/^  [a-z]+:$/ {show=($1==id)} show' "$1"; }
+job() { awk -v id="$2:" '/^  [a-z_]+:$/ {show=($1==id)} show' "$1"; }
+# Compare the entire secrets block so extra credentials and "inherit" fail too.
+secrets_block() {
+  awk '/^    secrets:/ {show=1; print; next} !/^      / {show=0} show {print}'
+}
+cargo_secret='    secrets:
+      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
+website_secret='    secrets:
+      WEBSITE_CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}'
 previous=release
 for name in syntax config build cli; do
   needs=release
@@ -220,7 +228,8 @@ for name in syntax config build cli; do
   if ! grep -Fxq "    needs: $needs" <<< "$call" ||
      ! grep -Fxq "    uses: ./.github/workflows/publish-crate.yml" <<< "$call" ||
      ! grep -Fxq "      crate: hermet-$name" <<< "$call" ||
-     ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call"; then
+     ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call" ||
+     [ "$(secrets_block <<< "$call")" != "$cargo_secret" ]; then
     echo "FAIL  release chain at hermet-$name"; failed=1
   fi
   previous=$name
@@ -253,24 +262,31 @@ else
   echo "FAIL  check the release jobs, permissions and checksum handoff"; failed=1
 fi
 
-# A called workflow reads its environment secret in the job that needs it.
+# Each caller passes its one secret by name and each callee requires it.
 # Deployment branch policies themselves are configured in GitHub Settings.
 website="$here/../workflows/website.yml"
 deploy=$(job "$website" deploy)
-if ! grep -Eq '^[[:space:]]*secrets:' "$workflow" "$one" "$website" &&
-   grep -Fxq '    uses: ./.github/workflows/website.yml' <<< "$(job "$workflow" website)" &&
+site_call=$(job "$workflow" website)
+if grep -Fxq '    uses: ./.github/workflows/website.yml' <<< "$site_call" &&
+   [ "$(secrets_block <<< "$site_call")" = "$website_secret" ] &&
+   [ "$(job "$one" workflow_call | secrets_block)" = '    secrets:
+      CRATES_IO_PUBLISH_TOKEN:
+        required: true' ] &&
+   [ "$(job "$website" workflow_call | secrets_block)" = '    secrets:
+      WEBSITE_CLOUDFLARE_API_TOKEN:
+        required: true' ] &&
    grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$deploy" &&
    grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$publish"; then
-  echo "ok    reusable workflows publish on dispatch without forwarded secrets"
+  echo "ok    reusable workflows require and receive only their named secret on dispatch"
 else
-  echo "FAIL  check the reusable workflows and their triggers"; failed=1
+  echo "FAIL  check the reusable workflow secrets and triggers"; failed=1
 fi
 
 check_environment() {
-  local file=$1 id=$2 environment=$3 mapping=$4 body
+  local file=$1 id=$2 environment=$3 mapping=$4 expected_refs=$5 body
   body=$(job "$file" "$id")
   if [ "$(grep -c '^    environment:' "$file")" = 1 ] &&
-     [ "$(grep -Ec 'secrets(\.|\[)' "$file")" = 1 ] &&
+     [ "$(grep -Ec 'secrets(\.|\[)' "$file")" = "$expected_refs" ] &&
      grep -Fq "github.ref == 'refs/heads/main'" <<< "$body" &&
      grep -Fxq "    environment: $environment" <<< "$body" &&
      grep -Fxq "          $mapping" <<< "$body"; then
@@ -280,9 +296,10 @@ check_environment() {
   fi
 }
 cargo_mapping='CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
-check_environment "$workflow" release crates-io "$cargo_mapping"
-check_environment "$one" publish crates-io "$cargo_mapping"
-check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}'
+# Release has the pre-tag check and five named forwards. Each callee has one use.
+check_environment "$workflow" release crates-io "$cargo_mapping" 6
+check_environment "$one" publish crates-io "$cargo_mapping" 1
+check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}' 1
 
 # Re-running a failed smoke check must leave publication alone and unblock the website only on success.
 smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
