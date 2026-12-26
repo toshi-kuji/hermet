@@ -263,6 +263,18 @@ fn write_file(out: &std::path::Path, path: &str, body: &str) -> Result<(), Strin
 /// pages; this assumes page files written during the session do not overwrite asset paths (which only arises for a
 /// hand-built `Generated` whose page file equals an asset path).
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq)]
+struct PrerenderIndexKey {
+    head_ptr: *const u8,
+    head_len: usize,
+    scripts_ptr: *const crate::ElementScript<'static>,
+    scripts_len: usize,
+    styles_ptr: *const crate::PageStyle<'static>,
+    styles_len: usize,
+    lazy_head: Option<crate::LazyHead<'static>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrerenderWriter<'a> {
     out: &'a std::path::Path,
     scripts_list: Option<std::path::PathBuf>,
@@ -271,6 +283,7 @@ pub(crate) struct PrerenderWriter<'a> {
     headers: Option<std::io::BufWriter<std::fs::File>>,
     scripts: Option<std::io::BufWriter<std::fs::File>>,
     written_files: std::collections::HashMap<&'static str, &'static str>,
+    postprocess_cache: Option<(PrerenderIndexKey, hermet_syntax::PostprocessIndex)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -293,7 +306,34 @@ impl<'a> PrerenderWriter<'a> {
             headers: None,
             scripts: None,
             written_files: std::collections::HashMap::new(),
+            postprocess_cache: None,
         }
+    }
+
+    fn postprocess_index(
+        &mut self,
+        head: &'static str,
+        scripts: &'static [crate::ElementScript<'static>],
+        styles: &'static [crate::PageStyle<'static>],
+        lazy_head: Option<crate::LazyHead<'static>>,
+    ) -> &hermet_syntax::PostprocessIndex {
+        let key = PrerenderIndexKey {
+            head_ptr: head.as_ptr(),
+            head_len: head.len(),
+            scripts_ptr: scripts.as_ptr(),
+            scripts_len: scripts.len(),
+            styles_ptr: styles.as_ptr(),
+            styles_len: styles.len(),
+            lazy_head,
+        };
+        let needs_rebuild = match &self.postprocess_cache {
+            Some((cached_key, _)) => *cached_key != key,
+            None => true,
+        };
+        if needs_rebuild {
+            self.postprocess_cache = Some((key, hermet_syntax::PostprocessIndex::new(head, scripts, styles, lazy_head)));
+        }
+        &self.postprocess_cache.as_ref().unwrap().1
     }
 
     fn write_files(&mut self, generated: &crate::Generated) -> Result<(), String> {
@@ -337,10 +377,15 @@ impl<'a> PrerenderWriter<'a> {
         // Same shape as rendering in the Worker: run the Shared Renderer checks (no Server Island placeholders, placement of {hermet:head}),
         // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
         // insert the canonical URL, and append the closing tags the Gate streams
-        let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
-        let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
-        let lazy_head = if self.scripts_list.is_some() { None } else { generated.lazy_head };
-        let body = hermet_syntax::postprocess_rendered_html_with_lazy(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
+        let (base_scripts, own_scripts, lazy_head) = if self.scripts_list.is_some() {
+            (&[][..], &[][..], None)
+        } else {
+            (generated.page_scripts, own, generated.lazy_head)
+        };
+        let page_styles = if self.styles_list.is_some() { &[][..] } else { generated.page_styles };
+        let index = self.postprocess_index(crate::head(), base_scripts, page_styles, lazy_head);
+        let body = index
+            .postprocess_with_extra_scripts(html, &[], own_scripts, canonical)
             .map(|out| out.html)
             .map_err(|why| format!("{path}: {why}"))?;
         let body = match alternates {
@@ -1616,5 +1661,85 @@ mod tests {
         let why = write_html_with(&solo, &FOLDER_A, &[], "/y/", "<!doctype html><html><head></head><body>y</body></html>", None, None).unwrap_err();
         assert!(why.contains("another body"), "{why}");
         let _ = std::fs::remove_dir_all(&solo);
+    }
+
+    #[test]
+    fn prerender_writer_caches_postprocess_index_and_overlays_own_scripts() {
+        const S0: &str = r#"<link rel="stylesheet" href="/assets/s0.1.css" integrity="sha256-S0=">"#;
+        const S1: &str = r#"<link rel="stylesheet" href="/assets/s1.2.css" integrity="sha256-S1=">"#;
+        const CHART: &str = r#"<script type="module" src="/assets/chart.1.js" integrity="sha256-AAA="></script>"#;
+        const TOC: &str = r#"<script type="module" src="/assets/toc.2.js" integrity="sha256-BBB="></script>"#;
+        const HEAD: &str = r#"<style>body{}</style><script type="module" src="/assets/chart.1.js" integrity="sha256-AAA="></script><script type="module" src="/assets/toc.2.js" integrity="sha256-BBB="></script><link rel="stylesheet" href="/assets/s0.1.css" integrity="sha256-S0="><link rel="stylesheet" href="/assets/s1.2.css" integrity="sha256-S1=">"#;
+
+        static SCRIPTS: &[crate::ElementScript<'static>] = &[crate::ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        }];
+        static STYLES: &[crate::PageStyle<'static>] = &[
+            crate::PageStyle { classes: &["shared-cls", "c0"], tag: S0 },
+            crate::PageStyle { classes: &["shared-cls", "c1"], tag: S1 },
+        ];
+        static GEN: crate::Generated = crate::Generated {
+            head: HEAD,
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: SCRIPTS,
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: STYLES,
+            lazy_head: None,
+        };
+        let own = [crate::ElementScript { elements: &["x-toc"], src: "/assets/toc.2.js", integrity: "BBB=" }];
+
+        let out = out_dir("cached-index-own");
+        crate::with_head(Some(HEAD), || {
+            let mut writer = PrerenderWriter::with_scripts_list(&out, None);
+
+            // Page 1: no own scripts, uses mixed-case <X-Chart> and c0
+            let html1 = format!("<!doctype html><html><head>{HEAD}</head><body><X-Chart class=\"c0\"></X-Chart></body></html>");
+            writer.write_html(&GEN, &[], "/p1", &html1, Some("https://example.com/p1")).unwrap();
+            let ptr1 = &writer.postprocess_cache.as_ref().unwrap().1 as *const _;
+
+            // Page 2: with own script (used) and shared class -> reuses cached site index and retains TOC + both styles
+            let html2 = format!("<!doctype html><html><head>{HEAD}</head><body><x-toc class=\"shared-cls\"></x-toc></body></html>");
+            writer.write_html(&GEN, &own, "/p2", &html2, None).unwrap();
+            let ptr2 = &writer.postprocess_cache.as_ref().unwrap().1 as *const _;
+            assert_eq!(ptr1, ptr2, "expected PrerenderWriter to reuse cached PostprocessIndex");
+
+            // Page 3: with own script (unused) -> prunes both CHART and TOC, and both styles
+            let html3 = format!("<!doctype html><html><head>{HEAD}</head><body><p>plain</p></body><x-toc></x-toc></html>");
+            writer.write_html(&GEN, &own, "/p3", &html3, None).unwrap();
+            let ptr3 = &writer.postprocess_cache.as_ref().unwrap().1 as *const _;
+            assert_eq!(ptr1, ptr3, "expected PrerenderWriter to reuse cached PostprocessIndex");
+
+            let written1 = std::fs::read_to_string(out.join("p1.html")).unwrap();
+            let expected1 = format!(
+                "{}{TAIL}",
+                hermet_syntax::postprocess_rendered_html_with_lazy(&html1, &[], HEAD, SCRIPTS, STYLES, None, Some("https://example.com/p1")).unwrap().html
+            );
+            assert_eq!(written1, expected1);
+
+            let combined = [SCRIPTS, &own].concat();
+            let written2 = std::fs::read_to_string(out.join("p2.html")).unwrap();
+            let expected2 = format!(
+                "{}{TAIL}",
+                hermet_syntax::postprocess_rendered_html_with_lazy(&html2, &[], HEAD, &combined, STYLES, None, None).unwrap().html
+            );
+            assert_eq!(written2, expected2);
+            assert!(written2.contains(TOC) && !written2.contains(CHART) && written2.contains(S0) && written2.contains(S1));
+
+            let written3 = std::fs::read_to_string(out.join("p3.html")).unwrap();
+            let expected3 = format!(
+                "{}{TAIL}",
+                hermet_syntax::postprocess_rendered_html_with_lazy(&html3, &[], HEAD, &combined, STYLES, None, None).unwrap().html
+            );
+            assert_eq!(written3, expected3);
+            assert!(!written3.contains(TOC) && !written3.contains(CHART) && !written3.contains(S0) && !written3.contains(S1));
+        });
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
