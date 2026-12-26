@@ -1,8 +1,7 @@
 //! Native render program only. Keep the printable figures in the manuscripts.
 //! A caption alone is not enough: the book numbers tables and transcripts too.
 use hermet::markdown::Image;
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
-use std::{collections::BTreeMap, fmt::Write, fs, io, path::Path};
+use std::{collections::BTreeMap, fmt::Write, fs, io, ops::Range, path::Path};
 use unicode_width::UnicodeWidthChar;
 
 const DIAGRAMS: &str = include_str!("diagrams.txt");
@@ -20,64 +19,60 @@ pub struct Figures {
 }
 
 impl Figures {
-    pub fn illustrate(&mut self, body: &str, lang: &str) -> io::Result<String> {
-        let mut out = String::new();
-        let mut cursor = 0;
+    pub(super) fn replace_figure(
+        &mut self,
+        body: &str,
+        range: Range<usize>,
+        lang: &str,
+        out: &mut String,
+        cursor: &mut usize,
+    ) -> io::Result<bool> {
         let (prefix, sep) = if lang == "ja" {
             ("図", "　")
         } else {
             ("Figure ", "  ")
         };
-        for (event, range) in Parser::new(body).into_offset_iter() {
-            let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
-                continue;
-            };
-            if info.as_ref() != "text" {
-                continue;
-            }
-            let tail = body[range.end..].trim_start();
-            let Some((id, caption)) = tail
-                .strip_prefix(prefix)
-                .and_then(|line| line.split_once(sep))
-            else {
-                continue;
-            };
-            if !DIAGRAMS.split_ascii_whitespace().any(|n| n == id) {
-                continue;
-            }
-            let block = &body[range.clone()];
-            let Some(source) = block
-                .strip_prefix("```text")
-                .and_then(|s| s.strip_suffix("```"))
-                .map(|s| s.trim_matches(['\r', '\n']))
-            else {
-                continue;
-            };
-            let name = format!("{lang}-{id}");
-            let (alt, file, image, entry) = if let Some(alt) = illustration(lang, id) {
-                let (wide_svg, w, h) = read_artwork(&format!("{name}-wide.svg")).map_err(io::Error::other)?;
-                let (small_svg, sw, sh) = read_artwork(&format!("{name}-small.svg")).map_err(io::Error::other)?;
-                let wide = hashed_svg_name(&format!("{name}-wide"), wide_svg.as_bytes());
-                let small = hashed_svg_name(&format!("{name}-small"), small_svg.as_bytes());
-                let image = Image::new(w, h).small(700, format!("/assets/figures/{small}"), sw, sh);
-                (alt.to_owned(), wide.clone(), image, FigureFiles::Illustrated { wide, small })
-            } else {
-                let (svg, w, h) = draw(source, lang);
-                let file = hashed_svg_name(&name, svg.as_bytes());
-                let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
-                (alternative(source), file.clone(), image, FigureFiles::Generated { file, svg })
-            };
-            let path = format!("/assets/figures/{file}");
-            self.images.insert(path.clone(), image.lazy());
-            if self.files.insert(name, entry).is_some() {
-                return Err(io::Error::other(format!("duplicate diagram {id}")));
-            }
-            out.push_str(&body[cursor..range.start]);
-            write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
-            cursor = body.len() - caption.len();
+        let tail = body[range.end..].trim_start();
+        let Some((id, caption)) = tail
+            .strip_prefix(prefix)
+            .and_then(|line| line.split_once(sep))
+        else {
+            return Ok(false);
+        };
+        if !DIAGRAMS.split_ascii_whitespace().any(|n| n == id) {
+            return Ok(false);
         }
-        out.push_str(&body[cursor..]);
-        Ok(out)
+        let block = &body[range.clone()];
+        let Some(source) = block
+            .strip_prefix("```text")
+            .and_then(|s| s.strip_suffix("```"))
+            .map(|s| s.trim_matches(['\r', '\n']))
+        else {
+            return Ok(false);
+        };
+        let name = format!("{lang}-{id}");
+        let (alt, file, image, entry) = if let Some(alt) = illustration(lang, id) {
+            let (wide_svg, w, h) = read_artwork(&format!("{name}-wide.svg")).map_err(io::Error::other)?;
+            let (small_svg, sw, sh) = read_artwork(&format!("{name}-small.svg")).map_err(io::Error::other)?;
+            let wide = hashed_svg_name(&format!("{name}-wide"), wide_svg.as_bytes());
+            let small = hashed_svg_name(&format!("{name}-small"), small_svg.as_bytes());
+            let image = Image::new(w, h).small(700, format!("/assets/figures/{small}"), sw, sh);
+            (alt.to_owned(), wide.clone(), image, FigureFiles::Illustrated { wide, small })
+        } else {
+            let (svg, w, h) = draw(source, lang);
+            let file = hashed_svg_name(&name, svg.as_bytes());
+            let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
+            (alternative(source), file.clone(), image, FigureFiles::Generated { file, svg })
+        };
+        let path = format!("/assets/figures/{file}");
+        self.images.insert(path.clone(), image.lazy());
+        if self.files.insert(name, entry).is_some() {
+            return Err(io::Error::other(format!("duplicate diagram {id}")));
+        }
+        out.push_str(&body[*cursor..range.start]);
+        write!(out, "![{alt}]({path})\n\n**{prefix}{id}** ").unwrap();
+        *cursor = body.len() - caption.len();
+        Ok(true)
     }
 
     pub fn image(&self, path: &str) -> Option<Image> {
@@ -348,6 +343,10 @@ fn connector(ch: char) -> Option<(&'static str, &'static str)> {
 mod tests {
     use super::*;
 
+    fn rewrite(figures: &mut Figures, body: &str, lang: &str) -> io::Result<String> {
+        super::super::rewrite_body(body, Some((figures, lang)), &mut std::collections::HashMap::new())
+    }
+
     #[test]
     fn only_selected_text_blocks_with_a_numbered_caption_become_figures() {
         let manuscript = r#"```text
@@ -381,7 +380,7 @@ plain text
 図1-3はこの次です。
 "#;
         let mut figures = Figures::default();
-        assert_eq!(figures.illustrate(manuscript, "ja").unwrap(), manuscript);
+        assert_eq!(rewrite(&mut figures, manuscript, "ja").unwrap(), manuscript);
         assert!(figures.files.is_empty());
     }
 
@@ -390,7 +389,7 @@ plain text
         let mut figures = Figures::default();
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
-        let page = figures.illustrate(ja, "ja").unwrap();
+        let page = rewrite(&mut figures, ja, "ja").unwrap();
         let FigureFiles::Generated { file: ja_file, svg: ja_svg } = &figures.files["ja-1-3"] else {
             panic!("expected generated diagram for ja-1-3");
         };
@@ -400,7 +399,7 @@ plain text
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
         assert!(figures.image(&format!("/assets/figures/{ja_file}")).is_some());
 
-        let page = figures.illustrate(en, "en").unwrap();
+        let page = rewrite(&mut figures, en, "en").unwrap();
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
         let FigureFiles::Generated { file: en_file, svg } = &figures.files["en-1-3"] else {
             panic!("expected generated diagram for en-1-3");
@@ -412,14 +411,14 @@ plain text
         assert!(!svg.contains('→'));
         assert!(svg.contains(r#"<path class="next""#));
         assert_eq!(width("本A"), 3 * CELL);
-        assert!(figures.illustrate(ja, "ja").is_err());
+        assert!(rewrite(&mut figures, ja, "ja").is_err());
     }
 
     #[test]
     fn illustrated_figures_emit_deterministic_content_hashed_paths() {
         let mut figures = Figures::default();
         let en = "```text\nedge -> store\n```\n\nFigure 1-11  Edge cache\n";
-        let page = figures.illustrate(en, "en").unwrap();
+        let page = rewrite(&mut figures, en, "en").unwrap();
         let FigureFiles::Illustrated { wide, small } = &figures.files["en-1-11"] else {
             panic!("expected illustrated figure for en-1-11");
         };
@@ -431,7 +430,7 @@ plain text
         assert_eq!(small, &format!("en-1-11-small.{small_hash}.svg"));
         assert!(page.contains(&format!("/assets/figures/{wide}")));
         assert!(figures.image(&format!("/assets/figures/{wide}")).is_some());
-        assert!(figures.illustrate(en, "en").is_err());
+        assert!(rewrite(&mut figures, en, "en").is_err());
     }
     #[test]
     fn parse_view_box_extracts_integer_dimensions_and_rejects_invalid() {
