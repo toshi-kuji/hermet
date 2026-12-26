@@ -9398,6 +9398,234 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
     exact_passes_many(env, exact, &[key]).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LimitPhase {
+    Brakes(Vec<(crate::RateLimit, crate::LimitFor)>),
+    Exacts(Vec<(crate::Exact, crate::LimitFor)>),
+}
+
+/// Partitions `crate::combined_limits(limits)` into maximal contiguous runs of brakes and exact limits, preserving
+/// declaration order so brakes written before exact limits always run in an earlier phase.
+fn partition_limit_phases(limits: &[crate::Limit]) -> Vec<LimitPhase> {
+    let mut phases: Vec<LimitPhase> = Vec::new();
+    for limit in crate::combined_limits(limits) {
+        match limit.counted() {
+            crate::Counted::Brake(binding) => match phases.last_mut() {
+                Some(LimitPhase::Brakes(brakes)) => brakes.push((binding, limit.kept_for())),
+                _ => phases.push(LimitPhase::Brakes(vec![(binding, limit.kept_for())])),
+            },
+            crate::Counted::Exact(exact) => match phases.last_mut() {
+                Some(LimitPhase::Exacts(exacts)) => exacts.push((exact, limit.kept_for())),
+                _ => phases.push(LimitPhase::Exacts(vec![(exact, limit.kept_for())])),
+            },
+        }
+    }
+    phases
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExactBatchEntry {
+    index: usize,
+    seconds_left: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExactDbBatchPlan {
+    db: crate::D1,
+    entries: Vec<ExactBatchEntry>,
+    statements: Vec<ExactLimitStatement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExactPhasePlan {
+    /// Per-D1-binding batches in first-seen binding order for entries before any `limit == 0` entry.
+    batches: Vec<ExactDbBatchPlan>,
+    /// First `limit == 0` entry in the phase `(index, seconds_left)`, if any. Entries at or after this index emit no
+    /// D1 statements because this entry always refuses.
+    immediate_refusal: Option<(usize, u32)>,
+}
+
+/// Plans per-D1-binding batches for one contiguous phase of exact limits.
+///
+/// Groups non-zero entries by `exact.db().name()` into one batch per binding with one `Take` per entry followed by one
+/// deduplicated `Sweep` per distinct `period`. Stops at the first `limit == 0` entry so zero-limit routes make no D1
+/// calls and entries after an unconditional refusal are skipped.
+fn plan_exact_phase(now: u64, entries: &[(crate::Exact, String)]) -> ExactPhasePlan {
+    struct DbBuilder {
+        db: crate::D1,
+        entries: Vec<ExactBatchEntry>,
+        takes: Vec<ExactLimitStatement>,
+        sweeps: Vec<(u64, u64)>,
+    }
+
+    let mut builders: Vec<DbBuilder> = Vec::new();
+    let mut immediate_refusal = None;
+
+    for (index, (exact, key)) in entries.iter().enumerate() {
+        let at = crate::ExactWindow::at(now, exact.per());
+        if exact.limit() == 0 {
+            immediate_refusal = Some((index, at.seconds_left));
+            break;
+        }
+        let db = exact.db();
+        let builder = match builders.iter_mut().find(|b| b.db.name() == db.name()) {
+            Some(existing) => existing,
+            None => {
+                builders.push(DbBuilder { db, entries: Vec::new(), takes: Vec::new(), sweeps: Vec::new() });
+                builders.last_mut().expect("just pushed")
+            }
+        };
+        builder.entries.push(ExactBatchEntry { index, seconds_left: at.seconds_left });
+        builder.takes.push(ExactLimitStatement::Take {
+            period: at.period,
+            window: at.window,
+            key_hash: crate::limit_key_hash(key),
+            limit: exact.limit(),
+        });
+        if !builder.sweeps.iter().any(|(period, _)| *period == at.period) {
+            builder.sweeps.push((at.period, at.oldest_kept()));
+        }
+    }
+
+    let batches = builders
+        .into_iter()
+        .map(|mut builder| {
+            let mut statements = Vec::with_capacity(builder.takes.len() + builder.sweeps.len());
+            statements.append(&mut builder.takes);
+            for (period, oldest_kept) in builder.sweeps {
+                statements.push(ExactLimitStatement::Sweep { period, oldest_kept });
+            }
+            ExactDbBatchPlan { db: builder.db, entries: builder.entries, statements }
+        })
+        .collect();
+
+    ExactPhasePlan { batches, immediate_refusal }
+}
+
+/// Executes one planned per-binding exact-limit batch against D1 in a single `db.batch` RPC.
+async fn exact_passes_batch(env: &Env, plan: ExactDbBatchPlan) -> Result<Vec<Option<u32>>> {
+    #[derive(serde::Deserialize)]
+    struct Taken {
+        #[allow(dead_code)]
+        count: u32,
+    }
+    let db_name = plan.db.name();
+    let db = env.d1(db_name).map_err(|e| Error::RustError(format!("{db_name} is not a D1 binding of this Worker ({e})")))?;
+    // The numbers are far below 2^53, so they are exact as JS numbers
+    let mut statements = Vec::with_capacity(plan.statements.len());
+    for stmt in plan.statements {
+        let prepared = match stmt {
+            ExactLimitStatement::Take { period, window, key_hash, limit } => {
+                db.prepare(crate::LIMITS_TAKE_SQL).bind(&[JsValue::from(period as f64), JsValue::from(window as f64), JsValue::from(key_hash), JsValue::from(limit)])?
+            }
+            ExactLimitStatement::Sweep { period, oldest_kept } => {
+                db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[JsValue::from(period as f64), JsValue::from(oldest_kept as f64)])?
+            }
+        };
+        statements.push(prepared);
+    }
+    let results = db.batch(statements).await.map_err(|e| Error::RustError(format!("{e} (the table hermet_limits comes from the site's migrations: hermet::LIMITS_TABLE_SQL)")))?;
+    if results.len() < plan.entries.len() {
+        return Err(Error::RustError("D1 answered nothing".to_string()));
+    }
+    let mut outcomes = Vec::with_capacity(plan.entries.len());
+    for (entry, result) in plan.entries.iter().zip(results.iter()) {
+        let taken: Vec<Taken> = result.results()?;
+        outcomes.push(if taken.is_empty() { Some(entry.seconds_left) } else { None });
+    }
+    Ok(outcomes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LimitDecision<E> {
+    Allowed,
+    BrakeExceeded { binding: crate::RateLimit },
+    BrakeError(E),
+    ExactExceeded { exact: crate::Exact, seconds: u32 },
+    ExactError { exact: crate::Exact, error: E },
+}
+
+/// Evaluates declared route limits phase by phase: contiguous brakes run concurrently, contiguous exact limits are
+/// batched per D1 binding and run concurrently across bindings, and outcomes are checked in declaration order before
+/// starting any later phase.
+async fn evaluate_limit_phases<N, BF, BFut, EF, EFut, E>(
+    mut now: N,
+    method: &str,
+    route: &str,
+    limits: &[crate::Limit],
+    user: Option<&str>,
+    ip: Option<&str>,
+    mut run_brake: BF,
+    mut run_exact_batch: EF,
+) -> LimitDecision<E>
+where
+    N: FnMut() -> u64,
+    BF: FnMut(crate::RateLimit, String) -> BFut,
+    BFut: Future<Output = std::result::Result<bool, E>>,
+    EF: FnMut(ExactDbBatchPlan) -> EFut,
+    EFut: Future<Output = std::result::Result<Vec<Option<u32>>, E>>,
+{
+    for phase in partition_limit_phases(limits) {
+        match phase {
+            LimitPhase::Brakes(brakes) => {
+                let outcomes = futures_util::future::join_all(brakes.iter().map(|&(binding, kept_for)| {
+                    let key = crate::limit_key(method, route, kept_for, user, ip);
+                    run_brake(binding, key)
+                }))
+                .await;
+                for ((binding, _), outcome) in brakes.into_iter().zip(outcomes) {
+                    match outcome {
+                        Ok(true) => {}
+                        Ok(false) => return LimitDecision::BrakeExceeded { binding },
+                        Err(error) => return LimitDecision::BrakeError(error),
+                    }
+                }
+            }
+            LimitPhase::Exacts(exacts) => {
+                let entries: Vec<(crate::Exact, String)> = exacts
+                    .iter()
+                    .map(|&(exact, kept_for)| (exact, crate::limit_key(method, route, kept_for, user, ip)))
+                    .collect();
+                let plan = plan_exact_phase(now(), &entries);
+                if plan.batches.is_empty() {
+                    if let Some((idx, seconds)) = plan.immediate_refusal {
+                        return LimitDecision::ExactExceeded { exact: exacts[idx].0, seconds };
+                    }
+                    continue;
+                }
+                let batch_indices: Vec<Vec<usize>> = plan.batches.iter().map(|b| b.entries.iter().map(|e| e.index).collect()).collect();
+                let batch_results = futures_util::future::join_all(plan.batches.into_iter().map(&mut run_exact_batch)).await;
+                let mut slots: Vec<Option<std::result::Result<Option<u32>, E>>> = (0..exacts.len()).map(|_| None).collect();
+                for (indices, result) in batch_indices.into_iter().zip(batch_results) {
+                    match result {
+                        Ok(outcomes) => {
+                            for (idx, outcome) in indices.into_iter().zip(outcomes) {
+                                slots[idx] = Some(Ok(outcome));
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(&first_idx) = indices.first() {
+                                slots[first_idx] = Some(Err(error));
+                            }
+                        }
+                    }
+                }
+                if let Some((idx, seconds)) = plan.immediate_refusal {
+                    slots[idx] = Some(Ok(Some(seconds)));
+                }
+                for (idx, slot) in slots.into_iter().enumerate() {
+                    match slot {
+                        Some(Ok(None)) | None => {}
+                        Some(Ok(Some(seconds))) => return LimitDecision::ExactExceeded { exact: exacts[idx].0, seconds },
+                        Some(Err(error)) => return LimitDecision::ExactError { exact: exacts[idx].0, error },
+                    }
+                }
+            }
+        }
+    }
+    LimitDecision::Allowed
+}
+
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
 /// the 429 to answer (with `Retry-After` for an exact limit, whose window's end is known); or the limit cannot be
 /// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
@@ -9405,36 +9633,38 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
 /// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request. `user` is who a count
 /// per client is kept for: the session's user, or at `cloudflare_access(…)` the person's subject.
 pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits: &[crate::Limit], user: Option<&str>, ip: Option<&str>) -> Result<Option<Response>> {
-    // Exact limits that share a row are one check: a request is counted once
-    for limit in &crate::combined_limits(limits) {
-        let key = crate::limit_key(method, route, limit.kept_for(), user, ip);
-        // The key is not logged: it holds the user's ID or the IP
-        match limit.counted() {
-            crate::Counted::Brake(binding) => match brake_passes(env, binding.name(), &key).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    console_warn!("{method} {route}: over the limit of {}; 429", binding.name());
-                    return reject_response(route, Reject::TooManyRequests).map(Some);
-                }
-                Err(e) => {
-                    console_error!("{method} {route}: the declared limit cannot be applied: {e}; 500");
-                    return plain(500, "Internal Server Error").map(Some);
-                }
-            },
-            crate::Counted::Exact(exact) => match exact_passes(env, exact, &key).await {
-                Ok(None) => {}
-                Ok(Some(seconds)) => {
-                    console_warn!("{method} {route}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
-                    return reject_response(route, Reject::RetryAfter(seconds)).map(Some);
-                }
-                Err(e) => {
-                    console_error!("{method} {route}: the exact limit in {} cannot be counted: {e}; 503", exact.db().name());
-                    return reject_response(route, Reject::Unavailable).map(Some);
-                }
-            },
+    // Exact limits that share a row are one check: a request is counted once.
+    // The key is not logged: it holds the user's ID or the IP.
+    match evaluate_limit_phases(
+        now_secs,
+        method,
+        route,
+        limits,
+        user,
+        ip,
+        |binding, key| async move { brake_passes(env, binding.name(), &key).await },
+        |batch| exact_passes_batch(env, batch),
+    )
+    .await
+    {
+        LimitDecision::Allowed => Ok(None),
+        LimitDecision::BrakeExceeded { binding } => {
+            console_warn!("{method} {route}: over the limit of {}; 429", binding.name());
+            reject_response(route, Reject::TooManyRequests).map(Some)
+        }
+        LimitDecision::BrakeError(e) => {
+            console_error!("{method} {route}: the declared limit cannot be applied: {e}; 500");
+            plain(500, "Internal Server Error").map(Some)
+        }
+        LimitDecision::ExactExceeded { exact, seconds } => {
+            console_warn!("{method} {route}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
+            reject_response(route, Reject::RetryAfter(seconds)).map(Some)
+        }
+        LimitDecision::ExactError { exact, error } => {
+            console_error!("{method} {route}: the exact limit in {} cannot be counted: {error}; 503", exact.db().name());
+            reject_response(route, Reject::Unavailable).map(Some)
         }
     }
-    Ok(None)
 }
 
 /// The response when a handler refuses. Details go only to the log.
@@ -12296,6 +12526,391 @@ mod tests {
         };
         assert_eq!(single_a + single_b, 4);
         assert_eq!(statements.len(), 3);
+    }
+
+    #[test]
+    fn partition_limit_phases_groups_contiguous_brakes_and_exacts_in_order() {
+        let b1 = crate::RateLimit::binding("BRAKE_1");
+        let b2 = crate::RateLimit::binding("BRAKE_2");
+        let b3 = crate::RateLimit::binding("BRAKE_3");
+        let db_a = crate::D1::binding("DB_A");
+        let db_b = crate::D1::binding("DB_B");
+
+        assert!(partition_limit_phases(&[]).is_empty());
+
+        let limits = [
+            crate::Limit::brake(b1).per_client(),
+            crate::Limit::brake(b2).per_route(),
+            crate::Limit::exact(db_a, 10, crate::Per::Minute).per_client(),
+            crate::Limit::exact(db_b, 100, crate::Per::Hour).per_route(),
+            // Merges with the first exact limit on db_a / Minute / Client into limit 5 at its first position.
+            crate::Limit::exact(db_a, 5, crate::Per::Minute).per_client(),
+            crate::Limit::brake(b3).per_client(),
+            crate::Limit::exact(db_a, 50, crate::Per::Day).per_route(),
+        ];
+
+        assert_eq!(
+            partition_limit_phases(&limits),
+            vec![
+                LimitPhase::Brakes(vec![(b1, crate::LimitFor::Client), (b2, crate::LimitFor::Route)]),
+                LimitPhase::Exacts(vec![
+                    (crate::Limit::exact(db_a, 5, crate::Per::Minute), crate::LimitFor::Client),
+                    (crate::Limit::exact(db_b, 100, crate::Per::Hour), crate::LimitFor::Route),
+                ]),
+                LimitPhase::Brakes(vec![(b3, crate::LimitFor::Client)]),
+                LimitPhase::Exacts(vec![(crate::Limit::exact(db_a, 50, crate::Per::Day), crate::LimitFor::Route)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_exact_phase_groups_by_binding_dedups_sweeps_and_short_circuits_zero() {
+        let db_a = crate::D1::binding("DB_A");
+        let db_b = crate::D1::binding("DB_B");
+        let now = 1_700_000_123u64;
+        let w_min = crate::ExactWindow::at(now, crate::Per::Minute);
+        let w_hr = crate::ExactWindow::at(now, crate::Per::Hour);
+
+        // Multiple windows and bindings interleaved: grouped per DB with deduplicated Sweeps (Minute and Seconds(60)
+        // share period 60).
+        let entries = vec![
+            (crate::Limit::exact(db_a, 10, crate::Per::Minute), "POST /x user:1".to_string()),
+            (crate::Limit::exact(db_b, 20, crate::Per::Hour), "POST /x route".to_string()),
+            (crate::Limit::exact(db_a, 30, crate::Per::Seconds(60)), "POST /x route".to_string()),
+            (crate::Limit::exact(db_a, 40, crate::Per::Hour), "POST /x user:1".to_string()),
+        ];
+        let plan = plan_exact_phase(now, &entries);
+        assert_eq!(plan.immediate_refusal, None);
+        assert_eq!(plan.batches.len(), 2);
+
+        // DB_A batch: 3 Takes (indices 0, 2, 3) + 2 deduplicated Sweeps (period 60, period 3600).
+        assert_eq!(plan.batches[0].db, db_a);
+        assert_eq!(
+            plan.batches[0].entries,
+            vec![
+                ExactBatchEntry { index: 0, seconds_left: w_min.seconds_left },
+                ExactBatchEntry { index: 2, seconds_left: w_min.seconds_left },
+                ExactBatchEntry { index: 3, seconds_left: w_hr.seconds_left },
+            ]
+        );
+        assert_eq!(
+            plan.batches[0].statements,
+            vec![
+                ExactLimitStatement::Take {
+                    period: w_min.period,
+                    window: w_min.window,
+                    key_hash: crate::limit_key_hash("POST /x user:1"),
+                    limit: 10,
+                },
+                ExactLimitStatement::Take {
+                    period: w_min.period,
+                    window: w_min.window,
+                    key_hash: crate::limit_key_hash("POST /x route"),
+                    limit: 30,
+                },
+                ExactLimitStatement::Take {
+                    period: w_hr.period,
+                    window: w_hr.window,
+                    key_hash: crate::limit_key_hash("POST /x user:1"),
+                    limit: 40,
+                },
+                ExactLimitStatement::Sweep { period: w_min.period, oldest_kept: w_min.oldest_kept() },
+                ExactLimitStatement::Sweep { period: w_hr.period, oldest_kept: w_hr.oldest_kept() },
+            ]
+        );
+
+        // DB_B batch: 1 Take (index 1) + 1 Sweep (period 3600).
+        assert_eq!(plan.batches[1].db, db_b);
+        assert_eq!(plan.batches[1].entries, vec![ExactBatchEntry { index: 1, seconds_left: w_hr.seconds_left }]);
+        assert_eq!(plan.batches[1].statements.len(), 2);
+
+        // First entry with limit == 0 short-circuits with zero D1 batches.
+        let zero_first = vec![
+            (crate::Limit::exact(db_a, 0, crate::Per::Hour), "POST /x route".to_string()),
+            (crate::Limit::exact(db_a, 10, crate::Per::Minute), "POST /x user:1".to_string()),
+        ];
+        let zero_plan = plan_exact_phase(now, &zero_first);
+        assert!(zero_plan.batches.is_empty());
+        assert_eq!(zero_plan.immediate_refusal, Some((0, w_hr.seconds_left)));
+
+        // Mid-phase limit == 0 keeps earlier entries in D1 batches and omits entries after the zero limit.
+        let zero_mid = vec![
+            (crate::Limit::exact(db_a, 10, crate::Per::Minute), "POST /x user:1".to_string()),
+            (crate::Limit::exact(db_a, 0, crate::Per::Hour), "POST /x route".to_string()),
+            (crate::Limit::exact(db_b, 5, crate::Per::Day), "POST /x route".to_string()),
+        ];
+        let mid_plan = plan_exact_phase(now, &zero_mid);
+        assert_eq!(mid_plan.immediate_refusal, Some((1, w_hr.seconds_left)));
+        assert_eq!(mid_plan.batches.len(), 1);
+        assert_eq!(mid_plan.batches[0].db, db_a);
+        assert_eq!(mid_plan.batches[0].entries, vec![ExactBatchEntry { index: 0, seconds_left: w_min.seconds_left }]);
+    }
+
+    #[test]
+    fn evaluate_limit_phases_batches_exacts_and_runs_phases_concurrently() {
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            task::{Context, Poll, Waker},
+        };
+
+        struct SimIo {
+            remaining_ticks: usize,
+            pending_wakers: Rc<RefCell<Vec<Waker>>>,
+        }
+        impl Future for SimIo {
+            type Output = ();
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.remaining_ticks == 0 {
+                    Poll::Ready(())
+                } else {
+                    self.remaining_ticks -= 1;
+                    self.pending_wakers.borrow_mut().push(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }
+
+        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+            let mut fut = Box::pin(fut);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut ticks = 0usize;
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(out) => return (out, ticks),
+                    Poll::Pending => {
+                        let wakers: Vec<Waker> = pending_wakers.borrow_mut().drain(..).collect();
+                        assert!(!wakers.is_empty(), "future returned Pending without registering a waker");
+                        ticks += 1;
+                        for w in wakers {
+                            w.wake();
+                        }
+                    }
+                }
+            }
+        }
+
+        let b1 = crate::RateLimit::binding("BRAKE_1");
+        let b2 = crate::RateLimit::binding("BRAKE_2");
+        let db_a = crate::D1::binding("DB_A");
+        let db_b = crate::D1::binding("DB_B");
+        let now = 1_700_000_123u64;
+
+        // 1) 3 same-DB exact limits: 1 D1 batch RPC and 1 tick instead of 3 sequential ticks.
+        let same_db_limits = [
+            crate::Limit::exact(db_a, 10, crate::Per::Minute).per_client(),
+            crate::Limit::exact(db_a, 100, crate::Per::Hour).per_client(),
+            crate::Limit::exact(db_a, 500, crate::Per::Hour).per_route(),
+        ];
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let batch_calls = Rc::new(RefCell::new(Vec::<(&'static str, usize)>::new()));
+        let (decision, ticks) = drive_ticks(
+            evaluate_limit_phases(
+                || now,
+                "POST",
+                "/submit",
+                &same_db_limits,
+                Some("u1"),
+                Some("203.0.113.1"),
+                |_binding, _key| async move { Ok::<bool, &'static str>(true) },
+                {
+                    let pending_wakers = pending_wakers.clone();
+                    let batch_calls = batch_calls.clone();
+                    move |batch| {
+                        let pending_wakers = pending_wakers.clone();
+                        let batch_calls = batch_calls.clone();
+                        async move {
+                            let n = batch.entries.len();
+                            batch_calls.borrow_mut().push((batch.db.name(), n));
+                            SimIo { remaining_ticks: 1, pending_wakers }.await;
+                            Ok::<Vec<Option<u32>>, &'static str>(vec![None; n])
+                        }
+                    }
+                },
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(decision, LimitDecision::Allowed);
+        assert_eq!(ticks, 1, "3 same-DB exact limits should complete in 1 tick, not 3");
+        assert_eq!(*batch_calls.borrow(), vec![("DB_A", 3)]);
+
+        // 2) 2 brakes + 2 exact limits across 2 DBs: 2 ticks (1 brake phase + 1 exact phase) instead of 4 sequential ticks,
+        //    and all brakes complete before any exact batch starts.
+        let mixed_limits = [
+            crate::Limit::brake(b1).per_client(),
+            crate::Limit::brake(b2).per_route(),
+            crate::Limit::exact(db_a, 10, crate::Per::Minute).per_client(),
+            crate::Limit::exact(db_b, 20, crate::Per::Hour).per_route(),
+        ];
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let events = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (decision, ticks) = drive_ticks(
+            evaluate_limit_phases(
+                || now,
+                "GET",
+                "/api/items",
+                &mixed_limits,
+                Some("u1"),
+                None,
+                {
+                    let pending_wakers = pending_wakers.clone();
+                    let events = events.clone();
+                    move |binding, _key| {
+                        let pending_wakers = pending_wakers.clone();
+                        let events = events.clone();
+                        async move {
+                            events.borrow_mut().push(format!("start:{}", binding.name()));
+                            SimIo { remaining_ticks: 1, pending_wakers }.await;
+                            events.borrow_mut().push(format!("end:{}", binding.name()));
+                            Ok::<bool, &'static str>(true)
+                        }
+                    }
+                },
+                {
+                    let pending_wakers = pending_wakers.clone();
+                    let events = events.clone();
+                    move |batch| {
+                        let pending_wakers = pending_wakers.clone();
+                        let events = events.clone();
+                        async move {
+                            let n = batch.entries.len();
+                            events.borrow_mut().push(format!("start:{}", batch.db.name()));
+                            SimIo { remaining_ticks: 1, pending_wakers }.await;
+                            events.borrow_mut().push(format!("end:{}", batch.db.name()));
+                            Ok::<Vec<Option<u32>>, &'static str>(vec![None; n])
+                        }
+                    }
+                },
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(decision, LimitDecision::Allowed);
+        assert_eq!(ticks, 2, "2 brakes + 2 exact limits should complete in 2 ticks, not 4");
+        let events = events.borrow();
+        let last_brake_end = events.iter().rposition(|e| e.starts_with("end:BRAKE_")).unwrap();
+        let first_db_start = events.iter().position(|e| e.starts_with("start:DB_")).unwrap();
+        assert!(last_brake_end < first_db_start, "brakes must finish before exact DB batches start: {events:?}");
+
+        // 3) Brake refusal in phase 1 blocks phase 2 exact limits from touching D1.
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let exact_called = Rc::new(RefCell::new(false));
+        let (decision, ticks) = drive_ticks(
+            evaluate_limit_phases(
+                || now,
+                "POST",
+                "/submit",
+                &mixed_limits,
+                Some("u1"),
+                None,
+                {
+                    let pending_wakers = pending_wakers.clone();
+                    move |binding, _key| {
+                        let pending_wakers = pending_wakers.clone();
+                        async move {
+                            SimIo { remaining_ticks: 1, pending_wakers }.await;
+                            Ok::<bool, &'static str>(binding != b2)
+                        }
+                    }
+                },
+                {
+                    let exact_called = exact_called.clone();
+                    move |batch| {
+                        let exact_called = exact_called.clone();
+                        async move {
+                            *exact_called.borrow_mut() = true;
+                            Ok::<Vec<Option<u32>>, &'static str>(vec![None; batch.entries.len()])
+                        }
+                    }
+                },
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(decision, LimitDecision::BrakeExceeded { binding: b2 });
+        assert_eq!(ticks, 1);
+        assert!(!*exact_called.borrow(), "exact phase must not run when an earlier brake refuses");
+
+        // 4) Declaration-order refusal precedence across concurrent DB batches:
+        //    index 0 (DB_A) refuses with 429 while index 1 (DB_B) errors with 503 -> index 0's 429 wins.
+        let two_db_limits = [
+            crate::Limit::exact(db_a, 10, crate::Per::Minute).per_client(),
+            crate::Limit::exact(db_b, 20, crate::Per::Hour).per_route(),
+        ];
+        let w_min = crate::ExactWindow::at(now, crate::Per::Minute);
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let (decision, ticks) = drive_ticks(
+            evaluate_limit_phases(
+                || now,
+                "POST",
+                "/submit",
+                &two_db_limits,
+                Some("u1"),
+                None,
+                |_binding, _key| async move { Ok::<bool, &'static str>(true) },
+                {
+                    let pending_wakers = pending_wakers.clone();
+                    move |batch| {
+                        let pending_wakers = pending_wakers.clone();
+                        async move {
+                            SimIo { remaining_ticks: 1, pending_wakers }.await;
+                            if batch.db == db_a {
+                                Ok(vec![Some(batch.entries[0].seconds_left)])
+                            } else {
+                                Err("d1 down")
+                            }
+                        }
+                    }
+                },
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(
+            decision,
+            LimitDecision::ExactExceeded {
+                exact: crate::Limit::exact(db_a, 10, crate::Per::Minute),
+                seconds: w_min.seconds_left,
+            }
+        );
+        assert_eq!(ticks, 1);
+
+        // 5) First exact limit with limit == 0 makes 0 D1 calls and takes 0 ticks.
+        let zero_limits = [
+            crate::Limit::exact(db_a, 0, crate::Per::Hour).per_route(),
+            crate::Limit::exact(db_b, 10, crate::Per::Minute).per_client(),
+        ];
+        let w_hr = crate::ExactWindow::at(now, crate::Per::Hour);
+        let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+        let zero_db_called = Rc::new(RefCell::new(false));
+        let (decision, ticks) = drive_ticks(
+            evaluate_limit_phases(
+                || now,
+                "POST",
+                "/submit",
+                &zero_limits,
+                Some("u1"),
+                None,
+                |_binding, _key| async move { Ok::<bool, &'static str>(true) },
+                {
+                    let zero_db_called = zero_db_called.clone();
+                    move |batch| {
+                        let zero_db_called = zero_db_called.clone();
+                        async move {
+                            *zero_db_called.borrow_mut() = true;
+                            Ok::<Vec<Option<u32>>, &'static str>(vec![None; batch.entries.len()])
+                        }
+                    }
+                },
+            ),
+            &pending_wakers,
+        );
+        assert_eq!(
+            decision,
+            LimitDecision::ExactExceeded {
+                exact: crate::Limit::exact(db_a, 0, crate::Per::Hour),
+                seconds: w_hr.seconds_left,
+            }
+        );
+        assert_eq!(ticks, 0);
+        assert!(!*zero_db_called.borrow(), "zero-limit first entry must not touch D1");
     }
 
     #[test]
