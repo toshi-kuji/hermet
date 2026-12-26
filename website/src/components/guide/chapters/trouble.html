@@ -89,7 +89,7 @@
 </tr>
 <tr>
 <td data-label="Symptom">In CI, <code>--no-build</code> reports that files or the build record are missing</td>
-<td data-label="What to check and how to fix it">Check that the artifacts include what is under <code>.hermet/</code>. For <code>upload-artifact</code> in GitHub Actions, set <code>include-hidden-files: true</code>.</td>
+<td data-label="What to check and how to fix it">List <code>build/</code>, <code>.hermet/build-record.json</code> and, for sites with public files, <code>.hermet/public/</code> together. For GitHub Actions <code>upload-artifact</code>, set <code>include-hidden-files: true</code>. Never upload the whole <code>.hermet/</code> directory. It may contain local development secrets.</td>
 </tr>
 <tr>
 <td data-label="Symptom">A login form answers 500, and the log says <code>sessions().set(…) was called after sessions().start(…) in the same request</code></td>

@@ -8,6 +8,10 @@ inputs:
     description: "build (all tools), deploy (hermet only) or worker-build (worker-build only, for tests that build their own CLI)"
     required: false
     default: build
+  cache:
+    description: "Reuse tools and build outputs for CI checks. Set to false for builds that may be deployed."
+    required: false
+    default: "true"
   fhl:
     description: "if true, also install fhl (a Markdown -> HTML CLI, called by the guide sample's render)"
     required: false
@@ -37,9 +41,9 @@ runs:
         rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
         rustup default stable
 
-    # Deploy jobs build the CLI on a fresh runner without restoring any shared caches.
+    # Deployment always gets a fresh CLI, regardless of the cache input.
     - name: Cache (build)
-      if: inputs.tools == 'build' || inputs.tools == 'worker-build'
+      if: inputs.cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

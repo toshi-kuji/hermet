@@ -11,9 +11,9 @@
 # The sample is configured in cloudflare.rs (no wrangler.toml); the deploy target is its mode default.
 # The commit used and the result of hermet deploy (target, public files, URL) are recorded in the run's Summary.
 #
-# Required settings (repository Settings -> Secrets and variables -> Actions; same as the law sample):
-# - Secret CLOUDFLARE_API_TOKEN: an API token that can edit Workers scripts
-# - Variable CLOUDFLARE_ACCOUNT_ID: the account ID (not a secret, so it goes in Variables)
+# Before running from main, restrict the production environment to the main branch.
+# Set PRODUCTION_CLOUDFLARE_API_TOKEN only in that environment and CLOUDFLARE_ACCOUNT_ID
+# as an Actions variable. See docs/ci-examples/README.md.
 name: Deploy shop sample
 
 on:
@@ -40,10 +40,15 @@ jobs:
       run:
         working-directory: examples/shop
     steps:
+      - name: Require the exact main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+        working-directory: .
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
+        with:
+          cache: "false"
       # The checks, the build in cloudflare.rs, and the build record, for mode default. No token
       - run: hermet build
       - run: hermet-check-public
@@ -63,6 +68,8 @@ jobs:
   deploy:
     name: Deploy examples/shop
     needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -86,13 +93,13 @@ jobs:
       - name: Every migration is applied (hermet d1 migrate DB --check; writes nothing)
         if: ${{ !inputs.deploy_before_migrations }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: hermet d1 migrate DB --check
       - name: hermet deploy --no-build
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           hermet deploy --no-build 2>&1 | tee "$RUNNER_TEMP/deploy.log"

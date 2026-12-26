@@ -139,8 +139,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
-      # crates/hermet-cli/target: the CLI. ~/.cache/hermet: the worker-build the first hermet build installs
+      # Only PR checks can reuse tools and targets. Push and dispatch builds can be published.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'pull_request'
         with:
           path: |
             ~/.cargo/registry
@@ -169,6 +170,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
