@@ -340,8 +340,8 @@ Wrangler)."#;
 const SESSION_KEY: &str = r#"Usage: hermet session-key add [options]
        hermet session-key remove <number> [options]
 
-Change the key the cookies of sessions are signed with. Both take effect at
-once, without a deploy.
+Change the key used to sign session cookies. No manual deploy is needed.
+Changes can take time to reach all locations and active Durable Objects.
 
 Options:
   --mode <name>   Mode of the Worker (default: "default")
