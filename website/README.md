@@ -137,8 +137,9 @@ writes for each page (`_headers`: the Content Security Policy among them) are ap
 with `hermet deploy --no-build`. The second job runs only when the workflow is started by hand on `main` (see
 "Publishing" below). A pull request builds the site as a check before the merge; a push to `main` builds the merged
 commit and keeps that build for 30 days; a run that publishes uploads the kept build of the same commit, and builds
-only when there is none. It needs the secret `CLOUDFLARE_API_TOKEN` (a token that may edit Workers on the account) and the
-variable `CLOUDFLARE_ACCOUNT_ID`.
+only when there is none. The deploy job reads `WEBSITE_CLOUDFLARE_API_TOKEN` from the `website-production`
+environment and `CLOUDFLARE_ACCOUNT_ID` from repository variables. See [Publishing from main](../.github/publishing.md)
+for setup and migration.
 
 The domain is not part of a deploy. `hermet.build` was assigned to the Worker once, in the Cloudflare dashboard
 (Workers & Pages → `hermet-website` → Domains → Add Domain, with the subdomain left empty and "Production" chosen), which also makes the DNS
