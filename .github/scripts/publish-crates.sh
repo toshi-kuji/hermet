@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Publishes the four crates behind the hermet command on crates.io. Run by the Release workflow (job `crates`) at the
-# released commit, from the root of the repository, with VERSION (vX.Y.Z) set, one crate and one step at a time, in the
+# Publishes the four crates behind the hermet command on crates.io. Run by publish-crate.yml at the
+# released commit, from the root of the repository, with VERSION (vX.Y.Z) set, one crate at a time, in the
 # order the crates need each other (hermet-syntax, hermet-config, hermet-build, hermet-cli):
 #
 #   publish-crates.sh verify <crate>    without CARGO_REGISTRY_TOKEN
 #   publish-crates.sh publish <crate>   with CARGO_REGISTRY_TOKEN
 #
-# `verify` makes the crate's package and builds it against what is on crates.io (`cargo package`): the Hermet crates
-# it needs are the published ones, which is the combination `cargo install` will meet. That build runs the build
-# scripts and proc-macros of dependencies, so it refuses to run while the token is in the environment. The token is
-# given to the `publish` steps only, and `publish` uploads without building (`cargo publish --no-verify`): no process
-# that holds the token is alive while code of a dependency runs.
+# Verification runs dependency code on its own runner. Only a SHA-256 digest crosses to a fresh checkout.
+# Before cargo publish, package the same sources without building and require a match. Cargo repackages
+# during upload, so check the index checksum as well before continuing to the next crate.
 #
 # For each crate:
 #   - its version is already listed on crates.io: passed over by both (a run that stopped half way is finished by
@@ -26,6 +24,10 @@
 # `publish-crates.test.sh` runs the steps against a local stand-in for the index and for cargo.
 set -euo pipefail
 
+# Keep the token out of subprocesses, including curl and the comparison package.
+# Only the cargo publish invocation below gets it back in its environment.
+export -n CARGO_REGISTRY_TOKEN
+
 version=${VERSION#v}
 index=${CRATES_INDEX:-https://index.crates.io}
 tries=${INDEX_WAIT_TRIES:-60}      # times the index is read while waiting for a version
@@ -36,6 +38,12 @@ pause=${INDEX_WAIT_SECONDS:-10}    # seconds between two reads
 # and a file made there could not be remembered for removal here
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The workspace and the standalone CLI would otherwise write to different target directories.
+export CARGO_TARGET_DIR="$tmp/target"
+
+checksum() {
+  sha256sum "$CARGO_TARGET_DIR/package/$1-$version.crate" | cut -d ' ' -f 1
+}
 
 # The address of a crate's file in the index (names of four characters or more: ab/cd/abcdef)
 index_url() {
@@ -43,7 +51,7 @@ index_url() {
   echo "$index/${1:0:2}/${1:2:2}/$1"
 }
 
-# Prints `listed`, `yanked` or `absent` for this version of a crate. A crate the index does not know (404) is
+# Prints `listed`, `mismatch`, `yanked` or `absent` for this version of a crate. A crate the index does not know (404) is
 # `absent`. Anything else that is not an answer (the index cannot be reached, another status) is a failure, not `absent`.
 state() {
   local url body code line
@@ -58,7 +66,12 @@ state() {
     200)
       line=$(grep -F "\"vers\":\"$version\"" "$body" || true)
       if [ -z "$line" ]; then echo absent
-      elif grep -q -F '"yanked":false' <<< "$line"; then echo listed
+      elif grep -q -F '"yanked":false' <<< "$line"; then
+        if [ -n "${VERIFIED_SHA256:-}" ] && ! grep -q -F "\"cksum\":\"$VERIFIED_SHA256\"" <<< "$line"; then
+          echo mismatch
+        else
+          echo listed
+        fi
       else echo yanked
       fi ;;
     404) echo absent ;;
@@ -73,6 +86,7 @@ wait_until_listed() {
     # the version is uploaded by now, and stopping would leave the crates after it unpublished for one bad answer
     s=$(state "$1") || { s=unread; failed=$((failed + 1)); }
     case "$s" in
+      mismatch) echo "The crates.io checksum for $1 $version differs from the verified package." >&2; return 1 ;;
       listed) echo "$1 $version is listed on crates.io."; return 0 ;;
       yanked) echo "$1 $version is on crates.io and yanked: it cannot be installed. Release a new version." >&2; return 1 ;;
     esac
@@ -96,7 +110,7 @@ cargo_args() {
 }
 
 verify() {
-  local crate=$1 s args
+  local crate=$1 s args digest
   args=$(cargo_args "$crate")
   if [ -n "${CARGO_REGISTRY_TOKEN:-}" ]; then
     echo "verify builds the crate, which runs code of its dependencies: it does not run with CARGO_REGISTRY_TOKEN set. Give the token to the publish steps only." >&2
@@ -109,6 +123,8 @@ verify() {
   esac
   # shellcheck disable=SC2086
   cargo package --locked $args
+  digest=$(checksum "$crate")
+  echo "checksum=$digest" >> "$GITHUB_OUTPUT"
   echo "$crate $version builds from its package, against the crates on crates.io."
 }
 
@@ -117,14 +133,26 @@ publish() {
   args=$(cargo_args "$crate")
   s=$(state "$crate")
   case "$s" in
+    mismatch) echo "The crates.io checksum for $crate $version differs from the verified package." >&2; return 1 ;;
     listed) echo "$crate $version is already on crates.io: passed over."; return 0 ;;
     yanked) echo "$crate $version is on crates.io and yanked: it cannot be published again or installed. Release a new version." >&2; return 1 ;;
   esac
+  # If verification skipped a listed version but this runner cannot see it, do not upload.
+  if [[ ! ${VERIFIED_SHA256:-} =~ ^[0-9a-f]{64}$ ]]; then
+    echo "No verified package checksum for $crate $version." >&2
+    return 1
+  fi
+  # shellcheck disable=SC2086
+  cargo package --locked --no-verify $args
+  if [ "$(checksum "$crate")" != "$VERIFIED_SHA256" ]; then
+    echo "The package of $crate $version differs from the verified package. Nothing uploaded." >&2
+    return 1
+  fi
   log=$tmp/publish-$crate.log
   rc=0
-  # --no-verify: the package was built by `verify`, in a step that had no token. Nothing is built here
+  # --no-verify: the package was built on a different runner.
   # shellcheck disable=SC2086
-  cargo publish --locked --no-verify $args 2>&1 | tee "$log" || rc=$?
+  CARGO_REGISTRY_TOKEN="${CARGO_REGISTRY_TOKEN:?missing crates.io token}" cargo publish --locked --no-verify $args 2>&1 | tee "$log" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q -E 'already exists|already uploaded' "$log"; then
       echo "$crate $version is already on crates.io (the index read before was behind): passed over."

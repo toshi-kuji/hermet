@@ -45,15 +45,14 @@ name: Release
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
-# The hermet command goes to crates.io with the release: after the release is made, the job `crates` publishes
+# The hermet command goes to crates.io with the release: after the release is made, the workflow publishes
 # hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order (each needs the ones
 # before it), with .github/scripts/publish-crates.sh. It uses the secret CARGO_REGISTRY_TOKEN, a crates.io token that
 # may publish these four crates. A published version cannot be removed. A crate whose version is already on crates.io
 # is passed over, so a run that stopped half way is finished by running the job again (Actions → the run → Re-run
 # failed jobs). After each upload the job waits until crates.io lists the version, and stops if it does not in time.
-# Each crate is first built from its package against what is on crates.io, in a step without the token, and uploaded
-# without building in a step with it: the token is never in the environment while code of a dependency runs, and a
-# crate that does not build against the published ones before it is not uploaded.
+# Each call to publish-crate.yml verifies one package on a read-only runner. The upload job checks out the same
+# commit on a fresh runner and compares the package digest before publishing. No build output or cache is shared.
 # Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged. That the secret
 # works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first request made with
 # it is the first upload. If the job is refused, the release stands and the website is not published:
@@ -79,18 +78,14 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  checks:
     runs-on: ubuntu-latest
-    outputs:
-      # vX.Y.Z, as the first step found it: the jobs after this one release that version
-      version: ${{ steps.version.outputs.version }}
+    timeout-minutes: 30
     env:
-      # What was typed and the notes are passed through the environment, never pasted into a script
       TYPED: ${{ inputs.version }}
-      NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,8 +117,29 @@ jobs:
         run: bash .github/scripts/release-checks.sh baseline "$VERSION"
       - name: The lock files match the crates
         run: bash .github/scripts/release-checks.sh locks
-      # Before the tag is made, where nothing is out yet: two of the things that would stop the crates from being
-      # published. This step sees that the secret is there, not that crates.io accepts it (see the top of this file)
+      - name: The crates can be packaged
+        run: bash .github/scripts/release-checks.sh package
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Derive the tag from this checkout. The build job supplies only its success status.
+      - name: Read the release version again
+        id: version
+        env:
+          TYPED: ${{ inputs.version }}
+        run: |
+          version=$(bash .github/scripts/release-checks.sh version "$TYPED")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: The crates.io token is set
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -131,12 +147,10 @@ jobs:
           if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
             echo "The secret CARGO_REGISTRY_TOKEN is not set: the crates could not be published after the release. Set it (Settings → Secrets and variables → Actions) and run again." >&2; exit 1
           fi
-      # No token of this job is in the environment of these builds (build scripts of dependencies run in them)
-      - name: The crates can be packaged
-        run: bash .github/scripts/release-checks.sh package
       - name: Make the release and its tag
         env:
           # Given to this step only
+          NOTES: ${{ inputs.notes }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -147,53 +161,47 @@ jobs:
           # Makes the tag on the commit this run checked out
           gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
 
-  # The four crates behind the hermet command, to crates.io (see the top of this file)
-  crates:
+  # Each verification needs the preceding versions to be visible in the crates.io index.
+  syntax:
     needs: release
-    runs-on: ubuntu-latest
-    # A run takes a few minutes. The waits for the index are bounded in the script (60 reads for a crate, each bounded in
-    # time); this bounds the job from outside as well. A job stopped here is run again: it passes over what is listed
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.release.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # One crate at a time, in the order they need each other. For each: its package is built against what is on
-      # crates.io in a step that has no token (code of dependencies runs there), then uploaded without building in a
-      # step that has it. The script refuses to verify while the token is set
-      - name: hermet-syntax, built from its package (no token)
-        run: bash .github/scripts/publish-crates.sh verify hermet-syntax
-      - name: hermet-syntax, to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bash .github/scripts/publish-crates.sh publish hermet-syntax
-      - name: hermet-config, built from its package (no token)
-        run: bash .github/scripts/publish-crates.sh verify hermet-config
-      - name: hermet-config, to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bash .github/scripts/publish-crates.sh publish hermet-config
-      - name: hermet-build, built from its package (no token)
-        run: bash .github/scripts/publish-crates.sh verify hermet-build
-      - name: hermet-build, to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bash .github/scripts/publish-crates.sh publish hermet-build
-      - name: hermet-cli, built from its package (no token)
-        run: bash .github/scripts/publish-crates.sh verify hermet-cli
-      - name: hermet-cli, to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bash .github/scripts/publish-crates.sh publish hermet-cli
+    uses: ./.github/workflows/publish-crate.yml
+    with:
+      crate: hermet-syntax
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  config:
+    needs: [release, syntax]
+    uses: ./.github/workflows/publish-crate.yml
+    with:
+      crate: hermet-config
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  build:
+    needs: [release, config]
+    uses: ./.github/workflows/publish-crate.yml
+    with:
+      crate: hermet-build
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  cli:
+    needs: [release, build]
+    uses: ./.github/workflows/publish-crate.yml
+    with:
+      crate: hermet-cli
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # A fresh runner. No checkout, restored cache, publishing credentials or Cloudflare token.
   smoke:
     name: Install the published CLI and build five new sites
-    needs: [release, crates]
+    needs: [release, cli]
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 90

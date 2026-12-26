@@ -1,7 +1,7 @@
 name: Release steps
 
-# The checks a change to the Release workflow needs. .github/scripts/publish-crates.test.sh reads release.yml for the
-# order of the eight steps that publish the crates, and for which of them get the crates.io token.
+# The checks a change to the Release workflow needs. .github/scripts/publish-crates.test.sh checks the order
+# of the calls to publish-crate.yml and the separation of verification and publication.
 # .github/scripts/release-checks.test.sh reads release.yml and release-checks.yml for the checks before the tag (both
 # run the same ones, in the release before the tag; the pull request's workflow uses no secret), and tries the script
 # on copies of the files that name the version.
@@ -14,6 +14,7 @@ on:
     branches: [main]
     paths: &release-paths
       - ".github/workflows/release.yml"
+      - ".github/workflows/publish-crate.yml"
       - ".github/workflows/release-steps.yml"
       - ".github/workflows/release-checks.yml"
       - ".github/scripts/publish-crates.sh"
