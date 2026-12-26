@@ -548,6 +548,12 @@ fn session_start_ms(decision_ms: u64, own_revocation: Option<u64>) -> u64 {
     own_revocation.map_or(decision_ms, |at| decision_ms.max(at.saturating_add(1)))
 }
 
+// The same deadline governs the KV value, the signed expiry and the browser cookie.
+// A revocation issued here can advance created by a millisecond across a second boundary.
+fn session_deadline(created_ms: u64, ttl_secs: u64, now: u64) -> u64 {
+    (created_ms / 1000).min(now).saturating_add(ttl_secs)
+}
+
 fn awaiting_key(number: u32, newest: Option<u32>) -> bool {
     newest.is_none_or(|available| number > available)
 }
@@ -732,11 +738,11 @@ impl SessionCtl {
         // session that nobody could use
         let (key_number, key) = newest_cookie_key(&self.env).map_err(|why| Reject::Internal(Error::RustError(format!("session: {why}"))))?;
         let id = crate::session_id_from(&random_16()?);
-        let expires = now_secs() + ttl_secs;
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
         // can get the same millisecond. The marker means "anything created at or before this time is invalid", so create it 1 ms after the marker
         let revoked_at = self.revoked.borrow().iter().filter(|(u, _)| *u == user.id).map(|(_, at)| *at).max();
         let created = session_start_ms(self.decision_ms, revoked_at);
+        let expires = session_deadline(created, ttl_secs, now_secs());
         let stored = StoredSession {
             user: user.id.clone(),
             member: member.name().to_string(),
@@ -767,7 +773,9 @@ impl SessionCtl {
         };
         *self.started.borrow_mut() = Some(id.clone());
         let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key, stored.expires);
-        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32), told))
+        // Account for time spent saving the session and retiring its predecessor.
+        let remaining = stored.expires.saturating_sub(now_secs());
+        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(remaining as u32), told))
     }
 
     /// Ends the sessions a `start` replaces: the one of the request's cookie, and the one an earlier `start` made
@@ -951,16 +959,18 @@ impl SessionCtl {
     /// classes (`Worker::websockets`): a room can hold the connections of a route taken out of the manifest, so
     /// the record is told there as well.
     pub async fn end_with_disconnect(&self) -> std::result::Result<Ended, Reject> {
-        if let Some(number) = self.unchecked_key {
-            if awaiting_key(number, newest_cookie_key(&self.env).ok().map(|(key, _)| key)) {
-                return Err(Reject::Unavailable);
-            }
-        }
         // A session started in this request is ended too (its cookie was not sent yet, and must not become usable)
         let started = self.started.borrow().clone();
         if let Some(started) = started {
             self.retire(&started, false).await?;
             self.started.borrow_mut().take();
+        }
+        // A pending key applies only to the incoming cookie. It must not prevent retiring
+        // a session we just issued in this handler.
+        if let Some(number) = self.unchecked_key {
+            if awaiting_key(number, newest_cookie_key(&self.env).ok().map(|(key, _)| key)) {
+                return Err(Reject::Unavailable);
+            }
         }
         let (closing, retry) = match self.cookie.as_deref() {
             // The ID has its logout marker: the session has ended already, and nothing is written in KV. The record
@@ -10367,6 +10377,18 @@ mod tests {
         assert_eq!(session_start_ms(100, Some(125)), 126);
         assert_eq!(session_start_ms(100, Some(90)), 100);
         assert_eq!(code_requested_ms(700, 10), 100_000);
+    }
+
+    #[test]
+    fn session_expiry_includes_the_wait_for_the_email_code() {
+        let created = code_requested_ms(700, 10);
+        let deadline = session_deadline(created, 86_400, 350);
+        assert_eq!(deadline, 86_500);
+        assert!(!crate::session_expired(deadline, created, 86_400, deadline - 1));
+        assert!(crate::session_expired(deadline, created, 86_400, deadline));
+        // Revoke and start in one handler at the very end of a second.
+        let created = session_start_ms(100_999, Some(100_999));
+        assert_eq!(session_deadline(created, 60, 100), 160);
     }
 
     #[test]
