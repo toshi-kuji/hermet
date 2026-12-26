@@ -1,13 +1,32 @@
 # CI examples: deploying a Hermet site from GitHub Actions
 
-These are the workflows the samples of this repository are deployed with, kept here as examples to copy. They are
-not run from this repository (they are not under `.github/workflows`, and it holds no Cloudflare credentials).
+These example workflows deploy the samples in this repository. GitHub Actions only runs workflows under
+`.github/workflows/`, so the copies here do not run.
 
-Each one builds in one job (`hermet build`, no token), hands the build to a second job as an artifact, and deploys it
-there with `hermet deploy --no-build`: neither Node.js nor Wrangler is used. To use one, copy it to
-`.github/workflows/` of your repository, change the folder and the names to your site's, and set the repository
-secrets it reads (`CLOUDFLARE_API_TOKEN`, and the account in `CLOUDFLARE_ACCOUNT_ID` or in `cloudflare.rs`). They use
-the composite action `.github/actions/hermet-tools` of this repository to install Rust and `hermet`.
+Each workflow builds the site with `hermet build` on one runner and runs `hermet deploy --no-build` on another.
+Only the steps that call Cloudflare receive the API token. Neither job restores a shared build cache.
+
+## Set up a deployment
+
+1. Copy the workflow to `.github/workflows/` and adjust the paths and names for your site. Copy
+   [hermet-tools](../../.github/actions/hermet-tools/action.yml) with its directory if you use this repository's
+   layout. Otherwise install the same pinned CLI on both fresh runners. Keep shared caches off for both jobs.
+2. In **Settings → Environments**, create `production` before running the workflow. Under **Deployment branches
+   and tags**, choose **Selected branches and tags**, add only the branch `main` and leave the tag list empty.
+   If you publish from a different branch, update both the rule and the workflow's branch checks.
+3. Store `PRODUCTION_CLOUDFLARE_API_TOKEN` only as a secret of that environment. Keep that name out of repository
+   and organization secrets. Grant only the permissions your Worker and any D1 checks require.
+   Set `CLOUDFLARE_ACCOUNT_ID` as a repository variable.
+4. Copy the staging script as described below, review the workflow and run it manually on `main`.
+
+## Transfer the build
+
+Copy [stage-deploy.py](../../.github/scripts/stage-deploy.py) to `.github/scripts/` too. The deploy job downloads
+the artifact to `$RUNNER_TEMP/site-build`. Before any step uses the Cloudflare token, the script checks the
+download and copies only `build/`, `.hermet/build-record.json` and, when present, `.hermet/public/` into the
+fresh site checkout. The law sample also needs `static/fonts/*.woff2` for its CSS checks (`--fonts`).
+The configuration stays with the checkout. `hermet deploy --no-build` checks it and the outputs against the
+build record. That check assumes a trusted build job, since the job produces both the files and the record.
 
 `hermet build` starts the Worker it has built once in workerd, to check its manifest, before it writes the build record.
 On a runner that does not have it yet, the build job downloads the pinned workerd once (about 50 MB, from the npm

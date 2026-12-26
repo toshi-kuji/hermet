@@ -14,7 +14,9 @@
 #
 # The Worker needs the Secret EDITOR_NAME (the name whose login is the editor's), set once with `hermet secret put`.
 #
-# Required settings (same as the other samples): Secret CLOUDFLARE_API_TOKEN, Variable CLOUDFLARE_ACCOUNT_ID
+# Before running from main, restrict the production environment to the main branch.
+# Set PRODUCTION_CLOUDFLARE_API_TOKEN only in that environment and CLOUDFLARE_ACCOUNT_ID
+# as an Actions variable. See docs/ci-examples/README.md.
 name: Deploy knowledge-base sample
 
 on:
@@ -41,10 +43,15 @@ jobs:
       run:
         working-directory: examples/knowledge-base
     steps:
+      - name: Require the exact main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+        working-directory: .
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
+        with:
+          cache: "false"
       - run: cargo test --locked -p hermet-knowledge-base
       # The checks, the build in cloudflare.rs, and the build record, No token
       - run: hermet build
@@ -66,6 +73,8 @@ jobs:
   deploy:
     name: Deploy examples/knowledge-base
     needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -81,7 +90,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: knowledge-base-build
-          path: examples/knowledge-base
+          path: ${{ runner.temp }}/site-build
+      - name: Stage the build outputs in the site
+        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
       # Before the deploy: every migration file must be applied already. A Worker deployed before the table it reads exists
       # fails where it reads it (2026-11-28: the knowledge base's scheduled job logged "no such table" every minute until
       # the migration was applied). This only reads the database's history and writes nothing: applying stays a decision
@@ -89,13 +100,13 @@ jobs:
       - name: Every migration is applied (hermet d1 migrate DB --check; writes nothing)
         if: ${{ !inputs.deploy_before_migrations }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: hermet d1 migrate DB --check
       - name: hermet deploy --no-build
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           hermet deploy --no-build 2>&1 | tee "$RUNNER_TEMP/deploy.log"

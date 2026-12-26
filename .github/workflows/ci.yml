@@ -270,7 +270,7 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test public_files -- --nocapture
-      # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
+      # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; only CI caches the tarball)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fonts
@@ -846,4 +846,6 @@ jobs:
       - name: Run hermet deploy against the mock API (crates/hermet-cli/tests/deploy_mock.rs; nothing is sent to a real account)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture
+        # Fresh sites and locked samples can require different wasm-bindgen CLIs.
+        # worker-build evicts other versions on download, so run these tests one at a time.
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture --test-threads=1
