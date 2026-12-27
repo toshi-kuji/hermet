@@ -428,12 +428,13 @@ pub mod bindings {
             self.destination_address = Some(address.into());
             self
         }
-        /// The addresses a message may go to. Not together with `destination_address`: a binding has one or the other.
+        /// The addresses a message may go to. A nonempty list cannot be combined with `destination_address`.
+        /// Hermet omits an empty list, so it adds no recipient restriction.
         pub fn allowed_destination_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
             self.allowed_destination_addresses = addresses.into_iter().map(Into::into).collect();
             self
         }
-        /// The addresses a message may be sent from.
+        /// The addresses a message may be sent from. Hermet omits an empty list, so it adds no sender restriction.
         pub fn allowed_sender_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
             self.allowed_sender_addresses = addresses.into_iter().map(Into::into).collect();
             self
@@ -3113,6 +3114,22 @@ mod tests {
     }
 
     #[test]
+    fn empty_email_lists_are_omitted_independently() {
+        const MAIL: Email = Email::binding("MAIL");
+        let json = |binding: bindings::SendEmailBinding| check(Worker::new("w").env(MAIL, binding), "2026-11-13").unwrap().wrangler_json();
+        let empty: [&str; 0] = [];
+        let plain = bindings::send_email().allowed_destination_addresses(empty).allowed_sender_addresses(empty);
+        assert_eq!(json(plain), json(bindings::send_email()));
+
+        let fixed = || bindings::send_email().destination_address("owner@example.com");
+        assert_eq!(json(fixed().allowed_destination_addresses(empty)), json(fixed()));
+        let senders = || bindings::send_email().allowed_sender_addresses(["site@example.com"]);
+        assert_eq!(json(senders().allowed_destination_addresses(empty)), json(senders()));
+        let recipients = || bindings::send_email().allowed_destination_addresses(["owner@example.com"]);
+        assert_eq!(json(recipients().allowed_sender_addresses(empty)), json(recipients()));
+    }
+
+    #[test]
     fn a_binding_that_sends_email() {
         const MAIL: Email = Email::binding("MAIL");
         let w = || Worker::new("w");
@@ -3134,6 +3151,8 @@ mod tests {
         // An address that is empty, a placeholder, or not one bare address stops
         let cases: Vec<(bindings::SendEmailBinding, &str)> = vec![
             (bindings::send_email().destination_address(""), "the destination address of MAIL is empty"),
+            (bindings::send_email().allowed_destination_addresses([""]), "the allowed destination address of MAIL is empty"),
+            (bindings::send_email().allowed_sender_addresses([""]), "the allowed sender address of MAIL is empty"),
             (bindings::send_email().destination_address("<your-address>"), "the destination address of MAIL (\"<your-address>\") is still a placeholder (<…>)"),
             (bindings::send_email().destination_address("owner"), "the destination address of MAIL (\"owner\") is not an email address (name@example.com, without a display name)"),
             (
