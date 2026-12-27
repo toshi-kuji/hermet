@@ -833,6 +833,18 @@ fn write_all(writes: &[Write]) -> Result<(), String> {
     Ok(())
 }
 
+fn create_replacement(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Keep the replacement private until it has the original file's permissions.
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 /// Replaces a file's content in one step: the new text goes to a new file beside it, which then takes its name.
 ///
 /// The file beside it is made by this call and by no one else: it is created only if no file of that name exists (a
@@ -845,7 +857,7 @@ fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     let mut tries = 0;
     let (beside, mut file) = loop {
         let beside = path.with_file_name(format!(".{name}.hermet-update-{}-{tries}", std::process::id()));
-        match fs::OpenOptions::new().write(true).create_new(true).open(&beside) {
+        match create_replacement(&beside) {
             Ok(file) => break (beside, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
             Err(e) => return Err(e),
@@ -1026,6 +1038,34 @@ mod tests {
         for header in ["[package.metadata.dependencies]", "[package.metadata.dependencies.hermet]", "[workspace.dev-dependencies]", "[workspace.metadata.dependencies]", "[target.dependencies]", "[dependencies.hermet.features]", "[patch.crates-io]", "[features]"] {
             assert_eq!(table(header), None, "{header}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_is_private_before_the_first_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("hermet-update-private-{}", std::process::id()));
+        let file = create_replacement(&path).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode() & 0o777;
+        fs::remove_file(path).unwrap();
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_failed_update_restores_the_previous_file() {
+        let dir = std::env::temp_dir().join(format!("hermet-update-rollback-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let manifest = dir.join("Cargo.toml");
+        let missing = dir.join("AGENTS.md");
+        fs::write(&manifest, "original").unwrap();
+        let writes = [
+            Write { path: &manifest, shown: "Cargo.toml".into(), old: "original", new: "updated".into() },
+            Write { path: &missing, shown: "AGENTS.md".into(), old: "", new: "notes".into() },
+        ];
+        assert!(write_all(&writes).unwrap_err().contains("Cargo.toml was put back"));
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The file beside the manifest is this call's own: a file the owner keeps there is neither written nor removed,

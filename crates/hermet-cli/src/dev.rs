@@ -670,6 +670,65 @@ const ADMIN_FILE: &str = "admin.json";
 /// here and never sent anywhere: the keys of the deployed Workers are other keys, which this machine never holds.
 const SESSION_KEY_FILE: &str = "session-key";
 
+// Leave .hermet and .hermet/dev with their usual permissions. Restrict each mode and
+// its storage before making the session key or starting workerd.
+fn prepare_storage(folder: &Path, email: bool) -> std::io::Result<()> {
+    if let Some(parent) = folder.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    private_dir(folder)?;
+    private_dir(&folder.join("state"))?;
+    let mail = folder.join("mail");
+    // A previous run may have saved messages for a binding the site no longer uses.
+    // A dangling link still needs a diagnostic even though try_exists follows it.
+    if email || (cfg!(unix) && (mail.is_symlink() || mail.try_exists()?)) {
+        private_dir(&mail)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        // The target may also be used outside Hermet. Never change its permissions.
+        let target = fs::metadata(path).map_err(|e| Error::new(e.kind(), format!("cannot follow {} to its directory: {e}", path.display())))?;
+        if !target.is_dir() {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{} must link to a directory", path.display())));
+        }
+        if target.mode() & 0o077 != 0 {
+            return Err(Error::new(ErrorKind::PermissionDenied, format!(
+                "{} links to a directory with permissions for group or others. If the directory is dedicated to Hermet, run chmod 700 on it. If it is shared, point the link to a separate private directory instead.",
+                path.display()
+            )));
+        }
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("expected a directory at {}", path.display())));
+    }
+    // Repair an older directory through its handle only if it is still the one we checked.
+    let dir = fs::File::open(path)?;
+    let opened = dir.metadata()?;
+    if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+        return Err(Error::other(format!("directory changed while opening {}", path.display())));
+    }
+    dir.set_permissions(fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)
+}
+
 /// The mode's local session key: the one in the state folder, or a new one written there (for this user only) when
 /// there is none or the file does not hold a key.
 fn local_session_key(state: &Path) -> Result<String, String> {
@@ -1433,23 +1492,13 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }
+    prepare_storage(&folder, !email.is_empty()).map_err(io(format!("cannot prepare storage in {}", folder.display())))?;
     let worker = folder.join("worker");
     if worker.exists() {
         fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
     }
-    fs::create_dir_all(folder.join("state")).map_err(io(format!("cannot create {}", folder.display())))?;
     // The session key: the local one, as the Worker's first key (`.dev.vars` cannot name it; `unsupported` says so)
     text.push((hermet_syntax::session_key_name(1), local_session_key(&folder.join("state"))?));
-    // Where the email stand-in keeps what the site sends (one folder per binding, made by the first message)
-    if !email.is_empty() {
-        fs::create_dir_all(folder.join("mail")).map_err(io(format!("cannot create {}", folder.join("mail").display())))?;
-    }
-    // The folder holds the token and local secret values: on Unix only this user may enter it
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).map_err(io(format!("cannot set the permissions of {}", folder.display())))?;
-    }
     for (name, module) in &modules {
         let path = worker.join(name);
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
@@ -2117,6 +2166,87 @@ mod tests {
     fn kv_keys_as_path_segments() {
         assert_eq!(path_segment("session:abc-DEF_1.2~"), "session%3Aabc-DEF_1.2~");
         assert_eq!(path_segment("a/b ?#%é"), "a%2Fb%20%3F%23%25%C3%A9");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_mode_and_its_storage_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hermet-dev-storage-{}", token()));
+        let hermet = root.join(".hermet");
+        let dev = hermet.join("dev");
+        let folder = dev.join("default");
+        let state = folder.join("state");
+        let mail = folder.join("mail");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::create_dir(&root).unwrap();
+        prepare_storage(&folder, false).unwrap();
+        assert!(!mail.exists());
+        // Compare to a normal directory under the same umask.
+        assert_eq!(mode(&hermet), mode(&root));
+        assert_eq!(mode(&dev), mode(&root));
+        prepare_storage(&folder, true).unwrap();
+        for path in [&folder, &state, &mail] {
+            assert_eq!(mode(path), 0o700, "{}", path.display());
+        }
+        let key = local_session_key(&state).unwrap();
+        fs::write(state.join("data"), "saved").unwrap();
+        fs::write(mail.join("message"), "sent").unwrap();
+        // An older mode may still have mail even after its email binding was removed.
+        for path in [&folder, &state, &mail] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        prepare_storage(&folder, false).unwrap();
+        for path in [&folder, &state, &mail] {
+            assert_eq!(mode(path), 0o700, "{}", path.display());
+        }
+        assert_eq!(local_session_key(&state).unwrap(), key);
+        assert_eq!(fs::read_to_string(state.join("data")).unwrap(), "saved");
+        assert_eq!(fs::read_to_string(mail.join("message")).unwrap(), "sent");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_storage_must_already_be_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("hermet-dev-link-{}", token()));
+        let folder = root.join("default");
+        let other = root.join("other");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir(&other).unwrap();
+        let state = folder.join("state");
+        symlink(&other, &state).unwrap();
+        for mode in [0o755, 0o750, 0o701] {
+            fs::set_permissions(&other, fs::Permissions::from_mode(mode)).unwrap();
+            let err = prepare_storage(&folder, false).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(err.to_string().contains("chmod 700"));
+            assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, mode);
+        }
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        prepare_storage(&folder, false).unwrap();
+        assert_eq!(fs::read_link(&state).unwrap(), other);
+        assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_or_a_link_to_a_file_stops_startup_even_for_unused_mail() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("hermet-dev-mail-link-{}", token()));
+        let folder = root.join("default");
+        let target = root.join("missing");
+        fs::create_dir_all(&folder).unwrap();
+        symlink(&target, folder.join("mail")).unwrap();
+        let err = prepare_storage(&folder, false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("mail"));
+        fs::write(&target, "keep").unwrap();
+        assert_eq!(prepare_storage(&folder, false).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
