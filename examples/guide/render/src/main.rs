@@ -86,11 +86,7 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     }
     let urls: Vec<String> = std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))).collect();
 
-    let tmp = std::env::temp_dir().join(format!("hermet-guide-fhl-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    let converted = convert(content, &tmp);
-    let _ = fs::remove_dir_all(&tmp);
-    let converted = converted?;
+    let converted = with_fhl_work(out, |work| convert(content, work))?;
 
     // Pages: the title and the body are the template's values
     let mut built = BTreeMap::new();
@@ -163,6 +159,22 @@ fn list_md(content: &Path) -> Result<Vec<String>, String> {
     walk(content, content, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// Static generation gives us the public folder inside this build's staging directory.
+/// Keep intermediate files beside it and remove only the directory we created.
+fn with_fhl_work<T>(out: &Path, convert: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let staging = out.parent().ok_or("the output directory has no parent")?;
+    // When invoked directly, the parent may not exist yet.
+    fs::create_dir_all(staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+    let work = staging.join("fhl-work");
+    fs::create_dir(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    let result = convert(&work);
+    match (result, fs::remove_dir_all(&work)) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(e)) => Err(format!("cannot remove {}: {e}", work.display())),
+        (Err(why), Err(e)) => Err(format!("{why}\ncannot remove {}: {e}", work.display())),
+    }
 }
 
 /// Convert all the Markdown with fhl. Returns (title, body) per Markdown file; both are HTML already escaped by fhl
@@ -456,6 +468,35 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversion_uses_only_its_own_staging_directory() {
+        let staging = Path::new(env!("OUT_DIR")).join(format!("guide-test-{}", std::process::id()));
+        fs::create_dir(&staging).unwrap();
+        let out = staging.join("public");
+        fs::create_dir(&out).unwrap();
+        let work = staging.join("fhl-work");
+        fs::create_dir(&work).unwrap();
+        let kept = work.join("keep");
+        fs::write(&kept, "existing").unwrap();
+        let result: Result<(), String> = with_fhl_work(&out, |_| panic!("must not reuse an existing directory"));
+        assert!(result.unwrap_err().contains("fhl-work"));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "existing");
+        fs::remove_file(kept).unwrap();
+        fs::remove_dir(&work).unwrap();
+
+        for result in [Ok(()), Err("conversion failed".to_string())] {
+            let actual = with_fhl_work(&out, |dir| {
+                assert_eq!(dir, work);
+                fs::write(dir.join("partial.html"), "page").unwrap();
+                result.clone()
+            });
+            assert_eq!(actual, result);
+            assert!(!work.exists());
+        }
+        fs::remove_dir(out).unwrap();
+        fs::remove_dir(staging).unwrap();
+    }
 
     fn mds() -> Vec<String> {
         ["guide/p/a.md", "guide/p/b.md"].map(String::from).to_vec()
