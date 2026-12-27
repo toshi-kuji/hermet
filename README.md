@@ -4505,6 +4505,8 @@ A site without the declaration can place a `/sw.js` of its own (its render progr
 - the same-site files they name: the site's CSS file(s) (`css = "external"` or `"split"`), the font CSS file (`font_css = "external"` or `"deferred"`) and the fonts of `@font-face`, images (`<img src>`, `srcset`, `<video poster>`), Client Island JS, the modules and the JS loaded later that the import map names, icons, and the web app manifest with its icons.
 - Not stored: a page the Worker renders on request, a page outside the scope, audio and video, and a file a page only links to (`<a href="/report.pdf">`).
 
+Page checks and the Service Worker look up assets only among regular files in the generated output and `.hermet/public`. The root files `_headers` and `_redirects` configure deployment and cannot be used as assets. Separate folders with `/` in URLs. For example, use `/images/logo.png` to reference `logo.png` in the `images` folder. Hermet does not treat `%2F` or `%5C` as folder separators. Relative paths such as `../images/logo.png` work as usual.
+
 `hermet build` says what it wrote: `Service Worker: /sw.js (scope /, version 2a4fb80b52ab28dc) stores 3 generated pages and 6 files they need: 21503 bytes (21.5 kB) before compression, downloaded at a first visit`. The size is the total of those pages and files as they are written; they are sent compressed, so a visitor downloads less (Cloudflare chooses the compression, so the build does not guess that number).
 
 **How a request is answered** once the Service Worker is installed:
