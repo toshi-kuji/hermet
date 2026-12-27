@@ -14,7 +14,7 @@ pub fn site() -> Site {
 
 /// What every mode's Worker shares.
 fn worker(name: impl Into<String>) -> Worker {
-    Worker::new(name).compatibility_date("2026-11-13")
+    Worker::new(name).compatibility_date("2026-11-13").preview_urls(false)
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {

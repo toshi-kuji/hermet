@@ -479,7 +479,7 @@ hermet deploy --mode dev           # builds and deploys mode dev's Worker
 - A mode's function returns its whole configuration: a site that uses D1 or KV gives mode `dev` its own development storage there. (`examples/shop` is the example: its mode `dev` reads its Worker name and storage IDs from environment variables, and the example under [hermet deploy](#hermet-deploy) shows how to create the storage.)
 - Anyone who knows a workers.dev URL can open it.
 - You deploy every time you want to try a change.
-- `hermet deploy` cannot yet upload a version without changing production (the equivalent of `wrangler versions upload`). For preview URLs, it only reports whether they are enabled.
+- `hermet deploy` cannot yet upload a version without changing production (the equivalent of `wrangler versions upload`). It applies the preview URL setting and reports whether preview URLs are enabled.
 - The generated HTML is readable under `.hermet/public`, but its links are absolute paths such as `/guide/…/` and the CSP from `_headers` is not applied, so opening a file directly does not behave like the site.
 
 **B. Develop with `hermet dev`**
@@ -2268,10 +2268,13 @@ A session key is a secret of the Worker named `HERMET_SESSION_KEY_<number>` (1 t
 
 - **`hermet deploy` makes the first key.** Before it sends anything, it reads the names of the Worker's secrets. A Worker with no session key (a new one, or one last deployed by Hermet 0.11.0 or earlier) gets key 1 in the same upload as its code, so no version of the Worker runs without a key. The value is made on the machine that deploys, sent in that one request, and written nowhere else: not to a file, the terminal or a log. A Worker that has a session key keeps it: no deploy changes, replaces or removes one. When the names cannot be read, the deploy stops before it writes anything.
 - **A Worker without a key** (one that was not deployed by `hermet deploy`) accepts no session cookie, and a login answers 500: the log line names the secret that is missing.
-- **Changing the key keeps the sessions there are.** `hermet session-key add` makes the key of the next number and sets it on the Worker. From then on the Worker signs new cookies with its highest-numbered key and still accepts the cookies of the others, so nobody is logged out. `hermet session-key remove <number>` takes one of the other keys away: the sessions whose cookies it signed are no longer accepted, and those visitors log in again. The key new cookies are signed with cannot be removed; add the next one first. Both take effect without a deploy (Cloudflare starts a new version of the Worker with the secret changed), and neither prints a value.
+- **Adding a key keeps existing sessions active.** `hermet session-key add` makes the key of the next number and sets it on the Worker. From then on the Worker signs new cookies with its highest-numbered key and still accepts the cookies of the others, so nobody is logged out. `hermet session-key remove <number>` takes one of the other keys away: the new Worker version stops accepting cookies signed with that key, and those visitors log in again. The key new cookies are signed with cannot be removed; add the next one first. Both take effect without a deploy (Cloudflare starts a new version of the Worker with the secret changed), and neither prints a value.
   - A routine change: `add`, wait as long as a session lasts (`ttl_days`), then `remove` the old number. No session is cut short.
   - A key that may be known to someone else: `add`, then `remove` the old number at once. Everyone who logged in under the old key logs in again.
   - While Cloudflare takes a change to every location (seconds, as a rule), a location that has not seen `add` yet treats a cookie of the new key as a guest's.
+- **Check version preview URLs when rotating keys.** A key change leaves earlier Worker versions intact. Their preview URLs can still serve those versions with their earlier keys and access to the same storage. Keep previews enabled only if every reachable version may still use those keys and bindings.
+  - Before rotating, check the Worker's preview URL setting in the Cloudflare dashboard. To turn previews off, set `.preview_urls(false)` on the Worker in `cloudflare.rs`, run `hermet deploy` for the same mode and check for `preview URLs: disabled`. This leaves the regular `workers.dev` setting unchanged.
+  - After removing a key, check that no earlier version with that key still serves traffic through a deployment or a preview URL. Check again before rolling back or enabling previews. The `session-key` commands leave the preview URL setting alone.
 - **One at a time for a Worker.** `hermet deploy` and `hermet session-key add` choose the name of a new key from the list of secrets they read, and Cloudflare's API has no write that fails when the name is taken. Two runs for the same Worker that read the list before either writes choose the same number, and the second value replaces the first: the cookies signed with the first are no longer accepted, and those visitors log in again. Run the deploys and the key changes of a Worker one at a time, across CI and your own machine. In GitHub Actions, a concurrency group named after the Worker does this for the jobs of a repository:
 
   ```yaml
@@ -4287,7 +4290,7 @@ hermet check --deploy                   # can mode default be deployed with herm
 hermet deploy                           # builds and deploys mode default's Worker; prints the workers.dev URL on success
 printf '%s' "$VALUE" | hermet secret put ADMIN_NAME   # set secrets after the first deploy
 hermet session-key add                  # a new key for the cookies of sessions; the sessions there are go on (see "The session cookie and the session keys")
-hermet session-key remove 1             # take an older key away: the sessions signed with it end
+hermet session-key remove 1             # the new Worker version stops accepting cookies signed with key 1
 
 # Deploying another mode: mode dev in examples/shop/cloudflare.rs (a developer's own copy)
 sh tools/dev-env.sh alice          # once only (name: lowercase letters, digits, and -, up to 32 characters): creates one D1 database (loaded with the files of db/migrations/DB) and a KV namespace through the API

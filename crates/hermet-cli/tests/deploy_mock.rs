@@ -1930,6 +1930,7 @@ fn session_keys_against_a_mock_api() {
     let (code, out) = session_key(&["add"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("Added the session key 2 to keys (mode default), as the secret HERMET_SESSION_KEY_2") && out.contains("the sessions signed with the earlier keys (1) go on as they are"), "{out}");
+    assert!(out.contains("check the preview URLs for keys in Cloudflare") && out.contains(".preview_urls(false)"), "{out}");
     let put = mock.find("PUT /workers/scripts/keys/secrets")[refused_puts..].to_vec();
     assert_eq!(put.len(), 1);
     assert!(put[0].text().starts_with(r#"{"name":"HERMET_SESSION_KEY_2","text":""#) && put[0].text().ends_with(r#"","type":"secret_text"}"#), "the form of a secret put");
@@ -1959,6 +1960,7 @@ fn session_keys_against_a_mock_api() {
     let (code, out) = session_key(&["remove", "1"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("Removed the session key 1 from keys (mode default)") && out.contains("The Worker's session keys now: 2"), "{out}");
+    assert!(out.contains("check the preview URLs for keys in Cloudflare") && out.contains(".preview_urls(false)"), "{out}");
     assert_eq!(mock.find("DELETE ").iter().map(Req::route).collect::<Vec<_>>(), ["DELETE /workers/scripts/keys/secrets/HERMET_SESSION_KEY_1"]);
     assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_2".to_string()]));
     //    ... and the next key after 2 is 3, whatever was removed below it

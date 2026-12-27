@@ -18,7 +18,12 @@ Only logged-in users can use the cart (the logged-in user determines whose cart 
 
 Open `http://127.0.0.1:8788/products`. Login is a demo: you only enter a name (the name `vip` makes you a VIP member).
 
-The demo admin entry point for purging the cache (`/admin/purge`) is available only to the user logged in under the name set in the `ADMIN_NAME` variable. Without the variable, the entry point returns 404. Pass it locally with a line `ADMIN_NAME=<a name of 16 characters or more>` in `.dev.vars` (in this folder; not committed) and in production with `hermet secret put ADMIN_NAME`.
+The demo admin entry point for purging the cache (`/admin/purge`) requires an admin session. To start one, log in with the name set in the `ADMIN_NAME` variable. Without the variable, the entry point returns 404. Pass it locally with a line `ADMIN_NAME=<a name of 16 characters or more>` in `.dev.vars` (in this folder; not committed) and in production with `hermet secret put ADMIN_NAME`.
+
+Changing `ADMIN_NAME` leaves existing admin sessions active. Removing it disables the entry point, but those sessions
+can use it again if you restore a valid name before they expire. To revoke earlier admin sessions, sign in with
+the new name and select **Log out of other devices**. This revokes sessions for the fixed user ID `@admin` before
+starting a new one. Allow time for the change to reach all KV locations.
 
 Browser tests (require Playwright and Chromium). `hermet dev` does not compress, so `ENCODING=identity` below only matters when the site is served by `wrangler dev` (which buffers the stream when it compresses):
 
@@ -57,6 +62,10 @@ Pass a deployed URL as an argument to run the same tests against production. The
 For the differences between a local run and production (caching, purge, compression), see "Local vs. production" in the repository README.
 
 ## Deploying
+
+This sample sets `.preview_urls(false)` in `cloudflare.rs` to keep older Worker versions with earlier session keys off preview URLs.
+After deploying, check for `preview URLs: disabled`. The regular `workers.dev` URL stays available.
+Before enabling previews or rolling back, check which keys and storage those versions can use.
 
 The shop serves its Client Island JS from Static Assets (Hermet adds the public directory to the configuration). It is deployed by manually running the GitHub Actions workflow "Deploy shop sample" (`docs/ci-examples/deploy-shop.yml`).
 

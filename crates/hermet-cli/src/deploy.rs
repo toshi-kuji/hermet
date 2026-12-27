@@ -1604,6 +1604,10 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
     };
     let list = |numbers: &[u32]| if numbers.is_empty() { "none".to_string() } else { numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") };
     let newest = numbers.last().copied();
+    let check_previews = || {
+        println!("  check the preview URLs for {name} in Cloudflare. Older versions keep their keys");
+        println!("  to disable previews, set .preview_urls(false) in cloudflare.rs and run hermet deploy{}", words.flag);
+    };
     let Some(number) = remove else {
         let next = newest.map_or(1, |n| n + 1);
         if next > hermet_syntax::SESSION_KEY_NUMBER_MAX {
@@ -1628,6 +1632,7 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
         if !numbers.is_empty() {
             println!("  the sessions signed with the earlier keys ({}) go on as they are. Once they may end, or have expired, take a key away with hermet session-key remove <number>{}", list(&numbers), words.flag);
         }
+        check_previews();
         return Ok(ExitCode::SUCCESS);
     };
     if !numbers.contains(&number) {
@@ -1647,7 +1652,8 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     println!("Removed the session key {number} from {name} ({})", words.target);
-    println!("  the sessions signed with it are no longer accepted: those visitors log in again. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
+    println!("  the new Worker version no longer accepts cookies signed with it. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
+    check_previews();
     Ok(ExitCode::SUCCESS)
 }
 

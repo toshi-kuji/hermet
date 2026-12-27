@@ -352,9 +352,12 @@ and sets it on the Worker, which signs new sessions with its highest-numbered
 key from then on and still accepts the cookies signed with the others: nobody is
 logged out.
 
-remove: takes one of the other keys away. The sessions signed with it end (those
-visitors log in again). The key new sessions are signed with cannot be removed:
-add the next one first.
+remove: the new Worker version stops accepting cookies signed with the removed
+key. To remove the key used for new sessions, add the next one first.
+
+Check this Worker's preview URLs in Cloudflare before rotating keys and after
+removing one. Older versions keep their keys. To disable previews, set
+.preview_urls(false) in cloudflare.rs and run hermet deploy for the same mode.
 
 Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
 Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment

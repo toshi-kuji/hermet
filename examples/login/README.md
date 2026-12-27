@@ -91,3 +91,8 @@ openssl rand -base64 32 | tr -d '\n' | hermet secret put LOGIN_KEY
 ```
 
 Until the secret is set, both forms answer 500. Changing it later ends the login requests that are open.
+
+This sample sets `.preview_urls(false)` in `cloudflare.rs` so older Worker versions with earlier session keys
+are unavailable through version preview URLs. After deploying, check for `preview URLs: disabled`.
+The regular `workers.dev` URL stays available. Before enabling previews or rolling back, check which session
+keys and storage those versions can use.

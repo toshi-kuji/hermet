@@ -76,11 +76,14 @@ author's text and the reasons; the editor approves a post, and it is an article 
   up when their hour ends.
 - **Who may do what** (`src/manifest.rs`, `src/members.rs`). Writers get the posting pages and form, the editor the
   review page and the approval form: both the pages and the forms are `only_for([…])`. A guest is sent to log in by
-  both; another member type gets 403 from both, and the handler is not called. The editor is
-  whoever logs in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
+  both; another member type gets 403 from both, and the handler is not called. To start an editor session,
+  log in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
   the name is not in the repository). `EDITOR_NAME` is not stored in the session or shown in the header: the editor is
   shown as `(editor)`, a label `valid_name` does not accept for writers. The login takes only a name, so whoever knows it is the editor: enough for a
   demo, not for a real site. An editor is not a writer.
+  Changing or removing `EDITOR_NAME` affects future logins. Existing editor sessions keep their review and approval
+  rights until logout, expiry (7 days) or revocation. To withdraw access sooner, a site based on this demo can call
+  `revoke_user` for the fixed user ID `editor` from an authorized handler. The demo has no such handler.
 
 - **Who an author is** (`src/api/auth.rs`). The login still takes only a name, so the name cannot be the owner: a
   writer's user ID is 128 random bits made at login, and the name is only shown. Two browsers that enter the
@@ -230,6 +233,10 @@ What the checks saw:
   Safari not checked.
 
 ## Set up and deploy
+
+This sample sets `.preview_urls(false)` in `cloudflare.rs` to keep older Worker versions with earlier session keys off preview URLs.
+After deploying, check for `preview URLs: disabled`. The regular `workers.dev` URL stays available.
+Before enabling previews or rolling back, check which keys and storage those versions can use.
 
 1. Create the storage (outside Hermet: it binds storage that exists, it does not create it): a D1 database,
    and a KV namespace for sessions. Their IDs go in `cloudflare.rs`. (The demo's database is still called
