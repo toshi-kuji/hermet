@@ -25,7 +25,7 @@ use hermet_syntax::{
     sha256,
 };
 
-use crate::{json::Json, target::ServiceWorker};
+use crate::{json::Json, prerender::indexed_file, target::ServiceWorker};
 
 /// The URL the Service Worker is served at. Its place decides the widest scope it can have (`/`).
 pub const SCRIPT_URL: &str = "/sw.js";
@@ -324,9 +324,8 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         return Err(format!("{SCRIPT_URL} is already there (written by the render program, the assembly or public/). The site declares a Service Worker (Config::service_worker), and Hermet writes {SCRIPT_URL} itself: remove that file"));
     }
     let headers_file = out.join("_headers");
-    let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
-    let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
     let ServiceWorker::Scope(scope) = declared else {
+        let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
         fs::write(out.join(SCRIPT_FILE), worker_js("removed", "removed", None, &[], &Stored::default())).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
         push_rule(&mut headers, &script_rule());
         fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
@@ -339,6 +338,15 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     if !files.iter().filter_map(|rel| served_url(rel)).any(|url| url.starts_with(scope.as_str())) {
         return Err(format!("no generated page is under the scope {scope} of the Service Worker, so it would store nothing: check the scope given to Config::service_worker (ServiceWorker::removed() is the declaration that takes a Service Worker away)"));
     }
+    let mut public_files = Vec::new();
+    if public.is_dir() {
+        crate::prerender::walk(public, public, &mut public_files)?;
+    }
+    let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
+    let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
+    let out_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let public_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
+
     // Every generated page registers the Service Worker, in the scope or not
     let script = registration_script(scope);
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
@@ -361,7 +369,13 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     headers = map_page_rules(&headers, &all, &|name, value| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, &hash)));
 
     // The pages under the scope, and the files they need that are in the output or in the public directory
-    let read = |rel: &str| fs::read(out.join(rel)).or_else(|_| fs::read(public.join(rel))).ok();
+    // Use the path from the matching directory's index for every read, including indirect references.
+    let read = |rel: &str| {
+        let path = indexed_file(rel, &out_set)
+            .map(|name| out.join(name))
+            .or_else(|| indexed_file(rel, &public_set).map(|name| public.join(name)))?;
+        fs::read(path).ok()
+    };
     let current_index = HeaderIndex::new(&current_headers);
     let headers_index = HeaderIndex::new(&headers);
     let mut stored = Stored::default();
@@ -408,7 +422,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         let sum = hex(&sha256(bytes));
         // A hash in the name counts for a file the build wrote. One in the output was placed by the render program or the
         // assembly: there it counts only when it is the hash of the contents (the JS a render package writes with its pages)
-        let hashed = hashed_name(rel) && (!out.join(rel).exists() || names_its_contents(rel, &sum));
+        let hashed = hashed_name(rel) && (indexed_file(rel, &out_set).is_none() || names_its_contents(rel, &sum));
         hash_input.push_str(&format!("{} /{rel} {sum}\n", if hashed { "hashed" } else { "fixed" }));
         if hashed { &mut stored.hashed } else { &mut stored.fixed }.push((format!("/{rel}"), sum));
     }
@@ -981,6 +995,31 @@ mod tests {
     }
 
     const CSP: &str = "default-src 'none'; script-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+
+    #[test]
+    fn only_public_assets_are_stored_including_indirect_references() {
+        let (out, public) = site("asset-index", CSP);
+        fs::write(public.join("_redirects"), "/a /b 301\n").unwrap();
+        fs::write(out.join("search.js"), "export default []").unwrap();
+        fs::write(public.join("日.png"), "image").unwrap();
+        fs::write(public.join("poster.png"), "poster").unwrap();
+        fs::write(public.join("app.css"), "body { background: url(/_headers) }").unwrap();
+        fs::write(out.join("app.webmanifest"), r#"{"icons":[{"src":"/_redirects"},{"src":"/%E6%97%A5.png"}]}"#).unwrap();
+        fs::write(out.join("docs/a/index.html"), r#"<html><head>
+            <link rel="stylesheet" href="/app.css"><link rel="manifest" href="/app.webmanifest">
+            <script type="importmap">{"imports":{"index":"../../search.js","unused":"/_headers"}}</script>
+            </head><body><video poster="/_redirects"></video><video poster="../../poster.png"></video>
+            <img src="/static%2Fimg/a.0123456789abcdef.png"></body></html>"#).unwrap();
+        fs::write(out.join("docs/b/index.html"), "<html><head></head><body></body></html>").unwrap();
+        let result = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let Applied::Stores { files, .. } = result else { panic!("expected files") };
+        let js = fs::read_to_string(out.join(SCRIPT_FILE)).unwrap();
+        for rel in ["search.js", "poster.png", "app.css", "app.webmanifest", "日.png"] {
+            assert!(js.contains(&format!("\"/{rel}\"")), "{rel}");
+        }
+        assert_eq!(files, 5);
+        let _ = fs::remove_dir_all(out.parent().unwrap());
+    }
 
     #[test]
     fn static_generation_writes_the_service_worker() {
