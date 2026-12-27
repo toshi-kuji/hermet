@@ -6,12 +6,11 @@
 //   this version is not installed (the current version keeps serving its stored pages). Activate right away
 // - activate: delete only this guide's old version caches (hermet-guide-...) and the caches of the current site being migrated from
 //   (pages-v1, static-v1). Cache Storage is shared by the whole origin, so other caches are left alone. Take control of open pages
-// - navigation: handle only the generated pages (PAGES). Serve from this version's cache when present (pages change only on
-//   deploy, and every deploy changes the version). Otherwise fetch from the network and store it if storable. Offline with no cache
-//   entry, return a browser error. URLs not in PAGES (search results etc.) bypass the Service Worker and are not stored
+// - navigation: ask the network for each generated page, including when a copy is stored. Honor redirects and HTTP errors.
+//   Only if fetch fails, use the copy saved at install time. Other URLs (search results etc.) bypass the Service Worker.
 //
-// Only same-origin, non-redirected 200 HTML responses are stored (production sits behind Cloudflare Access; this keeps the
-// login screen shown after a session expires from being stored as a page. Same condition as the current site's sw.js).
+// Only same-origin, non-redirected 200 HTML responses are stored. An offline copy can still be read after the
+// visitor's Cloudflare Access session expires. Use this only for pages that may remain available offline.
 
 const VERSION = "__HERMET_GUIDE_SW_VERSION__";
 const PAGES = __HERMET_GUIDE_SW_PAGES__;
@@ -59,16 +58,12 @@ self.addEventListener("fetch", (event) => {
 });
 
 async function navigate(req, url) {
-  const cache = await caches.open(CACHE);
-  const key = new URL(url.pathname, url.origin).href;
-  const hit = await cache.match(key);
-  if (hit) return hit;
   try {
-    const res = await fetch(req);
-    if (isStorable(res)) await cache.put(key, res.clone());
-    return res;
+    return await fetch(req);
   } catch {
-    return Response.error();
+    const key = new URL(url.pathname, url.origin).href;
+    const hit = await (await caches.open(CACHE)).match(key);
+    return hit || Response.error();
   }
 }
 
