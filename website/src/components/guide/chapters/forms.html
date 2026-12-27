@@ -269,7 +269,8 @@
 <li>Tag the page: <code>.cache(Cache::Ttl(300)).tags(|p| vec![format!("product-{}", p.get("id").unwrap_or_default())])</code></li>
 <li>In the form or API that changed the data, purge by that tag: <code>ctx.purge(&amp;[Purge::Tag(…)])</code></li>
 </ol><ul>
-<li>There are four kinds: <code>Purge::Page</code> (that page), <code>Purge::Tag</code>, <code>Purge::Prefix</code> (paths that start with it), and <code>Purge::Everything</code> (everything).</li>
+<li>There are four kinds: <code>Purge::Page</code> (the page at that URL, including equivalent URL spellings), <code>Purge::Tag</code>, <code>Purge::Prefix</code> (paths that start with it), and <code>Purge::Everything</code> (everything).</li>
+<li>For example, <code>Purge::Page</code> for <code>/tags/a|b</code> also clears <code>/tags/a%7Cb</code>. The two spellings share a purge tag even if you use them for different fixed routes. Their cached responses stay separate. <code>Purge::Prefix</code> still matches by prefix.</li>
 <li>Purge is limited to 5 calls per minute, with a burst allowance of 25. When you reach the limit, the result of <code>ctx.purge</code> tells you that the purge was rate-limited.</li>
 <li>A purge can take from a few seconds to over ten seconds to reach every data center. Locally, in <code>hermet dev</code>, a stand-in removes the entries at once (with no rate limit). Purge does nothing in <code>wrangler dev</code>.</li>
 <li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>) and queue consumers (<code>context::Queue</code>) can purge the cache. A scheduled job (<code>context::Cron</code>) records what to purge with <code>ctx.purge_later</code>, and the purge happens later in the same run. Server Islands and GET APIs cannot purge, so following a link never purges the cache.</li>
