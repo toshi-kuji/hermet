@@ -21,6 +21,7 @@ pub fn site() -> Site {
 fn worker(name: &str, from: &str, db: bindings::D1Binding, sessions: bindings::KvBinding) -> Worker {
     Worker::new(name)
         .compatibility_date("2026-11-13")
+        .preview_urls(false)
         .env(MAIL, bindings::send_email().allowed_sender_addresses([from]))
         .env(DB, db)
         .env(SESSIONS, sessions)

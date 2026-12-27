@@ -4286,7 +4286,7 @@ hermet check --deploy                   # can mode default be deployed with herm
 hermet deploy                           # builds and deploys mode default's Worker; prints the workers.dev URL on success
 printf '%s' "$VALUE" | hermet secret put ADMIN_NAME   # set secrets after the first deploy
 hermet session-key add                  # a new key for the cookies of sessions; the sessions there are go on (see "The session cookie and the session keys")
-hermet session-key remove 1             # take an older key away: the sessions signed with it end
+hermet session-key remove 1             # the new Worker version stops accepting cookies signed with key 1
 
 # Deploying another mode: mode dev in examples/shop/cloudflare.rs (a developer's own copy)
 sh tools/dev-env.sh alice          # once only (name: lowercase letters, digits, and -, up to 32 characters): creates one D1 database (loaded with the files of db/migrations/DB) and a KV namespace through the API
