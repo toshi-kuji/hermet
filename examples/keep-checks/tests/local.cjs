@@ -25,7 +25,8 @@ const build = request(base, "/build");
 check("GET /build answers which build this is (none named here)", build.status === 200 && build.body === '""', `${build.status} ${build.body}`);
 
 const before = { kept: get("/kept"), timed: get("/timed"), framed: get("/framed") };
-const purge = request(base, "/purge", "POST");
+check("POST /purge refuses a wrong key", request(base, "/purge", "POST").status === 403);
+const purge = request(base, "/purge", "POST", "local");
 check("POST /purge: Purge::Page(/kept) is done", purge.status === 200 && purge.body === '"Done"', `${purge.status} ${purge.body}`);
 const after = { kept: get("/kept"), timed: get("/timed"), framed: get("/framed") };
 check("the kept page is rendered again after its purge", after.kept.cache === "MISS" && after.kept.made !== before.kept.made, `${before.kept.made} -> ${after.kept.cache} ${after.kept.made}`);

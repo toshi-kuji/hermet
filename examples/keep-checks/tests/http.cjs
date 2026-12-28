@@ -2,10 +2,17 @@
 // the machine), and the parts of an answer the checks read.
 const { execFileSync } = require("child_process");
 
-function request(base, path, method = "GET") {
-  const args = ["-sS", "-i", "-H", "accept-encoding: identity", "-H", "sec-fetch-site: same-origin", "-X", method, base + path];
-  if (method === "POST") args.push("-H", "content-type: application/json", "--data", "{}");
-  const out = execFileSync("curl", args, { encoding: "utf8" }).replace(/^HTTP\/[\d.]+ 200 Connection established\r\n(?:.*\r\n)*?\r\n/i, "");
+const stop = require("node:worker_threads").workerData?.stop || new Int32Array(new SharedArrayBuffer(4));
+
+function checkStop() {
+  if (Atomics.load(stop, 0)) throw new Error("Interrupted");
+}
+
+function request(base, path, method = "GET", key = "") {
+  checkStop();
+  const args = ["-q", "-sS", "--max-time", "30", "-i", "-H", "accept-encoding: identity", "-H", "sec-fetch-site: same-origin", "-X", method, base + path];
+  if (method === "POST") args.push("-H", "content-type: application/json", "--data-binary", "@-");
+  const out = execFileSync("curl", args, { encoding: "utf8", input: JSON.stringify(key) }).replace(/^HTTP\/[\d.]+ 200 Connection established\r\n(?:.*\r\n)*?\r\n/i, "");
   const split = out.indexOf("\r\n\r\n");
   const head = out.slice(0, split);
   const body = out.slice(split + 4);
@@ -27,6 +34,6 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "OK  " : "FAIL"} ${name}${detail ? ` | ${detail}` : ""}`);
 }
 
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const sleep = (ms) => Atomics.wait(stop, 0, 0, ms);
 
-module.exports = { request, check, sleep, failures: () => failed };
+module.exports = { request, check, sleep, checkStop, failures: () => failed };

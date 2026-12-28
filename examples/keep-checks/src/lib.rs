@@ -116,8 +116,12 @@ mod gate {
         Ok(option_env!("KEEP_CHECK_BUILD").unwrap_or(""))
     }
 
-    /// `POST /purge` → purges `/kept` and answers the outcome.
-    pub async fn purge(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<String>, Reject> {
+    /// Only the test runner can purge the deployed page. Refuse requests even before the secret is set.
+    pub async fn purge(ctx: context::ApiPost, body: ApiBody) -> Result<Json<String>, Reject> {
+        let key = ctx.bindings().secret("KEEP_CHECK_PURGE").map_err(|_| Reject::Forbidden)?;
+        if key.is_empty() || body.json::<String>()? != key {
+            return Err(Reject::Forbidden);
+        }
         let page = Url::local("/kept").ok_or(Reject::BadRequest)?;
         let outcome = ctx.purge(&[Purge::Page(page)]).await?;
         Ok(Json::new(format!("{outcome:?}")))
