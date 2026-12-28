@@ -33,7 +33,7 @@
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/rooms"><code>examples/rooms</code></a></td>
-<td data-label="When to read it">Rooms on a WebSocket route. Read it when a page should show what others do as it happens: the route with the three types of its messages, the function that chooses the room, the callbacks that run in the room and keep its last words, a Client Island that opens the connection and opens it again when it ends, and a form whose handler sends to a room.</td>
+<td data-label="When to read it">Rooms on a WebSocket route. Read it when a page should show what others do as it happens: the route with the three types of its messages, the function that chooses the room, the callbacks that run in the room and keep its last words, a Client Island that opens the connection and opens it again when it ends, and a form whose handler sends to a room. The form and WebSocket handshakes have separate request limits. These limits do not cap open connections or messages sent over them.</td>
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/languages"><code>examples/languages</code></a></td>
@@ -41,7 +41,7 @@
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/login"><code>examples/login</code></a></td>
-<td data-label="When to read it">Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailLogin</code>), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only.</td>
+<td data-label="When to read it">Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailLogin</code>), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only. The sample gives each form its own hourly limit so visitors can still enter the last code they requested.</td>
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base"><code>examples/knowledge-base</code></a></td>
@@ -53,7 +53,7 @@
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/shop"><code>examples/shop</code></a></td>
-<td data-label="When to read it">A shop sample: product list, product pages, cart, members-only pages, offers by member type, and login. Read it when you want to see Server Islands and Client Islands used together.</td>
+<td data-label="When to read it">A shop sample: product list, product pages, cart, members-only pages, offers by member type, and login. Read it to see how Server Islands and Client Islands work together. The shop keeps the six most recent distinct products per shopper and shows up to five besides the current product.</td>
 </tr>
 <tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/law"><code>examples/law</code></a></td>
