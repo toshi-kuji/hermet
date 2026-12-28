@@ -26,7 +26,8 @@ Only the proposal job on main can push and open a PR. In **Settings → Actions 
 General → Workflow permissions**, the repository must allow GitHub Actions to
 create pull requests. If creation failed after the push, rerun the failed job.
 It reuses an identical tree and refuses to overwrite other changes. An existing
-PR for that release, even a closed one, suppresses a second proposal.
+PR, even a closed one, suppresses a second proposal only if it comes from the
+same release branch in this repository and targets `main`.
 
 After opening a PR the updater dispatches **CI** only on the proposal branch.
 The dispatch job verifies the branch name and commit before starting CI.
