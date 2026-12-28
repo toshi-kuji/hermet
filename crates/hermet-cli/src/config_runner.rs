@@ -14,9 +14,9 @@
 //!   dependencies resolve to (`cargo metadata`: the site's package, then its dependency graph, so its `Cargo.lock`), so
 //!   `hermet check` and `build.rs` evaluate with the same code, whether the site takes Hermet from a path or from git.
 //!   Another member of the same workspace, with another `hermet-config` or the only one, does not matter.
-//! - **No Cloudflare credentials.** `cloudflare.rs` is the site's code. Like every child process of the CLI, cargo and the
-//!   runner are started without `CLOUDFLARE_*` and the legacy `CF_*` credentials, so the configuration cannot read the
-//!   deploy token (and so `ctx.require_env` cannot see those names).
+//! - **Filtered environment.** Cargo and the runner do not inherit `CLOUDFLARE_*` or the legacy `CF_*` credentials,
+//!   so `ctx.require_env` cannot see those names. This filter does not isolate processes. Even `deploy --no-build`
+//!   evaluates the site's `cloudflare.rs`, which must be trusted.
 
 use std::{
     fs,

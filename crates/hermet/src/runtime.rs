@@ -2569,7 +2569,9 @@ pub struct WithPage;
 ///    and the browser is sent (303) to the second page, with a cookie that holds the request's ID. An address that is
 ///    not one shows the site's page again (422). A field `next` (a same-site path) is where the visitor goes after
 ///    logging in, in place of `then`.
-/// 2. `POST` to the second form with `code`: the right code ends the request, the site's function says who the address
+/// 2. `POST` to the second form with `code`: at the hourly client limit the response is plain text
+///    (`429 Too Many Requests` with `Retry-After`). No try is used and the site's page is not rendered.
+///    Otherwise the right code ends the request, the site's function says who the address
 ///    is, a session starts (`sessions().start`), and the browser is sent to `next` or `then`. A wrong code shows the
 ///    site's page again (422, [`crate::CodeRefused::Wrong`]); when there is no code to answer any more, the page says so
 ///    ([`crate::CodeRefused::Gone`]).
@@ -3072,6 +3074,19 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     let secret = login_secret(&flow, &deps)?;
     let key = crate::login_request_key(&id);
     let db = deps.bindings.d1(flow.db)?;
+    // Reserve a place before counting an answer. A refusal must not spend one of the request's five tries.
+    // Concurrent checks share the same allowance. Only a wrong answer keeps its place.
+    let now = now_secs();
+    let hour = crate::ExactWindow::at(now, crate::Per::Hour);
+    let client_key = format!("hermet login wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"));
+    let limit = crate::Limit::exact(flow.db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
+    // Release in the original window even if the hour changes during verification.
+    let release = db.prepare("UPDATE hermet_limits SET count = count - 1 WHERE period = ?1 AND window = ?2 AND key = ?3 AND count > 0")
+        .bind(&[JsValue::from(hour.period as f64), JsValue::from(hour.window as f64), JsValue::from(crate::limit_key_hash(&client_key))])?;
+    if let Some(seconds) = login_limit_at(&deps, limit, &client_key, now).await? {
+        return Err(Reject::RetryAfter(seconds));
+    }
+
     // The answer is counted before it is compared, in the statement that checks the number
     let results = db
         .batch(vec![
@@ -3082,13 +3097,19 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
         .map_err(|e| login_d1_error(&e))?;
     let tried: Option<Tried> = results.first().map(|r| r.results::<Tried>()).transpose()?.and_then(|rows| rows.into_iter().next());
     let answer: Option<Answer> = results.get(1).map(|r| r.results::<Answer>()).transpose()?.and_then(|rows| rows.into_iter().next());
+    let release_error = |e: Error| {
+        console_error!("login: cannot release the client reservation in {}: {e}", flow.db.name());
+        Reject::Unavailable
+    };
     let Some(tried) = tried else {
+        release.run().await.map_err(release_error)?;
         // Unknown, over, or out of answers. Nothing is removed here: an answer that was let in may still be on its
         // way to the statement that uses the request, and the last answer let in removes it (a request that is over
         // goes at the next sweep)
         return Err(refused(crate::CodeRefused::Gone));
     };
     let Some(answer) = answer else {
+        release.run().await.map_err(release_error)?;
         // A request with nothing to compare with cannot be answered
         login_drop(&db, &key).await;
         return Err(refused(crate::CodeRefused::Gone));
@@ -3096,11 +3117,10 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
 
     let want = crate::login_mac(&secret, &key, crate::LOGIN_KIND_CODE, &typed);
     if !crate::constant_time_eq(want.as_bytes(), answer.mac.as_bytes()) {
-        // A wrong code counts for the address and for the client, in each hour. Both are counted, whatever the first says
+        // Keep the client's place and count the wrong code for the address as before.
         let address_key = format!("hermet login wrong code for {}", tried.address);
-        let client_key = format!("hermet login wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"));
-        let (for_address, for_client) = login_wrong_passes(&deps, flow.db, &address_key, &client_key).await?;
-        if tried.tries >= crate::LOGIN_CODE_TRIES || !for_address || !for_client {
+        let over = login_limit_at(&deps, limit, &address_key, now).await?;
+        if tried.tries >= crate::LOGIN_CODE_TRIES || over.is_some() {
             login_drop(&db, &key).await;
             console_warn!("login: a code was removed after wrong codes");
             return Err(refused(crate::CodeRefused::Gone));
@@ -3110,7 +3130,11 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
 
     // The right code. The request is used by the statement that removes it: of two at once, one gets it
     let results = db
-        .batch(vec![db.prepare(crate::LOGIN_USE_SQL).bind(&[JsValue::from(key.as_str())])?, db.prepare(crate::LOGIN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key.as_str())])?])
+        .batch(vec![
+            db.prepare(crate::LOGIN_USE_SQL).bind(&[JsValue::from(key.as_str())])?,
+            db.prepare(crate::LOGIN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key.as_str())])?,
+            release,
+        ])
         .await
         .map_err(|e| login_d1_error(&e))?;
     let used = results.first().map(|r| r.results::<Used>()).transpose()?.unwrap_or_default();
@@ -3129,23 +3153,12 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
 
-/// Counts a wrong code under the address and client keys in the hour, in one D1 batch. `false`: that key's hour
-/// number was used up before this one. An error of D1 refuses the request (503): a count that cannot be taken must
-/// not let guesses pass uncounted.
-async fn login_wrong_passes(deps: &Deps, db: crate::D1, address_key: &str, client_key: &str) -> std::result::Result<(bool, bool), Reject> {
-    match exact_passes_many(&deps.bindings.env, crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour), &[address_key, client_key]).await {
-        Ok(outcomes) => match outcomes.as_slice() {
-            [for_address, for_client] => Ok((for_address.is_none(), for_client.is_none())),
-            _ => {
-                console_error!("login: wrong codes cannot be counted in {}: D1 answered {} results for 2 keys", db.name(), outcomes.len());
-                Err(Reject::Unavailable)
-            }
-        },
-        Err(e) => {
-            console_error!("login: wrong codes cannot be counted in {}: {e}", db.name());
-            Err(Reject::Unavailable)
-        }
-    }
+// Use the same clock reading for both counters and for the release on success.
+async fn login_limit_at(deps: &Deps, limit: crate::Exact, key: &str, now: u64) -> std::result::Result<Option<u32>, Reject> {
+    exact_passes_at(&deps.bindings.env, limit, key, now).await.map_err(|e| {
+        console_error!("login: wrong codes cannot be counted in {}: {e}", limit.db().name());
+        Reject::Unavailable
+    })
 }
 
 /// Removes a request and what answers it. A failure is logged and not passed on: the request ends at its time anyway.
@@ -9400,13 +9413,12 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, keys: &[&str], include_
 /// Each entry in the returned vector corresponds to the key at the same index: `None` when within the limit,
 /// `Some(seconds)` when the window's number is used up (with the seconds to the window's end). `Err`: D1 did not do it
 /// (no such binding, no table, an error of the database).
-async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Result<Vec<Option<u32>>> {
+async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str], now: u64) -> Result<Vec<Option<u32>>> {
     #[derive(serde::Deserialize)]
     struct Taken {
         #[allow(dead_code)]
         count: u32,
     }
-    let now = now_secs();
     let at = crate::ExactWindow::at(now, exact.per());
     let db_name = exact.db().name();
     let oldest_kept = at.oldest_kept();
@@ -9453,7 +9465,11 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, keys: &[&str]) -> Res
 /// When a window rollover has not yet been swept by this isolate, the take and the removal of old windows go in one
 /// batch; subsequent calls in the same window run only the take. The key is stored as its SHA-256.
 async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Option<u32>> {
-    exact_passes_many(env, exact, &[key]).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
+    exact_passes_at(env, exact, key, now_secs()).await
+}
+
+async fn exact_passes_at(env: &Env, exact: crate::Exact, key: &str, now: u64) -> Result<Option<u32>> {
+    exact_passes_many(env, exact, &[key], now).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
 }
 
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with

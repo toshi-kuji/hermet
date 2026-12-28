@@ -305,7 +305,19 @@ impl Site {
         // A command that stops before it reads standard input closes it: that is not a failure of the test
         let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let out = child.wait_with_output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+        let warning = "hermet: warning: this deploy builds the site";
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let combined = args.first() == Some(&"deploy") && !args.contains(&"--no-build");
+        assert!(!stdout.contains(warning));
+        assert!(!stdout.contains("hermet-test-account-token") && !stderr.contains("hermet-test-account-token"));
+        if !cfg!(target_os = "macos") || !token || !combined {
+            assert!(!stderr.contains(warning));
+        } else if out.status.success() {
+            // A failed deploy may have stopped before reaching the build.
+            assert_eq!(stderr.matches(warning).count(), 1);
+        }
+        (out.status.code(), stdout.into_owned() + &stderr)
     }
 }
 
@@ -399,6 +411,17 @@ fn worker_build_stops_if_the_prerender_manifest_cannot_be_read() {
     assert!(out.contains("clean checkout"), "{out}");
     assert!(!site.0.join("built-with-mode").exists());
     assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn deploy_without_a_token_stops_before_the_build_warning() {
+    let site = Site::new("missing-token", "");
+    let mock = Mock::start();
+    let (code, out) = site.run(&["deploy"], &mock, "", false);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("CLOUDFLARE_API_TOKEN environment variable is not set"));
+    assert!(!site.0.join("built-with-mode").exists());
+    assert!(mock.writes().is_empty());
 }
 
 #[test]
