@@ -19,6 +19,10 @@ if [ -f .dev.vars ] && [ "$(cat .dev.vars)" != "$vars" ]; then
 fi
 echo "$vars" > .dev.vars
 export KB_BASE="http://127.0.0.1:$port" KB_EDITOR=local-editor
+# Only this --fresh default run may seed the publishing checks' full queue.
+if [ "${KB_MODE:-default}" = default ]; then
+  export KB_FRESH_BASE="$KB_BASE"
+fi
 if [ "$#" -eq 0 ]; then
   set -- sh -c 'python3 tests/posting.py "$KB_BASE" && python3 tests/publishing.py "$KB_BASE" && node tests/posting-browser.cjs "$KB_BASE"'
 fi

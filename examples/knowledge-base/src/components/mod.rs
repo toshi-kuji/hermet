@@ -35,6 +35,12 @@ pub struct ArticleRow {
 }
 hermet::template!(ArticleRow, "components/article_row.html");
 
+struct PagerLink {
+    url: Url,
+    label: &'static str,
+}
+hermet::template!(PagerLink, "components/pager_link.html");
+
 pub mod header;
 pub mod post_form;
 pub mod review;
