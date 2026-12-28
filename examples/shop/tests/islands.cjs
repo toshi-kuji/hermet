@@ -1,6 +1,6 @@
 // Server Islands wired in a template (hermet::template!(…, islands { … }); 2026-11-26), in a running Worker,
-// for a logged-in member. For each page it counts each Island's fragment in the response, and the rows the recent Island
-// writes (the table recent_views, read with hermet dev d1) before and after the request:
+// for a logged-in member. For each page it counts each Island's fragment in the response, and the inserts the recent Island
+// makes (the sequence of recent_views, read with hermet dev d1) before and after the request:
 //  1. The product page (public and members-only routes) runs header (the layout's), cart, recommend and recent (the
 //     page's) once each, and recent writes one row per view
 //  2. Other pages do not run recent (no fragment, no row); every framed page gets the layout's header once
@@ -28,34 +28,38 @@ if (!["default", "local-checks"].includes(build)) {
   process.exit(2);
 }
 const store = require("./store.cjs")(base, process.env.HERMET_DEV_MODE || build);
-const rows = () => store.count("SELECT count(*) AS n FROM recent_views");
+// The row count can stay the same when a repeated or older view is removed.
+const sequence = () => store.count("SELECT coalesce(max(seq), 0) AS n FROM recent_views");
 
 (async () => {
-  const login = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: "name=alice&next=%2Fproducts" });
+  const user = store.local ? `islands-${Date.now().toString(36)}` : "alice";
+  const login = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: `name=${user}&next=%2Fproducts` });
   const cookie = login.headers.get("set-cookie").split(";")[0];
+  // The local catalog has six products. Seed an older, repeated view of a seventh to exercise eviction.
+  if (store.local) store.count(`INSERT INTO recent_views (user_id, product_id) VALUES ('${user}', '7'), ('${user}', '7') RETURNING seq AS n`);
   const seen = [];
   for (const path of ["/products/1", "/members/products/2", "/products/3", "/about", "/cart", "/products", "/members"]) {
-    const before = rows();
+    const before = sequence();
     const res = await fetch(base + path, { headers: { cookie, "accept-encoding": "identity" }, redirect: "manual" });
     const body = await res.text();
     const patches = {};
     for (const m of body.matchAll(/<hermet-patch for="([^"]+)"/g)) patches[m[1]] = (patches[m[1]] || 0) + 1;
-    seen.push({ path, status: res.status, patches, recentRows: rows() - before });
+    seen.push({ path, status: res.status, patches, recentRows: sequence() - before });
   }
   // The page with "recent" registered twice, as a guest, a regular member (not allowed) and a VIP (allowed)
   const vipLogin = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: "name=vip&next=%2Fproducts" });
   const vip = vipLogin.headers.get("set-cookie").split(";")[0];
   const twice = {};
   for (const [who, c] of [["guest", null], ["regular", cookie], ["vip", vip]]) {
-    const before = rows();
+    const before = sequence();
     const res = await fetch(base + "/checks/island-twice/1", { headers: { ...(c ? { cookie: c } : {}), "accept-encoding": "identity" }, redirect: "manual" });
     const body = await res.text();
-    twice[who] = { status: res.status, location: res.headers.get("location"), fragments: (body.match(/<hermet-patch for=/g) || []).length, recentRows: rows() - before };
+    twice[who] = { status: res.status, location: res.headers.get("location"), fragments: (body.match(/<hermet-patch for=/g) || []).length, recentRows: sequence() - before };
   }
-  const beforeVip = rows();
+  const beforeVip = sequence();
   const vipProduct = await fetch(base + "/products/4", { headers: { cookie: vip, "accept-encoding": "identity" }, redirect: "manual" });
   const vipProductBody = await vipProduct.text();
-  twice.vipProduct = { status: vipProduct.status, recent: vipProductBody.split('<hermet-patch for="recent"').length - 1, recentRows: rows() - beforeVip };
+  twice.vipProduct = { status: vipProduct.status, recent: vipProductBody.split('<hermet-patch for="recent"').length - 1, recentRows: sequence() - beforeVip };
   const product = seen.filter((s) => s.path.includes("/products/"));
   const others = seen.filter((s) => !s.path.includes("/products/"));
   const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
@@ -85,6 +89,23 @@ const rows = () => store.count("SELECT count(*) AS n FROM recent_views");
     checks.push(["island-twice (default build, as in production): not there, a 404 for a guest, a regular member and a VIP, nothing written", [twice.guest, twice.regular, twice.vip].every((t) => t.status === 404 && t.fragments === 0 && t.recentRows === 0)]);
   }
   checks.push(["the product page is still served to the VIP (recent once, one row)", twice.vipProduct.status === 200 && twice.vipProduct.recent === 1 && twice.vipProduct.recentRows === 1]);
+  // The regular member viewed 1, 2 and 3 above. Revisit 2, then 1. A repeated view becomes the most recent.
+  if (store.local) {
+    const vipBefore = store.count("SELECT count(*) AS n FROM recent_views WHERE user_id = 'vip'");
+    let body;
+    for (const id of [4, 5, 6, 2, 1]) {
+      const res = await fetch(base + "/products/" + id, { headers: { cookie } });
+      body = await res.text();
+    }
+    const recent = body.split('<hermet-patch for="recent"')[1]?.split("</hermet-patch>")[0] || "";
+    const links = [...recent.matchAll(/href="\/products\/(\d+)"/g)].map(m => m[1]);
+    checks.push(
+      ["five most recent other products, newest first", links.join() === "2,6,5,4,3"],
+      ["six distinct products stored, current first and seventh evicted",
+        store.count(`SELECT group_concat(product_id) AS n FROM (SELECT product_id FROM recent_views WHERE user_id = '${user}' ORDER BY seq DESC)`) === "1,2,6,5,4,3"],
+      ["another user's history stays intact", vipBefore > 0 && store.count("SELECT count(*) AS n FROM recent_views WHERE user_id = 'vip'") === vipBefore],
+    );
+  }
   let ng = 0;
   for (const [name, ok] of checks) {
     if (!ok) ng++;

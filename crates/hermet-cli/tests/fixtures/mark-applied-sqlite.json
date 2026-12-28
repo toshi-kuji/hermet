@@ -1,5 +1,5 @@
 {
- "sqlite": "3.53.1",
+ "sqlite": "3.55.0",
  "cases": [
   {
    "name": "a column added later",
@@ -1440,7 +1440,8 @@
     "-- The six sample products (tests/ expect them: product 4 and 6 are out of stock).\nINSERT INTO products (id, name, description, price, in_stock, is_new, sort, details_html) VALUES\n  ('1', 'Roasted coffee beans 200g', 'Dark roast. Roasted after you order.', 1280, 1, 0, 1, '<h2 id=\"c-taste\">Taste</h2><p>A bold, bitter dark roast that <strong>goes well with milk</strong>.</p><ul><li>Origin: Brazil, Colombia</li><li>Roast: dark (full city)</li></ul><p>Also available as <a href=\"/products/3\">decaf</a>.</p>'),\n  ('2', 'Drip bags <pack of 10>', 'Just add hot water. \"Easy\" & aromatic.', 980, 1, 0, 2, '<p>Single-cup <em>drip bags</em>.</p><table><thead><tr><th scope=\"col\">Cups</th><th scope=\"col\">Hot water</th></tr></thead><tbody><tr><td>1 cup</td><td>140 ml</td></tr></tbody></table>'),\n  ('3', 'Decaf 200g', 'A gentle medium roast you can drink at night.', 1380, 1, 1, 3, '<p>Beans with 97% of the caffeine removed.<br>Safe to drink at night.</p>'),\n  ('4', 'Seasonal blend 200g', 'A chocolate-like sweetness for winter.', 1480, 0, 1, 4, '<p>A limited winter blend. Roast: <ruby>medium-dark<rp>(</rp><rt>city+</rt><rp>)</rp></ruby>.</p>'),\n  ('5', 'Stainless steel dripper', 'A fine-mesh dripper that needs no paper filters.', 3200, 1, 0, 5, '<dl><dt>Material</dt><dd>Stainless steel</dd><dt>Size</dt><dd>For 1 to 4 cups</dd></dl><p>See <a href=\"https://example.com/dripper\">the maker site</a> for how to use it.</p>'),\n  ('6', 'Paper filters, 100 pack', 'For 1 to 4 cups.', 420, 0, 0, 6, '');\n",
     "-- User data of the sample shop (carts, recent views): tables of the shop's one database, next to the products.\n-- The site reads and writes them only through Deps (forms, the API, Server Islands). Hermet does not keep a page's load\n-- from naming them: a load gets no session and may only SELECT, and which tables it reads is the site's to get right\n-- (no load of this site reads these; plan chapter 13).\nCREATE TABLE IF NOT EXISTS cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS cart_items_user ON cart_items (user_id, seq);\n\n-- Recently viewed products (a per-user part for measurement V12). One row is written each time a product page is opened.\nCREATE TABLE IF NOT EXISTS recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS recent_views_user ON recent_views (user_id, seq);\n",
     "-- When the cached pages of a sold-out product were last purged because someone tried to add it to the cart\n-- (src/api/cart.rs). Unix seconds; 0 = never. The purge is done at most once a minute per product: one UPDATE both\n-- checks and records it, so a visitor who sends the form again and again causes one purge, and no write after it.\nALTER TABLE products ADD COLUMN sold_out_purged_at INTEGER NOT NULL DEFAULT 0;\n",
-    "-- The column of 0004 is not used any more: the cart form no longer purges (src/api/cart.rs says why), so there is no\n-- purge of its to limit. Applied SQL is not edited: 0004 stays, and this file takes the column away again.\nALTER TABLE products DROP COLUMN sold_out_purged_at;\n"
+    "-- The column of 0004 is not used any more: the cart form no longer purges (src/api/cart.rs says why), so there is no\n-- purge of its to limit. Applied SQL is not edited: 0004 stays, and this file takes the column away again.\nALTER TABLE products DROP COLUMN sold_out_purged_at;\n",
+    "-- Apply the six-product limit to existing histories, including inactive users.\n-- Rank products by their last view, so repeated views occupy only one place.\nDELETE FROM recent_views\nWHERE seq NOT IN (\n    SELECT last_view FROM (\n        SELECT max(seq) AS last_view,\n               row_number() OVER (PARTITION BY user_id ORDER BY max(seq) DESC) AS position\n        FROM recent_views\n        GROUP BY user_id, product_id\n    )\n    WHERE position <= 6\n);\n"
    ],
    "states": [
     [],
@@ -1506,6 +1507,36 @@
      [
       "products",
       "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n, sold_out_purged_at INTEGER NOT NULL DEFAULT 0)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ],
+     [
+      "cart_items",
+      "CREATE TABLE cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "cart_items_user",
+      "CREATE INDEX cart_items_user ON cart_items (user_id, seq)"
+     ],
+     [
+      "recent_views",
+      "CREATE TABLE recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "recent_views_user",
+      "CREATE INDEX recent_views_user ON recent_views (user_id, seq)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n)"
      ],
      [
       "hermet_purge_queue",
