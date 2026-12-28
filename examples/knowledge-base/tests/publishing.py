@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Review and publishing, on the sample served by hermet dev with local storage: run it with `sh tests/local.sh`
 # (python3 tests/publishing.py [base URL], with KB_EDITOR the editor's name there). Not for the public demo: it writes
-# sessions, one post, and the article it becomes, and the demo's list would show that article.
+# sessions, posts and an article. The local run also fills the review queue.
 #  1. A writer sends a post: it is submitted, and no page or search shows it
 #  2. Only the editor gets the review page and the approval form: a guest, a writer and a sample author are refused
 #     (the page and the form both send a guest to log in and answer the others 403, from the Gate)
@@ -9,7 +9,7 @@
 #  4. Approval publishes at once: the article page, the list, the tag's page and the search show it (the pages were
 #     cached before the approval, so this also checks the purge); the author's CSV says published
 #  5. Approving again changes nothing; an ID that is not one is 400
-import json, os, re, subprocess, sys, tempfile, time, uuid
+import html, json, os, re, subprocess, sys, tempfile, time, uuid
 B = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8790"
 ng = 0
 # A page from the Shared Renderer's cache: in production Cloudflare's, under hermet dev its local stand-in
@@ -43,7 +43,10 @@ def login(name):
     s, h, b = req("/login", "POST", FORM, urlencode({"name": name, "next": "/"}), jar)
     assert s == 303, (name, s)
     return jar
-def post(jar, title, body, summary="A summary.", tags="cache", headers=FORM):
+# Give this script its own local counter so the browser and posting checks can share one Worker.
+fresh = B == os.environ.get("KB_FRESH_BASE") and B == "http://127.0.0.1:8790"
+WRITER_HEADERS = FORM + ["cf-connecting-ip: 192.0.2.4"] if fresh else FORM
+def post(jar, title, body, summary="A summary.", tags="cache", headers=WRITER_HEADERS):
     return req("/posts/new", "POST", headers, urlencode({"title": title, "summary": summary, "body": body, "tags": tags}), jar)
 def split(body):
     shared, _, rest = body.partition("<hermet-patch for=")
@@ -67,12 +70,15 @@ tag = f"check-{mark}"
 def search(words):
     s, h, b = req("/api/search?" + urlencode({"q": words}), headers=SAME)
     return [r["title"] for r in json.loads(b)["results"]] if s == 200 else None
+def reject(jar, post_id, page=1):
+    return req("/review/reject", "POST", FORM, urlencode({"id": post_id, "page": page}), jar)
 def approve(jar, post_id):
     return req("/review/approve", "POST", FORM, urlencode({"id": post_id}), jar)
 
 # 1. A writer sends a post
 writer, alice = login("nori"), login("alice")
-s, h, b = post(writer, title, "The body of the check post.\n\nA second paragraph.", "A post sent by tests/publishing.py.", tag)
+body = f"The body of the check post.\n\nA second paragraph. <b>{mark}</b> & text"
+s, h, b = post(writer, title, body, "A post sent by tests/publishing.py.", tag)
 rows = csv_rows(writer)
 check("the writer's post is saved and submitted", s == 303 and h.get("location") == "/posts/saved" and rows is not None and len(rows) == 1 and f",{title},submitted,," in rows[0], f"{s} {rows}")
 # Put the list and the tag's page in the cache before the approval
@@ -101,6 +107,9 @@ fragment = patches.get("review", "")
 found = re.search(r'data-post="(\d+)">\s*<p class="row-title">' + re.escape(title), fragment)
 check("the editor's review page: the post is in the Island's fragment, with its approval form, and not in the shared HTML",
       s == 200 and found is not None and 'action="/review/approve"' in fragment and mark not in shared, f"{s} in fragment={mark in fragment} in shared={mark in shared}")
+check("the editor sees the whole body as text before the two decisions",
+      body not in b and html.escape(body) in fragment and
+      'action="/review/approve"' in fragment.partition(html.escape(body))[2] and 'action="/review/reject"' in fragment.partition(html.escape(body))[2])
 check("the header gives the editor the Review link, and no New post", 'href="/review"' in patches.get("header", "") and "/posts/new" not in patches.get("header", ""), "")
 check("the header shows the fixed (editor) display field", "<strong>(editor)</strong>" in patches.get("header", ""), patches.get("header", ""))
 admin_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".hermet", "dev", "default", "admin.json")
@@ -149,6 +158,60 @@ check("the review page no longer lists it", mark not in req("/review", jar=edito
 s, h, b = approve(editor, post_id)
 check("approving the same post again: 303, and still one article", s == 303 and search(mark) == [title], f"{s} {search(mark)}")
 check("an ID that is not one: 400", approve(editor, "abc")[0] == 400 and approve(editor, "")[0] == 400, "")
+
+# 6. A stale rejection must leave published posts and drafts alone.
+check("rejecting an invalid ID returns 400", reject(editor, "abc")[0] == 400)
+check("a published post stays in the CSV and on the site", reject(editor, post_id)[0] == 303 and csv_rows(writer) == rows and search(mark) == [title])
+if fresh:
+    before = csv_rows(alice)
+    check("a draft stays in its author's CSV", reject(editor, 4)[0] == 303 and csv_rows(alice) == before)
+    # Reach both storage limits without making hundreds of HTTP submissions. Keep the fixtures
+    # before the real posts so the last page tests entries beyond the old first 100.
+    def seed(sql):
+        subprocess.run([os.environ.get("HERMET", "hermet"), "dev", "d1", "DB", sql], cwd=os.path.join(os.path.dirname(__file__), ".."), check=True, stdout=subprocess.DEVNULL)
+    def review(page):
+        return split(req(f"/review?page={page}", jar=editor)[2])[1].get("review", "")
+    saved = [post(writer, f"Waiting {i}", "Pending body")[0] for i in range(5)]
+    check("the writer submits five posts", saved == [303] * 5, str(saved))
+    waiting = [row for row in csv_rows(writer) if ",submitted," in row]
+    target = waiting[0].split(",")[0]
+    check("the sixth submission reaches the author's limit", len(waiting) == 5 and "already have 5 drafts" in post(writer, "Sixth", "Pending body")[2])
+    check("only the editor can reject", [reject(jar, target)[0] for jar in (None, writer, alice)] == [303, 403, 403])
+    seed(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 500)
+            INSERT INTO posts (id,author,title,status,updated_at)
+            SELECT 1000+i,'fixture-{mark}','Test '||i,'submitted','2000-01-01' FROM n
+            LIMIT (SELECT 500-count(*) FROM posts WHERE status <> 'published')""")
+    other = login("newwriter")
+    s, _, b = post(other, "One too many", "Pending body")
+    check("the site stops at 500 unpublished posts", s == 422 and "at most 500 drafts" in b and csv_rows(other) == [])
+    first, second, last = review(1), review(2), review(25)
+    ids = lambda fragment: re.findall(r'data-post="(\d+)"', fragment)
+    check("two pages in stable order with links both ways", ids(first) + ids(second) == list(map(str, range(1001, 1041))) and
+          'href="/review?page=2">Next' in first and 'href="/review">Previous' in second and 'href="/review?page=3">Next' in second)
+    check("the last page includes the writer's post and has no Next link", target in ids(last) and 'name="page" value="25"' in last and ">Next</a>" not in last)
+    s, h, _ = reject(editor, target, 25)
+    check("rejection returns to the same page, removes the post and publishes nothing",
+          s == 303 and h.get("location") == "/review?page=25" and target not in ids(review(25)) and len(csv_rows(writer)) == 5 and search("Waiting") == [])
+    check("repeated decisions cannot restore a rejected post", reject(editor, target)[0] == 303 and approve(editor, target)[0] == 303 and search("Waiting") == [])
+    check("a single rejection frees both slots", post(writer, "Replacement", "Pending body")[0] == 303 and post(other, "Still full", "Pending body")[0] == 422)
+    seed(f"DELETE FROM posts WHERE id BETWEEN 1001 AND 1500 AND author='fixture-{mark}' AND status='submitted'")
+    check("an empty page after a decision has a way back", 'href="/review">First page' in review(25))
+
+    # hermet dev counts in fixed minutes. Repeat with a fresh test IP if the clock rolled over.
+    for attempt in range(2):
+        headers = FORM + [f"cf-connecting-ip: 192.0.2.{attempt+1}"]
+        minute = int(time.time()) // 60
+        statuses = [post(writer, "", "text", headers=headers)[0] for _ in range(30)]
+        s, h, _ = post(other, "New author", "text", headers=headers)
+        if minute == int(time.time()) // 60:
+            break
+    check("the posting limit follows the IP across authors", statuses == [422] * 30 and s == 429 and h.get("cache-control") == "no-store" and csv_rows(other) == [])
+    check("a different IP can post", post(other, "New author", "text", headers=FORM + ["cf-connecting-ip: 192.0.2.3"])[0] == 303)
+    for jar in (writer, other):
+        for row in csv_rows(jar):
+            if ",submitted," in row:
+                reject(editor, row.split(",")[0])
+    os.remove(other)
 
 for jar in (writer, alice, editor): os.remove(jar)
 print(f"{'FAILED' if ng else 'passed'}: {ng} NG")

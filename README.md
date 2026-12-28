@@ -622,13 +622,14 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
       mod.rs
       layout.html                      directly in components/, named layout*: the layout layer
       article_row.html                 used by the home page and by tag_listing
+      pager_link.html                  used by tag_listing and review
       search.html, next_field.html     Client Islands
       header.rs                        a Server Island
       header/                          its parts
         guest.html, logged_in.html, new_post.html, review.html
       tag_listing.rs, tag_listing.html     rendered by the Shared Renderer and by a Server Island
       tag_listing/
-        pager_link.html, empty.html, empty_back.html
+        empty.html, empty_back.html
       post_form.rs, post_form.html         rendered by the Shared Renderer and by a Server Island
       post_form/
         notice.html, error.html
@@ -4004,14 +4005,14 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (23 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
+| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (24 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
 | Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
 | Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
 | Each user's posts as CSV (`Api::get(logged_in(…), …)`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
 | A tag's pages (`/tags/{tag}`): the default view cached by the Shared Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/reading.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
 | Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
-| Posting, review and publishing: a writer's form (an input that fails comes back with its text and reasons), the editor's approval that writes the article and purges the cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage (2026-11-29; the cached page and the purge on its stand-in): CI (the first two), local. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
+| Posting, review and publishing: a posting limit per connecting IP, a writer's form that returns invalid input with reasons, paginated review of full submissions, rejection that frees space, approval that writes the article and purges cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage and stand-ins for caching, purge and rate limiting, in CI (the first two) and locally. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
 | A POST API at `logged_in(…)`, and a POST API and a GET API at `only_for(…)`: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-12-23) |
 | A text and a file at `logged_in(…)` and `only_for(…)`: 401 for a guest, 403 for another member type, 200 for the right one, for a GET, a HEAD and a Range request; the handler not called for what is refused; never cached. `None`: 200 with `null` for JSON, 404 for a text and a file | the same | the same | `hermet dev` with local storage: CI, local (2026-12-23) |
 | Its tables and sample data, with `hermet d1 migrate` | `db/migrations/DB/` | `--plan` before and after applying | Production, by hand (2026-11-28) |

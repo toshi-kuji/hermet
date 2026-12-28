@@ -2,5 +2,17 @@
   <p class="row-title">{title}</p>
   <p class="row-summary">{summary}</p>
   <p class="byline">by {author} · tags: {tags} · {date}</p>
-  <form method="post" action="/review/approve"><input type="hidden" name="id" value="{id}"><button type="submit">Approve</button></form>
+  <p class="review-body">{body}</p>
+  <div class="review-actions">
+    <form method="post" action="/review/approve">
+      <input type="hidden" name="id" value="{id}">
+      <input type="hidden" name="page" value="{page}">
+      <button type="submit">Approve</button>
+    </form>
+    <form method="post" action="/review/reject">
+      <input type="hidden" name="id" value="{id}">
+      <input type="hidden" name="page" value="{page}">
+      <button type="submit" class="reject">Reject and delete</button>
+    </form>
+  </div>
 </li>

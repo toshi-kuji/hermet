@@ -8,7 +8,7 @@ use hermet::{context, Markup, Result, Shared, Url};
 
 use crate::{
     articles,
-    components::ArticleRow,
+    components::{ArticleRow, PagerLink},
     tags::{valid_tag, Sort, View},
 };
 
@@ -26,12 +26,6 @@ pub struct TagListing {
     next: Markup,
 }
 hermet::template!(TagListing, "components/tag_listing.html");
-
-struct PagerLink {
-    url: Url,
-    label: &'static str,
-}
-hermet::template!(PagerLink, "components/tag_listing/pager_link.html");
 
 /// The note on a page with no articles. On a page after the first it links back to the first; on the first page itself
 /// (the tag lost its articles while the page's cached HTML still lists them) there is nowhere to link

@@ -28,7 +28,7 @@ pub mod tags;
 mod api;
 #[cfg(target_arch = "wasm32")]
 mod articles;
-/// The typed binding names of cloudflare.rs, written by the build (`hermet::D1`, `hermet::Kv`)
+/// The typed binding names of cloudflare.rs, written by the build (`hermet::D1`, `hermet::Kv`, `hermet::RateLimit`)
 #[cfg(target_arch = "wasm32")]
 pub mod bindings {
     hermet::bindings!();
@@ -44,12 +44,30 @@ mod pages;
 mod worker_entry {
     use worker::*;
 
-    use crate::manifest;
+    use crate::{bindings::POST_BRAKE, manifest};
 
     /// Gate: cache disabled. Runs on every request handled by the Worker, calls the Shared Renderer, streams
     /// the Server Island, answers the API.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        // A new login gives a writer a new ID. Count by connecting IP even for signed-in writers,
+        // before Hermet reads the session or the body. Locally, missing IPs share a counter.
+        if req.method() == Method::Post && req.url()?.path() == manifest::POST_PATH {
+            let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "unknown".into());
+            let limiter = env.rate_limiter(POST_BRAKE.name())?;
+            match limiter.limit(ip).await {
+                Ok(answer) if !answer.success => {
+                    let response = Response::error("Too Many Requests", 429)?;
+                    response.headers().set("content-type", "text/plain; charset=utf-8")?;
+                    response.headers().set("cache-control", "no-store")?;
+                    response.headers().set("x-content-type-options", "nosniff")?;
+                    return Ok(response);
+                }
+                Ok(_) => {}
+                // As with Limit::brake, a missing binding is an error, but an outage lets the call pass.
+                Err(e) => console_error!("POST_BRAKE did not answer, so the call passes: {e}"),
+            }
+        }
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 

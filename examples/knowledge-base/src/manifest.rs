@@ -4,6 +4,9 @@ use hermet::{logged_in, Api, App, Cache, Form, Limit, Page, Sessions};
 
 use crate::{api, articles, members::WRITER, pages, session};
 
+/// The Gate checks the same path for the posting limit before dispatch.
+pub const POST_PATH: &str = "/posts/new";
+
 /// How long article pages stay in the Shared Renderer cache (seconds). Publishing (stage 2) purges by the tag instead of waiting
 const ARTICLE_TTL: u32 = 3600;
 
@@ -42,17 +45,18 @@ fn members() -> Vec<hermet::Member> {
     vec![WRITER, crate::members::DEMO, crate::members::EDITOR]
 }
 
-/// Posting, review and publishing (stage 2). Writers get the form and its pages, the editor the review page and the
-/// approval form; for anyone else the pages and the forms send a guest to log in and answer 403, without calling
+/// Posting, review and publishing (stage 2). Writers get the form and its pages, the editor the review page and both
+/// decision forms; for anyone else the pages and the forms send a guest to log in and answer 403, without calling
 /// the handler. The approval form publishes at once: it writes the article and marks the post in one
 /// transaction, then purges the "articles" tag.
 fn posting(app: App) -> App {
     use crate::members::EDITOR;
-    app.page(Page::at("/posts/new", pages::post_new::page()).until_deploy().only_for([WRITER]))
+    app.page(Page::at(POST_PATH, pages::post_new::page()).until_deploy().only_for([WRITER]))
         .page(Page::at("/posts/saved", pages::post_saved::page()).until_deploy().only_for([WRITER]))
-        .form(Form::at("/posts/new", api::posting::save).only_for([WRITER]))
+        .form(Form::at(POST_PATH, api::posting::save).only_for([WRITER]))
         .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
         .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
+        .form(Form::at("/review/reject", api::review::reject).only_for([EDITOR]))
 }
 
 /// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.

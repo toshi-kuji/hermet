@@ -15,6 +15,20 @@ pub const TAGS_MAX: usize = 5;
 pub const OWN_DRAFTS_MAX: u32 = 5;
 /// Posts the whole site holds that are not published yet
 pub const ALL_DRAFTS_MAX: u32 = 500;
+/// One review page includes the full text of each submission.
+pub const REVIEW_SIZE: u32 = 20;
+pub const REVIEW_PAGES: u32 = ALL_DRAFTS_MAX.div_ceil(REVIEW_SIZE);
+
+/// Both the Island and the decision forms read only a bounded page number.
+pub fn review_page(value: Option<&str>) -> u32 {
+    value.and_then(|s| s.parse().ok()).filter(|p| (1..=REVIEW_PAGES).contains(p)).unwrap_or(1)
+}
+
+pub fn review_url(page: u32) -> hermet::LocalUrl {
+    let path = if page == 1 { "/review".to_string() } else { format!("/review?page={page}") };
+    hermet::LocalUrl::new(&path).expect("a same-site path")
+}
+
 /// The longest slug before its ID (see `slug`)
 pub const SLUG_WORDS_MAX: usize = 60;
 
@@ -112,6 +126,15 @@ fn base36(mut n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_pages_cover_the_queue_and_keep_the_return_path_local() {
+        for v in [None, Some("0"), Some("-1"), Some("4294967296"), Some("26"), Some("/other")] {
+            assert_eq!(review_url(review_page(v)).as_str(), "/review");
+        }
+        assert_eq!(review_url(review_page(Some("25"))).as_str(), "/review?page=25");
+        assert!(REVIEW_PAGES * REVIEW_SIZE >= ALL_DRAFTS_MAX);
+    }
 
     #[test]
     fn a_slug_is_the_title_in_ascii_words_and_the_id() {

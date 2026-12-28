@@ -72,28 +72,30 @@ back; a guest and a writer) were byte for byte the same before and after, apart 
 ## Posting, review and publishing (stage 2)
 
 The site is one Worker. Anyone who logs in under a name of their own is a writer and can send
-posts; a post stays `submitted`, on no public page, until the editor approves it. (Until 2026-11-28 this part was built
+posts; a post stays `submitted`, on no public page, until the editor approves or rejects it. (Until 2026-11-28 this part was built
 only for a second Worker, `hermet-knowledge-base-dev`, with its own database: it was there to try posting without
 touching the demo, and is gone.)
 
 What it does: a logged-in writer sends a post for review, and an input that fails the checks comes back with the
-author's text and the reasons; the editor approves a post, and it is an article at once.
+author's text and the reasons; the editor reads the submission and decides whether to publish or delete it.
 
 - **Review and publishing** (`src/api/review.rs`, `src/pages/review.rs`, `src/components/review.rs`). A sent post is
-  `submitted`. The editor's page `/review` lists the submitted posts (a Server Island reads them per request; the
-  page's own HTML is cached). Its approval form writes the article and marks the post `published` in one batch, a
-  transaction: the two tables are in one database, so either both happen or neither. The slug is the title's ASCII
+  `submitted`. On `/review`, a Server Island reads up to 20 submissions per page in order of date and ID.
+  The Island receives `?page=` and shows the full body of each submission as escaped text. Only the page shell is
+  cached. Both forms return to the selected page. An empty page offers a link back to the first page.
+  **Reject and delete** removes a submitted row permanently, including its entry in the writer's CSV, and frees
+  one place under both storage limits. Repeating the rejection or rejecting a published post changes nothing.
+  **Approve** writes the article and marks the post `published` in one transaction. The slug is the title's ASCII
   words and the post's ID (`post::slug`). Then it purges the `articles` tag, which the list, the tag pages and the
-  article pages carry (a 404 cached for the new slug too). If the purge is refused by its rate limit, the pages catch
-  up when their hour ends.
+  article pages carry (a 404 cached for the new slug too).
 - **Who may do what** (`src/manifest.rs`, `src/members.rs`). Writers get the posting pages and form, the editor the
-  review page and the approval form: both the pages and the forms are `only_for([…])`. A guest is sent to log in by
+  review page and both decision forms: both the pages and the forms are `only_for([…])`. A guest is sent to log in by
   both; another member type gets 403 from both, and the handler is not called. To start an editor session,
   log in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
   the name is not in the repository). `EDITOR_NAME` is not stored in the session or shown in the header: the editor is
   shown as `(editor)`, a label `valid_name` does not accept for writers. The login takes only a name, so whoever knows it is the editor: enough for a
   demo, not for a real site. An editor is not a writer.
-  Changing or removing `EDITOR_NAME` affects future logins. Existing editor sessions keep their review and approval
+  Changing or removing `EDITOR_NAME` affects future logins. Existing editor sessions keep their review, approval and rejection
   rights until logout, expiry (7 days) or revocation. To withdraw access sooner, a site based on this demo can call
   `revoke_user` for the fixed user ID `editor` from an authorized handler. The demo has no such handler.
 
@@ -102,12 +104,17 @@ author's text and the reasons; the editor approves a post, and it is an article 
   same name are two authors. `alice`, `bob` and `carol` keep their fixed IDs (the sample posts) and are read-only
   (member `DEMO`): they do not get the posting pages or the form (403). A session cannot be returned to
   once it ends (log out, or 7 days), and its unpublished posts with it.
+- **Posting limit** (`cloudflare.rs`, `src/lib.rs`). Before reading a session or body, the Gate counts each
+  `POST /posts/new` by the connecting IP Cloudflare supplies in `CF-Connecting-IP`. The `POST_BRAKE` binding
+  allows about 30 requests per 60 seconds per location. Writers sharing an IP share the count across logins.
+  A refusal returns 429. As with `Limit::brake`, a temporary failure of the binding lets the request proceed.
+  In `hermet dev` the count is exact and requests without the header share one counter.
 - **Saving** (`src/api/posting.rs`, `src/post.rs`). The author is the session's user, never anything in the request.
   Only an input with no reason against it becomes a row of `posts`: the three texts are checked by the rules declared on `post::PostInput` (`#[derive(hermet::FormInput)]`), the tags by the site's own `post::tags_refused` (title up to 120 characters, summary 300, body
   5,000, up to 5 tags; lengths are counted in characters, `\r\n` as one). An author keeps at most 5 posts that are not
   published yet and the site 500: the statement that inserts the post checks both counts, so forms sent at once cannot pass a check made before
   either insert.
-- **An input that is not saved.** The form's handler answers with the posting page itself, status 422
+- **Validation or storage limit failures.** The form's handler answers with the posting page itself, status 422
   (`Reject::Invalid`, `InvalidPage::in_layout`): the page in the site's layout, the form holding the author's text and
   the reasons. Nothing is kept anywhere for it, and the response is `private, no-store`: nothing of an author's text is
   in the HTML the Shared Renderer caches. It is there without JS (the header Island of that page, like any Island, needs JS:
@@ -156,7 +163,7 @@ purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, th
 ## Build and test
 
 ```sh
-cargo test --locked -p hermet-knowledge-base   # 23 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug), src/session.rs (the editor's label and name check)
+cargo test --locked -p hermet-knowledge-base   # 24 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug), src/session.rs (the editor's label and name check)
 hermet build                                   # the Worker
 hermet-check-public                            # its public files (the Client Islands' JS)
 ```
@@ -177,6 +184,9 @@ local value in `.dev.vars` (the script writes it; it is not committed):
 ```sh
 sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.py, tests/publishing.py, tests/posting-browser.cjs
 ```
+
+The local publishing checks use `hermet dev d1` to fill the queue to 500 unpublished posts. They check the
+last page, rejection and reuse of both storage slots, and the posting limit across two writers on the same IP.
 
 The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone, a POST API for
 any logged-in user and a count of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at
