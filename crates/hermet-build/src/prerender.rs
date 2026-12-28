@@ -220,15 +220,10 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     // If an earlier run stopped midway and left a copy, first restore that state (the last consistent state).
     // Generation for one site runs one at a time (2026-11-23, added in review. Previously an overlapping second run treated the copy of the running first run
     // as one left by an interrupted run, restored it and discarded it; when the first run then failed, it restored with no copy, and .hermet/public and the record were lost).
-    // It is an OS file lock, so it is released when the process exits (even when killed)
-    let lock = lock_site(&hermet, opts, LOCK_WAIT).map_err(at(Step::Clean))?;
-    if hermet.join(PREVIOUS).is_dir() {
-        restore_previous(&hermet, &public).map_err(at(Step::Clean))?;
-        (opts.progress)("the previous static generation was interrupted; restored .hermet/public and the manifest to their state before that run");
-    }
+    let lock = lock_and_recover(&hermet, &public, opts).map_err(at(Step::Clean))?;
     keep_previous(&hermet, &public).map_err(at(Step::Clean))?;
     let fold = !crate::assets_answer_unknown_paths(&wrangler);
-    match steps(root, &cfg, &native, &build, &hermet, &public, &staging, &lock, fold, opts, resolved) {
+    match steps(root, &cfg, &native, &build, &hermet, &public, &staging, &lock.file, fold, opts, resolved) {
         Ok(outcome) => {
             discard_previous(&hermet);
             Ok(outcome)
@@ -497,14 +492,49 @@ fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
 /// Copy of the public directory and record from before generation (`.hermet/previous`, containing `public/` and the record; no `public/` if there was no public directory).
 const PREVIOUS: &str = "previous";
 
-/// How long to wait for the lock. Stop if another static generation, or a build still running from a killed run, holds the lock longer than this.
+/// How long to wait for a build of the same site, including a surviving child of an interrupted build.
 const LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
 
-/// Takes the site's static generation lock (`.hermet/prerender.lock`, an OS file lock). If someone else holds it, waits up to `wait` for it to be
-/// released. On timeout, stops without touching the public directory or the record. Dropping the returned `File` releases it.
+struct SiteLock {
+    file: fs::File,
+}
+
+impl Drop for SiteLock {
+    fn drop(&mut self) {
+        // A compiler cache server can outlive the build and keep a duplicate of the
+        // descriptor. Unlock explicitly once the build ends. If the parent is killed,
+        // Drop does not run and a surviving writer still holds the lock on Unix.
+        let _ = self.file.unlock();
+    }
+}
+
+// Only the holder of the lock can tell an interrupted prerender from one still writing.
+fn lock_and_recover(hermet: &Path, public: &Path, opts: &Options) -> Result<SiteLock, String> {
+    let file = lock_site(hermet, opts, LOCK_WAIT)?;
+    if hermet.join(PREVIOUS).is_dir() {
+        restore_previous(hermet, public)?;
+        (opts.progress)("the previous static generation was interrupted; restored .hermet/public and the manifest to their state before that run");
+    }
+    Ok(SiteLock { file })
+}
+
+/// Run a Worker build without static generation. A prerender adds pages and rules after
+/// Cargo finishes, so a cached build alone cannot bring the shared public directory up to date.
+pub fn run_worker_build(root: &Path, mut command: Command, opts: &Options) -> Result<std::process::ExitStatus, String> {
+    let hermet = root.join(".hermet");
+    let public = root.join(crate::PUBLIC_DIR);
+    let lock = lock_and_recover(&hermet, &public, opts)?;
+    remove_previous(&hermet, &public)?;
+    crate::rebuild_if_public_is_stale(root).map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
+    inherit_lock(&mut command, &lock.file);
+    command.status().map_err(|e| format!("cannot start {}: {e}", command.get_program().to_string_lossy()))
+}
+
+/// Takes the site's build lock (`.hermet/prerender.lock`, an OS file lock). If someone else holds it, waits up to `wait` for it to be
+/// released. On timeout, stops without touching the public directory or the record. `SiteLock` releases it when the build ends.
 ///
 /// The lock FD is also inherited by child processes that can write files during generation (build, native rendering, assembly) ([`command`]).
-/// An OS file lock is not released while any process still has the FD open, so even if only the generator process is killed,
+/// If the parent is killed before it can unlock, the lock lasts until the last copy of the FD is closed, so
 /// the next run waits until the build that is still writing finishes (2026-11-23, added in review. Previously the lock was released when only the parent
 /// exited, and the surviving build wrote after the next run had restored the previous pages). The guarantee covers descendants that keep the FD open
 /// (cargo, rustc, build scripts, and sh do). Unix only (not inherited on Windows).
@@ -523,13 +553,13 @@ fn lock_site(hermet: &Path, opts: &Options, wait: Duration) -> Result<fs::File, 
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "another static generation of the same site, or a build still running from a killed run, has held the lock ({1}) for {0} seconds. .hermet/public and the manifest were not touched. Run again after that process finishes",
+                "another build of the same site, or a process left by an interrupted build, has held the lock ({1}) for {0} seconds. .hermet/public and the manifest were not touched. Run again after that process finishes",
                 wait.as_secs(),
                 path.display()
             ));
         }
         if !told {
-            (opts.progress)("another static generation of the same site (or a build still running from a killed run) holds the lock. Waiting for it to finish");
+            (opts.progress)("another build of the same site (or a process left by an interrupted build) holds the lock. Waiting for it to finish");
             told = true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -990,7 +1020,11 @@ fn write_manifest(hermet: &Path, report: &Report) -> Result<(), String> {
 /// Returns what was removed (number of files, number of rules). The record is removed.
 pub fn remove_previous(hermet: &Path, public: &Path) -> Result<(usize, usize), String> {
     let manifest = hermet.join(MANIFEST);
-    let Ok(text) = fs::read_to_string(&manifest) else { return Ok((0, 0)) };
+    let text = match fs::read_to_string(&manifest) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(format!("cannot read {}: {e}. Check file permissions or run hermet build in a clean checkout", manifest.display())),
+    };
     let mut files = 0;
     let mut urls = Vec::new();
     for line in text.lines() {
@@ -1856,6 +1890,21 @@ mod tests {
         assert!(waited.load(std::sync::atomic::Ordering::SeqCst), "the second run waited for the first to finish");
         assert_eq!(site_state(&site), before, "the previous HTML, _headers, and record are the same as before");
         assert!(!site.join(".hermet").join(PREVIOUS).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_build_releases_the_lock_even_if_a_daemon_keeps_the_descriptor() {
+        let hermet = tmp("daemon-lock").join(".hermet");
+        let opts = Options { progress: &|_| {} };
+        let lock = lock_and_recover(&hermet, &hermet.join("public"), &opts).unwrap();
+        // Like a descriptor inherited by a compiler cache server, this shares the open file description.
+        let inherited = lock.file.try_clone().unwrap();
+        assert!(lock_site(&hermet, &opts, Duration::ZERO).is_err());
+        drop(lock);
+        let next = lock_site(&hermet, &opts, Duration::from_secs(1));
+        drop(inherited);
+        next.expect("the next build need not wait for the compiler cache server to exit");
     }
 
     /// Waiting for the lock has a limit. On timeout, stops without touching the public directory or the record (2026-11-23, added in review)
