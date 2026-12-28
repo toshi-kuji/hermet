@@ -24,13 +24,20 @@
 // compared: the renders seen before a deploy are remembered, and looked for after it. Cloudflare's cache is per data
 // center and a data center holds more than one copy, so each URL is requested several times on both sides.
 //
-// Usage, in this folder (the Worker hermet-keep-checks is created on the account, on workers.dev, and left there):
-//   CLOUDFLARE_API_TOKEN=… [CLOUDFLARE_ACCOUNT_ID=…] node tests/deploys.cjs
-// HERMET names the hermet executable (default: hermet on PATH).
-const { execFileSync } = require("child_process");
+// Usage and recovery: see ../README.md. Only the main thread owns cleanup.
+const { isMainThread } = require("node:worker_threads");
+if (isMainThread) {
+  require("./worker.cjs").run(__filename).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+  return;
+}
+
+const { randomBytes } = require("node:crypto");
 const fs = require("fs");
 const path = require("path");
-const { request, check, sleep, failures } = require("./http.cjs");
+const { runToEnd, request, check, sleep, failures, checkStop } = require("./http.cjs");
 
 const root = path.join(__dirname, "..");
 const hermet = process.env.HERMET || "hermet";
@@ -43,8 +50,9 @@ let base;
 // the same command again
 function hermetDeploy(env) {
   for (let attempt = 1; ; attempt++) {
+    checkStop();
     try {
-      return execFileSync(hermet, ["deploy"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
+      return runToEnd(hermet, ["deploy", "--mode", "check"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
     } catch (error) {
       const said = String(error.stdout || "");
       if (attempt >= 8 || !said.includes("HTTP 429")) throw error;
@@ -60,6 +68,9 @@ function deploy(name, env) {
   const out = hermetDeploy({ ...process.env, ...env, KEEP_CHECK_BUILD: name });
   const url = (out.match(/workers\.dev URL: (https:\/\/\S+)/) || [])[1];
   if (!url) throw new Error(`hermet deploy did not print the workers.dev URL:\n${out.slice(-2000)}`);
+  if (!url.startsWith(`https://hermet-keep-checks-${process.env.KEEP_CHECK_ID}.`) || !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(url)) {
+    throw new Error("Unexpected workers.dev URL");
+  }
   base = url.replace(/\/$/, "");
   // A new version reaches the data centers within seconds; until then the earlier one may still answer, and its Gate
   // asks for the entries of its own build. Wait until the new one alone has answered for ten seconds (40 requests in a
@@ -149,6 +160,9 @@ function renderedAgain(url, why) {
 const original = fs.readFileSync(template, "utf8");
 try {
   deploy("a", {});
+  checkStop();
+  const key = randomBytes(32).toString("hex");
+  runToEnd(hermet, ["secret", "put", "KEEP_CHECK_PURGE", "--mode", "check"], { cwd: root, input: key });
   warm(CACHED);
   islands(renders("/framed", 4), "a", "a", "the first deploy");
 
@@ -158,7 +172,8 @@ try {
   for (const url of ["/timed", "/fixed", "/stamp.txt"]) renderedAgain(url, "its cache ends at the deploy");
   warm(["/kept"]);
 
-  const purge = request(base, "/purge", "POST");
+  check("POST /purge refuses a wrong key", request(base, "/purge", "POST").status === 403);
+  const purge = request(base, "/purge", "POST", key);
   check("POST /purge: Purge::Page(/kept) is done", purge.status === 200 && purge.body === '"Done"', `${purge.status} ${purge.body}`);
   // A purge reaches every data center within seconds
   sleep(5000);
@@ -195,4 +210,3 @@ if (failures()) {
   console.log(`\n${failures()} check(s) failed`);
   process.exit(1);
 }
-console.log("\nAll checks passed");

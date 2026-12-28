@@ -301,6 +301,7 @@ jobs:
       - name: Kept pages - cached under the key the Gate names, purged by Purge::Page (tests/local.cjs)
         working-directory: examples/keep-checks
         run: |
+          node tests/cleanup.cjs
           hermet build
           sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.cjs http://127.0.0.1:8795
       # The status demo (examples/status): its tests on a saved copy of the status JSON, and the build (the Worker and the
