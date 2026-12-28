@@ -794,7 +794,7 @@ A kept page's `load` and its templates run in the new build only when the page i
 
 **If the version is not raised** for such a change, there is no error, and the entries that exist can be used until their original end: the seconds count from the time each was rendered, not from the deploy. There are two ways to put it right. Raising the version and deploying again moves the page to a new cache key. `Purge` removes the entries that exist now.
 
-Tested in `examples/keep-checks`: on `hermet dev` in CI (`tests/local.cjs`), and on Cloudflare by deploying the site several times, each deploy changing one thing (`tests/deploys.cjs`, run by hand with a token).
+Tested in `examples/keep-checks`: on `hermet dev` in CI (`tests/local.cjs`), and on Cloudflare by deploying the site several times, each deploy changing one thing (see the [test account and cleanup instructions](examples/keep-checks/README.md) before running `tests/deploys.cjs`).
 
 A shared layout (header, footer) is a component of your site, not a Hermet mechanism. Load returns only its own view, and a function of yours puts it in the layout with `.layout(layout)`. That function returns a whole document (the layout's template has `<head>…</head>` and then `<body>`): `.layout()` closes the page, so the `PageBody` it gives (`PageBody<Closed>`, written `PageBody`) is the page as it will be served. The layout's own Islands (the header) are written in the layout's template declaration, so every page put in it gets them.
 
@@ -3014,6 +3014,7 @@ pub async fn add_json(ctx: context::LoggedInApiPost, body: ApiBody) -> Result<Js
   ```rust
   .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
   .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
+  .form(Form::at("/review/reject", api::review::reject).only_for([EDITOR]))
   ```
 - A Client Island that submits without reloading can fall back to submitting the form when the API rejects it (guests then go to the login page), which gives the same flow as without JS (see `buy.html` in `examples/shop`).
 - As with forms, the Gate checks Origin and more first (see above). This entry point may change state.
@@ -3859,6 +3860,8 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Builds as in production (templates pass the macro and build checks; Client Island JS in one bundle) | the whole site, `cloudflare.rs` | `hermet build` | CI, manual and PR; deploy workflow (`deploy-shop.yml`) |
 | Product list and product pages from the `products` table of the shop's D1, cached | `src/catalog.rs`, `src/pages/product_list.rs`, `src/pages/product.rs`, `src/manifest.rs` | `tests/shop.cjs`, `tests/pages.cjs` | Local |
 | Server Islands (header, cart count, recommendations, recently viewed), each once per page | `src/components/{header,cart,recommend,recent}.rs`, `islands { … }` in `src/components/mod.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
+| The shop keeps the last six distinct products each shopper viewed and shows up to five other products, newest first. | `src/components/recent.rs`, `db/migrations/DB/0006_recent_views.sql` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1) |
+| Login attempts per IP, including signed-in shoppers | `src/lib.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
 | Direct and context page loads in the local test Worker | `src/pages/direct_check.rs` | `tests/direct.cjs` | CI and local (`--mode local-checks`) |
 | A slow Island shows "Could not load." and the rest of the page arrives | `src/pages/island_timeout.rs` | `tests/island-timeout.cjs` | Local (`--mode local-checks`) |
 | Client Islands (quantity counter and contents, both in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
@@ -3877,6 +3880,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 |---|---|---|---|
 | Statute pages from the statute tables of the site's D1, cached with a TTL and tags | `src/laws.rs`, `src/pages/{law_list,law_index,article}.rs`, `src/manifest.rs` | `tests/law.cjs`, `tests/law-big.cjs` (the Civil Code) | Local |
 | Server Islands (header, favorite, my favorites), each once per page, for a guest and a reader | `src/components/{header,favorite,my_favorites}.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
+| Separate limits for login attempts per IP and changes to favorites per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
 | Favorites: a form, and a read-only GET API (`Api::get`) | `src/api/favorites.rs` | `tests/law.cjs`, `tests/api-get.cjs` | Local |
 | Per-user files with Range (`Api::get(only_for(…), …)`) | `src/api/audio.rs` | `tests/audio.cjs`; `tests/audio-playback.cjs` (plays through real HTTPS) | Local; production, by hand |
 | The same file for everyone from a shared R2 location (`Api::get(shared(…), …)`) | `src/api/audio.rs`, `shared_r2` in `src/manifest.rs` | `tests/audio-shared.cjs` | Local |
@@ -4007,6 +4011,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 |---|---|---|---|
 | Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (24 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
 | Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
+| Separate limits for login attempts per IP and searches per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
 | Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
 | Each user's posts as CSV (`Api::get(logged_in(…), …)`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
