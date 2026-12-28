@@ -1,6 +1,6 @@
 [package]
 name = "hermet-syntax"
-version = "0.14.2"
+version = "0.14.3"
 license = "MIT"
 edition = "2021"
 repository = "https://github.com/toshi-kuji/hermet"
