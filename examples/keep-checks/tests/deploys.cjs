@@ -35,10 +35,9 @@ if (isMainThread) {
 }
 
 const { randomBytes } = require("node:crypto");
-const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
-const { request, check, sleep, failures, checkStop } = require("./http.cjs");
+const { runToEnd, request, check, sleep, failures, checkStop } = require("./http.cjs");
 
 const root = path.join(__dirname, "..");
 const hermet = process.env.HERMET || "hermet";
@@ -53,7 +52,7 @@ function hermetDeploy(env) {
   for (let attempt = 1; ; attempt++) {
     checkStop();
     try {
-      return execFileSync(hermet, ["deploy", "--mode", "check"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
+      return runToEnd(hermet, ["deploy", "--mode", "check"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
     } catch (error) {
       const said = String(error.stdout || "");
       if (attempt >= 8 || !said.includes("HTTP 429")) throw error;
@@ -163,7 +162,7 @@ try {
   deploy("a", {});
   checkStop();
   const key = randomBytes(32).toString("hex");
-  execFileSync(hermet, ["secret", "put", "KEEP_CHECK_PURGE", "--mode", "check"], { cwd: root, input: key });
+  runToEnd(hermet, ["secret", "put", "KEEP_CHECK_PURGE", "--mode", "check"], { cwd: root, input: key });
   warm(CACHED);
   islands(renders("/framed", 4), "a", "a", "the first deploy");
 

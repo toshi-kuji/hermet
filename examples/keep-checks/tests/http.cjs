@@ -8,6 +8,13 @@ function checkStop() {
   if (Atomics.load(stop, 0)) throw new Error("Interrupted");
 }
 
+// Runs a command that must not be cut short, in its own process group: Ctrl+C in a terminal goes to every process of the
+// runner's group, and Cloudflare could still finish an upload whose command was stopped, after the cleanup.
+// `detached` works with execFileSync although Node.js documents it for spawn only; cleanup.cjs checks it
+function runToEnd(command, args, options) {
+  return execFileSync(command, args, { ...options, detached: true });
+}
+
 function request(base, path, method = "GET", key = "") {
   checkStop();
   const args = ["-q", "-sS", "--max-time", "30", "-i", "-H", "accept-encoding: identity", "-H", "sec-fetch-site: same-origin", "-X", method, base + path];
@@ -36,4 +43,4 @@ function check(name, ok, detail = "") {
 
 const sleep = (ms) => Atomics.wait(stop, 0, 0, ms);
 
-module.exports = { request, check, sleep, checkStop, failures: () => failed };
+module.exports = { runToEnd, request, check, sleep, checkStop, failures: () => failed };

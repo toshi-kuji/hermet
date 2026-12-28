@@ -1,5 +1,7 @@
 // Offline tests. No CLI, account or network.
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
 const test = require("node:test");
 const { run, withWorker } = require("./worker.cjs");
 
@@ -61,4 +63,20 @@ test("SIGTERM wakes a sleeping check and cleanup still runs", async () => {
     return absent();
   }), /Interrupted/);
   assert.deepEqual(calls, ["GET", "GET"]);
+});
+
+test("Ctrl+C lets the running command finish", async () => {
+  // A runner in its own process group, with a command that says when it has started and when it has finished
+  const runner = spawn(process.execPath, ["-e", `
+    process.on("SIGINT", () => {});
+    require("./http.cjs").runToEnd("sh", ["-c", "echo started; sleep 1; echo finished"], { stdio: "inherit" });
+  `], { cwd: __dirname, detached: true, stdio: ["ignore", "pipe", "inherit"] });
+  let said = "";
+  runner.stdout.on("data", data => {
+    if (!said) process.kill(-runner.pid, "SIGINT");
+    said += data;
+  });
+  const [status] = await once(runner, "close");
+  assert.equal(said, "started\nfinished\n");
+  assert.equal(status, 0);
 });
