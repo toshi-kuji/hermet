@@ -9,6 +9,8 @@ use hermet_config::*;
 pub const DB: D1 = D1::binding("DB");
 pub const SESSIONS: Kv = Kv::binding("SESSIONS");
 
+pub const LOGIN_BRAKE: RateLimit = RateLimit::binding("LOGIN_BRAKE");
+
 pub fn site() -> Site {
     Site::new(default).mode("dev", dev).mode("local-checks", local_checks)
 }
@@ -16,6 +18,7 @@ pub fn site() -> Site {
 /// What every mode's Worker shares.
 fn worker(name: impl Into<String>) -> Worker {
     Worker::new(name).compatibility_date("2026-11-13").preview_urls(false)
+        .env(LOGIN_BRAKE, bindings::rate_limit().namespace("1006").simple(30, 60))
 }
 
 fn base() -> Config {

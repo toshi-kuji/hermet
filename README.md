@@ -3952,6 +3952,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | The state of the routes (`WebSockets::Enabled`): Hermet's two classes and their bindings in the upload | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
 | The room names the site allows, the messages as JSON, and the words a room keeps | `src/rooms.rs` | `cargo test -p hermet-rooms` (3 tests) | CI, manual and PR |
 | The handshake: 101 from a page of the site, 403 from another site, the function's 404 for a name the site does not allow, 426 for a plain GET | `src/rooms.rs`, `src/manifest.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which runs Hermet's two classes in workerd) |
+| Separate per-IP limits on bell requests and WebSocket handshakes across rooms (429) | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
 | The callbacks and the two sends: a word reaches the room, sender included, and no other room; a visitor who comes later is answered with what the room kept (the room's storage); the room is told who came and who left | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
 | A message that is not of the route's type closes the connection (1008) and reaches no callback | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
 | A form's handler sends to a room (`ctx.room(…).send(…)`): the bell reaches the room's connections and no other room; a POST from another site (403) rings none | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
@@ -3982,7 +3983,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | The email's text; the migrations make the tables Hermet needs (`LOGIN_TABLES_SQL`, `LIMITS_TABLE_SQL`) | `src/members.rs`, `db/migrations/DB/` | `HERMET_MODE=local cargo test -p hermet-login` (2 tests) | CI, manual and PR |
 | `App::email_login`: an address gets a code by email and the request's cookie; the right code starts a session and the page for members opens; a member is made the first time | `src/manifest.rs`, `src/members.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which keeps each email as a file) |
 | A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
-| The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, manual and PR |
+| The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address, 30 attempts per client per hour for each form (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, manual and PR |
 | A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
 | The scheduled run removes the requests that expired, with their addresses, and keeps one that can still be answered | `src/lib.rs`, `cloudflare.rs` | `tests/local.py` (it runs `hermet dev cron`) | CI, manual and PR |
 

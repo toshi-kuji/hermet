@@ -1,6 +1,6 @@
 //! The App manifest (plan 5.4): the entry points (pages, public text, forms, APIs) and the member definitions.
 
-use hermet::{bundled, only_for, shared, logged_in, Api, App, Cache, Form, Page, Sessions, Verify, Webhook};
+use hermet::{bundled, only_for, shared, logged_in, Api, App, Cache, Form, Limit, Page, Sessions, Verify, Webhook};
 
 use crate::{api, feeds, laws, members::READER, pages, session};
 
@@ -34,12 +34,12 @@ pub fn app() -> App {
         .page(Page::at("/checks/route-page", pages::route_check::page()).until_deploy())
         // XML for checks (it deliberately contains a <script>; tests/text.cjs)
         .api(Api::get(bundled("/checks/xml-script.xml"), feeds::xml_script_check).until_deploy())
-        .form(Form::at("/login", api::auth::login))
+        .form(Form::at("/login", api::auth::login).limit(Limit::brake(crate::bindings::LOGIN_BRAKE).per_client()))
         .form(Form::at("/logout", api::auth::logout))
         // For checks: explicit entry points that redirect to an external site (Redirect::external)
         .form(Form::at("/checks/go-external", api::auth::go_external))
         .form(Form::at("/checks/go-undeclared", api::auth::go_undeclared))
-        .form(Form::at("/favorites/toggle", api::favorites::toggle))
+        .form(Form::at("/favorites/toggle", api::favorites::toggle).limit(Limit::brake(crate::bindings::FAVORITES_BRAKE).per_client()))
         // Webhook example (plan 12.1, D33): verifies the signature (same format as Stripe), then accepts plan changes
         .webhook(Webhook::at("/webhooks/demo", Verify::stripe(api::billing::SECRET), api::billing::subscription_changed))
         // Sets the fake payment provider's "current state" (for tests; signed), and for comparison, versions that do not process one event at a time (they reproduce the hole; do not copy them)

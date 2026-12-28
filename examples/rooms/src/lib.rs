@@ -16,6 +16,11 @@ pub mod rooms;
 mod manifest;
 
 #[cfg(target_arch = "wasm32")]
+mod bindings {
+    hermet::bindings!();
+}
+
+#[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
 

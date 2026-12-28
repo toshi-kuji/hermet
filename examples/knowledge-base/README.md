@@ -19,6 +19,18 @@ rows); the search API, the CSV download and the forms use the same database thro
 Stage 2 is posting, review and publishing: see below. The sample authors' posts and the first articles are sample data,
 from `db/migrations/`.
 
+## Request limits
+
+The login form limits each client to about 30 attempts per minute. The search API has its own limit of
+60 requests per minute so a reader can refine a query without using the login allowance. The Gate counts by user ID for a signed-in
+visitor and by connecting IP for a guest. It returns 429 when the binding refuses a request. Cloudflare
+counts approximately per location. To check the exact local counters after `hermet build`, use a fresh
+local database (this resets the sample's local default storage).
+
+```sh
+sh ../../scripts/with-hermet-dev.sh 8790 / default python3 ../../scripts/check-sample-limits.py
+```
+
 ## The code
 
 Small parts are in the folder of the one that uses them (the root README, "Where a part lives"): `src/pages/article/` has

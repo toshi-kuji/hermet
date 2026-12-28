@@ -20,7 +20,7 @@
 # 13. The local database holds no code
 # 14. The scheduled run (hermet dev cron) removes the requests that are over, with their addresses, and keeps one that
 #     can still be answered. Needs the hermet executable (HERMET, default: hermet on PATH), as the script above does
-import glob, http.client, json, os, re, subprocess, sys, time
+import glob, hashlib, http.client, json, os, re, subprocess, sys, time
 from urllib.parse import urlencode, urlsplit
 B = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8801").rstrip("/")
 HOST = urlsplit(B).netloc
@@ -32,7 +32,7 @@ def check(name, ok, extra=""):
     global ng
     ng += not ok
     print(("OK  " if ok else "NG  ") + name + ((" | " + extra) if extra else ""))
-def call(method, path, data=None, cookies=None, origin=None):
+def call(method, path, data=None, cookies=None, origin=None, ip=None):
     """One request. Returns the status, the headers (lower-case names; set-cookie as a list) and the body."""
     headers = {"accept-encoding": "identity"}
     body = None
@@ -40,6 +40,8 @@ def call(method, path, data=None, cookies=None, origin=None):
         body = urlencode(data).encode()
         headers["content-type"] = "application/x-www-form-urlencoded"
         headers["origin"] = origin or B
+    if ip:
+        headers["cf-connecting-ip"] = ip
     if cookies:
         headers["cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
     conn = http.client.HTTPConnection(HOST, timeout=60)
@@ -242,6 +244,28 @@ for name, sql in [
     indexed = code == 0 and "SEARCH hermet_logins USING INDEX hermet_logins_expires" in out and "SCAN hermet_logins" not in out
     check(name, indexed, "" if indexed else out[-300:])
 dev("d1", "DB", "DELETE FROM hermet_logins WHERE id = 'open'; DELETE FROM hermet_login_answers WHERE login = 'open'")
+
+# 15. Seed just this simulated guest's hourly count so the 30/minute brake is still open.
+# The thirtieth request can send a code. A new address does not reset the counter.
+if urlsplit(B).hostname == "127.0.0.1":
+    for attempt in range(2):
+        hour = int(time.time()) // 3600
+        ip = f"192.0.2.{15 + attempt}"
+        key = hashlib.sha256(f"POST /login ip:{ip}".encode()).hexdigest()
+        code, out = dev("d1", "DB", f"INSERT INTO hermet_limits(period, window, key, count) VALUES(3600, {hour}, '{key}', 29)")
+        check("local request count seeded", code == 0, "" if code == 0 else out[-200:])
+        address = f"last{attempt}@example.com"
+        s, h, _ = call("POST", "/login", {"email": address}, ip=ip)
+        cookie = set_cookies(h).get(LOGIN, (None, ""))[0]
+        before = len(mails())
+        refused, headers, _ = call("POST", "/login", {"email": "another@example.com"}, ip=ip)
+        if hour == int(time.time()) // 3600:
+            break
+    check("the last place sends a code", s == 303 and cookie and len(mails(address)) == 1)
+    check("a different address is still limited, with no email", refused == 429 and headers.get("retry-after", "").isdigit() and LOGIN not in set_cookies(headers) and len(mails()) == before)
+    if cookie and mails(address):
+        s, h, _ = call("POST", "/login/code", {"code": code_of(mails(address)[0])}, cookies={LOGIN: cookie}, ip=ip)
+        check("the code form has its own allowance", s == 303 and SESSION in set_cookies(h))
 
 print("NG:", ng)
 sys.exit(1 if ng else 0)

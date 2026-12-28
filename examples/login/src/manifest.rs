@@ -1,7 +1,7 @@
 //! The manifest: the top page, the login flow (two pages and the form behind each), the page for members and the form
 //! that logs out.
 
-use hermet::{App, EmailLogin, Form, Limit, Page, Sessions};
+use hermet::{App, EmailLogin, Form, Limit, Page, Per, Sessions};
 
 use crate::{
     bindings::{BRAKE, DB, MAIL, SESSIONS},
@@ -30,7 +30,10 @@ pub fn app() -> App {
                 .member(members::of)
                 .then("/account")
                 // Per client: a client that floods a form gets 429 before the body is read and before D1 is asked
-                .limit(Limit::brake(BRAKE).per_client()),
+                .limit(Limit::brake(BRAKE).per_client())
+                // Count the two forms separately. Asking for codes across many addresses uses one
+                // hourly allowance and leaves the code verification allowance available.
+                .limit(Limit::exact(DB, 30, Per::Hour).per_client()),
         )
         // For members only. Who is logged in is shown by a Server Island, per request
         .page(Page::at("/account", pages::account::load).until_deploy().only_for([MEMBER]))

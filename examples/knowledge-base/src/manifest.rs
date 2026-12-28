@@ -1,6 +1,6 @@
 //! The App manifest (plan 5.4): the pages, the forms, the search API and the logged-in user's posts as CSV.
 
-use hermet::{logged_in, Api, App, Cache, Form, Page, Sessions};
+use hermet::{logged_in, Api, App, Cache, Form, Limit, Page, Sessions};
 
 use crate::{api, articles, members::WRITER, pages, session};
 
@@ -28,10 +28,10 @@ pub fn app() -> App {
         // A tag's articles. The cached HTML is the default view; ?sort= and ?page= reach only the page's Server Island
         .page(Page::at("/tags/{tag}", pages::tag::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(|_| vec![articles::TAG.to_string()]).not_found_ttl(60))
         .page(Page::at("/login", pages::login::page()).until_deploy())
-        .form(Form::at("/login", api::auth::login))
+        .form(Form::at("/login", api::auth::login).limit(Limit::brake(crate::bindings::LOGIN_BRAKE).per_client()))
         .form(Form::at("/logout", api::auth::logout))
         // The keyword search: it receives the query (?q=), so it is an API, not a page. Never cached
-        .api(Api::get("/api/search", api::search::search))
+        .api(Api::get("/api/search", api::search::search).limit(Limit::brake(crate::bindings::SEARCH_BRAKE).per_client()))
         // The logged-in user's posts as a CSV file. Without a session: 401, and the handler is not called
         .api(Api::get(logged_in("/my/posts.csv"), api::posts::csv));
     local_checks(posting(app))
