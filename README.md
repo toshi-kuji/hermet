@@ -3891,6 +3891,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | Pages rendered at build time by the site's render program (Markdown bodies converted with fhl and given to the template through `hermet::built_html`), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public`, `tests/dev.cjs` (the generated pages on `hermet dev`) | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
 | A page with footnotes, converted by fhl: each number in the text leads to its note, and the note leads back. Headings in Japanese, with an emoji and in Devanagari: each link leads to its heading, inside the page and with the page's path (`hermet::rewrite_content_anchors`) | `content/guide/sample/footnotes.md`, `for_allowlist` in `render/src/main.rs` | `tests/footnotes.cjs` (Chromium, on `hermet dev`) | CI, manual and PR (`browser` job) |
+| The Service Worker honors sign-in redirects and HTTP errors, uses saved pages when the network fails, and keeps the previous version if an update fails | `render/pwa/sw.js` | `tests/offline.cjs` (Chromium, on its own local server) | CI, manual and PR (`browser` job) |
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
@@ -4507,6 +4508,13 @@ After a visitor's first visit, every generated page under the scope opens offlin
 With the declaration, Hermet writes `/sw.js` itself, during static generation; the site does not write one, and a `/sw.js` of the site's own stops the build. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
 
 A site without the declaration can place a `/sw.js` of its own (its render program or `assemble` writes it, as in `examples/guide`). What that Service Worker answers is outside Hermet's checks: the policy Hermet gives a page is not kept for a response the Service Worker makes in its place.
+
+**Who can read the stored pages?** Both Hermet's Service Worker and the one in `examples/guide` save pages the visitor has never opened. If the network request fails, anyone using that browser profile can read the saved pages, even after the visitor signs out or loses access. Only make pages available offline if they may still be read then.
+
+If you use the guide sample behind Cloudflare Access, a sign-in redirect can prevent the browser from updating `/sw.js` or saving the pages needed to install the update. An older Service Worker can keep showing saved pages even online, so you may never see the sign-in screen.
+
+- **If your session expired**, open a protected URL on the same site that the guide does not save for offline use. Sign in there, then revisit the guide so the browser can update the Service Worker.
+- **If you no longer have access** or cannot reach the sign-in screen, clear this site's data in the affected browser profile. This removes the Service Worker and its saved pages, along with other local data for that site.
 
 **What is stored** is decided at build time, from the finished pages (after the render program and `assemble`, before the checks):
 
