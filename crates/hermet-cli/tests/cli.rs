@@ -618,6 +618,29 @@ fn hermet_new_takes_a_template_by_name() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn update_displays_controls_in_paths_notes_and_renderer_edits_without_changing_files() {
+    let site = Site(std::env::temp_dir().join(format!("hermet-cli-test-{}-display", std::process::id())));
+    fs::create_dir_all(&site.0).unwrap();
+    let new = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "site"]).current_dir(&site.0).output().unwrap();
+    assert!(new.status.success(), "{}", String::from_utf8_lossy(&new.stderr));
+    let body = "old notes\n";
+    let marker = format!("<!-- hermet agents, v\u{1b}X\r -->\n{body}<!-- end of hermet agents, sha256 {} -->\n", hermet_syntax::hex(&hermet_syntax::sha256(body.as_bytes())));
+    let notes = site.file("記録\u{9b}.md");
+    fs::write(&notes, &marker).unwrap();
+    let file = site.file("src/old\u{202e}.rs");
+    let source = "#[event(fetch, entrypoint = \"Renderer\")]\nfn /*\u{1b}note\n*/ renderer() {}\n";
+    fs::write(&file, source).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_hermet")).arg("update").current_dir(site.file("")).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let out = String::from_utf8(result.stdout).unwrap();
+    for text in [r"記録\u009b.md:1", r"v\u001bX\r", r"src/old\u202e.rs:2  fn /*\u001bnote\n*/ renderer -> fn shared_renderer"] {
+        assert!(out.contains(text), "{out:?}");
+    }
+    assert_eq!(fs::read_to_string(notes).unwrap(), marker);
+    assert_eq!(fs::read_to_string(file).unwrap(), source);
+}
+
 /// `hermet update` and the entry point of the Shared Renderer, which was `Renderer` until 0.13.0 (Issue #318). A
 /// `src/lib.rs` as a released `hermet new` wrote it gets the new name; one with any other text keeps every byte, and the
 /// lines to change are named; one with the new name is not looked at again. `tests/fixtures/lib-rs` has the file of each

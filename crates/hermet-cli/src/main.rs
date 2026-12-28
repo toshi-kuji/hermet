@@ -376,15 +376,29 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
 /// Prints diagnostics as human-readable text.
 pub(crate) fn print_text(found: &[Diagnostic]) {
     for d in found {
-        let label = if d.severity == Severity::Error { "error" } else { "warning" };
-        println!("{label} [{}] {}", d.code, d.text());
-        if let Some(key) = &d.key {
-            println!("  config key: {key}");
-        }
-        if let Some(fix) = &d.fix {
-            println!("  fix: {}", fix.replace('\n', "\n       "));
+        println!("{}", diagnostic_text(d));
+    }
+}
+
+fn diagnostic_text(d: &Diagnostic) -> String {
+    use hermet_syntax::display_text;
+
+    let label = if d.severity == Severity::Error { "error" } else { "warning" };
+    let mut text = format!("{label} [{}] {}", d.code, d.text());
+    if let Some(key) = &d.key {
+        text.push_str(&format!("\n  config key: {}", display_text(key)));
+    }
+    if let Some(fix) = &d.fix {
+        // Renderer edits quote source spans, including comments between tokens. Other fixes may
+        // include deliberate line breaks, for example in a suggested Cargo.toml entry.
+        text.push_str("\n  fix: ");
+        if d.code == "rust.renderer_entrypoint" {
+            text.push_str(&display_text(fix));
+        } else {
+            text.push_str(&fix.split('\n').map(display_text).collect::<Vec<_>>().join("\n       "));
         }
     }
+    text
 }
 
 /// The worker-build the build of `me` actually runs (the first word of the build command for a normal build; for static
@@ -447,6 +461,14 @@ fn cargo_build_command(dir: &Path, json: bool, mode: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_text_preserves_layout_and_displays_source_edits_on_one_line() {
+        let d = Diagnostic::new("x.y", "Cargo.toml", "bad").key("a\nb").fix("first\nsecond\u{9b}");
+        assert_eq!(diagnostic_text(&d), "error [x.y] Cargo.toml: bad\n  config key: a\\nb\n  fix: first\n       second\\u009b");
+        let edit = Diagnostic::new("rust.renderer_entrypoint", "src/lib.rs", "old").fix("fn /*\n*/ renderer");
+        assert!(diagnostic_text(&edit).ends_with(r"  fix: fn /*\n*/ renderer"));
+    }
 
     /// A Windows verbatim path in the form Cargo and workerd use (first run on Windows, 2026-11-29: with the prefix
     /// kept, the site's package was not found in cargo metadata and no command could read the configuration)

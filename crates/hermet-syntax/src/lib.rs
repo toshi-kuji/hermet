@@ -18,6 +18,33 @@ pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, fragment_name_ok, trusted_href_ok, validate_trusted_html};
 pub use anchors::{collect_content_ids, rewrite_content_anchors};
 
+fn direction_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// One value in a human-readable diagnostic. Keep ordinary text (including backslashes) as written, even when a
+/// diagnostic is shown inside another. Escape C0, DEL, C1, line and paragraph separators and direction controls.
+/// Use the original value for comparisons, files and machine-readable output.
+#[doc(hidden)]
+pub fn display_text(value: &str) -> std::borrow::Cow<'_, str> {
+    use std::{borrow::Cow, fmt::Write};
+    let escape = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || direction_control(c);
+    let Some(first) = value.find(escape) else { return Cow::Borrowed(value) };
+    let mut out = value[..first].to_string();
+    for c in value[first..].chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if escape(c) => write!(out, "\\u{:04x}", c as u32).unwrap(),
+            c => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// A template split into parts that are output as is and parts where a value is interpolated.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Part {

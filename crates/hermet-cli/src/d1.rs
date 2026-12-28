@@ -51,6 +51,7 @@ use std::{
 };
 
 use hermet_build::diag::json_string;
+use hermet_syntax::display_text;
 
 use crate::{
     api::{Api, Body, Credentials},
@@ -100,15 +101,15 @@ pub(crate) fn migration_number(name: &str) -> Option<u64> {
 
 /// Reads the migration files of `folder`, sorted by number. Anything that would make the order unclear is an error.
 pub(crate) fn read_folder(folder: &Path) -> Result<Vec<Migration>, String> {
-    let entries = fs::read_dir(folder).map_err(|e| format!("cannot read the migrations folder {}: {e}", folder.display()))?;
+    let entries = fs::read_dir(folder).map_err(|e| format!("cannot read the migrations folder {}: {e}", display_text(&folder.to_string_lossy())))?;
     let mut out: Vec<Migration> = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("cannot read the migrations folder {}: {e}", folder.display()))?;
+        let entry = entry.map_err(|e| format!("cannot read the migrations folder {}: {e}", display_text(&folder.to_string_lossy())))?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.ends_with(".sql") {
             continue;
         }
-        let number = migration_number(&name).ok_or_else(|| format!("{name}: a migration file is named NNNN_name.sql (four digits or more, then lowercase letters, digits, _ and -)"))?;
+        let number = migration_number(&name).ok_or_else(|| format!("{}: a migration file is named NNNN_name.sql (four digits or more, then lowercase letters, digits, _ and -)", display_text(&name)))?;
         let bytes = fs::read(entry.path()).map_err(|e| format!("cannot read {name}: {e}"))?;
         let sql = String::from_utf8(bytes).map_err(|_| format!("{name} is not UTF-8"))?;
         if sql.trim().is_empty() {
@@ -800,7 +801,7 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
                     other_object(s).is_some_and(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(old)) || matches!(changes(s), Some(Change::RenameTable { to, .. }) if kind == Kind::VirtualTable && to.eq_ignore_ascii_case(old))
                 });
                 if !made_again && there(kind, old) {
-                    out.problems.push(format!("the {} {old} is still in the database, though a later statement drops or renames it: that statement was not run", kind.word()));
+                    out.problems.push(format!("the {} {} is still in the database, though a later statement drops or renames it: that statement was not run", kind.word(), display_text(old)));
                     all_gone = false;
                 }
             }
@@ -812,7 +813,7 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
             } else if there(kind, &last) {
                 out.by_name.push(format!("{} {last}", kind.word()));
             } else {
-                out.problems.push(format!("the {} {last} is not in the database", kind.word()));
+                out.problems.push(format!("the {} {} is not in the database", kind.word(), display_text(&last)));
             }
             continue;
         }
@@ -822,8 +823,8 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
         };
         let same_definition = |out: &mut Compared, name: &str, wanted: &str| match in_database(name) {
             Some((_, found)) if found == wanted => out.same.push(name.to_string()),
-            Some((_, found)) => out.problems.push(format!("{name} is defined differently in the database\n      file:     {wanted}\n      database: {found}")),
-            None => out.problems.push(format!("{name} is not in the database")),
+            Some((_, found)) => out.problems.push(format!("{} is defined differently in the database\n      file:     {}\n      database: {}", display_text(name), display_text(wanted), display_text(&found))),
+            None => out.problems.push(format!("{} is not in the database", display_text(name))),
         };
         // A name the later statement at `at` took away (a drop, or a rename): it must be gone, unless a statement after
         // that makes the name again (a table or an index made under it, or a table renamed to it). `true` if it is
@@ -832,7 +833,7 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
                 definition(s).is_some_and(|(n, _)| n.eq_ignore_ascii_case(old)) || matches!(changes(s), Some(Change::RenameTable { to, .. }) if to.eq_ignore_ascii_case(old))
             });
             if !made_again && in_database(old).is_some() {
-                out.problems.push(format!("{old} is still in the database, though a later statement {how} it: that statement was not run"));
+                out.problems.push(format!("{} is still in the database, though a later statement {how} it: that statement was not run", display_text(old)));
                 return false;
             }
             true
@@ -850,7 +851,7 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
             } else if fate.renamed.is_some() || fate.column_renamed {
                 match in_database(&name) {
                     Some(_) => out.altered_later.push(name),
-                    None => out.problems.push(format!("{name} is not in the database (an index on {}, which a later statement renames or renames a column of: only its presence is checked)", table.unwrap_or_default())),
+                    None => out.problems.push(format!("{} is not in the database (an index on {}, which a later statement renames or renames a column of: only its presence is checked)", display_text(&name), display_text(table.as_deref().unwrap_or_default()))),
                 }
             } else {
                 same_definition(&mut out, &name, &wanted);
@@ -873,7 +874,7 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
         if !all_gone {
             continue;
         }
-        let made_as = if fate.renamed.is_some() { format!(" (made as {name}, renamed by a later statement)") } else { String::new() };
+        let made_as = if fate.renamed.is_some() { format!(" (made as {}, renamed by a later statement)", display_text(&name)) } else { String::new() };
         let as_made = format!("CREATE TABLE {last}{}", &wanted["CREATE TABLE ".len() + name.len()..]);
         if !fate.altered {
             // Untouched, or only renamed: the same definition under its last name. When a later statement renames
@@ -889,18 +890,18 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
                 match in_database(&last) {
                     Some((_, found)) if with_references(&found, |r| (r.table.clone(), r.columns.clone())) == after => out.same.push(last),
                     Some((_, found)) => out.problems.push(format!(
-                        "{last} is defined differently in the database\n      file, with what its foreign keys name as later statements rename it: {after}\n      database: {found}"
+                        "{} is defined differently in the database\n      file, with what its foreign keys name as later statements rename it: {}\n      database: {}", display_text(&last), display_text(&after), display_text(&found)
                     )),
-                    None => out.problems.push(format!("{last} is not in the database")),
+                    None => out.problems.push(format!("{} is not in the database", display_text(&last))),
                 }
             }
             continue;
         }
         let Some((_, found)) = in_database(&last) else {
-            out.problems.push(format!("{last} is not in the database{made_as}; a later statement alters it, so its definition is not compared, but it must be there"));
+            out.problems.push(format!("{} is not in the database{made_as}; a later statement alters it, so its definition is not compared, but it must be there", display_text(&last)));
             continue;
         };
-        let list = |names: Vec<&String>| names.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ");
+        let list = |names: Vec<&String>| names.iter().map(|c| display_text(c)).collect::<Vec<_>>().join(", ");
         let columns = columns_of(&found);
         let has = |column: &String| columns.iter().any(|c| c.eq_ignore_ascii_case(column));
         // What the later statements do to the column list may come to nothing (a column renamed and renamed back):
@@ -911,11 +912,11 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
         let missing: Vec<&String> = fate.present.iter().filter(|c| !has(c)).collect();
         let lingering: Vec<&String> = fate.absent.iter().filter(|c| has(c)).collect();
         if !missing.is_empty() {
-            out.problems.push(format!("{last} has no column {} in the database{made_as}; a later statement adds it or renames a column to it\n      database: {found}", list(missing)));
+            out.problems.push(format!("{} has no column {} in the database{made_as}; a later statement adds it or renames a column to it\n      database: {}", display_text(&last), list(missing), display_text(&found)));
         } else if !lingering.is_empty() {
-            out.problems.push(format!("{last} still has the column {} in the database{made_as}; a later statement drops or renames it\n      database: {found}", list(lingering)));
+            out.problems.push(format!("{} still has the column {} in the database{made_as}; a later statement drops or renames it\n      database: {}", display_text(&last), list(lingering), display_text(&found)));
         } else if !fate.column_dropped && found == as_made && !unchanged_columns {
-            out.problems.push(format!("{last} is still defined in the database as this file made it{made_as}, though a later statement alters it: that statement was not run\n      database: {found}"));
+            out.problems.push(format!("{} is still defined in the database as this file made it{made_as}, though a later statement alters it: that statement was not run\n      database: {}", display_text(&last), display_text(&found)));
         } else {
             out.altered_later.push(last);
         }
@@ -985,7 +986,7 @@ pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec
             (None, None) => None,
         });
         if let Some(kind) = found {
-            out[*file].1.problems.push(format!("the {kind} {name} is still in the database, though a statement of this file drops it and no statement leaves that name: that statement was not run"));
+            out[*file].1.problems.push(format!("the {kind} {} is still in the database, though a statement of this file drops it and no statement leaves that name: that statement was not run", display_text(&name)));
         }
     }
     out
@@ -1080,9 +1081,9 @@ enum Failure {
 }
 
 impl Failure {
-    fn text(&self) -> &str {
+    fn text(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Failure::Refused(t) | Failure::NoAnswer(t) => t,
+            Failure::Refused(t) | Failure::NoAnswer(t) => display_text(t),
         }
     }
 }
@@ -1101,7 +1102,7 @@ fn send(api: &Api, db: &str, body: &str) -> Result<Vec<Json>, Failure> {
 
 /// Sends one statement; the per-statement results, or why it failed
 fn query(api: &Api, db: &str, sql: &str) -> Result<Vec<Json>, String> {
-    send(api, db, &format!("{{\"sql\":{}}}", json_string(sql))).map_err(|f| f.text().to_string())
+    send(api, db, &format!("{{\"sql\":{}}}", json_string(sql))).map_err(|f| f.text().into_owned())
 }
 
 /// `--mark-applied`: compares, and (unless `plan_only`) records the files not applied yet as applied. Nothing of the
@@ -1135,10 +1136,10 @@ fn mark_applied(api: &Api, db: &str, files: &[Migration], plan: &Plan, has_histo
             name,
             if recorded { " (recorded already)" } else { "" },
             found.same.len(),
-            if found.same.is_empty() { String::new() } else { format!(" ({})", found.same.join(", ")) },
-            if found.altered_later.is_empty() { String::new() } else { format!("; {} altered by a later statement: in the database, definition not compared ({})", found.altered_later.len(), found.altered_later.join(", ")) },
-            if found.dropped_later.is_empty() { String::new() } else { format!("; {} dropped by a later statement, and gone ({})", found.dropped_later.len(), found.dropped_later.join(", ")) },
-            if found.by_name.is_empty() { String::new() } else { format!("; {} in the database by name, text not compared ({})", found.by_name.len(), found.by_name.join(", ")) },
+            if found.same.is_empty() { String::new() } else { format!(" ({})", display_text(&found.same.join(", "))) },
+            if found.altered_later.is_empty() { String::new() } else { format!("; {} altered by a later statement: in the database, definition not compared ({})", found.altered_later.len(), display_text(&found.altered_later.join(", "))) },
+            if found.dropped_later.is_empty() { String::new() } else { format!("; {} dropped by a later statement, and gone ({})", found.dropped_later.len(), display_text(&found.dropped_later.join(", "))) },
+            if found.by_name.is_empty() { String::new() } else { format!("; {} in the database by name, text not compared ({})", found.by_name.len(), display_text(&found.by_name.join(", "))) },
             if found.not_checked > 0 { format!("; {} other statement(s) not checked (rows, and changes to a table that no file makes: that they ran is yours to know)", found.not_checked) } else { String::new() }
         );
         for problem in &found.problems {
@@ -1184,8 +1185,9 @@ fn mark_applied_failure(create_history: bool, chunk: &[Migration], failure: &Fai
     } else {
         format!("recording {range}")
     };
+    let why = failure.text();
     match failure {
-        Failure::Refused(why) => {
+        Failure::Refused(_) => {
             if create_history {
                 format!("Failed: {action} ({why}). Nothing was recorded")
             } else if chunk.len() == 1 {
@@ -1194,7 +1196,7 @@ fn mark_applied_failure(create_history: bool, chunk: &[Migration], failure: &Fai
                 format!("Failed: {action} ({why}). The chunk ({first} to {last}) was not recorded; {recorded_count} file(s) were recorded before it; run the command again to see what is left")
             }
         }
-        Failure::NoAnswer(why) => {
+        Failure::NoAnswer(_) => {
             if create_history {
                 format!("Failed: {action} (no answer: {why}). The result is unknown; run the command again to see what is left")
             } else if chunk.len() == 1 {
@@ -1227,7 +1229,7 @@ fn read_history(api: &Api, db: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn read_history_entry(api: &Api, db: &str, name: &str) -> Result<Option<(String, String)>, String> {
-    let results = send(api, db, &read_history_entry_body(name)).map_err(|f| f.text().to_string())?;
+    let results = send(api, db, &read_history_entry_body(name)).map_err(|f| f.text().into_owned())?;
     Ok(rows(&results)
         .iter()
         .find_map(|r| Some((r.get("name")?.str()?.to_string(), r.get("sha256")?.str()?.to_string()))))
@@ -1265,7 +1267,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     // The files first: a folder that cannot be read in order stops before the checks and any API call
     let files = read_folder(&folder)?;
     if files.is_empty() {
-        println!("No migration files in {}. {}", folder.display(), deploy::NO_API);
+        println!("No migration files in {}. {}", display_text(&folder.to_string_lossy()), deploy::NO_API);
         return Ok(ExitCode::from(1));
     }
     let credentials = Credentials::from_env()?;
@@ -1275,15 +1277,15 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let (db, db_name) = match database(&checked, binding) {
         Ok(found) => found,
         Err(why) => {
-            println!("Failed: {why}. {}", deploy::NO_API);
+            println!("Failed: {}. {}", display_text(&why), deploy::NO_API);
             return Ok(ExitCode::from(1));
         }
     };
     let Some(api) = deploy::connect(credentials, &checked.me, &checked.words) else {
         return Ok(ExitCode::from(1));
     };
-    println!("Database: {binding} -> {} ({db}), {}", db_name.as_deref().unwrap_or("unnamed"), checked.words.target);
-    println!("Migrations: {} ({} file(s))", folder.display(), files.len());
+    println!("Database: {binding} -> {} ({db}), {}", display_text(db_name.as_deref().unwrap_or("unnamed")), checked.words.target);
+    println!("Migrations: {} ({} file(s))", display_text(&folder.to_string_lossy()), files.len());
     let (has_history, has_wrangler) = match history_tables(&api, &db) {
         Ok(found) => found,
         Err(why) => {
@@ -1321,7 +1323,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         println!("  applied already: {name}");
     }
     for name in &plan.unknown {
-        println!("  recorded, no file: {name} (left alone)");
+        println!("  recorded, no file: {} (left alone)", display_text(name));
     }
     if mark {
         return mark_applied(&api, &db, &all_files, &plan, has_history, plan_only);
@@ -1363,16 +1365,16 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         continue;
                     }
                     Ok(_) => match failure {
-                        Failure::Refused(text) => {
+                        Failure::Refused(ref text) => {
                             // D1's wording when a piece of the file between ';' holds no statement (checked 2026-11-27)
                             if text.contains("did not contain a statement") {
                                 println!("  (D1 refuses a file that ends inside a comment, or whose text after its last ; is only comments: move a closing comment before the last statement)");
                             }
-                            println!("Failed: {} (D1 refused it: {text}). It was not applied (no record, and D1 applies a file together with its record or not at all), and neither were the {left} file(s) after it", m.name);
+                            println!("Failed: {} (D1 refused it: {}). It was not applied (no record, and D1 applies a file together with its record or not at all), and neither were the {left} file(s) after it", m.name, failure.text());
                         }
                         // No answer and no record yet: D1 may still be applying it, and its record would come with it
-                        Failure::NoAnswer(text) => {
-                            println!("Failed: {} (no answer: {text}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name);
+                        Failure::NoAnswer(_) => {
+                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
                         }
                     },
                     Err(why) => {
