@@ -7,6 +7,9 @@ use crate::{api, articles, members::WRITER, pages, session};
 /// The Gate checks the same path for the posting limit before dispatch.
 pub const POST_PATH: &str = "/posts/new";
 
+/// Its limit counts by connecting IP before the Gate (`src/lib.rs`).
+pub const LOGIN_PATH: &str = "/login";
+
 /// How long article pages stay in the Shared Renderer cache (seconds). Publishing (stage 2) purges by the tag instead of waiting
 const ARTICLE_TTL: u32 = 3600;
 
@@ -31,7 +34,7 @@ pub fn app() -> App {
         // A tag's articles. The cached HTML is the default view; ?sort= and ?page= reach only the page's Server Island
         .page(Page::at("/tags/{tag}", pages::tag::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(|_| vec![articles::TAG.to_string()]).not_found_ttl(60))
         .page(Page::at("/login", pages::login::page()).until_deploy())
-        .form(Form::at("/login", api::auth::login).limit(Limit::brake(crate::bindings::LOGIN_BRAKE).per_client()))
+        .form(Form::at(LOGIN_PATH, api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         // The keyword search: it receives the query (?q=), so it is an API, not a page. Never cached
         .api(Api::get("/api/search", api::search::search).limit(Limit::brake(crate::bindings::SEARCH_BRAKE).per_client()))

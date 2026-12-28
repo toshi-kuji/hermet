@@ -4,9 +4,10 @@ A sample shop with a product list, product pages, a cart, members-only pages, of
 
 ## Request limits
 
-The login form limits each client to about 30 attempts per minute. This slows repeated session creation
-while leaving room for retries. The Gate counts by user ID for a signed-in
-visitor and by connecting IP for a guest. It returns 429 when the binding refuses a request. Cloudflare
+The login form limits each connecting IP to about 30 attempts per minute, also when the visitor is signed in:
+a login can give a new user ID, and a count by user ID would start again with each one.
+This slows repeated session creation while leaving room for retries. `src/lib.rs` counts before the Gate
+and returns 429 when the binding refuses a request. Cloudflare
 counts approximately per location. To check the exact local counters after `hermet build`, use a fresh
 local database (this resets the sample's local default storage).
 

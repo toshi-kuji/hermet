@@ -1,13 +1,16 @@
 //! The App manifest (plan 5.4): entry points (pages, forms, APIs), member definitions, and routing.
 //! It does not know page contents (Load and Islands); each page's page() decides those.
 
-use hermet::{logged_in, Api, App, Cache, Form, Limit, Page, Sessions};
+use hermet::{logged_in, Api, App, Cache, Form, Page, Sessions};
 
 use crate::{
     api,
     members::{REGULAR, VIP},
     pages, session,
 };
+
+/// Its limit counts by connecting IP before the Gate (`src/lib.rs`).
+pub const LOGIN_PATH: &str = "/login";
 
 pub fn app() -> App {
     let app = App::new(hermet::generated!())
@@ -70,7 +73,7 @@ pub fn app() -> App {
         .form(Form::at("/cart/remove", api::cart::remove))
         .form(Form::at("/cart/clear", api::cart::clear))
         .api(Api::post(logged_in("/api/cart"), api::cart::add_json))
-        .form(Form::at("/login", api::auth::login).limit(Limit::brake(crate::bindings::LOGIN_BRAKE).per_client()))
+        .form(Form::at(LOGIN_PATH, api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         .form(Form::at("/settings/list", api::settings::list))
         // Administrator only: purge the Shared Renderer cache (plan 7.4)

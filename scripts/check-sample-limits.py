@@ -34,6 +34,8 @@ for attempt in range(2):
     statuses = [request(ip, "/login", "")[0] for _ in range(30)]
     refused = request(ip, "/login", "name=reader")
     accepted, cookie = request(f"192.0.2.{attempt + 3}", "/login", f"name=reader{attempt}")
+    # Signed in as a new user, the refused IP is still refused.
+    signed_in = request(ip, "/login", "name=reader", cookie)
     if site == "knowledge-base":
         search = [request(ip, "/api/search?q=cache")[0] for _ in range(61)]
     if site == "law":
@@ -43,8 +45,8 @@ for attempt in range(2):
     if minute == int(time.time()) // 60:
         break
 
-if statuses != [400] * 30 or refused != (429, "") or accepted != 303 or not cookie:
-    raise SystemExit(f"{site}: unexpected login results {statuses}, {refused[0]}, {accepted}")
+if statuses != [400] * 30 or refused != (429, "") or accepted != 303 or not cookie or signed_in != (429, ""):
+    raise SystemExit(f"{site}: unexpected login results {statuses}, {refused[0]}, {accepted}, {signed_in[0]}")
 if site == "knowledge-base" and search != [200] * 60 + [429]:
     raise SystemExit(f"unexpected search results {search}")
 if site == "law" and favorites != [400] * 60 + [429]:

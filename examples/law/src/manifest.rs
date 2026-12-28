@@ -11,6 +11,9 @@ fn law_tags(p: &hermet::RouteParams) -> Vec<String> {
     vec!["laws".to_string(), format!("law-{}", p.get("slug").unwrap_or_default())]
 }
 
+/// Its limit counts by connecting IP before the Gate (`src/lib.rs`).
+pub const LOGIN_PATH: &str = "/login";
+
 pub fn app() -> App {
     let app = App::new(hermet::generated!())
         // The site's one D1, declared so that pages' Loads may read it (SELECT only, through Shared). The users' tables
@@ -34,7 +37,7 @@ pub fn app() -> App {
         .page(Page::at("/checks/route-page", pages::route_check::page()).until_deploy())
         // XML for checks (it deliberately contains a <script>; tests/text.cjs)
         .api(Api::get(bundled("/checks/xml-script.xml"), feeds::xml_script_check).until_deploy())
-        .form(Form::at("/login", api::auth::login).limit(Limit::brake(crate::bindings::LOGIN_BRAKE).per_client()))
+        .form(Form::at(LOGIN_PATH, api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         // For checks: explicit entry points that redirect to an external site (Redirect::external)
         .form(Form::at("/checks/go-external", api::auth::go_external))
