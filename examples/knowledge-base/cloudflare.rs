@@ -1,4 +1,4 @@
-// Cloudflare configuration of the knowledge base: the Worker, its D1 database and the session KV.
+// Cloudflare configuration of the knowledge base: the Worker, its D1 database, the session KV and the posting limit.
 // The Gate and Shared Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
@@ -8,6 +8,8 @@ use hermet_config::*;
 pub const DB: D1 = D1::binding("DB");
 pub const SESSIONS: Kv = Kv::binding("SESSIONS");
 
+pub const POST_BRAKE: RateLimit = RateLimit::binding("POST_BRAKE");
+
 pub fn site() -> Site {
     Site::new(default).mode("local-checks", local_checks)
 }
@@ -15,6 +17,7 @@ pub fn site() -> Site {
 /// What every mode's Worker shares.
 fn worker(name: impl Into<String>) -> Worker {
     Worker::new(name).compatibility_date("2026-11-13").preview_urls(false)
+        .env(POST_BRAKE, bindings::rate_limit().namespace("1005").simple(30, 60))
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {

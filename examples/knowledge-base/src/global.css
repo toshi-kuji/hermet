@@ -129,6 +129,11 @@ label { font-weight: 600; }
 .pager { display: flex; gap: 16px; align-items: center; margin-top: 16px; font-size: 0.95rem; }
 .pager-page { color: var(--muted); }
 
+.review .row { overflow-wrap: anywhere; }
+.review-body { white-space: pre-wrap; margin-top: 1em; }
+.review-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.reject { background: var(--surface); color: var(--ink); border: 1px solid var(--control-border); }
+
 .post-form { display: grid; gap: 16px; margin-top: 16px; }
 .field { display: grid; gap: 4px; }
 .field small { font-weight: 400; color: var(--muted); }
