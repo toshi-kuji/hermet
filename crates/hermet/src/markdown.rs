@@ -1584,6 +1584,11 @@ mod read {
         }
     }
 
+    /// A source path consists of ordinary file names separated by the slashes produced by `list`.
+    pub(super) fn valid_source_path(rel: &str) -> bool {
+        rel.bytes().all(url_byte) && rel.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    }
+
     /// The Markdown files under `dir`, as paths from `base` with `/`. A file of another kind is a problem: nothing
     /// serves it from here. Names that start with `.` are passed over. Symbolic links and non-regular files are
     /// rejected without following links. `root` is the folder of Markdown when `base` is the folder of one of its
@@ -1605,7 +1610,16 @@ mod read {
             if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
                 continue;
             }
-            let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let Ok(relative) = path.strip_prefix(base) else {
+                problems.push(format!("{written}: {} is outside the Markdown folder", path.display()));
+                continue;
+            };
+            let Some(name) = relative.to_str() else {
+                problems.push(format!("{written}/{}: not a UTF-8 path", relative.display()));
+                continue;
+            };
+            // On Unix a backslash is part of a name. Only translate the platform's directory separator.
+            let rel = name.replace(std::path::MAIN_SEPARATOR, "/");
             // DirEntry::file_type does not follow symbolic links
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
@@ -1663,6 +1677,10 @@ mod read {
 
     /// `prefix` is the prefix of the file's language (`/ja`), or nothing.
     fn read_one(dir: &Path, rel: &str, at: &str, prefix: &str) -> Result<Source, Problems> {
+        // Only the relative path of a page is joined to the folder. Links in the text have their own rules.
+        if !valid_source_path(rel) {
+            return Err(vec![(0, "rename the file or folder using only ASCII letters, digits and -._~".to_string())]);
+        }
         let full = dir.join(rel);
         let meta = fs::symlink_metadata(&full).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
         if meta.file_type().is_symlink() {
@@ -1684,9 +1702,6 @@ mod read {
         let bare = format!("{at}{path}");
         let url = format!("{prefix}{bare}");
         let mut problems = Vec::new();
-        if !path.bytes().all(url_byte) {
-            problems.push((0, format!("the page's URL would be {url}, and a generated URL holds letters and digits, -._~ and / only: rename the file")));
-        }
         let (front, body, lines_before) = split_front(text).map_err(|why| vec![(1, why)])?;
         let info = match front {
             Some(front) => page_info(front),
@@ -2648,6 +2663,58 @@ mod tests {
         let error = super::read(&folder, false, None).err().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(error.contains("content/loop: symbolic links are not allowed"), "{error}");
+    }
+
+    #[test]
+    fn markdown_source_names_must_stay_relative_to_their_folder() {
+        use super::read::valid_source_path;
+        assert!(valid_source_path("guide/v1.0/start-here_2~.md"));
+        for path in ["/page.md", "guide//page.md", "./page.md", "../page.md", "guide/../page.md", "C:/page.md", r"guide\page.md"] {
+            assert!(!valid_source_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn markdown_source_names_are_checked_before_reading_the_text() {
+        let dir = temp("source-names");
+        let folder = folder_of(&dir, "content", &[("ok.md", "# OK\n"), ("bad name.md", ""), ("other.md", "No title\n")]);
+        std::fs::write(dir.join("content/bad name.md"), [0xff]).unwrap();
+        let why = super::read(&folder, false, None).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(why.contains("content/bad name.md:") && why.contains("rename the file"), "{why}");
+        assert!(!why.contains("the file is not UTF-8"), "{why}");
+        assert!(why.contains("content/other.md:1: the page has no title"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_source_names_keep_literal_backslashes_distinct_from_subfolders() {
+        let dir = temp("source-separators");
+        let folder = folder_of(&dir, "content", &[
+            ("en/guide/start.md", "# Start\n"),
+            ("ja/guide/start.md", "# はじめに\n"),
+            (r"ja/guide\start.md", "# Separate file\n"),
+            (r"en/part\one/page.md", "# Another page\n"),
+        ]);
+        let why = super::read(&folder, false, Some(&LANGUAGES)).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for file in [r"ja/guide\start.md", r"en/part\one/page.md"] {
+            assert!(why.lines().any(|line| line.contains(file) && line.contains("rename the file")), "{why}");
+        }
+        assert!(!why.contains("cannot read") && !why.contains("both the page"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_source_names_cannot_be_lossy() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = temp("source-encoding");
+        let folder = folder_of(&dir, "content", &[("index.md", "# Home\n")]);
+        let name = std::ffi::OsStr::from_bytes(b"note-\xff.md");
+        std::fs::write(dir.join("content").join(name), "# Note\n").unwrap();
+        let why = super::read(&folder, false, None).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(why.contains("not a UTF-8 path") && !why.contains("cannot read"), "{why}");
     }
 
     #[cfg(unix)]
