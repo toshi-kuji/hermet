@@ -10,7 +10,7 @@
 //!   cannot both use it. A request ends after [`LOGIN_MINUTES`] minutes (or the minutes the site gives).
 //! - **Wrong codes are counted exactly.** A request takes [`LOGIN_CODE_TRIES`] answers; the statement that counts an
 //!   answer is the one that checks the number. Wrong codes are also counted for the address and for the client, in each
-//!   hour ([`LOGIN_WRONG_PER_HOUR`], with `Limit::exact`). Past any of the three the code is gone.
+//!   hour ([`LOGIN_WRONG_PER_HOUR`], with `Limit::exact`). A client at the limit gets 429 before the code is checked.
 //! - **The answer does not say whether an address is a member.** The first form does the same for every address: it
 //!   stores a request and sends a code. Who the address is, is asked only once its code was typed.
 //! - **The code is not kept as it was sent.** What is stored is an HMAC-SHA256 of it under a secret of the Worker, which
@@ -26,8 +26,8 @@ pub const LOGIN_CODE_TRIES: u32 = 5;
 /// How many codes are sent to one address in each hour of the clock. Past it the first form answers 429 with
 /// `Retry-After`, for every address alike.
 pub const LOGIN_CODES_PER_HOUR: u32 = 5;
-/// How many wrong codes are counted for one address, and for one client, in each hour of the clock. A wrong code past
-/// the number removes the code it was typed for.
+/// Wrong codes per clock hour. A client at the limit must wait. For an address, a further wrong answer
+/// removes the code it was typed for.
 pub const LOGIN_WRONG_PER_HOUR: u32 = 10;
 /// How long a code can be used, in minutes, unless the site gives another length (`EmailLogin::minutes`).
 pub const LOGIN_MINUTES: u32 = 10;

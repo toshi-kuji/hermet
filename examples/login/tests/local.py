@@ -15,7 +15,7 @@
 #  8. Five answers to one request: the fifth wrong code removes it, and the right code then finds nothing
 #  9. `next`: a same-site path is where the browser goes after logging in; another site's URL is not
 # 10. Five codes to one address in an hour; the sixth request gets 429 with Retry-After and no email
-# 11. Ten wrong codes from one client in an hour; the next wrong code removes the code it was typed for
+# 11. Ten wrong codes from one client in an hour; further answers wait for the next hour
 # 12. Logging out ends the session
 # 13. The local database holds no code
 # 14. The scheduled run (hermet dev cron) removes the requests that are over, with their addresses, and keeps one that
@@ -83,6 +83,12 @@ def ask(address, **more):
     return s, h, cookie, (code_of(sent[-1]) if sent else None)
 def answer(cookie, code):
     return call("POST", "/login/code", {"code": code}, cookies={LOGIN: cookie} if cookie else None)
+
+HERMET = os.environ.get("HERMET", "hermet")
+def dev(*args):
+    """One `hermet dev …` command against the running site. Returns its exit status and what it printed."""
+    r = subprocess.run([HERMET, "dev", *args, "--mode", "local"], cwd=os.path.join(HERE, ".."), capture_output=True, text=True, timeout=180)
+    return r.returncode, r.stdout + r.stderr
 
 # The counts are per hour of the clock: a run that crosses the hour would count in two. Wait when the hour is about to turn
 left = 3600 - int(time.time()) % 3600
@@ -188,14 +194,21 @@ ada = set_cookies(h).get(SESSION, (None, ""))[0]
 s, _, cookie, code = ask("erin@example.com")
 results = [answer(cookie, other(code)) for _ in range(3)]   # wrong codes 8 to 10
 check("up to the tenth wrong code of the hour: typed again", all(r[0] == 422 and "not the code" in r[2] for r in results), f"{[r[0] for r in results]}")
+# A different member on the same connection must wait too. Neither refusal spends a try.
 s, _, cookie, code = ask("frank@example.com")
-s, _, body = answer(cookie, other(code))                    # the 11th
-check("the next wrong code, the first for its request: the code is removed", s == 422 and "no code to use" in body, f"{s}")
+for label, value in [("wrong", other(code)), ("right", code)]:
+    s, h, body = answer(cookie, value)
+    retry = h.get("retry-after", "")
+    check(f"{label} code at the client limit: plain text", body == "Too Many Requests" and h.get("content-type", "").startswith("text/plain"))
+    check(f"{label} code at the client limit: 429, Retry-After and no session",
+          s == 429 and retry.isdigit() and 1 <= int(retry) <= 3600 and SESSION not in set_cookies(h), str(s))
+status, rows = dev("d1", "DB", "SELECT tries FROM hermet_logins WHERE address = 'frank@example.com'")
+check("the blocked request still has all its tries", status == 0 and re.search(r'"tries"\s*:\s*0\b', rows) is not None)
+# Simulate the clock turning for the full client counter in this fresh, local D1. Keep the request live.
+status, _ = dev("d1", "DB", "UPDATE hermet_limits SET window = window - 1 WHERE period = 3600 AND count = 10")
+check("moved the full counter into the previous window", status == 0)
 s, h, _ = answer(cookie, code)
-check("and the right code finds nothing", s == 422 and SESSION not in set_cookies(h), f"{s}")
-s, _, cookie, code = ask("grace@example.com")
-s, h, _ = answer(cookie, code)
-check("a right code is not held back by the count of wrong ones", s == 303 and SESSION in set_cookies(h), f"{s}")
+check("after the window turns a live code works", s == 303 and SESSION in set_cookies(h), str(s))
 
 # 12. Logging out
 s, h, _ = call("POST", "/logout", {}, cookies={SESSION: ada})
@@ -214,11 +227,6 @@ check("the codes are not in the database", len(found) <= 1, f"{len(found)} of {l
 
 # 14. The scheduled run. Two requests are written into the local D1 as the first form writes them: one that ended a
 # second ago, one that ends in ten minutes. No code is asked for after that, so only the scheduled run can remove one
-HERMET = os.environ.get("HERMET", "hermet")
-def dev(*args):
-    """One `hermet dev …` command against the running site. Returns its exit status and what it printed."""
-    r = subprocess.run([HERMET, "dev", *args, "--mode", "local"], cwd=os.path.join(HERE, ".."), capture_output=True, text=True, timeout=180)
-    return r.returncode, r.stdout + r.stderr
 def kept(table, column):
     """Which of the two requests the table still holds"""
     code, out = dev("d1", "DB", f"SELECT {column} AS id FROM {table} WHERE {column} IN ('over', 'open') ORDER BY {column}")
