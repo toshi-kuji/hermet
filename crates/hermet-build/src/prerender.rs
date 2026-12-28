@@ -672,7 +672,6 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     let mut files = Vec::new();
     walk(out, out, &mut files).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     let mut staged_headers = fs::read_to_string(out.join("_headers")).unwrap_or_default();
-    let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
     // SVG files the site places get the SVG rule (CSP). The same rule as for SVGs in static/; not added if it already exists (2026-11-23)
     let is_svg = |rel: &String| rel.to_ascii_lowercase().ends_with(".svg");
     // Every SVG served after publishing: the SVGs being placed, and SVGs already in public (from static/, etc.). The new _headers could lift the restrictions on either
@@ -681,6 +680,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     if public.is_dir() {
         walk_entries(public, public, &mut public_files, Some(&mut public_dirs)).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     }
+    let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
     let mut svgs: Vec<&String> = files.iter().chain(public_files.iter()).filter(|r| is_svg(r)).collect();
     svgs.sort();
     svgs.dedup();
@@ -1080,29 +1080,37 @@ fn normalize_slashes(rel: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Checks whether a normalized relative path exists in the walked file index(es).
-fn indexed_file_exists(rel: &str, primary: &HashSet<&str>, secondary: Option<&HashSet<&str>>) -> bool {
-    if rel.is_empty() {
-        return false;
-    }
+/// Return the actual relative file name from the walk. Deployment settings are not served as assets.
+pub(super) fn indexed_file<'a>(rel: &str, files: &HashSet<&'a str>) -> Option<&'a str> {
     let key = normalize_slashes(rel);
-    let key = key.as_ref();
-    primary.contains(key) || secondary.is_some_and(|s| s.contains(key))
+    let file = *files.get(key.as_ref())?;
+    if matches!(file, "" | "_headers" | "_redirects") || !Path::new(file).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    Some(file)
 }
 
-/// Collects the files under `dir` as paths relative to `root` (`/`-separated). Symbolic links are an error.
+fn indexed_file_exists(rel: &str, primary: &HashSet<&str>, secondary: Option<&HashSet<&str>>) -> bool {
+    indexed_file(rel, primary).is_some() || secondary.is_some_and(|files| indexed_file(rel, files).is_some())
+}
+
+/// Collects regular files under `dir` as paths relative to `root`. Links and special files inside the directory are errors.
 pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     walk_entries(root, dir, out, None)
 }
 
 /// Recursive directory walk collecting file paths into `files` and optionally subdirectory paths into `dirs`.
 fn walk_entries(root: &Path, dir: &Path, files: &mut Vec<String>, mut dirs: Option<&mut Vec<String>>) -> Result<(), String> {
-    let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
+    let read_error = |e| format!("cannot read {}: {e}", dir.display());
+    let mut entries = fs::read_dir(dir).map_err(read_error)?.collect::<Result<Vec<_>, _>>().map_err(read_error)?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        // A name in the index must identify the same file when joined back onto the root.
+        let relative = path.strip_prefix(root).unwrap();
+        let name = relative.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", relative.display()))?;
+        let rel = name.replace(std::path::MAIN_SEPARATOR, "/");
         if meta.file_type().is_symlink() {
             return Err(format!("{rel} is a symbolic link (not allowed)"));
         }
@@ -1111,8 +1119,10 @@ fn walk_entries(root: &Path, dir: &Path, files: &mut Vec<String>, mut dirs: Opti
                 dirs.push(rel);
             }
             walk_entries(root, &path, files, dirs.as_deref_mut())?;
-        } else {
+        } else if meta.is_file() {
             files.push(rel);
+        } else {
+            return Err(format!("{rel} is not a regular file"));
         }
     }
     Ok(())
@@ -2881,6 +2891,35 @@ https://one.example/detached/*
         assert_eq!(problems[0].code, "public.page");
         assert_eq!(problems[0].file, "page/index.html");
         assert!(problems[0].message.contains("/missing//file.png"), "unexpected message: {}", problems[0].message);
+    }
+
+    #[test]
+    fn deployment_settings_are_not_page_assets() {
+        let dir = tmp("settings-are-not-assets");
+        let public = dir.join("public");
+        let out = dir.join("out");
+        write(&public.join("_redirects"), "/a /b 301\n");
+        write(&public.join("_headers"), "/\n  Content-Security-Policy: default-src 'none'\n");
+        let html = r#"<img src="/_headers"><img srcset="/_redirects 2x">"#;
+        write(&public.join("index.html"), html);
+        let problems = diagnose_public(&public);
+        assert_eq!(problems.iter().filter(|p| p.code == "public.page").count(), 2, "{problems:?}");
+        fs::create_dir_all(&out).unwrap();
+        fs::rename(public.join("index.html"), out.join("index.html")).unwrap();
+        let failures = reflect(&out, &public).unwrap_err();
+        for file in ["_headers", "_redirects"] {
+            assert!(failures.iter().any(|f| f.message.contains(file)), "{failures:?}");
+        }
+        assert!(!public.join("index.html").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_public_file_index_rejects_non_regular_files() {
+        let dir = tmp("regular-files");
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
+        let error = walk(&dir, &dir, &mut Vec::new()).unwrap_err();
+        assert!(error.contains("socket") && error.contains("regular file"), "{error}");
     }
 
     #[test]
