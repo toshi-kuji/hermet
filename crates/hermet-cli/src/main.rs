@@ -76,14 +76,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Makes this process's environment unreadable to other processes of the same user, before anything else runs (2026-11-28,
-/// review). Children never receive the Cloudflare credentials (`hermet_build::credentials`), but on Linux a child (a
-/// site's `build.rs`, the configuration runner, the render program) could still read them from this process:
-/// `/proc/<pid>/environ` of the parent is readable by the same user. A process that is not dumpable
-/// (`prctl(PR_SET_DUMPABLE, 0)`) has its `/proc/<pid>` files owned by root, so `environ` and `mem` are closed to the
-/// same user. The flag is not inherited across `exec`: the children are ordinary processes. Root (or a process with
-/// `CAP_SYS_PTRACE`) can still read them: the token is as safe as the account that runs `hermet`. Other systems have no
-/// `/proc/<pid>/environ` to close.
+/// On Linux, ask the kernel to restrict access to this process's environment before starting any children.
+/// If PR_SET_DUMPABLE succeeds, ordinary processes of the same user cannot read it through /proc. Root or
+/// processes with CAP_SYS_PTRACE may still have access. This does not protect the process that started hermet.
+/// On every OS, hermet_build::credentials separately filters the environment passed to child processes.
 fn keep_environment_private() {
     #[cfg(target_os = "linux")]
     {
