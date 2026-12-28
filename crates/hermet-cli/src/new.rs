@@ -15,7 +15,10 @@
 //! `main` and the public directory are Hermet's to write. The configuration has the one mode `default`; how to split
 //! modes and where to deploy from (CI or by hand) is up to the site.
 
-use std::{fs, path::Path, process::ExitCode};
+use std::{io, path::Path, process::ExitCode};
+
+use cap_fs_ext::DirExt;
+use cap_std::{ambient_authority, fs::{Dir, OpenOptions}};
 
 use crate::Args;
 
@@ -109,8 +112,7 @@ const CLOUDFLARE_RS: &str = include_str!("../templates/cloudflare.rs");
 const TEMPLATE_NAME: &str = "hermet-new-project";
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    let here = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
-    for line in create(&here, args)? {
+    for line in create(Path::new("."), args)? {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
@@ -144,7 +146,14 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     let project = project.ok_or("missing project name")?;
     // `.` (and `./`): the current folder itself. Any other path is a folder to make, as before
     let current = !project.is_empty() && Path::new(project).components().all(|part| part == std::path::Component::CurDir);
-    let dir = if current { here.to_path_buf() } else { here.join(project) };
+    // Use the current folder's path for its name and messages only. Open "." itself for the work.
+    let dir = if current && here == Path::new(".") {
+        std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?
+    } else if current {
+        here.to_path_buf()
+    } else {
+        here.join(project)
+    };
     let name = if current {
         let name = dir.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
             format!("`hermet new .` names the project after the current folder, and {} has no name it can read. Make the project in a new folder instead: hermet new my-site", dir.display())
@@ -154,17 +163,21 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     } else {
         let name = Path::new(project).file_name().and_then(|n| n.to_str()).ok_or("cannot read the project name")?;
         check_name(name)?;
-        // (a link that leads nowhere is there too)
-        if fs::symlink_metadata(&dir).is_ok() {
-            return Err(format!("{project} already exists. To make the project in a folder that exists, run `hermet new .` in it"));
-        }
         name
     };
     let files = match template {
         Some(template) => (template.files)(name, hermet_path.as_deref())?,
         None => files(name, hermet_path.as_deref())?,
     };
-    let found = in_the_way(&dir, files.iter().map(|(file, _)| *file));
+    let root = if current {
+        Dir::open_ambient_dir(here, ambient_authority()).map_err(|e| format!("cannot open {}: {e}", dir.display()))?
+    } else {
+        new_folder(&dir).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => format!("{project} already exists. To make the project in a folder that exists, run `hermet new .` in it"),
+            _ => format!("cannot make the folder {project}: {e}"),
+        })?
+    };
+    let found = in_the_way(&root, files.iter().map(|(file, _)| *file));
     if !found.is_empty() {
         return Err(format!(
             "hermet new only makes new files, and {} of the paths it writes {} taken in {}:\n  {}\nNothing was written. Move {} away, or make the project in a new folder (hermet new my-site)",
@@ -175,18 +188,10 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
             if found.len() == 1 { "it" } else { "them" },
         ));
     }
-    // A new folder is made by this command and by nothing else: one that came to be there since the look above is
-    // not written into
-    if !current {
-        new_folder(&dir).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => format!("{project} already exists (it was made while hermet new ran). Nothing was written in it"),
-            _ => format!("cannot make the folder {project}: {e}"),
-        })?;
-    }
     for (index, (file, body)) in files.iter().enumerate() {
         let to = dir.join(file);
         let written: Vec<&str> = files[..index].iter().map(|(file, _)| *file).collect();
-        write_new(&to, body).map_err(|failed| not_written(&to.display().to_string(), &failed, &written))?;
+        write_new(&root, file, body).map_err(|failed| not_written(&to.display().to_string(), &failed, &written))?;
     }
     let mut printed = vec![if current { format!("Created the project {name} in the current folder ({} files).", files.len()) } else { format!("Created {project} ({} files).", files.len()) }];
     printed.extend(next_steps((!current).then_some(project), template));
@@ -235,7 +240,7 @@ fn templates_listed() -> String {
 /// is there already (it would be overwritten), a file where a folder of the project goes, and a symbolic link at a
 /// file's path or above it (the write would go where the link leads). Empty when every file can be made new. What
 /// else is in the folder (`.git/`, a README) is not looked at, and is left as it is.
-fn in_the_way<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<String> {
+fn in_the_way<'a>(dir: &Dir, files: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut tell = |line: String| {
         if !found.contains(&line) {
@@ -244,12 +249,12 @@ fn in_the_way<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<Strin
     };
     for file in files {
         let parts: Vec<&str> = file.split('/').collect();
-        let mut at = dir.to_path_buf();
+        let mut at = std::path::PathBuf::new();
         for (depth, part) in parts.iter().enumerate() {
             at.push(part);
             let shown = parts[..=depth].join("/");
             let last = depth + 1 == parts.len();
-            match fs::symlink_metadata(&at) {
+            match dir.symlink_metadata(&at) {
                 // Nothing there: the file, or the folder and what is under it, is made new
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => {
@@ -274,11 +279,26 @@ fn in_the_way<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<Strin
 
 /// Makes the folder of a new project, with the folders above it. The folder itself is made by this call or not at
 /// all: one that is there, also one made since it was looked for, is an error, and nothing is put in it.
-fn new_folder(dir: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
+fn new_folder(dir: &Path) -> io::Result<Dir> {
+    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut parent = dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    // The user chooses the existing parent. From that point on, work one name at a time from an open folder.
+    let mut missing = vec![name];
+    let mut at = loop {
+        match Dir::open_ambient_dir(parent, ambient_authority()) {
+            Ok(at) => break at,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing.push(parent.file_name().ok_or(e)?);
+                parent = parent.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    for part in missing.into_iter().rev() {
+        at.create_dir(part)?;
+        at = at.open_dir_nofollow(part)?;
     }
-    fs::create_dir(dir)
+    Ok(at)
 }
 
 /// Why a file of the project was not written.
@@ -291,11 +311,28 @@ enum Failed {
 }
 
 /// Writes a file that is not there yet, with the folders above it. A file that is there is an error, never overwritten.
-fn write_new(to: &Path, body: &str) -> Result<(), Failed> {
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(Failed::Make)?;
+fn write_new(root: &Dir, path: &str, body: &str) -> Result<(), Failed> {
+    // The earlier check is for the list of conflicts. It cannot tell us what is here at the time of the write.
+    let mut parts = Path::new(path).components();
+    let Some(std::path::Component::Normal(file)) = parts.next_back() else {
+        return Err(Failed::Make(io::ErrorKind::InvalidInput.into()));
+    };
+    let mut parent = root;
+    let mut opened;
+    for part in parts {
+        let std::path::Component::Normal(name) = part else {
+            return Err(Failed::Make(io::ErrorKind::InvalidInput.into()));
+        };
+        opened = match parent.open_dir_nofollow(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                parent.create_dir(name).map_err(Failed::Make)?;
+                parent.open_dir_nofollow(name)
+            }
+            result => result,
+        }.map_err(Failed::Make)?;
+        parent = &opened;
     }
-    let file = fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(Failed::Make)?;
+    let file = parent.open_with(file, OpenOptions::new().write(true).create_new(true)).map_err(Failed::Make)?;
     put(file, body)
 }
 
@@ -1518,6 +1555,7 @@ mod template;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
 
     /// What a new site deploys: its Worker, built by static generation (the home page is rendered at build time), with the Gate and Shared Renderer cache settings Hermet adds, no
@@ -2027,11 +2065,69 @@ mod tests {
     fn a_file_is_made_new_or_not_at_all() {
         let base = temp("create-new");
         let file = base.join("a/b/file.txt");
-        write_new(&file, "first\n").unwrap();
+        let root = Dir::open_ambient_dir(&base, ambient_authority()).unwrap();
+        write_new(&root, "a/b/file.txt", "first\n").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
-        let failed = write_new(&file, "second\n").unwrap_err();
+        let failed = write_new(&root, "a/b/file.txt", "second\n").unwrap_err();
         assert!(matches!(&failed, Failed::Make(e) if e.kind() == std::io::ErrorKind::AlreadyExists), "{failed:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        drop(root);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Change a folder after the check, without depending on the timing of another process. Even a link to
+    /// another folder of this project is still a conflict.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_after_the_check_is_not_used_to_make_a_folder_or_a_file() {
+        let base = temp("late-link");
+        let site = base.join("site");
+        let root = new_folder(&site).unwrap();
+        let pages = site.join("src/pages");
+        fs::create_dir_all(&pages).unwrap();
+        // A relative link to a sibling stays inside even the open src folder.
+        for link in [base.join("outside"), "inside".into()] {
+            let target = site.join("src").join(&link);
+            fs::create_dir(&target).unwrap();
+            assert!(in_the_way(&root, ["src/pages/home.rs", "src/pages/more/home.rs"].into_iter()).is_empty());
+            fs::remove_dir(&pages).unwrap();
+            std::os::unix::fs::symlink(&link, &pages).unwrap();
+            for file in ["src/pages/home.rs", "src/pages/more/home.rs"] {
+                assert!(matches!(write_new(&root, file, "new"), Err(Failed::Make(_))));
+            }
+            assert!(entries(&target).is_empty());
+            fs::remove_file(&pages).unwrap();
+            fs::create_dir(&pages).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_the_folder_opened_for_the_project() {
+        let base = temp("open-project");
+        let site = base.join("site");
+        let root = new_folder(&site).unwrap();
+        let moved = base.join("moved");
+        let other = base.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::rename(&site, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &site).unwrap();
+        write_new(&root, "src/home.rs", "new").unwrap();
+        assert_eq!(fs::read_to_string(moved.join("src/home.rs")).unwrap(), "new");
+        assert!(entries(&other).is_empty());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn project_files_must_have_paths_relative_to_the_project() {
+        let base = temp("relative");
+        let root = new_folder(&base.join("site")).unwrap();
+        for path in ["../other", "src/../../other", "/other"] {
+            assert!(matches!(write_new(&root, path, "new"), Err(Failed::Make(_))));
+        }
+        assert!(!base.join("other").exists());
+        drop(root);
         fs::remove_dir_all(&base).unwrap();
     }
 
