@@ -26,7 +26,14 @@ jobs:
     timeout-minutes: 15
     outputs:
       candidate: ${{ steps.registry.outputs.candidate }}
+      main: ${{ steps.ref.outputs.main }}
     steps:
+      # Actions string comparisons ignore case. Check before either write job starts.
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "main=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -92,7 +99,7 @@ jobs:
       branch: ${{ steps.pr.outputs.branch }}
       sha: ${{ steps.pr.outputs.sha }}
     needs: [resolve, compare, regression]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && needs.resolve.outputs.main == 'true'
     permissions:
       contents: write
       pull-requests: write
@@ -112,7 +119,13 @@ jobs:
           version=$(jq -r .wrangler <<< "$CANDIDATE")
           runtime=$(jq -r .workerd <<< "$CANDIDATE")
           branch="automation/wrangler-$version"
-          existing=$(gh pr list --head "$branch" --state all --json url --jq '.[0].url // empty')
+          existing=$(
+            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=all -f base=main -f head="$GITHUB_REPOSITORY_OWNER:$branch" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" '
+                .[] | select(.head.repo.full_name == $repo and .head.ref == $branch and .base.ref == "main")
+                | .html_url'
+          )
           if [[ -n "$existing" ]]; then
             echo "Already proposed at $existing"
             exit 0
@@ -148,8 +161,8 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   dispatch-ci:
-    needs: propose
-    if: needs.propose.outputs.branch != '' && github.ref == 'refs/heads/main'
+    needs: [resolve, propose]
+    if: needs.propose.outputs.branch != '' && needs.resolve.outputs.main == 'true'
     # Token-created PRs can leave pull_request runs waiting for approval.
     runs-on: ubuntu-latest
     timeout-minutes: 5
