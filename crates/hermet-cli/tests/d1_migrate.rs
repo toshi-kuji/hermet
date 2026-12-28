@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use hermet_build::json::Json;
+use hermet_build::{diag::json_string, json::Json};
 
 const DB: &str = "11111111-2222-3333-4444-555555555555";
 
@@ -177,6 +177,9 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
         assert_eq!(params.len(), 2, "expected [name, sha256] params, got {params:?}");
         let (name, sha) = (params[0].to_string(), params[1].to_string());
         s.queries.push(format!("{file} || {record}"));
+        if file.contains("FAIL_MESSAGE") {
+            return Answer::Json(r#"{"success":false,"errors":[{"code":7500,"message":"bad\nvalue\u001b\u009b"}],"result":null}"#.to_string());
+        }
         if file.contains("FAIL_HERE") {
             return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7500,\"message\":\"no such table: nope: SQLITE_ERROR\"}],\"result\":null}".to_string());
         }
@@ -213,13 +216,13 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
             .history
             .iter()
             .filter(|(n, _)| n == target)
-            .map(|(n, h)| format!("{{\"name\":\"{n}\",\"sha256\":\"{h}\"}}"))
+            .map(|(n, h)| format!("{{\"name\":{},\"sha256\":\"{h}\"}}", json_string(n)))
             .collect();
         return ok(&rows.join(","));
     }
     s.queries.push(sql.clone());
     if sql.starts_with("SELECT name, sql FROM sqlite_master") {
-        let rows: Vec<String> = s.schema.iter().map(|(n, d)| format!("{{\"name\":\"{n}\",\"sql\":\"{}\"}}", d.replace('\\', "\\\\").replace('"', "\\\""))).collect();
+        let rows: Vec<String> = s.schema.iter().map(|(n, d)| format!("{{\"name\":{},\"sql\":{}}}", json_string(n), json_string(d))).collect();
         return ok(&rows.join(","));
     }
     if sql.starts_with("SELECT name FROM sqlite_master") {
@@ -240,7 +243,7 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
         if s.broken {
             return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7999,\"message\":\"internal error\"}],\"result\":null}".to_string());
         }
-        let rows: Vec<String> = s.history.iter().map(|(n, h)| format!("{{\"name\":\"{n}\",\"sha256\":\"{h}\"}}")).collect();
+        let rows: Vec<String> = s.history.iter().map(|(n, h)| format!("{{\"name\":{},\"sha256\":\"{h}\"}}", json_string(n))).collect();
         return ok(&rows.join(","));
     }
     ok("")
@@ -312,6 +315,33 @@ fn hermet(site: &Path, repo: &Path, mock: &Mock, args: &[&str]) -> (Option<i32>,
         .output()
         .unwrap();
     (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+}
+
+#[test]
+fn migration_output_escapes_data_but_compares_and_sends_the_original_sql() {
+    let (site, repo) = site("display");
+    let file = site.join("db/migrations/APP_DB/0001_items.sql");
+    let sql = "CREATE TABLE items (id TEXT DEFAULT 'a\nb'); -- FAIL_MESSAGE\n";
+    fs::write(&file, sql).unwrap();
+    let mock = Mock::start();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.created = true;
+        s.history.push(("old\r\n項目\u{9b}.sql".into(), "1234".into()));
+        s.schema.push(("items".into(), r"CREATE TABLE items (id TEXT DEFAULT 'a\nb')".into()));
+    }
+    // A literal backslash and n are different from a newline, even if they look alike in the diagnostic.
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mark-applied", "--plan"]);
+    assert_eq!(code, Some(1), "{out:?}");
+    assert!(out.contains(r"recorded, no file: old\r\n項目\u009b.sql"), "{out:?}");
+    assert!(out.contains("defined differently in the database\n      file:") && out.contains("\n      database:"), "{out:?}");
+    assert_eq!(out.matches(r"'a\nb'").count(), 2, "{out:?}");
+    assert!(mock.writes().is_empty());
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB"]);
+    assert_eq!(code, Some(1), "{out:?}");
+    assert!(out.contains(r"bad\nvalue\u001b\u009b (7500)"), "{out:?}");
+    assert!(mock.writes().iter().any(|q| q.starts_with(sql)));
+    let _ = fs::remove_dir_all(site.parent().unwrap());
 }
 
 #[test]

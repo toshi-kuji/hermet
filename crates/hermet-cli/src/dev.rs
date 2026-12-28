@@ -912,7 +912,7 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     let bytes = response.bytes().map_err(|e| crate::api::chain(&e))?;
     let text = String::from_utf8_lossy(&bytes);
     let fail = |why: String| {
-        println!("Failed: {why}");
+        println!("Failed: {}", hermet_syntax::display_text(&why));
         Ok(ExitCode::from(1))
     };
     match (kind, status) {
@@ -1569,7 +1569,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         forget_child();
         let _ = child.kill();
         let _ = child.wait();
-        println!("Failed: {why}. The local server was stopped");
+        println!("Failed: {}. The local server was stopped", hermet_syntax::display_text(&why));
         Ok(Launched::No)
     };
     // Up when the admin door answers (any answer: this request names no database)

@@ -77,7 +77,7 @@ impl Diagnostic {
             Some(line) => format!("{}:{line}", self.file),
             None => self.file.clone(),
         };
-        format!("{at}: {}", self.config_text())
+        format!("{}: {}", hermet_syntax::display_text(&at), hermet_syntax::display_text(&self.config_text()))
     }
 
     /// One JSON object. The key order is fixed. Missing values are `null`.
@@ -119,6 +119,15 @@ pub fn json_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_escapes_control_characters_and_json_preserves_the_fields() {
+        let d = Diagnostic::new("x.y", "src/one\ntwo.rs", "name\u{1b}\u{9b}").line(3);
+        assert_eq!(d.text(), r"src/one\ntwo.rs:3: name\u001b\u009b");
+        let json = crate::json::Json::parse(&d.to_json()).unwrap();
+        assert_eq!(json.get("file").unwrap().str(), Some(d.file.as_str()));
+        assert_eq!(json.get("message").unwrap().str(), Some(d.message.as_str()));
+    }
 
     #[test]
     fn json_escapes() {

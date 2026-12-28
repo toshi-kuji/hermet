@@ -20,6 +20,13 @@
 
 import { EmailMessage } from "cloudflare-internal:email";
 
+// JSON quoting already escapes C0, quotes and backslashes. Escape only the remaining controls in the log
+// (as in hermet_syntax::display_text). The saved record keeps the subject as received.
+function loggedSubject(subject) {
+  return JSON.stringify(subject).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
 function coded(code, message) {
   const error = new Error(message);
   error.code = code;
@@ -109,7 +116,7 @@ export default function (env) {
       if (html !== undefined) record.html = html;
       if (Array.isArray(message.attachments) && message.attachments.length) record.attachments = message.attachments.map(attachment);
       const file = await keep(id, record);
-      console.log(`hermet dev: email through ${name} (not sent): from ${from.email} to ${everyone.map((a) => a.email).join(", ")}, subject ${JSON.stringify(message.subject)} -> mail/${name}/${file}`);
+      console.log(`hermet dev: email through ${name} (not sent): from ${from.email} to ${everyone.map((a) => a.email).join(", ")}, subject ${loggedSubject(record.subject)} -> mail/${name}/${file}`);
       return { messageId: id };
     },
   };

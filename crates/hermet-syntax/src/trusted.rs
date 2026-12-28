@@ -140,8 +140,7 @@ fn trusted_src_ok(v: &str) -> bool {
 /// a character reference, and a browser writes none of it another way in a fragment. `Url::fragment` and the `id` of
 /// trusted HTML ([`id_ok`]) both ask here, so a name one takes is not refused by the other for these characters.
 pub fn fragment_name_ok(name: &str) -> bool {
-    let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || direction(c))
+    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || crate::direction_control(c))
 }
 
 /// An `id`: `c-`, then anything [`fragment_name_ok`] takes, without `%` and without `:~:`. The prefix is reserved for
@@ -168,8 +167,8 @@ fn idrefs_ok(v: &str) -> bool {
 
 fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
     match attr {
-        "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {v}")),
-        "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
+        "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {}", crate::display_text(v))),
+        "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {}", crate::display_text(v))),
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
         "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
@@ -180,11 +179,11 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
                 Ok(())
             } else {
                 let allowed: Vec<&str> = ROLES.iter().filter(|(_, tags)| tags.contains(&tag)).map(|(role, _)| *role).collect();
-                Err(format!("role on <{tag}> must be {}: {v}", allowed.join(" or ")))
+                Err(format!("role on <{tag}> must be {}: {}", allowed.join(" or "), crate::display_text(v)))
             }
         }
         "scope" => matches!(v, "row" | "col" | "rowgroup" | "colgroup").then_some(()).ok_or_else(|| "scope must be row, col, rowgroup, or colgroup".to_string()),
-        "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
+        "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {}", crate::display_text(v))),
         _ => text_ok(v, true),
     }
 }
@@ -354,6 +353,18 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn refused_attributes_show_controls_once() {
+        let raw = "値\\n\n\r\t\u{1b}\u{7f}\u{85}\u{9b}\u{2028}\u{2029}\u{202e}\u{2069}";
+        let shown = r"値\n\n\r\t\u001b\u007f\u0085\u009b\u2028\u2029\u202e\u2069";
+        for (tag, attr) in [("a", "href"), ("img", "src"), ("div", "role"), ("p", "class")] {
+            let html = format!("<{tag} {attr}=\"{raw}\">");
+            let why = super::validate_trusted_html(&html).unwrap_err();
+            assert!(why.ends_with(shown), "{why:?}");
+            assert_eq!(crate::display_text(&why), why);
+        }
+    }
 
     /// A link inside a link is refused at any depth; a link after a closed link is accepted. Whether a link is open is
     /// one flag, so this is the rule the walk through the open elements gave (#150).

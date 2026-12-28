@@ -44,6 +44,7 @@ use std::{
 };
 
 use hermet_build::{credentials, entry_point, json::Json};
+use hermet_syntax::display_text;
 
 use crate::{
     agents::{self, State},
@@ -80,7 +81,7 @@ struct OldEntry {
 fn old_entries(site: &Path, files: &[File]) -> Result<Vec<OldEntry>, String> {
     let mut old = Vec::new();
     for package in files.iter().filter_map(|f| f.path.parent()) {
-        for (path, text, edits) in entry_point::old_files(package)? {
+        for (path, text, edits) in entry_point::old_files(package).map_err(|e| display_text(&e).into_owned())? {
             let moved = (path == package.join("src").join("lib.rs")).then(|| moved_entry(&text, &edits)).flatten();
             old.push(OldEntry { shown: shown(site, &path), path, text, edits, moved });
         }
@@ -127,15 +128,15 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
-    let site = crate::canonical(dir).map_err(|e| format!("cannot read the site folder {}: {e}", dir.display()))?;
+    let site = crate::canonical(dir).map_err(|e| format!("cannot read the site folder {}: {e}", display_text(&dir.to_string_lossy())))?;
     if !site.join("Cargo.toml").is_file() {
-        return Err(format!("no Cargo.toml in {}: run it in the site folder, or give it with --dir.", site.display()));
+        return Err(format!("no Cargo.toml in {}: run it in the site folder, or give it with --dir.", display_text(&site.to_string_lossy())));
     }
     let manifests = manifests(&site)?;
     let own = env!("CARGO_PKG_VERSION");
     let mut files = Vec::new();
     for (path, cargo_reads) in manifests {
-        let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", display_text(&path.to_string_lossy())))?;
         let shown = shown(&site, &path);
         let found = entries(&text);
         files.push(File { path, shown, text, found, cargo_reads });
@@ -145,7 +146,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     if !decided.refused.is_empty() {
         eprintln!("hermet update: nothing was changed. {} not as hermet new writes {}:", if decided.refused.len() == 1 { "A dependency on Hermet is" } else { "Some dependencies on Hermet are" }, if decided.refused.len() == 1 { "it" } else { "them" });
         for refusal in &decided.refused {
-            eprintln!("  {refusal}");
+            eprintln!("  {}", display_text(refusal));
         }
         eprintln!("hermet update changes only the lines hermet new wrote. Change these by hand, or bring them back to that form and run it again.");
         return Ok(ExitCode::from(1));
@@ -169,7 +170,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         if !kept.is_empty() {
             println!("Notes for AI coding agents kept as they are ({}):", count(kept.len(), "place", "places"));
             for line in &kept {
-                println!("{line}");
+                println!("{}", display_text(line));
             }
             println!("  Text of your own goes outside the two lines around the notes; hermet agents prints the notes of this version.");
         }
@@ -181,7 +182,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         for entry in old_entries.iter().filter(|e| e.moved.is_none()) {
             println!("{} still has the old name of the Shared Renderer's entry point, and it is not as hermet new wrote it, so it is kept as it is. The site does not build until these lines are changed:", entry.shown);
             for edit in &entry.edits {
-                println!("  {}:{}  {}", entry.shown, edit.line, edit.text());
+                println!("  {}:{}  {}", entry.shown, edit.line, display_text(&edit.text()));
             }
         }
     };
@@ -196,7 +197,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     println!("{} to Hermet {own}:", if plan_only { "hermet update --plan: this would move the site" } else { "hermet update: moving the site" });
     let width = decided.changes.iter().map(|c| c.name.len()).max().unwrap_or(0);
     for change in &decided.changes {
-        println!("  {}:{}  {:width$}  {} -> {}", files[change.file].shown, change.line + 1, change.name, short(&change.old), short(&change.new));
+        println!("  {}:{}  {:width$}  {} -> {}", files[change.file].shown, change.line + 1, display_text(&change.name), display_text(short(&change.old)), short(&change.new));
     }
     for (file, found) in &old_notes {
         if let State::Old(from) = &found.state {
@@ -273,10 +274,11 @@ fn short(value: &str) -> &str {
 
 /// A manifest's path as printed: relative to the site folder where it is inside it, with `/` on every system.
 fn shown(site: &Path, path: &Path) -> String {
-    match path.strip_prefix(site) {
+    let name = match path.strip_prefix(site) {
         Ok(inside) => inside.to_string_lossy().replace('\\', "/"),
         Err(_) => path.to_string_lossy().into_owned(),
-    }
+    };
+    display_text(&name).into_owned()
 }
 
 /// The manifests of the site: the root of the workspace it is in, and each package of that workspace. The site's own
@@ -820,7 +822,7 @@ struct Write<'a> {
 fn write_all(writes: &[Write]) -> Result<(), String> {
     for (index, write) in writes.iter().enumerate() {
         if let Err(e) = replace_file(write.path, &write.new) {
-            let mut message = format!("cannot write {}: {e}", write.path.display());
+            let mut message = format!("cannot write {}: {e}", display_text(&write.path.to_string_lossy()));
             for before in &writes[..index] {
                 match replace_file(before.path, before.old) {
                     Ok(()) => message.push_str(&format!("\n{} was put back as it was", before.shown)),
