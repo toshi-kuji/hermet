@@ -26,7 +26,8 @@ email's text and `members::of`.
    does not say whether the address is a member.
 2. `POST /login/code` with `code`. The right code ends the request. Only then is `members::of` asked who the address
    is; it makes the member when the address is new. A session starts, and the browser goes to `/account` (or to the
-   `next` the first form named). A wrong code shows the page again (422).
+   `next` the first form named). A wrong code shows the page again (422). At the hourly client limit the browser shows only
+   `Too Many Requests` (429 with `Retry-After`).
 
 ```rust
 .email_login(
@@ -45,8 +46,11 @@ email's text and `members::of`.
 What holds:
 
 - A code is used once and for 10 minutes.
-- One request takes five answers. Wrong codes are also counted for the address and for the client, ten in each hour
-  of the clock. Past any of the three the code is gone, and the visitor asks for a new one.
+- One request takes five answers. The fifth wrong answer removes the code. After ten wrong answers for an address
+  in a clock hour, a further wrong answer removes the code it was typed for.
+- After ten wrong answers from one client in a clock hour, the code form answers 429 with `Retry-After` before
+  checking another code. This uses no try. People sharing an IP share this limit. After waiting, ask for a new
+  code if yours has expired.
 - At most five codes are sent to one address in each hour. The sixth request gets 429 with `Retry-After`.
 - The database holds an HMAC of the code under the secret `LOGIN_KEY`, not the code. The secret is not in the
   database, so the database alone cannot be used to log in.
