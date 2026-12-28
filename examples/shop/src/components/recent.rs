@@ -41,7 +41,12 @@ pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
     let rows = rows?;
     // Add the current product after reading (the current product is not shown under "recently viewed")
     if exists?.is_some() {
-        db.prepare("INSERT INTO recent_views (user_id, product_id) VALUES (?, ?)").bind(&[user, JsValue::from(current.as_str())])?.run().await?;
+        // Keep the latest view of six different products, including this one. D1 runs both statements atomically.
+        let add = db.prepare("INSERT INTO recent_views (user_id, product_id) VALUES (?, ?)").bind(&[user.clone(), JsValue::from(current.as_str())])?;
+        let trim = db
+            .prepare("DELETE FROM recent_views WHERE user_id = ?1 AND seq NOT IN (SELECT max(seq) FROM recent_views WHERE user_id = ?1 GROUP BY product_id ORDER BY max(seq) DESC LIMIT 6)")
+            .bind(&[user])?;
+        db.batch(vec![add, trim]).await?;
     }
     let ids: Vec<String> = rows.into_iter().map(|r| r.product_id).collect();
     let products = catalog::by_ids(&shared, &ids).await?;

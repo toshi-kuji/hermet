@@ -16,6 +16,10 @@ The sample's scheduled job does not run on its schedule locally. `hermet dev cro
 
 Only logged-in users can use the cart (the logged-in user determines whose cart it is).
 
+The shop keeps the last six distinct products each logged-in user viewed. The product page shows
+the five most recent others. Revisiting a product moves it to the front. Migration 0006 removes
+duplicates and older views from existing histories, including those of inactive users.
+
 Open `http://127.0.0.1:8788/products`. Login is a demo: you only enter a name (the name `vip` makes you a VIP member).
 
 The demo admin entry point for purging the cache (`/admin/purge`) requires an admin session. To start one, log in with the name set in the `ADMIN_NAME` variable. Without the variable, the entry point returns 404. Pass it locally with a line `ADMIN_NAME=<a name of 16 characters or more>` in `.dev.vars` (in this folder; not committed) and in production with `hermet secret put ADMIN_NAME`.
