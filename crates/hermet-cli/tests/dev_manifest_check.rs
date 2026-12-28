@@ -94,7 +94,7 @@ printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' >
     write_executable(
         &fake_workerd,
         r#"#!/usr/bin/env python3
-import http.server, os, re, socket, sys, threading, time
+import http.server, os, re, socket, socketserver, sys, threading, time
 
 if sys.argv[1:] == ["--version"]:
     print("workerd 2026-12-07")
@@ -168,6 +168,7 @@ class PublicHandler(http.server.BaseHTTPRequestHandler):
 class AdminHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         global ready
+        print("fake-workerd: POST", self.path, file=sys.stderr, flush=True)
         length = int(self.headers.get("Content-Length", "0"))
         if length:
             self.rfile.read(length)
@@ -192,9 +193,14 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-http.server.HTTPServer.allow_reuse_address = True
-pub = http.server.HTTPServer(("127.0.0.1", http_port), PublicHandler)
-adm = http.server.HTTPServer(("127.0.0.1", admin_port), AdminHandler)
+# HTTPServer calls getfqdn at bind time, once per port, before either can serve.
+# These handlers use only the numeric loopback address. Keep port reuse for restarts.
+class LoopbackServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+pub = LoopbackServer(("127.0.0.1", http_port), PublicHandler)
+adm = LoopbackServer(("127.0.0.1", admin_port), AdminHandler)
+print(f"fake-workerd: listening on http={http_port} admin={admin_port}", file=sys.stderr, flush=True)
 threading.Thread(target=pub.serve_forever, daemon=True).start()
 adm.serve_forever()
 "#,
