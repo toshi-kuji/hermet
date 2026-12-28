@@ -38,7 +38,8 @@ email's text and `members::of`.
         .message(members::message)
         .member(members::of)
         .then("/account")
-        .limit(Limit::brake(BRAKE).per_client()),
+        .limit(Limit::brake(BRAKE).per_client())
+        .limit(Limit::exact(DB, 30, Per::Hour).per_client()),
 )
 ```
 
@@ -50,7 +51,12 @@ What holds:
 - At most five codes are sent to one address in each hour. The sixth request gets 429 with `Retry-After`.
 - The database holds an HMAC of the code under the secret `LOGIN_KEY`, not the code. The secret is not in the
   database, so the database alone cannot be used to log in.
-- Both forms have the brake at their entrance: one client that floods them gets 429 before the body is read.
+- Before reading a form, the Gate applies a brake of about 30 requests per client per minute at each
+  Cloudflare location. Then D1 allows 30 attempts per client per UTC clock hour on each form. A guest
+  counts by connecting IP and a signed-in visitor by user ID. Attempts include invalid input.
+  Changing the email address uses the same `POST /login` allowance. The separate `POST /login/code`
+  allowance lets the visitor verify the last code received. Both limits return 429, and D1's refusal
+  includes `Retry-After`.
 - A request that expired is removed, with the address it was for, when the next code is asked for and at each
   scheduled run (`src/lib.rs`: `hermet::scheduled`; `cloudflare.rs`: once an hour). The site has no job of its own.
 

@@ -44,17 +44,22 @@ mod pages;
 mod worker_entry {
     use worker::*;
 
-    use crate::{bindings::POST_BRAKE, manifest};
+    use crate::{bindings::{LOGIN_BRAKE, POST_BRAKE}, manifest};
 
     /// Gate: cache disabled. Runs on every request handled by the Worker, calls the Shared Renderer, streams
     /// the Server Island, answers the API.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        // A new login gives a writer a new ID. Count by connecting IP even for signed-in writers,
+        // A new login gives a writer a new ID. Count logins and posts by connecting IP even for signed-in writers,
         // before Hermet reads the session or the body. Locally, missing IPs share a counter.
-        if req.method() == Method::Post && req.url()?.path() == manifest::POST_PATH {
+        let brake = match (req.method(), req.url()?.path()) {
+            (Method::Post, manifest::LOGIN_PATH) => Some(LOGIN_BRAKE.name()),
+            (Method::Post, manifest::POST_PATH) => Some(POST_BRAKE.name()),
+            _ => None,
+        };
+        if let Some(brake) = brake {
             let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "unknown".into());
-            let limiter = env.rate_limiter(POST_BRAKE.name())?;
+            let limiter = env.rate_limiter(brake)?;
             match limiter.limit(ip).await {
                 Ok(answer) if !answer.success => {
                     let response = Response::error("Too Many Requests", 429)?;
@@ -65,7 +70,7 @@ mod worker_entry {
                 }
                 Ok(_) => {}
                 // As with Limit::brake, a missing binding is an error, but an outage lets the call pass.
-                Err(e) => console_error!("POST_BRAKE did not answer, so the call passes: {e}"),
+                Err(e) => console_error!("{brake} did not answer, so the call passes: {e}"),
             }
         }
         hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await

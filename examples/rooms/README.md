@@ -47,13 +47,21 @@ Who may enter which room is the site's to decide, in `rooms::choose`. This site 
 site with members reads the session there and writes `.only_for([…])` on the route; the connections of a member are
 then closed when the session ends.
 
+## Request limits
+
+The Gate applies separate limits of 30 bell requests and 30 WebSocket handshakes per minute per connecting IP.
+Each counter covers all rooms. A refusal returns 429. This leaves room for reconnecting after a network
+interruption. Cloudflare counts approximately per location. The local binding counts exactly.
+These limits apply when the form is sent or the connection opens. The sample places no additional cap on
+simultaneous connections or messages on an open connection.
+
 ## Try it locally
 
 ```sh
 cargo test --locked -p hermet-rooms      # the room names, the messages as JSON, the words a room keeps (3 tests)
 hermet build
 hermet dev --no-build                    # http://127.0.0.1:8787 : open a room in two windows
-sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 20 checks
+sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 22 checks
 sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/browser.cjs http://127.0.0.1:8807    # 27 checks, needs Playwright
 ```
 

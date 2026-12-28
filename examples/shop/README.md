@@ -2,6 +2,19 @@
 
 A sample shop with a product list, product pages, a cart, members-only pages, offers by member type, and login. It exercises most of Hermet's features: shared HTML rendered on request and cached, Server Islands, Client Islands, forms and APIs, members-only pages, purge, middleware, and more. For prerequisites (Rust and the `hermet` command; `hermet` installs the worker-build it needs), see "Getting started" in the repository README. Running the shop needs neither Node.js nor Wrangler; the tests under `tests/` are Node.js scripts.
 
+## Request limits
+
+The login form limits each connecting IP to about 30 attempts per minute, also when the visitor is signed in:
+a login can give a new user ID, and a count by user ID would start again with each one.
+This slows repeated session creation while leaving room for retries. `src/lib.rs` counts before the Gate
+and returns 429 when the binding refuses a request. Cloudflare
+counts approximately per location. To check the exact local counters after `hermet build`, use a fresh
+local database (this resets the sample's local default storage).
+
+```sh
+sh ../../scripts/with-hermet-dev.sh 8788 /products default python3 ../../scripts/check-sample-limits.py
+```
+
 ## Running it
 
 The shop has one D1 database (binding `DB`): the products, the purge queue, the carts and the recent views are tables in it. The shop is configured in `cloudflare.rs` and has no `wrangler.toml`.

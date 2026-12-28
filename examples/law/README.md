@@ -15,6 +15,20 @@ A partial rebuild in Hermet of the basic ideas behind houbun-app, an app for rea
 | `/login` | Demo login (enter a name only) | Until deploy |
 | `POST /favorites/toggle` | Add or remove a favorite (PRG) | — |
 
+## Request limits
+
+The login form limits each connecting IP to about 30 attempts per minute, also when the visitor is signed in:
+a login can give a new user ID, and a count by user ID would start again with each one.
+`src/lib.rs` counts before the Gate. The favorites form allows 60 updates per minute in a separate counter so a
+reader can save several articles in sequence. The Gate counts it by user ID for a signed-in visitor and by
+connecting IP for a guest. Both return 429 when the binding refuses a request. Cloudflare
+counts approximately per location. To check the exact local counters after `hermet build`, use a fresh
+local database (this resets the sample's local default storage).
+
+```sh
+sh ../../scripts/with-hermet-dev.sh 8789 /login default python3 ../../scripts/check-sample-limits.py
+```
+
 ## Creating the data
 
 Fetch the XML of the revision currently in force from the e-Gov Law API v2 and convert it to SQL (the example is the Constitution of Japan).

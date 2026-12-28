@@ -13,7 +13,7 @@
 #     from another site is refused (403), and so is a room name the site does not allow (400)
 #  6. A visitor who comes later is told the words the room kept and how often its bell was rung
 #  7. A visitor leaves: the room is told
-import os, re, subprocess, sys
+import os, re, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
 from ws import Client, check, curl, finish
@@ -26,8 +26,8 @@ def enter(room, origin=B):
     """Connects to a room: the client, and the first message (what the room kept)."""
     client = Client(f"/rooms/{room}/ws", origin=origin)
     return client, (client.line() if client.status == 101 else None)
-def post(room, origin=B):
-    out = curl("-D", "-", "-o", "/dev/null", "-w", "__S__%{http_code}", "-H", "origin: " + origin, "-H", "content-type: application/x-www-form-urlencoded", "--data", "room=" + room, B + "/bell")
+def post(room, origin=B, headers=()):
+    out = curl(*headers, "-D", "-", "-o", "/dev/null", "-w", "__S__%{http_code}", "-H", "origin: " + origin, "-H", "content-type: application/x-www-form-urlencoded", "--data", "room=" + room, B + "/bell")
     head, status = out.rsplit("__S__", 1)
     return int(status), {k.lower(): v.strip() for k, v in re.findall(r"(?m)^([A-Za-z-]+): (.*)$", head)}
 def status(path):
@@ -94,4 +94,20 @@ check("a visitor leaves: the room is told", a.line() == gone and b.line() == gon
 
 for client in (a, b, g):
     client.close()
+# 8. Two independent per-IP counters. Invalid names reach the handler without
+# opening a room. A valid name after the limit must be refused before dispatch.
+for attempt in range(2):
+    ip = f"cf-connecting-ip: 192.0.2.{attempt + 1}"
+    minute = int(time.time()) // 60
+    bells = [post("Lobby", headers=("-H", ip))[0] for _ in range(30)]
+    bells.append(post("limited", headers=("-H", ip))[0])
+    connections = []
+    for room in ["Lobby"] * 30 + ["limited"]:
+        client = Client(f"/rooms/{room}/ws", origin=B, headers=[ip])
+        connections.append(client.status)
+        client.sock.close()
+    if int(time.time()) // 60 == minute:
+        break
+check("the bell form limits one IP across rooms", bells == [400] * 30 + [429], bells)
+check("the handshake has its own limit across rooms", connections == [404] * 30 + [429], connections)
 finish()

@@ -9,6 +9,9 @@ use crate::{
     pages, session,
 };
 
+/// Its limit counts by connecting IP before the Gate (`src/lib.rs`).
+pub const LOGIN_PATH: &str = "/login";
+
 pub fn app() -> App {
     let app = App::new(hermet::generated!())
         // The shop's one D1, declared so that pages' Loads may read it (SELECT only, through Shared). Forms, the API and
@@ -70,7 +73,7 @@ pub fn app() -> App {
         .form(Form::at("/cart/remove", api::cart::remove))
         .form(Form::at("/cart/clear", api::cart::clear))
         .api(Api::post(logged_in("/api/cart"), api::cart::add_json))
-        .form(Form::at("/login", api::auth::login))
+        .form(Form::at(LOGIN_PATH, api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
         .form(Form::at("/settings/list", api::settings::list))
         // Administrator only: purge the Shared Renderer cache (plan 7.4)
