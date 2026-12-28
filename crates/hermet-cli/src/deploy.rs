@@ -508,6 +508,14 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Called only when deploy has a token and is about to build. The warning never needs the token itself.
+fn deploy_build_warning(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" | "windows" => Some("hermet: warning: this deploy builds the site with CLOUDFLARE_API_TOKEN set in the CLI environment. For better isolation, run `hermet build` without the token, then set it and run `hermet deploy --no-build` for the same site and mode."),
+        _ => None,
+    }
+}
+
 pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Take out --no-build before common rejects it as an unknown argument
     let no_build = args.iter().any(|a| a == "--no-build");
@@ -549,6 +557,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         };
         record::remove(&dir)?;
+        if let Some(warning) = deploy_build_warning(std::env::consts::OS) {
+            eprintln!("{warning}");
+        }
         if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
             return Ok(ExitCode::from(1));
         }
@@ -1682,6 +1693,19 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_macos_and_windows_warn_about_building_with_a_deploy_token() {
+        for os in ["macos", "windows"] {
+            let warning = deploy_build_warning(os).unwrap();
+            assert_eq!(warning.lines().count(), 1);
+            assert!(warning.contains("`hermet build` without the token"));
+            assert!(warning.contains("`hermet deploy --no-build`"));
+        }
+        for os in ["linux", "freebsd"] {
+            assert_eq!(deploy_build_warning(os), None);
+        }
+    }
 
     const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_HERMET_TEST_TOKEN", "CF_API_TOKEN"];
     const CREDENTIALS_CHILD: &str = "HERMET_TEST_CREDENTIALS_CHILD";
