@@ -1415,6 +1415,21 @@ fn durable_objects_against_a_mock_api() {
     assert!(out.contains("Worker upload\n  run the same command again to complete all steps\n") && !out.contains("Deployed:") && !out.contains("can be taken out"), "{out}");
     assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
 
+    // The same upload with the Worker's first key still names both locally declared classes before the failure.
+    let fresh = Mock::start_classes(&["Old"]);
+    fresh.fail_cron(true);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &fresh);
+    assert!(!ok && out.contains(FAILED));
+    assert_eq!(secret_bindings(&metadata(&uploads(&fresh)[0])).len(), 1);
+    assert!(out.contains(SAID) && out.find(SAID) < out.find(FAILED));
+
+    // If Old is already gone, keep the local cleanup advice but withhold the API's note on the first upload.
+    let empty = Mock::start_classes(&[]);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &empty);
+    assert!(ok && out.contains("Cloudflare notes not shown: 1"));
+    assert!(out.contains(r#"can be taken out of cloudflare.rs: exports::durable_object("Old")"#));
+    assert!(!out.contains("tombstone") && !out.contains("Safe to remove"));
+
     // 3. The same command again, as the failure says, with the cron triggers working: the deploy completes. Nothing is
     // created or deleted this time (it was done by the upload before), and the entry for the deletion is named as one
     // that can go, with Cloudflare's own note, before the result
