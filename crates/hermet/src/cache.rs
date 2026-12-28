@@ -132,7 +132,9 @@ pub const SHARED_RENDERER_TAG: &str = "hermet-shared-renderer";
 /// What to purge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purge {
-    /// That page only. Purged by the `path:<path>` tag the Shared Renderer puts on every page, so it does not spread by prefix match
+    /// Purge the page at this URL, including equivalent path spellings.
+    /// This does not purge other pages by prefix.
+    /// If two fixed routes use equivalent spellings, purging either clears both.
     Page(crate::Url),
     /// Pages whose path starts with the prefix (`/products/` etc.)
     Prefix(String),
@@ -232,9 +234,31 @@ fn normalized_prefix(prefix: &str) -> Option<String> {
     (prefix.starts_with('/') && valid_tag(&prefix)).then_some(prefix)
 }
 
-/// A tag pointing to a whole page. The path is normalized (`normalize_path`) and hashed, so even a path containing `,`
-/// or a long path can always be written.
+/// The tag of a page, shared by the response and its purge. Equivalent route parameter spellings
+/// share a tag even when the Gate keeps their paths distinct for fixed routes.
 pub fn path_tag(path: &str) -> String {
+    // Escape a literal percent before page_path decodes unreserved bytes. Otherwise a following
+    // escape can turn it into a new %xx sequence. Leave valid escapes for page_path to normalize.
+    let mut escaped = String::new();
+    let mut start = 0;
+    for (i, byte) in path.bytes().enumerate() {
+        let replacement = match byte {
+            b'|' => "%7C",
+            b'[' => "%5B",
+            b']' => "%5D",
+            b'%' if !path.as_bytes().get(i + 1..i + 3).is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) => "%25",
+            _ => continue,
+        };
+        escaped.push_str(&path[start..i]);
+        escaped.push_str(replacement);
+        start = i + 1;
+    }
+    let path = if start == 0 {
+        path
+    } else {
+        escaped.push_str(&path[start..]);
+        &escaped
+    };
     format!("path:{}", short_hash(&page_path(path)))
 }
 
@@ -575,6 +599,57 @@ mod tests {
         assert_eq!(purge_batches(&[]), Vec::<std::ops::Range<usize>>::new());
     }
 
+
+    #[test]
+    fn page_tags_cover_equivalent_spellings_in_responses_and_purges() {
+        let route = crate::Pattern::parse("/tags/{name}");
+        let page = |path: &str| Purge::Page(crate::Url::local(path).unwrap());
+        for (literal, encoded) in [
+            ("/tags/a|b", "/tags/a%7Cb"),
+            ("/tags/[a", "/tags/%5Ba"),
+            ("/tags/a]", "/tags/a%5D"),
+            ("/tags/100%", "/tags/100%25"),
+        ] {
+            let value = |path: &str| route.matches(path).unwrap().get("name").unwrap().to_string();
+            assert_eq!(value(literal), value(encoded));
+            let tag = path_tag(encoded);
+            assert_eq!(cache_tag_header(literal, &[]), cache_tag_header(encoded, &[]));
+            assert_eq!(purge_body(&[page(literal)]), Some(format!(r#"{{"tags":["{tag}"]}}"#)));
+            assert_eq!(distinct_purges(&[page(literal), page(encoded)]), [page(literal)]);
+            assert_eq!(path_tag(&format!("{literal}/?from=home#top")), tag);
+            assert_ne!(path_tag(&format!("/ja{literal}")), tag);
+        }
+    }
+
+    #[test]
+    fn page_tags_protect_literal_percent_signs_before_normalization() {
+        for (written, encoded) in [
+            ("/%4%41", "/%254A"),
+            ("/%4", "/%254"),
+            ("/%zz", "/%25zz"),
+            ("/%%", "/%25%25"),
+            ("/日本語/[a|b]%", "/日本語/%5ba%7cb%5d%25"),
+        ] {
+            assert_eq!(path_tag(written), path_tag(encoded), "{written}");
+        }
+        assert_ne!(path_tag("/%4%41"), path_tag("/J"));
+        assert_ne!(path_tag("/a%257C"), path_tag("/a|"));
+        assert_ne!(path_tag("/a%2Fb"), path_tag("/a/b"));
+    }
+
+    #[test]
+    fn page_tags_leave_fixed_routes_redirects_and_prefixes_alone() {
+        for path in ["/a|b", "/a%7Cb", "/[x]", "/%5Bx%5D", "/100%", "/100%25"] {
+            assert_eq!(page_path(path), path);
+            assert!(crate::Pattern::parse(path).matches(path).is_some());
+            assert_eq!(normalized_prefix(path).as_deref(), Some(path));
+        }
+        assert!(crate::Pattern::parse("/a|b").matches("/a%7Cb").is_none());
+        assert_eq!(page_path("/a%7cb/"), "/a%7Cb");
+        for path in ["/", "/tags/c++", "/tags/a%7Cb", "/tags/100%25", "/ja/記事"] {
+            assert_eq!(path_tag(path), format!("path:{}", short_hash(&page_path(path))));
+        }
+    }
 
     #[test]
     fn page_path_matches_gate() {

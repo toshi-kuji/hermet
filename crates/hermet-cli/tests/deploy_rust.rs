@@ -343,6 +343,64 @@ fn deploy_sends_to_the_chosen_modes_target() {
     assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
 }
 
+/// The stand-in worker-build leaves the public directory in place, as when Cargo reuses a build.
+#[test]
+fn worker_build_removes_only_the_previous_prerender_output() {
+    let site = Site::new("after-prerender", "");
+    let hermet = site.0.join(".hermet");
+    let public = hermet.join("public");
+    fs::create_dir_all(public.join("notes")).unwrap();
+    fs::write(public.join("notes/index.html"), "preview").unwrap();
+    fs::write(public.join("keep.txt"), "keep").unwrap();
+    let keep = "/keep.txt\n  X-Content-Type-Options: nosniff\n";
+    let headers = format!("{keep}/notes/\n  Cache-Control: no-store\n");
+    fs::write(public.join("_headers"), headers).unwrap();
+    let manifest = hermet.join("prerender-manifest");
+    fs::write(&manifest, "file\tnotes/index.html\nrule\t/notes/\n").unwrap();
+
+    site.build("default");
+    assert!(!public.join("notes/index.html").exists());
+    assert!(!manifest.exists());
+    assert_eq!(fs::read_to_string(public.join("_headers")).unwrap(), keep);
+    assert_eq!(fs::read_to_string(public.join("keep.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn worker_build_recovers_an_interrupted_prerender_once() {
+    let site = Site::new("interrupted-prerender", "");
+    let hermet = site.0.join(".hermet");
+    let previous = hermet.join("previous");
+    let public = hermet.join("public");
+    fs::create_dir_all(previous.join("public")).unwrap();
+    fs::write(previous.join("public/keep.txt"), "keep").unwrap();
+    fs::create_dir_all(&public).unwrap();
+    fs::write(public.join("unfinished.html"), "incomplete").unwrap();
+
+    site.build("default");
+    assert!(!public.join("unfinished.html").exists());
+    assert_eq!(fs::read_to_string(public.join("keep.txt")).unwrap(), "keep");
+    assert!(!previous.exists());
+    let stamp = site.0.join(hermet_build::REBUILD_STAMP);
+    let modified = fs::metadata(&stamp).unwrap().modified().unwrap();
+    site.build("default");
+    assert_eq!(fs::metadata(stamp).unwrap().modified().unwrap(), modified);
+}
+
+#[test]
+fn worker_build_stops_if_the_prerender_manifest_cannot_be_read() {
+    let site = Site::new("unreadable-manifest", "");
+    fs::create_dir_all(site.0.join(".hermet")).unwrap();
+    fs::write(site.0.join(".hermet/prerender-manifest"), [0xff]).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.run(&["build"], &mock, "", false);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(out.contains("cannot read"), "{out}");
+    assert!(out.contains("prerender-manifest"), "{out}");
+    assert!(out.contains("clean checkout"), "{out}");
+    assert!(!site.0.join("built-with-mode").exists());
+    assert!(mock.requests().is_empty());
+}
+
 #[test]
 fn deploy_builds_with_the_chosen_mode() {
     let site = Site::new("build", "");

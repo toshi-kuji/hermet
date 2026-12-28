@@ -225,9 +225,8 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
                 None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
             }
-            // The public directory is one for every profile: if a build of another profile wrote it with other folders than the site has now, the build script runs again
-            hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-            let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+            let opts = prerender::Options { progress: &|line| println!("  {line}") };
+            let status = prerender::run_worker_build(dir, build_process(&argv, dir, mode), &opts)?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
                 return Ok(false);
@@ -689,7 +688,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         codes::upload(&reply.codes(), &sent)
     };
     let classes = match sent {
-        Ok(reply) if reply.ok() => ClassChanges::of(reply.result()),
+        Ok(reply) if reply.ok() => ClassChanges::of(reply.result(), quoted),
         Ok(reply) if first_key.is_some() => {
             let failed = fail_explained("Worker upload", reply.describe_upload(true), &explained(&reply), &done);
             println!("{}", key_hint(&words.flag));
@@ -996,28 +995,51 @@ struct ClassChanges {
     /// (the old name, the new name)
     renamed: Vec<(String, String)>,
     deleted: Vec<String>,
-    /// Cloudflare's own sentences: its warnings, then its notes
+    /// Cloudflare's warnings and notes, or counts when this upload carried a key
     notes: Vec<String>,
     /// The entries for a rename or a deletion that have no effect any more
     removable: Vec<String>,
 }
 
 impl ClassChanges {
-    /// From the `result` of the upload's answer.
-    fn of(result: Option<&Json>) -> ClassChanges {
+    /// With a new session key, use only names from the same local list as for a refused upload.
+    /// Check the two sides of a rename independently. Never turn an unknown name into configuration advice.
+    fn of(result: Option<&Json>, known: Option<&[String]>) -> ClassChanges {
         let Some(part) = result.and_then(|r| r.get("exports_reconciliation")) else { return ClassChanges::default() };
-        let names = |key: &str| -> Vec<String> { part.get(key).map(Json::list).unwrap_or_default().iter().filter_map(|n| n.str().map(str::to_string)).collect() };
-        let pair = |r: &Json| Some((r.get("from")?.str()?.to_string(), r.get("to")?.str()?.to_string()));
-        // A warning or a note is an object with a message, or a plain sentence
-        let sentences = |key: &str| -> Vec<String> {
-            part.get(key).map(Json::list).unwrap_or_default().iter().filter_map(|n| n.get("message").and_then(Json::str).or(n.str()).map(str::to_string)).collect()
+        let list = |key: &str| part.get(key).map(Json::list).unwrap_or_default();
+        let name = |value: &str| match known {
+            Some(classes) => classes.iter().find(|class| class.as_str() == value).cloned(),
+            None => Some(value.to_string()),
         };
+        let display = |value: &str| name(value).unwrap_or_else(|| "a class whose name is not shown".to_string());
+        let names = |key: &str| list(key).iter().filter_map(Json::str).map(display).collect();
+        let pair = |r: &Json| Some((display(r.get("from")?.str()?), display(r.get("to")?.str()?)));
+        let removable: Vec<String> = list("removable_entries").iter().filter_map(Json::str).filter_map(name).collect();
+        let mut notes = Vec::new();
+        if known.is_some() {
+            for (label, count) in [
+                ("Cloudflare warnings not shown", list("warnings").len()),
+                ("Cloudflare notes not shown", list("info").len()),
+                ("Removable Durable Object entries not named", list("removable_entries").len() - removable.len()),
+            ] {
+                if count > 0 {
+                    notes.push(format!("{label}: {count} (this upload carried the Worker's new session key)"));
+                }
+            }
+        } else {
+            // A warning or a note is an object with a message, or a plain sentence.
+            for item in list("warnings").iter().chain(list("info")) {
+                if let Some(text) = item.get("message").and_then(Json::str).or(item.str()) {
+                    notes.push(format!("Durable Objects, from Cloudflare: {text}"));
+                }
+            }
+        }
         ClassChanges {
             created: names("created"),
-            renamed: part.get("renamed").map(Json::list).unwrap_or_default().iter().filter_map(pair).collect(),
+            renamed: list("renamed").iter().filter_map(pair).collect(),
             deleted: names("deleted"),
-            notes: sentences("warnings").into_iter().chain(sentences("info")).collect(),
-            removable: names("removable_entries"),
+            notes,
+            removable,
         }
     }
 
@@ -1034,7 +1056,7 @@ impl ClassChanges {
         if !self.deleted.is_empty() {
             lines.push(format!("Durable Object classes deleted, with their objects and their data: {}", self.deleted.join(", ")));
         }
-        lines.extend(self.notes.iter().map(|note| format!("Durable Objects, from Cloudflare: {note}")));
+        lines.extend_from_slice(&self.notes);
         // Hermet's two classes are settings of the Worker, each said once; a class of the site's is an entry. The
         // rooms' class goes by `WebSockets::DeleteData` alone. The record's goes by that setting or by
         // `RevocationRecord::DeleteData`: the second is named where the mode writes it, the first otherwise
@@ -1713,10 +1735,34 @@ mod tests {
         assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost. 5: RUST_LIB_BACKTRACE in the child is not {backtrace:?}");
     }
 
+    #[test]
+    fn a_successful_upload_with_a_new_key_uses_only_local_class_names() {
+        let result = Json::parse(r#"{"exports_reconciliation":{
+            "created":["Counter","CounterExtra"],"deleted":["Old","old"],
+            "renamed":[{"from":"Old","to":"Room"},{"from":"Old","to":"other"},{"from":"other","to":"Room"}],
+            "warnings":["warning text",{"message":"another warning"}],"info":[{"message":"note text"}],
+            "removable_entries":["Old","other","unlisted"]
+        }}"#).unwrap();
+        let known = ["Counter", "Room", "Old"].map(String::from);
+        let lines = ClassChanges::of(Some(&result), Some(&known)).lines(false);
+        assert_eq!(lines, [
+            "Durable Object classes created: Counter, a class whose name is not shown",
+            "Durable Object classes renamed: Old to Room, Old to a class whose name is not shown, a class whose name is not shown to Room (the objects and their data are the new class's)",
+            "Durable Object classes deleted, with their objects and their data: Old, a class whose name is not shown",
+            "Cloudflare warnings not shown: 2 (this upload carried the Worker's new session key)",
+            "Cloudflare notes not shown: 1 (this upload carried the Worker's new session key)",
+            "Removable Durable Object entries not named: 2 (this upload carried the Worker's new session key)",
+            r#"Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object("Old")"#,
+        ]);
+        assert!(ClassChanges::of(None, Some(&known)).lines(false).is_empty());
+        let empty = Json::parse(r#"{"exports_reconciliation":{"warnings":[],"deleted":[]}}"#);
+        assert!(ClassChanges::of(empty.as_ref(), Some(&known)).lines(false).is_empty());
+    }
+
     /// What Cloudflare answered to the uploads of the check on 2026-12-11, and what the deploy says from each
     #[test]
     fn the_answer_about_durable_object_classes_is_read() {
-        let changes = |part: &str| ClassChanges::of(Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref());
+        let changes = |part: &str| ClassChanges::of(Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref(), None);
         let empty = r#""updated":[],"transferred":[],"transfer_pending":[],"warnings":[]"#;
         let first = changes(&format!(r#"{{"created":["Counter"],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
         assert_eq!(first.lines(false), ["Durable Object classes created: Counter"]);
@@ -1747,8 +1793,8 @@ mod tests {
         let deleted = changes(&format!(r#"{{"created":[],"deleted":["HermetWebSocketRegistry","HermetWebSocketRoom"],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
         assert_eq!(deleted.lines(false), ["Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom"]);
         // A Worker without a class, and an answer without the part
-        assert_eq!(ClassChanges::of(Json::parse("{}").as_ref()), ClassChanges::default());
-        assert_eq!(ClassChanges::of(None), ClassChanges::default());
+        assert_eq!(ClassChanges::of(Json::parse("{}").as_ref(), None), ClassChanges::default());
+        assert_eq!(ClassChanges::of(None, None), ClassChanges::default());
 
         let refused = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default", None);
         let orphan = refused(

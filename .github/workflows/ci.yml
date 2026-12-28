@@ -527,6 +527,9 @@ jobs:
         run: |
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.cjs http://127.0.0.1:8799
+      - name: Guide - the Service Worker asks the network first (tests/offline.cjs)
+        working-directory: examples/guide
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
       # The pages of folders of Markdown (examples/markdown; Issues #347 and #350), in Chromium against hermet dev, under
       # the policy each page is served with: on the pages of the folder with a layout.html, the <style> of the layout and
       # the folder's style.css apply, the Client Island whose element the layout holds (src/components/menu.html)

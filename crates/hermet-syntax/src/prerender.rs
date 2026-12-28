@@ -1687,7 +1687,13 @@ fn percent_decode(s: &str) -> String {
         if b[i] == b'%' && i + 2 < b.len() {
             let hex = |c: u8| (c as char).to_digit(16);
             if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h * 16 + l) as u8);
+                // URL segments have already been resolved. Decoding must not create new path separators.
+                let byte = (h * 16 + l) as u8;
+                if matches!(byte, b'/' | b'\\') {
+                    out.extend_from_slice(&b[i..i + 3]);
+                } else {
+                    out.push(byte);
+                }
                 i += 3;
                 continue;
             }
@@ -2532,6 +2538,12 @@ mod tests {
         let exists = |p: &str| files.contains(&p);
         let n = |html: &str| check_page("/guide/a/", html, &rules, &exists).len();
         assert_eq!(n("<img src=\"../b/img.png\">"), 0, "a correct relative reference");
+        // An encoded separator is part of one URL segment, not a directory boundary or an external URL.
+        for separator in ["%2F", "%2f", "%5C", "%5c"] {
+            let path = format!("guide/b{separator}img.png");
+            assert_eq!(resolve("/", &format!("/{path}")), Some(path.clone()));
+            assert_eq!(n(&format!(r#"<img src="/{path}">"#)), 1);
+        }
         assert_eq!(n("<link rel=canonical href=\"../c/\"><link rel=alternate href=\"/about\">"), 0, "references to pages (index.html and .html)");
         assert_eq!(n("<img src=\"/../../guide/b/img.png\">"), 0, "cannot go above /, so /guide/b/img.png");
         assert_eq!(n("<img src=\"/../../Cargo.toml\">"), 1, "/Cargo.toml is not served");
