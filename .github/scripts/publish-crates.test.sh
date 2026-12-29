@@ -312,9 +312,15 @@ check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${
 
 # Re-running a failed smoke check must leave publication alone and unblock the website only on success.
 smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
+fresh="$here/../workflows/fresh-sites.yml"
 if grep -qFx '    needs: [release, cli]' <<< "$smoke" &&
    grep -qFx '    permissions: {}' <<< "$smoke" &&
-   ! grep -Eq 'secrets\.|actions/checkout|actions/cache|--hermet-path|publish-crates\.sh' <<< "$smoke" &&
+   grep -qFx '    uses: ./.github/workflows/fresh-sites.yml' <<< "$smoke" &&
+   grep -qFx '      version: ${{ needs.release.outputs.version }}' <<< "$smoke" &&
+   grep -qFx 'permissions: {}' "$fresh" &&
+   grep -qFx '  schedule:' "$fresh" &&
+   grep -qF 'cargo install hermet-cli' "$fresh" &&
+   ! grep -Eq 'secrets|actions/checkout|actions/cache|--hermet-path|publish-crates\.sh' <<< "$smoke$(cat "$fresh")" &&
    grep -qFx '    needs: smoke' < <(sed -n '/^  website:$/,$p' "$workflow"); then
   echo "ok    the published CLI is checked on a fresh runner before the website"
 else
