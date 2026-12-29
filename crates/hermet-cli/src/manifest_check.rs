@@ -179,7 +179,10 @@ fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome 
     let answer = ask(port, timeout);
     // workerd is stopped before its log is read, so that everything it wrote is in the file
     let _ = child.kill();
-    let ended = child.wait();
+    let ended = match child.wait() {
+        Ok(status) => status,
+        Err(e) => return Outcome::Failed(format!("cannot confirm that workerd stopped ({e})")),
+    };
     let log = fs::read_to_string(&log).unwrap_or_default();
     match answer {
         Ok((200, body)) if body == value => return Outcome::Passed,
@@ -194,7 +197,7 @@ fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome 
         Err(Asked::Timeout) => format!("the Worker did not answer within {} seconds", timeout.as_secs()),
         Err(Asked::Other(e)) => match ended {
             // Ended before the check stopped it
-            Ok(status) if !status_is_kill(&status) => format!("workerd ended ({status}) before the Worker answered"),
+            status if !status_is_kill(&status) => format!("workerd ended ({status}) before the Worker answered"),
             _ => format!("the request to the Worker failed ({e})"),
         },
     };
@@ -362,6 +365,24 @@ mod tests {
 
     fn site(modules: &BTreeMap<String, Module>) -> Site<'_> {
         Site { modules, main_module: "index.js", compatibility_date: "2026-11-13", compatibility_flags: vec!["nodejs_compat".to_string()] }
+    }
+
+    #[test]
+    #[ignore = "requires a real workerd, set HERMET_WORKERD_BIN or use the pinned download"]
+    fn real_workerd_releases_the_workspace() {
+        let bin = crate::workerd::binary().unwrap();
+        let base = std::env::temp_dir().join(format!("hermet check {}", value().unwrap()));
+        let mut modules = answering();
+        modules.get_mut("index.js").unwrap().bytes = br#"
+            import { WorkerEntrypoint } from "cloudflare:workers";
+            export class SharedRenderer extends WorkerEntrypoint {
+                fetch() { return new Response(this.env.HERMET_MANIFEST_CHECK); }
+            }
+        "#.to_vec();
+        for _ in 0..2 {
+            assert_eq!(run(&bin, &base, &site(&modules), Duration::from_secs(10)), Outcome::Passed);
+            assert!(!base.exists(), "the check left files in {}", base.display());
+        }
     }
 
     // Use the same setup on Windows, where the Unix socket fixture is unavailable.
