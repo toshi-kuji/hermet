@@ -2205,7 +2205,7 @@ fn the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout() {
     let fhl = std::env::var("FHL").unwrap_or_else(|_| "fhl".to_string());
     assert!(
         Command::new(&fhl).arg("--version").output().is_ok_and(|o| o.status.success()),
-        "test setup: the guide sample converts its Markdown with fhl (v0.7.2). Put fhl on PATH or point the FHL environment variable at it"
+        "test setup: the guide sample converts its Markdown with fhl (see .github/actions/hermet-tools/action.yml for the pinned version). Put fhl on PATH or point the FHL environment variable at it"
     );
     // No Node.js, npx or Wrangler on PATH: the Rust tools and fhl only
     let fhl = String::from_utf8_lossy(&Command::new("sh").arg("-c").arg(format!("command -v {fhl}")).output().unwrap().stdout).trim().to_string();

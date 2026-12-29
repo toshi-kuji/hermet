@@ -1,0 +1,129 @@
+name: Check for a new fhl release
+on:
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/fhl.yml"
+      - ".github/scripts/*fhl*.py"
+      - ".github/actions/hermet-tools/action.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: fhl-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.discover.outputs.version }}
+      sha256: ${{ steps.discover.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/test-fhl.py
+      - name: Find and verify the Linux archive
+        id: discover
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Actions string comparisons ignore case. Only main can produce an update.
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          python3 .github/scripts/update-fhl.py discover >> "$GITHUB_OUTPUT"
+
+  propose:
+    outputs:
+      branch: ${{ steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
+    needs: resolve
+    if: github.event_name != 'pull_request' && needs.resolve.outputs.version != ''
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      SHA256: ${{ needs.resolve.outputs.sha256 }}
+    steps:
+      # Fresh runner. Only a version and digest come from the download job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 .github/scripts/update-fhl.py apply
+      - name: Open one review per fhl release
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="automation/fhl-$VERSION"
+          existing=$(
+            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=all -f base=main -f head="$GITHUB_REPOSITORY_OWNER:$branch" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" '
+                .[] | select(.head.repo.full_name == $repo and .head.ref == $branch and .base.ref == "main")
+                | .html_url'
+          )
+          if [[ -n "$existing" ]]; then
+            echo "Already proposed at $existing"
+            exit 0
+          fi
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          title="[ci] Update fhl to $VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md .github/actions/hermet-tools/action.yml
+          git diff --cached --check
+          git commit -m "$title"
+          # A retry after PR creation failed can reuse the exact tree. Never overwrite a branch.
+          remote=$(git ls-remote origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+            sha=$(git rev-parse FETCH_HEAD)
+          else
+            git push origin "HEAD:refs/heads/$branch"
+            sha=$(git rev-parse HEAD)
+          fi
+          gh pr create --base main --head "$branch" --title "$title" --body "$(cat <<EOF
+          [Verification run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) on $GITHUB_SHA
+
+          The Linux x64 archive matched SHA256SUMS from [fhl $VERSION](https://github.com/toshi-kuji/fasthighlight/releases/tag/$VERSION). SHA-256 is $SHA256.
+
+          Review the generated HTML, the trusted HTML rules and the guide stylesheet before merging. CI is dispatched separately for this branch. Check that run even if pull request workflows are waiting for approval.
+          EOF
+          )"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  dispatch-ci:
+    needs: [resolve, propose]
+    if: needs.propose.outputs.branch != '' && needs.resolve.outputs.version != ''
+    # Token-created PRs can leave pull_request runs waiting for approval.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Run on the proposed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.propose.outputs.branch }}
+          EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/fhl-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "[CI runs for $EXPECTED_SHA]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/ci.yml?query=branch%3A$BRANCH)" >> "$GITHUB_STEP_SUMMARY"
