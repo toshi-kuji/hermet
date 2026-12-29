@@ -134,7 +134,14 @@ s, h, body = answer(cookie, other(code))
 check("a wrong code: 422, typed again, no session", s == 422 and "not the code" in body and SESSION not in set_cookies(h), f"{s}")
 
 # 5. Logged in
+def reserved():
+    key = hashlib.sha256(b"login:hermet login wrong code from unknown").hexdigest()
+    status, rows = dev("d1", "DB", f"SELECT count FROM hermet_limits WHERE period = 3600 AND key = '{key}'")
+    return status == 0 and re.search(r'"count"\s*:\s*1\b', rows) is not None
+
+check("one client place used before login", reserved())
 s, h, _ = answer(cookie, f"{code[:3]} {code[3:]}")
+check("successful login returns its client reservation", reserved())
 got = set_cookies(h)
 session = got.get(SESSION, (None, ""))[0]
 check("the right code (typed with a space): 303 to the account page with a session", s == 303 and h.get("location") == "/account" and bool(session), f"{s} {h.get('location')} {bool(session)}")
@@ -259,7 +266,7 @@ if urlsplit(B).hostname == "127.0.0.1":
     for attempt in range(2):
         hour = int(time.time()) // 3600
         ip = f"192.0.2.{15 + attempt}"
-        key = hashlib.sha256(f"POST /login ip:{ip}".encode()).hexdigest()
+        key = hashlib.sha256(f"route:POST /login ip:{ip}".encode()).hexdigest()
         code, out = dev("d1", "DB", f"INSERT INTO hermet_limits(period, window, key, count) VALUES(3600, {hour}, '{key}', 29)")
         check("local request count seeded", code == 0, "" if code == 0 else out[-200:])
         address = f"last{attempt}@example.com"

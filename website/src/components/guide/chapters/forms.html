@@ -480,7 +480,7 @@
   PRIMARY KEY (period, window, key)
 );
 </code></pre></x-code><ul>
-<li><strong>The table is yours to make</strong>, in the migrations of that database. The statement is above and in <code>hermet::LIMITS_TABLE_SQL</code>. One table serves every exact limit of the database. It holds the SHA-256 of each key, not the key.</li>
+<li><strong>The table is yours to make</strong>, in the migrations of that database. The statement is above and in <code>hermet::LIMITS_TABLE_SQL</code>. One table serves every exact limit of the database. It stores the SHA-256 of the source and key. Routes, email login and <code>limit_exact</code> calls have separate counts. Two handlers using the same database, window length and key still share a count. Existing exact counts restart once on upgrade.</li>
 <li><strong>Windows are fixed.</strong> <code>Per::Minute</code>, <code>Per::Hour</code>, <code>Per::Day</code> (UTC) or <code>Per::Seconds(n)</code>. Across the end of a window up to two windows' worth can pass in a short time.</li>
 <li><strong>At the limit the answer is 429 with <code>Retry-After</code></strong>, the seconds to the end of the window. The statement that checks the count also adds to it, so two requests at once cannot both take the last place.</li>
 <li><strong>When D1 does not answer, the request is refused with 503</strong> and the reason is logged. A missing table is such a failure.</li>

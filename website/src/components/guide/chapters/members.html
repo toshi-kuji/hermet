@@ -143,7 +143,7 @@ CREATE TABLE hermet_login_answers (
 <li><strong>A form's handler takes <code>context::AccessForm</code></strong>. If it shows the page again for input it did not accept, the Server Islands on that page have the same person.</li>
 <li><strong>It is not your site's login.</strong> A person of Access has no session and no member type, and <code>ctx.session()</code> does not compile in these handlers.</li>
 <li><strong>The application must exist in Cloudflare and cover the URL.</strong> Access then shows its login. If a request arrives without a token of that application, Hermet answers 403.</li>
-<li>Hermet verifies the signature of the token on every request, so an address that Access does not guard answers 403 too. If the keys to verify it cannot be read, the answer is 503.</li>
+<li>Hermet verifies the signature of the token on every request, so an address that Access does not guard answers 403 too. If the keys to verify it cannot be read, the answer is 503. Each Worker isolate waits at least 30 seconds between key requests for a team. A failed request does not extend the ten-minute lifetime of cached keys.</li>
 <li>Someone you take out of a policy can go on until the token expires. That time is the session duration of the application.</li>
 <li>Each person who logs in through Access uses a <a href="https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/">seat</a> of your Cloudflare plan. The number of applications and policies <a href="https://developers.cloudflare.com/cloudflare-one/account-limits/">has a limit</a> too.</li>
 <li>It cannot be used on a page with <code>.prerender()</code> or <code>.keep_across_deploys(…)</code>. The build stops.</li>

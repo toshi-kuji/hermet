@@ -168,7 +168,10 @@ try {
   await w.keys([A], "503");
   is("an old list is not used when no new one can be read", await as(a, "a"), 503);
   await w.keys([A]);
-  is("and the next request reads it", await as(a, "a"), 200);
+  const afterFailure = await w.asked();
+  is("the failed refresh has a retry interval", [await as(a, "a"), await w.asked()], [503, afterFailure]);
+  await w.later(31);
+  is("the next request after the retry interval reads it", [await as(a, "a"), await w.asked()], [200, afterFailure + 1]);
 
   // Access puts a new key beside the old one, and takes the old one away later
   await w.later(31);
@@ -198,7 +201,7 @@ try {
   await w.cold();
   await w.keys([A, B]);
   const many = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? as(a, "a") : as(b, "b"))));
-  is("20 at once, before any key was read", many.every((s) => s === 200), true);
+  is("20 at once, before any key was read", [many.every((s) => s === 200), await w.asked()], [true, 1]);
   await w.cold();
   await w.keys([{ ...B, n: "" }, A]);
   is("a broken key beside a good one", [await as(a, "a"), await as(b, "b")], [200, 403]);
