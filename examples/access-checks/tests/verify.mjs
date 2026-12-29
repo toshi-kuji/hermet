@@ -9,6 +9,8 @@
 // Nothing of a browser or of a real login is here: what Access itself sends is in the pull request of Issue #136.
 //
 // Usage (in examples/access-checks, after hermet build): node tests/verify.mjs
+import { get as httpGet } from "node:http";
+import { setTimeout as wait } from "node:timers/promises";
 import { ask, done, is, jwk, OWNERS, pair, part, parts, person, sign, STAFF, start, TEAM } from "./worker.mjs";
 
 const [a, b, c, other, a2, long] = await Promise.all([pair(), pair(), pair(), pair(), pair(), pair("SHA-512")]);
@@ -202,6 +204,20 @@ try {
   await w.keys([A, B]);
   const many = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? as(a, "a") : as(b, "b"))));
   is("20 at once, before any key was read", [many.every((s) => s === 200), await w.asked()], [true, 1]);
+  // Disconnect the client that started a cold read, after the team received it.
+  await w.cold();
+  await w.keys([A], "delayed");
+  const initiating = httpGet(w.base + "/staff/me.json", {
+    agent: false, headers: { "cf-access-jwt-assertion": await sign(a, "a") },
+  });
+  initiating.on("error", (error) => { if (error.code !== "ECONNRESET") throw error; });
+  const disconnected = new Promise((resolve) => initiating.once("close", resolve));
+  for (let i = 0; i < 100 && await w.asked() === 0; i++) await wait(10);
+  is("the first client started a refresh", [await w.asked(), !!initiating.res], [1, false]);
+  initiating.socket.resetAndDestroy();
+  await disconnected;
+  is("another request can use the refresh after disconnect", [await as(a, "a"), await as(a, "a"), await w.asked()], [200, 200, 1]);
+
   await w.cold();
   await w.keys([{ ...B, n: "" }, A]);
   is("a broken key beside a good one", [await as(a, "a"), await as(b, "b")], [200, 403]);

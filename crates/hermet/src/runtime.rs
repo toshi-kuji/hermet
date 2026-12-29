@@ -2191,26 +2191,30 @@ struct AccessGuard {
     /// Adds the application to the ones the manifest names ([`AppCore::access_apps`]). Reached through the guard, so that
     /// it is in the Worker of a site with a guard alone
     name: fn(crate::AccessApp, &mut String),
-    check: Box<dyn Fn(&Headers, &str) -> Boxed<Admission>>,
+    check: fn(crate::AccessApp, Option<String>, String, &Context) -> futures_util::future::LocalBoxFuture<'_, Admission>,
 }
 
 impl AccessGuard {
     fn new(app: crate::AccessApp) -> Self {
-        let check = move |headers: &Headers, path: &str| -> Boxed<Admission> {
-            let (token, path) = (headers.get("cf-access-jwt-assertion").ok().flatten(), path.to_string());
+        fn check(app: crate::AccessApp, token: Option<String>, path: String, ctx: &Context) -> futures_util::future::LocalBoxFuture<'_, Admission> {
             Box::pin(async move {
-                crate::identity::identify(app, token.as_deref(), now_secs()).await.map(std::rc::Rc::new).map_err(|why| {
+                crate::identity::identify(app, token.as_deref(), now_secs(), ctx).await.map(std::rc::Rc::new).map_err(|why| {
                     // The reason goes to the log alone, without anything of the token
                     console_warn!("{path}: no one from Cloudflare Access ({why:?})");
                     if why == crate::identity::NoIdentity::Keys { plain(503, "Service Unavailable") } else { plain(403, "Forbidden") }
                 })
             })
-        };
+        }
         let name = |app: crate::AccessApp, named: &mut String| {
             let comma = if named.is_empty() { "" } else { ", " };
             *named += &format!("{comma}{}/{}", app.team, app.aud);
         };
-        AccessGuard { app, name, check: Box::new(check) }
+        AccessGuard { app, name, check }
+    }
+
+    async fn admit(&self, headers: &Headers, path: &str, ctx: &Context) -> Admission {
+        let token = headers.get("cf-access-jwt-assertion").ok().flatten();
+        (self.check)(self.app, token, path.to_string(), ctx).await
     }
 }
 
@@ -8229,7 +8233,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     }
     if !matches!(req.method(), Method::Get | Method::Head) {
         let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
-        return write(app, req, env, shared_renderer, &url, &path).await;
+        return write(app, req, env, shared_renderer, &url, &path, &ctx).await;
     }
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
     if let Some(hooks) = app.core.websocket_hooks {
@@ -8266,7 +8270,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
         ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _, _) => return public_file(&req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
-        ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => return logged_in_api(app, &req, env, &url, &path, api, params).await,
+        ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => return logged_in_api(app, &req, env, &url, &path, api, params, &ctx).await,
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
         #[cfg(feature = "locales")]
         ResolvedGet::Redirect(to) => return language_redirect(&url, &to),
@@ -8299,7 +8303,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     // The Shared Renderer is not: what it renders is cached for everyone let in
     let mut access = None;
     if let Some(guard) = &page.access {
-        match (guard.check)(req.headers(), &path).await {
+        match guard.admit(req.headers(), &path, &ctx).await {
             Ok(identity) => access = Some(identity),
             Err(refused) => return refused,
         }
@@ -8563,7 +8567,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
 
 /// Forms and APIs (plan chapter 12). State-changing requests go only through here.
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
-async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str) -> Result<Response> {
+async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str, ctx: &Context) -> Result<Response> {
     // Webhooks are accepted under a different protection (signatures) from forms and APIs. They are not subject to the Origin check
     if let Some(hook) = app.core.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
         return webhook(app, req, env, shared_renderer, path, hook).await;
@@ -8629,7 +8633,7 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     };
     let mut access = None;
     if let Some(guard) = guard {
-        match (guard.check)(headers, path).await {
+        match guard.admit(headers, path, ctx).await {
             Ok(identity) => access = Some(identity),
             Err(refused) => return refused,
         }
@@ -8912,9 +8916,10 @@ async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result
 /// A GET API per user (`Api::get(logged_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
 /// of [`admit_get`] come before the handler. At `cloudflare_access(…)` the token is verified before them: a refusal is a 403
 /// in either order. Responses, refusals included, are `private, no-store`.
-async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams) -> Result<Response> {
+#[allow(clippy::too_many_arguments)]
+async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, ctx: &Context) -> Result<Response> {
     let head = req.method() == Method::Head;
-    let mut res = logged_in_api_inner(app, req, env, url, path, api, params, head).await?;
+    let mut res = logged_in_api_inner(app, req, env, url, path, api, params, head, ctx).await?;
     let h = res.headers_mut();
     h.set("cache-control", "private, no-store")?;
     h.set("x-content-type-options", "nosniff")?;
@@ -8923,10 +8928,10 @@ async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, pa
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, head: bool) -> Result<Response> {
+async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, head: bool, ctx: &Context) -> Result<Response> {
     let mut access = None;
     if let Some(guard) = &api.access {
-        match (guard.check)(req.headers(), path).await {
+        match guard.admit(req.headers(), path, ctx).await {
             Ok(identity) => access = Some(identity),
             Err(refused) => return refused,
         }

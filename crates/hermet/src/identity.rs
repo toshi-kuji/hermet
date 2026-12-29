@@ -313,7 +313,7 @@ mod check {
 
     // Workers cannot share a pending I/O promise across requests. Concurrent callers
     // use their own bounded timers and read the completed list from the isolate.
-    async fn key(issuer: &str, kid: &str, now: u64) -> Result<JsValue, NoIdentity> {
+    async fn key(issuer: &str, kid: &str, now: u64, ctx: &worker::Context) -> Result<JsValue, NoIdentity> {
         let mut waited = 0;
         let mut delay = 10;
         loop {
@@ -329,23 +329,31 @@ mod check {
                     delay = (delay * 2).min(200);
                 }
                 Lookup::Fetch => {
-                    let keys = fetch_keys(issuer).await.map_err(|e| {
-                        worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
-                    }).ok();
-                    KEYS.with_borrow_mut(|all| all.get_mut(issuer).unwrap().finish(now, keys));
+                    // Keep the read alive if this client disconnects. Only the initiating
+                    // request and its own waitUntil task share the future.
+                    use futures_util::FutureExt;
+                    let issuer = issuer.to_owned();
+                    let refresh = async move {
+                        let keys = fetch_keys(&issuer).await.map_err(|e| {
+                            worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
+                        }).ok();
+                        KEYS.with_borrow_mut(|all| all.get_mut(&issuer).unwrap().finish(now, keys));
+                    }.shared();
+                    ctx.wait_until(refresh.clone());
+                    refresh.await;
                 }
             }
         }
     }
 
-    pub(crate) async fn verify(app: AccessApp, token: &str, now: u64) -> Result<AccessIdentity, NoIdentity> {
+    pub(crate) async fn verify(app: AccessApp, token: &str, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
         let (kid, [h, p, s]) = header(token)?;
         let issuer = app.issuer();
         // What it says is read first: a token of another application costs no request for keys. Nothing of it is used
         // before the signature is checked
         let who = claims(p, &issuer, app.aud, now)?;
         let signature = base64url(s).ok_or(NoIdentity::Malformed)?;
-        let key = key(&issuer, &kid, now).await?;
+        let key = key(&issuer, &kid, now, ctx).await?;
         let args = Array::of4(&"RSASSA-PKCS1-v1_5".into(), &key, &Uint8Array::from(&signature[..]), &Uint8Array::from(format!("{h}.{p}").as_bytes()));
         match subtle("verify", &args).await {
             Ok(v) if v.as_bool() == Some(true) => Ok(who),
@@ -356,13 +364,13 @@ mod check {
 
 /// The person of the request, from the value of its `Cf-Access-Jwt-Assertion`, or why there is none.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn identify(app: AccessApp, assertion: Option<&str>, now: u64) -> Result<AccessIdentity, NoIdentity> {
-    check::verify(app, assertion.ok_or(NoIdentity::Missing)?, now).await
+pub(crate) async fn identify(app: AccessApp, assertion: Option<&str>, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
+    check::verify(app, assertion.ok_or(NoIdentity::Missing)?, now, ctx).await
 }
 
 /// There is no Web Crypto outside a Worker: no one is let in.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u64) -> Result<AccessIdentity, NoIdentity> {
+pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u64, _ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
     Err(NoIdentity::Missing)
 }
 

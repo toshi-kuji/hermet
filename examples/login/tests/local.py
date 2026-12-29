@@ -135,8 +135,9 @@ check("a wrong code: 422, typed again, no session", s == 422 and "not the code" 
 
 # 5. Logged in
 def reserved():
+    hour = int(time.time()) // 3600
     key = hashlib.sha256(b"login:hermet login wrong code from unknown").hexdigest()
-    status, rows = dev("d1", "DB", f"SELECT count FROM hermet_limits WHERE period = 3600 AND key = '{key}'")
+    status, rows = dev("d1", "DB", f"SELECT count FROM hermet_limits WHERE period = 3600 AND window = {hour} AND key = '{key}'")
     return status == 0 and re.search(r'"count"\s*:\s*1\b', rows) is not None
 
 check("one client place used before login", reserved())
