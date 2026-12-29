@@ -6,6 +6,44 @@ These example workflows deploy the samples in this repository. GitHub Actions on
 Each workflow builds the site with `hermet build` on one runner and runs `hermet deploy --no-build` on another.
 Only the steps that call Cloudflare receive the API token. Neither job restores a shared build cache.
 
+## Install the CLI in your own repository
+
+The examples below use this repository's local action, `.github/actions/hermet-tools`.
+In a separate site repository, use these steps for the CLI in each job that needs it.
+They assume an Ubuntu runner with Rust and jq, after checkout, with commands run
+in the site's directory. If you cache Cargo's registry and Git sources, restore
+them first. The build job still needs the Wasm target, worker-build and any tools
+your site uses.
+
+```yaml
+      - name: Read the site's Hermet version
+        id: hermet
+        run: |
+          version=$(cargo metadata --locked --format-version 1 |
+            jq -er '[.packages[] | select(.name == "hermet-build") | .version] |
+              if length == 1 then .[0] else error("expected exactly one hermet-build package") end')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cli
+        with:
+          path: ~/.cargo/bin/hermet
+          key: hermet-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.hermet.outputs.version }}
+      - name: Install the matching CLI
+        if: steps.cli.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.hermet.outputs.version }}
+        run: cargo install hermet-cli --version "=$VERSION" --locked --force
+```
+
+`cargo metadata --locked` checks the manifest against the lockfile. The job
+stops if the lockfile needs updating or the dependency graph contains zero
+or multiple copies of `hermet-build`. After `hermet update`, run `hermet check --full`
+and `hermet build`, then commit `Cargo.toml` and `Cargo.lock` together.
+
+The cache holds just the executable for this runner OS, architecture and version.
+Use a trusted cache for deployment. Keep the Cloudflare token out of these steps
+and supply it only when deploying.
+
 ## Set up a deployment
 
 1. Copy the workflow to `.github/workflows/` and adjust the paths and names for your site. Copy
