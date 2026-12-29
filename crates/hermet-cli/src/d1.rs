@@ -54,7 +54,7 @@ use hermet_build::diag::json_string;
 use hermet_syntax::display_text;
 
 use crate::{
-    api::{Api, Body, Credentials},
+    api::{Api, Authentication, Body},
     deploy::{self, Checked},
     json::Json,
 };
@@ -1258,7 +1258,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         // --check answers "is anything left to apply" with its exit status; with --mark-applied it would answer 0 while files are left
         return Err("d1 migrate: --check and --mark-applied cannot be used together (use --mark-applied --plan to see the comparison)".to_string());
     }
-    let (env, dir, words) = deploy::common(&rest, "d1 migrate")?;
+    let deploy::Options { env, dir, rest: words, input } = deploy::options(&rest, "d1 migrate", true)?;
     let binding = match words.as_slice() {
         [b] => *b,
         _ => return Err(usage.to_string()),
@@ -1270,7 +1270,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         println!("No migration files in {}. {}", display_text(&folder.to_string_lossy()), deploy::NO_API);
         return Ok(ExitCode::from(1));
     }
-    let credentials = Credentials::from_env()?;
+    let auth = Authentication::prepare(&dir, input)?;
     let Some(checked) = deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)? else {
         return Ok(ExitCode::from(1));
     };
@@ -1281,7 +1281,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
-    let Some(api) = deploy::connect(credentials, &checked.me, &checked.words) else {
+    let Some(api) = deploy::connect(auth.acquire(checked.me.account_id())?, &checked.me, &checked.words) else {
         return Ok(ExitCode::from(1));
     };
     println!("Database: {binding} -> {} ({db}), {}", display_text(db_name.as_deref().unwrap_or("unnamed")), checked.words.target);

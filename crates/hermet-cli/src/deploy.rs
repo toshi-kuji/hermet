@@ -24,11 +24,11 @@
 //!
 //! `--no-build` (2026-11-22): no build and no static generation. The existing outputs (the main folder and the public directory) go through the same
 //! checks (configuration, public directory, Worker files all present) and are then published. This lets a build job (no token) be separate from
-//! a deploy job (with a token; it never runs the site's build code). Hermet cannot tell which commit the outputs
+//! a deploy job (which still evaluates cloudflare.rs). Hermet cannot tell which commit the outputs
 //! were built from (passing on what was verified in the same run is the site's responsibility).
 //!
 //! If the configuration checks stop, no Cloudflare API is called. When the account is looked up from the token, GET requests that read the list
-//! are sent before the build, so if the build, generation, or checks stop after that, nothing is written to Cloudflare (only GETs were sent). If the public file upload fails,
+//! are sent before the build with an environment token and after the build with explicit token input. If the public file upload fails,
 //! the new Worker is not published. Because cron settings, queue consumer attaches/updates, and custom domains run concurrently after the Worker upload,
 //! any of those changes can take effect even if another fails; on partial failure, the steps already applied, any removed custom domains, and the failed step
 //! are printed (and workers.dev settings are not changed), and the exit code is 1.
@@ -54,24 +54,44 @@ use hermet_build::{
 };
 
 use crate::{
-    api::{Api, Body, Credentials, Reply},
+    api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
     manifest_check,
     json::Json,
     print_text,
     record::{self, Record},
+    token::TokenInput,
     Args,
 };
 
 /// Reads `--mode` (`default` if omitted; `--env` is another name for it) and `--dir`. The remaining arguments are returned as is.
 pub(crate) fn common<'a>(args: &'a [String], command: &str) -> Result<(Option<String>, PathBuf, Vec<&'a str>), String> {
-    let (mut env, mut dir, mut rest) = (None, PathBuf::from("."), Vec::new());
+    let Options { env, dir, rest, .. } = options(args, command, false)?;
+    Ok((env, dir, rest))
+}
+
+pub(crate) struct Options<'a> {
+    pub(crate) env: Option<String>,
+    pub(crate) dir: PathBuf,
+    pub(crate) rest: Vec<&'a str>,
+    pub(crate) input: Option<TokenInput>,
+}
+
+/// Only the four commands that call the Cloudflare API accept token options.
+pub(crate) fn options<'a>(args: &'a [String], command: &str, remote: bool) -> Result<Options<'a>, String> {
+    let (mut env, mut dir, mut rest, mut input) = (None, PathBuf::from("."), Vec::new(), None);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
         match arg {
             // --env is kept as another name for --mode
             "--env" | "--mode" => env = Some(args.value(arg)?.to_string()),
             "--dir" => dir = PathBuf::from(args.value("--dir")?),
+            "--token-prompt" | "--token-helper" if remote => {
+                if input.is_some() {
+                    return Err("use only one of --token-prompt or --token-helper, once".into());
+                }
+                input = Some(if arg == "--token-prompt" { TokenInput::Prompt } else { TokenInput::Helper(PathBuf::from(args.value(arg)?)) });
+            }
             a if a.starts_with("--") => return Err(format!("{command}: unknown argument: {a}")),
             a => rest.push(a),
         }
@@ -79,7 +99,7 @@ pub(crate) fn common<'a>(args: &'a [String], command: &str) -> Result<(Option<St
     if !dir.join("Cargo.toml").is_file() {
         return Err(format!("no Cargo.toml in {}. Run this in the site folder or pass --dir", dir.display()));
     }
-    Ok((env, dir, rest))
+    Ok(Options { env, dir, rest, input })
 }
 
 /// What the checks leave for the command to work with.
@@ -511,8 +531,23 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
 /// Called only when deploy has a token and is about to build. The warning never needs the token itself.
 fn deploy_build_warning(os: &str) -> Option<&'static str> {
     match os {
-        "macos" | "windows" => Some("hermet: warning: this deploy builds the site with CLOUDFLARE_API_TOKEN set in the CLI environment. For better isolation, run `hermet build` without the token, then set it and run `hermet deploy --no-build` for the same site and mode."),
+        "macos" | "windows" => Some("hermet: warning: this deploy builds the site with CLOUDFLARE_API_TOKEN set in the CLI environment. For an interactive deploy, unset CLOUDFLARE_API_TOKEN and CF_API_TOKEN and use `hermet deploy --token-prompt` next time. For separate jobs, run `hermet build` without the token, then set it only for `hermet deploy --no-build` for the same site and mode."),
         _ => None,
+    }
+}
+
+/// An environment token keeps the original order: select the account before a build or before reading a
+/// secret. For explicit input, only request the token when the local operation has succeeded.
+fn prepare_and_connect<T>(auth: Authentication, me: &Resolved, words: &Words, prepare: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<(Api, T)>, String> {
+    match auth {
+        Authentication::Environment(credentials) => {
+            let Some(api) = connect(credentials, me, words) else { return Ok(None) };
+            Ok(prepare()?.map(|value| (api, value)))
+        }
+        Authentication::Deferred { .. } => {
+            let Some(value) = prepare()? else { return Ok(None) };
+            Ok(connect(auth.acquire(me.account_id())?, me, words).map(|api| (api, value)))
+        }
     }
 }
 
@@ -520,11 +555,11 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Take out --no-build before common rejects it as an unknown argument
     let no_build = args.iter().any(|a| a == "--no-build");
     let args: Vec<String> = args.iter().filter(|a| *a != "--no-build").cloned().collect();
-    let (env, dir, rest) = common(&args, "deploy")?;
+    let Options { env, dir, rest, input } = options(&args, "deploy", true)?;
     if let Some(extra) = rest.first() {
         return Err(format!("deploy: unexpected argument: {extra}"));
     }
-    let credentials = Credentials::from_env()?;
+    let auth = Authentication::prepare(&dir, input)?;
     if no_build {
         println!("--no-build: skipping the build and static generation. Deploying the existing build/ and {PUBLIC_DIR} as they are");
     }
@@ -547,31 +582,35 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             println!("  build again with hermet build --mode {mode} (with the same environment variables as this deploy), and pass the folder of main, {PUBLIC_DIR} and {} on together", record::FILE);
             return Ok(ExitCode::from(1));
         }
-        let Some(api) = connect(credentials, &me, &words) else {
+        let Some(api) = connect(auth.acquire(me.account_id())?, &me, &words) else {
             return Ok(ExitCode::from(1));
         };
         (api, found)
     } else {
-        // Choose the account before the build (if none is chosen, do not build either)
-        let Some(api) = connect(credentials, &me, &words) else {
+        let warn = matches!(auth, Authentication::Environment(_));
+        let Some(result) = prepare_and_connect(auth, &me, &words, || {
+            record::remove(&dir)?;
+            if warn {
+                if let Some(warning) = deploy_build_warning(std::env::consts::OS) {
+                    eprintln!("{warning}");
+                }
+            }
+            if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
+                return Ok(None);
+            }
+            let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
+                return Ok(None);
+            };
+            if !manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? {
+                return Ok(None);
+            }
+            // The build is complete, so it can also be sent later with --no-build.
+            built.record(&mode, &me).write(&dir)?;
+            Ok(Some(built))
+        })? else {
             return Ok(ExitCode::from(1));
         };
-        record::remove(&dir)?;
-        if let Some(warning) = deploy_build_warning(std::env::consts::OS) {
-            eprintln!("{warning}");
-        }
-        if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
-            return Ok(ExitCode::from(1));
-        }
-        let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
-            return Ok(ExitCode::from(1));
-        };
-        if !manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? {
-            return Ok(ExitCode::from(1));
-        }
-        // The build is complete: the record says so, as after hermet build (a later --no-build can send the same output)
-        built.record(&mode, &me).write(&dir)?;
-        (api, built)
+        result
     };
     let public = dir.join(PUBLIC_DIR);
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
@@ -1547,7 +1586,7 @@ pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
 
 /// `hermet secret put <KEY> [--mode <name>]`: the value is read from stdin (so it does not stay on the command line).
 pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
-    let (env, dir, rest) = common(args, "secret put")?;
+    let Options { env, dir, rest, input } = options(args, "secret put", true)?;
     let key = match rest.as_slice() {
         ["put", key] => *key,
         _ => return Err("usage: hermet secret put <KEY> [--mode <name>] (the value is read from standard input)".to_string()),
@@ -1563,22 +1602,29 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     if key.starts_with(hermet_syntax::SESSION_KEY_PREFIX) {
         return Err(format!("{key} is the name of one of Hermet's session keys. hermet deploy makes the first one, and hermet session-key add makes the next; give the secret another name"));
     }
-    let credentials = Credentials::from_env()?;
+    let auth = Authentication::prepare(&dir, input)?;
     // Same checks as deploy (no build tools needed)
     let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
-    let Some(api) = connect(credentials, &me, &words) else {
+    let Some((api, value)) = prepare_and_connect(auth, &me, &words, || {
+        let mut value = String::new();
+        std::io::stdin().read_to_string(&mut value).map_err(|e| format!("cannot read the value from standard input: {e}"))?;
+        if value.ends_with('\n') {
+            value.pop();
+            if value.ends_with('\r') {
+                value.pop();
+            }
+        }
+        if value.is_empty() {
+            return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
+        }
+        Ok(Some(value))
+    })? else {
         return Ok(ExitCode::from(1));
     };
-    let mut value = String::new();
-    std::io::stdin().read_to_string(&mut value).map_err(|e| format!("cannot read the value from standard input: {e}"))?;
-    let value = value.strip_suffix('\n').map(|v| v.strip_suffix('\r').unwrap_or(v)).unwrap_or(&value);
-    if value.is_empty() {
-        return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
-    }
-    let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(key), json_string(value));
+    let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(key), json_string(&value));
     let reply = api.call("PUT", &format!("/workers/scripts/{name}/secrets"), &[], Body::Json(&body))?;
     if reply.ok() {
         println!("Set secret {key} on {name} ({})", words.target);
@@ -1607,20 +1653,20 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
 /// `remove` takes an older key away, and with it the sessions whose cookies it signed.
 pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
     const USAGE: &str = "usage: hermet session-key add [--mode <name>]  or  hermet session-key remove <number> [--mode <name>]";
-    let (env, dir, rest) = common(args, "session-key")?;
+    let Options { env, dir, rest, input } = options(args, "session-key", true)?;
     let remove = match rest.as_slice() {
         ["add"] => None,
         ["remove", number] => Some(hermet_syntax::session_key_digits(number).ok_or_else(|| format!("session-key remove: {number} is not the number of a session key (1 to {})", hermet_syntax::SESSION_KEY_NUMBER_MAX))?),
         _ => return Err(USAGE.to_string()),
     };
-    let credentials = Credentials::from_env()?;
+    let auth = Authentication::prepare(&dir, input)?;
     // Same checks as deploy (no build tools needed)
     let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
     let script = format!("/workers/scripts/{name}");
-    let Some(api) = connect(credentials, &me, &words) else {
+    let Some(api) = connect(auth.acquire(me.account_id())?, &me, &words) else {
         return Ok(ExitCode::from(1));
     };
     let numbers = match session_keys(&api, &script) {
@@ -1699,11 +1745,26 @@ mod tests {
         for os in ["macos", "windows"] {
             let warning = deploy_build_warning(os).unwrap();
             assert_eq!(warning.lines().count(), 1);
+            assert!(warning.contains("unset CLOUDFLARE_API_TOKEN and CF_API_TOKEN"));
+            assert!(warning.contains("`hermet deploy --token-prompt`"));
             assert!(warning.contains("`hermet build` without the token"));
             assert!(warning.contains("`hermet deploy --no-build`"));
         }
         for os in ["linux", "freebsd"] {
             assert_eq!(deploy_build_warning(os), None);
+        }
+    }
+
+    #[test]
+    fn token_sources_are_exclusive_and_only_for_remote_operations() {
+        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<String>>();
+        for flags in ["--token-helper", "--token-helper --mode test", "--token-prompt --token-helper helper", "--token-prompt --token-prompt", "--token-helper one --token-helper two"] {
+            assert!(options(&args(flags), "deploy", true).is_err(), "{flags}");
+        }
+        for flags in ["--token-prompt", "--token-helper helper"] {
+            assert!(common(&args(flags), "build").is_err());
+            assert!(common(&args(flags), "dev").is_err());
+            assert!(options(&args(flags), "deploy", true).unwrap().input.is_some());
         }
     }
 

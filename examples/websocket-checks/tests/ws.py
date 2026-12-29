@@ -16,6 +16,23 @@ def check(name, ok, extra=""):
 def curl(*args):
     return subprocess.run(["curl", "-s", "--noproxy", "*", *args], capture_output=True).stdout.decode("utf-8")
 
+def session_kv(mode, path):
+    """Read the local session KV over the management connection for this run."""
+    import http.client, ssl
+    with open(os.path.join(SITE, ".hermet", "dev", mode, "admin.json")) as f:
+        admin = json.load(f)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=admin["certificate"])
+    conn = http.client.HTTPSConnection("127.0.0.1", admin["port"], context=context, timeout=5)
+    try:
+        conn.request("GET", "/kv/SESSIONS/" + path, headers={"x-hermet-dev-token": admin["token"]})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"session KV returned HTTP {response.status}")
+        return response.read().decode()
+    finally:
+        conn.close()
+
 class Dev:
     """One run of hermet dev on the build in place: started for a mode, stopped when the block ends."""
     def __init__(self, mode, fresh=True):

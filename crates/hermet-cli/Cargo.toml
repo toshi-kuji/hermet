@@ -20,6 +20,8 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"]
 # hermet new opens each folder relative to its parent, without following symbolic links. CLI only.
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
+# Read a Cloudflare token from the controlling terminal without echoing it or consuming stdin.
+rpassword = "8.0"
 # The checks call the same diagnostics as the build (build.rs). Runs only on the local machine; never goes into the site's Wasm
 hermet-build = { version = "=0.14.4", path = "../hermet-build" }
 # HTTP and TLS for deploy and secret put, so the CLI can talk to the Cloudflare API on its own (no external curl needed).
@@ -33,9 +35,17 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 getrandom = "0.4"
 # base64 (a crate inside Hermet; public files are sent as base64)
 hermet-syntax = { version = "=0.14.4", path = "../hermet-syntax" }
+# Generate a per-launch certificate for the development admin socket with the TLS stack already used by reqwest.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [dev-dependencies]
+# The test server for the development admin socket.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 # A file:// URL of a local folder (on Windows, `file:///C:/...`, also from a path that starts with `\\?\`)
 url = "2.5"
 # The unit test evaluates the hermet new template (templates/cloudflare.rs) as the Rust it is
 hermet-config = { version = "=0.14.4", path = "../hermet-config" }
+
+[target.'cfg(windows)'.dependencies]
+# Owner-only access for the CLI's private development files.
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem"] }

@@ -283,6 +283,7 @@ impl Site {
             Some(a) => command.env("CLOUDFLARE_ACCOUNT_ID", a),
             None => command.env_remove("CLOUDFLARE_ACCOUNT_ID"),
         };
+        command.env_remove("CF_API_TOKEN");
         if token {
             command.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token");
         } else {
@@ -440,6 +441,69 @@ fn deploy_builds_with_the_chosen_mode() {
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(fs::read_to_string(site.0.join("built-with-mode")).unwrap(), "default");
     assert_eq!(mock.writes()[0], "PUT /accounts/accountdefault/workers/scripts/deploy-site", "{out}");
+}
+
+// No Cloudflare credentials or interactive terminal are needed. The helper is outside
+// the site and records each invocation in its own directory, never the token.
+#[test]
+fn token_helper_runs_once_after_local_checks_and_leaves_secret_stdin_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::new("late-token", "");
+    let dir = tools().join(format!("helper {}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("get-token");
+    let called = dir.join("called");
+    let script = "#!/bin/sh\nset -eu\necho called >> called\necho hermet-test-account-token\necho private-helper-message >&2\n";
+    fs::write(&helper, script).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.run(&["deploy", "--token-helper", helper.to_str().unwrap()], &mock, "", true);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(out.contains("CLOUDFLARE_API_TOKEN") && !called.exists() && mock.requests().is_empty(), "{out}");
+
+    let run = |args: &[&str], input: &str| {
+        let mock = Mock::start();
+        let mut command = args.to_vec();
+        command.extend(["--token-helper", helper.to_str().unwrap()]);
+        let (code, out) = site.run(&command, &mock, input, false);
+        assert!(!out.contains("private-helper-message"));
+        (code, out, mock)
+    };
+    // Failed build and absent record: neither flow should have requested a token.
+    fs::write(site.0.join("fail-build"), "").unwrap();
+    for args in [&["deploy"][..], &["deploy", "--no-build"]] {
+        let (code, out, mock) = run(args, "");
+        assert_ne!(code, Some(0), "{out}");
+        assert!(!called.exists() && mock.requests().is_empty(), "{out}");
+    }
+    fs::remove_file(site.0.join("fail-build")).unwrap();
+    for args in [&["deploy"][..], &["deploy", "--no-build"]] {
+        let (code, out, mock) = run(args, "");
+        assert_eq!(code, Some(0), "{out}");
+        assert_eq!(fs::read_to_string(&called).unwrap(), "called\n");
+        assert!(mock.writes().contains(&"PUT /accounts/accountdefault/workers/scripts/deploy-site".to_string()));
+        fs::remove_file(&called).unwrap();
+    }
+    let (code, out, mock) = run(&["secret", "put", "API_KEY"], "test-secret-value");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains("test-secret-value"));
+    assert!(mock.body_of("PUT /accounts/accountdefault/workers/scripts/deploy-site/secrets").contains("test-secret-value"));
+    assert_eq!(fs::read_to_string(&called).unwrap(), "called\n");
+    fs::remove_file(&called).unwrap();
+
+    // Even a previously valid build must be checked again before acquiring a token.
+    fs::write(site.0.join("build/index.js"), "changed").unwrap();
+    let (code, out, mock) = run(&["deploy", "--no-build"], "");
+    assert_ne!(code, Some(0), "{out}");
+    assert!(!called.exists() && mock.requests().is_empty(), "{out}");
+
+    // An unsuccessful helper must not result in a request, even if it wrote a value.
+    fs::write(&helper, format!("{script}exit 1\n")).unwrap();
+    let (code, out, mock) = run(&["session-key", "add"], "");
+    assert_ne!(code, Some(0));
+    assert_eq!(fs::read_to_string(&called).unwrap(), "called\n");
+    assert!(mock.requests().is_empty(), "{out}");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

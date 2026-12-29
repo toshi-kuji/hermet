@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use reqwest::blocking::{multipart, Client};
 
-use crate::json::Json;
+use crate::{json::Json, token::TokenInput};
 
 const BASE: &str = "https://api.cloudflare.com/client/v4";
 
@@ -111,7 +111,7 @@ pub(crate) fn account_id_ok(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Authentication and API base before the account is chosen (`deploy` and `secret put` read this first; without a token they stop before the checks).
+/// Authentication and API base before the account is chosen.
 pub(crate) struct Credentials {
     token: String,
     base: String,
@@ -139,19 +139,51 @@ impl AccountSource {
     }
 }
 
-impl Credentials {
-    /// Reads the token (required) and the API base from environment variables.
-    pub(crate) fn from_env() -> Result<Self, String> {
-        let token = env_value("CLOUDFLARE_API_TOKEN").ok_or("the CLOUDFLARE_API_TOKEN environment variable is not set")?;
+/// Keep the existing early environment checks. An explicit token source is validated here,
+/// but only invoked by acquire() after site code and all local checks have finished.
+pub(crate) enum Authentication {
+    Environment(Credentials),
+    Deferred { input: TokenInput, base: String },
+}
+
+impl Authentication {
+    pub(crate) fn prepare(site: &std::path::Path, input: Option<TokenInput>) -> Result<Self, String> {
+        let token = match input {
+            Some(mut input) => {
+                input.check(site)?;
+                return Ok(Self::Deferred { input, base: Self::base()? });
+            }
+            None => env_value("CLOUDFLARE_API_TOKEN").ok_or("the CLOUDFLARE_API_TOKEN environment variable is not set")?,
+        };
+        Ok(Self::Environment(Credentials { token, base: Self::base()? }))
+    }
+
+    fn base() -> Result<String, String> {
         let base = match std::env::var("HERMET_TEST_API_BASE") {
             // The port must parse as a number (empty, or larger than 65535, is rejected)
             Ok(b) if b.strip_prefix("http://127.0.0.1:").is_some_and(|port| port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0)) => b,
             Ok(b) => return Err(format!("HERMET_TEST_API_BASE ({b}) may only point at a local mock API (http://127.0.0.1:<port>)")),
             Err(_) => BASE.to_string(),
         };
-        Ok(Self { token, base })
+        Ok(base)
     }
 
+    pub(crate) fn acquire(self, config_account: Option<&str>) -> Result<Credentials, String> {
+        match self {
+            Self::Environment(credentials) => Ok(credentials),
+            Self::Deferred { input, base } => {
+                // The configuration checks already validated any explicit account. When the environment
+                // selects it, reject a malformed ID before prompting or launching the helper.
+                if config_account.is_none() && env_value("CLOUDFLARE_ACCOUNT_ID").is_some_and(|id| !account_id_ok(&id)) {
+                    return Err("invalid account ID from the CLOUDFLARE_ACCOUNT_ID environment variable (alphanumeric characters only)".into());
+                }
+                Ok(Credentials { token: input.read()?, base })
+            }
+        }
+    }
+}
+
+impl Credentials {
     /// Chooses the account and returns a handle for API calls. Same order as the pinned Wrangler (getActiveAccountId and
     /// selectAccountId in 4.172.1): (1) the account ID in the configuration (`Config::account_id`), (2) the `CLOUDFLARE_ACCOUNT_ID` environment variable,
     /// (3) the account visible to the token, if there is exactly one (those in `/accounts` that are also in `/memberships`; only when the first
