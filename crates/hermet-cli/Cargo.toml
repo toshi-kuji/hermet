@@ -20,6 +20,8 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"]
 # hermet new opens each folder relative to its parent, without following symbolic links. CLI only.
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
+# Read a Cloudflare token from the controlling terminal without echoing it or consuming stdin.
+rpassword = "8.0"
 # The checks call the same diagnostics as the build (build.rs). Runs only on the local machine; never goes into the site's Wasm
 hermet-build = { version = "=0.14.3", path = "../hermet-build" }
 # HTTP and TLS for deploy and secret put, so the CLI can talk to the Cloudflare API on its own (no external curl needed).
