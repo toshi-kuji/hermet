@@ -376,6 +376,7 @@ dependencies = [
  "hermet-config",
  "hermet-syntax",
  "reqwest",
+ "ring",
  "url",
 ]
 

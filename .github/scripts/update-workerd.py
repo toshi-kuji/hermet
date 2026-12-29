@@ -1,7 +1,9 @@
 """Resolve Wrangler's runtime and prepare a reproducible update without running npm code."""
 import base64
 import hashlib
+import io
 import json
+import tarfile
 import os
 import re
 import subprocess
@@ -11,7 +13,7 @@ from pathlib import Path
 
 SOURCE = Path("crates/hermet-cli/src/workerd.rs")
 REGISTRY = "https://registry.npmjs.org"
-PACKAGE = re.compile(r'"((?:linux|darwin|windows)-(?:64|arm64))", "([0-9a-f]{64})"')
+PACKAGE = re.compile(r'"((?:linux|darwin|windows)-(?:64|arm64))", "([0-9a-f]{64})", "([0-9a-f]{64})"')
 
 
 def get(url):
@@ -33,7 +35,7 @@ def version_line(version):
 def current(source):
     wrangler = re.search(r"workerd version shipped with Wrangler ([0-9.]+)\.", source)[1]
     runtime = re.search(r'const VERSION: &str = "([0-9.]+)"', source)[1]
-    packages = dict(PACKAGE.findall(source))
+    packages = {p: [archive, exe] for p, archive, exe in PACKAGE.findall(source)}
     if len(packages) != int(re.search(r"; (\d+)\] = \[", source)[1]):
         raise ValueError("Unrecognized platform table")
     return wrangler, runtime, packages
@@ -49,7 +51,14 @@ def checksum(platform, version):
     integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode()
     if integrity != metadata["dist"]["integrity"]:
         raise ValueError(f"Bad registry integrity for {name}")
-    return hashlib.sha256(archive).hexdigest()
+    member = "package/bin/workerd" + (".exe" if platform == "windows-64" else "")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+        matches = [entry for entry in package if entry.name == member]
+        if len(matches) != 1 or not matches[0].isfile():
+            raise ValueError(f"Expected one executable in {name}")
+        with package.extractfile(matches[0]) as binary:
+            digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    return [hashlib.sha256(archive).hexdigest(), digest]
 
 
 def discover(source):
@@ -74,11 +83,14 @@ def apply(candidate):
     version, target, hashes = candidate["wrangler"], candidate["workerd"], candidate["hashes"]
     if stable(version) <= stable(old) or stable(target) < stable(runtime):
         raise ValueError("Stale candidate")
-    if hashes.keys() != packages.keys() or not all(re.fullmatch("[a-f0-9]{64}", h) for h in hashes.values()):
+    if hashes.keys() != packages.keys() or not all(
+        isinstance(pair, list) and len(pair) == 2 and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in pair)
+        for pair in hashes.values()
+    ):
         raise ValueError("Invalid platform checksums")
     source = source.replace(f"workerd version shipped with Wrangler {old}.", f"workerd version shipped with Wrangler {version}.")
     source = source.replace(runtime, target).replace(version_line(runtime), version_line(target))
-    source = PACKAGE.sub(lambda m: f'"{m[1]}", "{hashes[m[1]]}"', source)
+    source = PACKAGE.sub(lambda m: f'"{m[1]}", "{hashes[m[1]][0]}", "{hashes[m[1]][1]}"', source)
     source = re.sub(r"taken on \d{4}-\d\d-\d\d from", "taken from", source)
     readme = Path("README.md")
     before = f"({runtime}, the one Wrangler {old} ships)"

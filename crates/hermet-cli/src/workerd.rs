@@ -9,9 +9,9 @@
 //! - Otherwise the pinned version is taken from the cache (`<cache>/hermet/workerd/<version>/workerd`), and on its first
 //!   use downloaded: the package Cloudflare publishes for this OS and CPU on the npm registry (a `.tgz` holding the
 //!   executable; nothing of npm or Node.js is run), checked against the SHA-256 written here before anything is unpacked,
-//!   then unpacked with the system's `tar`. The request carries nothing about the site or the user.
+//!   then unpacked with the system's `tar`. The executable itself is checked on each use. The request carries nothing about the site or the user.
 //!
-//! The SHA-256 values were taken from the registry's files. The Linux x86-64 executable is the one the
+//! The SHA-256 values cover each registry archive and its executable. The Linux x86-64 executable is the one the
 //! stand-ins were run on; the other four packages are pinned by hash and were not run.
 
 use std::{
@@ -29,18 +29,18 @@ const VERSION_LINE: &str = "workerd 2026-12-17";
 /// The environment variable that names an executable to use instead of the pinned download
 pub(crate) const BIN_ENV: &str = "HERMET_WORKERD_BIN";
 
-/// (OS, CPU) as `std::env::consts` names them, the package's platform name, and the SHA-256 of its `.tgz`
-const PACKAGES: [(&str, &str, &str, &str); 5] = [
-    ("linux", "x86_64", "linux-64", "dc141e1b0548178d7e4fdd01839d7b5114650033dc60646cabb14593b644521f"),
-    ("linux", "aarch64", "linux-arm64", "ff03718c3249ec41f46d8d1fc094100f101f51b638c98bbd4a2ec02609140a1d"),
-    ("macos", "x86_64", "darwin-64", "7332e1a56fd048b8a4aa9d635faec39d494c43d9831ea5526ef9af2ca5634ebc"),
-    ("macos", "aarch64", "darwin-arm64", "6335e4e7591af23f61876d2a525cfca7025215d01117fe1a85267e63b04988e2"),
-    ("windows", "x86_64", "windows-64", "7c6d6e2942914d72ce08f5806ad39848c878666a76f67d0ba9ff5581b5045fbf"),
+/// (OS, CPU) as `std::env::consts` names them, the package's platform name, and the SHA-256 of its `.tgz` and executable
+const PACKAGES: [(&str, &str, &str, &str, &str); 5] = [
+    ("linux", "x86_64", "linux-64", "dc141e1b0548178d7e4fdd01839d7b5114650033dc60646cabb14593b644521f", "2fd184b4c58d85c1379668be2e3bd8531ef4ea37a455cc1c56e293974618169e"),
+    ("linux", "aarch64", "linux-arm64", "ff03718c3249ec41f46d8d1fc094100f101f51b638c98bbd4a2ec02609140a1d", "a5147adf689685dc6ca12ad455610989727cf9d57841059e0de6ccd6aeb21cf6"),
+    ("macos", "x86_64", "darwin-64", "7332e1a56fd048b8a4aa9d635faec39d494c43d9831ea5526ef9af2ca5634ebc", "a5855ce4a4327a502585de92267c86744da5954c76cb128fd25f995e75e4923a"),
+    ("macos", "aarch64", "darwin-arm64", "6335e4e7591af23f61876d2a525cfca7025215d01117fe1a85267e63b04988e2", "351fb2286042ebdda9c69ea31d0257162acdc69f032c71602407f6205253b4e6"),
+    ("windows", "x86_64", "windows-64", "7c6d6e2942914d72ce08f5806ad39848c878666a76f67d0ba9ff5581b5045fbf", "1d35944ff4eea1432f0d733b854235ad3549bd32ab62647e0d060c543abe8623"),
 ];
 
-/// The package for an OS and CPU: (platform name, SHA-256 of the `.tgz`)
-pub(crate) fn package(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
-    PACKAGES.iter().find(|(o, a, _, _)| *o == os && *a == arch).map(|(_, _, name, sha)| (*name, *sha))
+/// The package for an OS and CPU: (platform name, archive hash, executable hash)
+pub(crate) fn package(os: &str, arch: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    PACKAGES.iter().find(|(o, a, _, _, _)| *o == os && *a == arch).map(|(_, _, name, sha, exe)| (*name, *sha, *exe))
 }
 
 /// Where the package is downloaded from
@@ -95,17 +95,37 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
         }
         return Ok(bin);
     }
-    let (platform, sha256) = package(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+    let (platform, sha256, executable) = package(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
         format!("there is no workerd package for this machine ({} {}). Set {BIN_ENV} to a workerd executable of version {VERSION}", std::env::consts::OS, std::env::consts::ARCH)
     })?;
     let root = cache_root(|name| std::env::var(name).ok(), cfg!(windows)).ok_or_else(|| format!("no cache folder (HOME is not set). Set XDG_CACHE_HOME, or {BIN_ENV} to a workerd executable"))?;
     let folder = root.join("hermet").join("workerd").join(VERSION);
     let bin = folder.join(file_name());
-    if bin.is_file() {
-        return Ok(bin);
+    if !bin.is_file() {
+        download(&package_url(platform), sha256, &folder, &bin)?;
     }
-    download(&package_url(platform), sha256, &folder, &bin)?;
+    verify_executable(&bin, executable)?;
     Ok(bin)
+}
+
+// Read the cached executable in chunks. Keep the explicit HERMET_WORKERD_BIN override independent.
+fn verify_executable(path: &Path, expected: &str) -> Result<(), String> {
+    use std::io::Read;
+    let error = |e| format!("cannot check {} ({e})", path.display());
+    let mut file = fs::File::open(path).map_err(error)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0; 32768];
+    loop {
+        let n = file.read(&mut buf).map_err(error)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    if hermet_syntax::hex(hash.finish().as_ref()) != expected {
+        return Err(format!("{} is not the pinned workerd executable. Remove it to download a fresh copy", path.display()));
+    }
+    Ok(())
 }
 
 // The largest pinned archive is about 49 MiB. Limit the stream even without Content-Length.
@@ -186,7 +206,7 @@ mod tests {
         assert_eq!(package("freebsd", "x86_64"), None);
         // Every hash is a SHA-256 in lowercase hex, and no two packages share one
         let mut seen = Vec::new();
-        for (_, _, _, sha) in PACKAGES {
+        for sha in PACKAGES.into_iter().flat_map(|(_, _, _, archive, exe)| [archive, exe]) {
             assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{sha}");
             assert!(!seen.contains(&sha));
             seen.push(sha);
@@ -205,7 +225,20 @@ mod tests {
         assert_eq!(VERSION_LINE, format!("workerd {}-{}-{}", &date[..4], &date[4..6], &date[6..]));
     }
 
-    /// A package whose SHA-256 is not the pinned one is refused before anything is unpacked or kept
+    #[test]
+    fn cached_executable_must_match_the_pin() {
+        let root = std::env::temp_dir().join(format!("hermet-workerd-test-{}", getrandom::u64().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join(file_name());
+        let bytes = vec![7u8; 32769];
+        let expected = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
+        fs::write(&path, &bytes).unwrap();
+        verify_executable(&path, &expected).unwrap();
+        fs::write(&path, &bytes[..32768]).unwrap();
+        assert!(verify_executable(&path, &expected).unwrap_err().contains("not the pinned"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn package_limit_reads_at_most_one_extra_byte() {
         assert_eq!(read_package(&b"abcd"[..], 4).unwrap(), b"abcd");
@@ -214,6 +247,7 @@ mod tests {
         assert_eq!(input, b"f");
     }
 
+    /// A package whose SHA-256 is not the pinned one is refused before anything is unpacked or kept
     #[test]
     fn a_package_with_another_hash_is_refused() {
         use std::io::{Read, Write};

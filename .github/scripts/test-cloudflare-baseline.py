@@ -82,7 +82,7 @@ class Baseline(unittest.TestCase):
         self.registry.publish(baseline.CONFIG, "1.0.0", timedelta(days=9))
         self.registry.publish(baseline.CONFIG, "1.1.0", timedelta(days=2))
         self.registry.types = {"1.0.0": "type A = 1;\n", "1.1.0": "type A = 1;\ntype B = 2;\n"}
-        for target, name, value in ((pins, "get", self.registry.get), (pins, "checksum", lambda p, v: hashlib.sha256((p + v).encode()).hexdigest())):
+        for target, name, value in ((pins, "get", self.registry.get), (pins, "checksum", lambda p, v: [hashlib.sha256((p + v + part).encode()).hexdigest() for part in ("archive", "exe")])):
             mock = patch.object(target, name, side_effect=value)
             mock.start()
             self.addCleanup(mock.stop)
