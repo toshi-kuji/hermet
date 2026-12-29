@@ -1,5 +1,6 @@
-// WCAG 2.2 SC 2.5.8 (Target Size (Minimum)) regression checks for the book cover reading-route links.
-// Verifies on /book/ and /ja/book/ at 320x568, 375x812, and 1280x800 that:
+// WCAG 2.2 SC 2.5.8 (Target Size (Minimum)) regression checks for the Book header and cover reading-route links.
+// Verifies on /book/ and /ja/book/ across mobile and desktop sizes that:
+//  - both brand links are at least 24x24px and the stacked links have room for the focus outline
 //  - all four links inside .bk-route-links measure at least 24x24 CSS pixels
 //  - no pair of .bk-route-links a bounding boxes overlap
 //  - decorative separators inside .bk-route-row have aria-hidden="true" and do not inherit kicker monospace styling
@@ -18,6 +19,8 @@ const ROUTES = ["/book/", "/ja/book/"];
 const VIEWPORTS = [
   { name: "mobile-320", width: 320, height: 568 },
   { name: "mobile-375", width: 375, height: 812 },
+  { name: "stacked-560", width: 560, height: 800 },
+  { name: "inline-561", width: 561, height: 800 },
   { name: "desktop-1280", width: 1280, height: 800 },
 ];
 
@@ -46,6 +49,16 @@ const check = (name, ok, detail) => {
           const res = await page.goto(`${base}${route}`, { waitUntil: "networkidle" });
           check(`${label}: answers 200`, res !== null && res.status() === 200, res && res.status());
           await page.evaluate(() => document.fonts.ready);
+
+          const brand = await page.locator(".bk-brand a").evaluateAll(links => links.map(a => {
+            const { width, height, top, bottom } = a.getBoundingClientRect();
+            return { width, height, top, bottom };
+          }));
+          check(`${label}: both brand links >= 24x24px`,
+            brand.length === 2 && brand.every(a => a.width >= MIN_TARGET && a.height >= MIN_TARGET), brand);
+          if (vp.width <= 560 && brand.length === 2) {
+            check(`${label}: room for focus outline between stacked links`, brand[1].top - brand[0].bottom >= 6, brand);
+          }
 
           const result = await page.evaluate((minTarget) => {
             const links = Array.from(document.querySelectorAll(".bk-route-links a")).map((a) => {
