@@ -3450,7 +3450,7 @@ ctx.room(routes::CHAT, "lobby").disconnect_member(&user, &operation).await  // C
 ```
 
 - **`only_for` and `limit` are declared on the route and decided by the Gate**, as on a form, before the route's function runs.
-- **Inside the room**, add `.max_connections_per_room(8)` to refuse new handshakes with 429 while eight connections are open. Add `.messages_per_connection(30, Per::Minute)` to close a connection with 1008 on the thirty-first incoming text message in a clock minute, before calling the handler. The count survives hibernation and starts over on reconnect. Both settings are optional and independent of handshake limits.
+- **Inside the room**, add `.max_connections_per_room(8)` to refuse new handshakes with 429 while eight connections are open. The cap counts connections, so one visitor can occupy all eight places. Allow for multiple tabs and shared networks when choosing the cap and handshake limit. Add `.messages_per_connection(30, Per::Minute)` to close a connection with 1008 on the thirty-first incoming text message in a clock minute, before calling the handler. The count survives hibernation and starts over on reconnect. Both settings are optional and independent of handshake limits.
 - **A limit counts the handshakes of the route, not of a room.** At `/rooms/{room}/ws`, `per_route()` is one count for every handshake into every room, and `per_client()` one count for each client, whatever rooms it connects to. Leave room in the number for connections that are made again: after a deploy, the pages of every room connect again.
 - **Every connection that comes with a session is that member's**, on a route without `only_for` as well: the callbacks read the user and the member type, and the connection ends with the session. A guest's connection is touched by none of this.
 - **`only_for` holds for the whole time a connection is open**, not for the handshake alone:
@@ -4005,7 +4005,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 |---|---|---|---|
 | Pages rendered at build time (`/help/…`, `Page::prerender_each`) and on request (`/status` cached and purged, `/status/live` with `Cache::None`) in one site | `src/manifest.rs`, `src/pages/`, `src/bin/render.rs` | `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-status.yml`) |
 | Reading Cloudflare's status JSON | `src/source.rs` | `cargo test -p hermet-status` (on a saved copy in `tests/fixtures/`) | CI, manual and PR; deploy workflow |
-| The weekly job (`App::cron`): 10 snapshots in the shared-data D1 (the thirty-first overwrites the oldest), notices in the shared-data KV, purge of `/status` | `src/job.rs` | the job's SQL run 12 times in SQLite; the job on Cloudflare, every minute for a few minutes | Local; production, by hand (2026-11-27) |
+| The weekly job (`App::cron`): 10 snapshots in the shared-data D1 (the eleventh overwrites the oldest), notices in the shared-data KV, purge of `/status` | `src/job.rs` | the job's SQL run 12 times in SQLite; the job on Cloudflare, every minute for a few minutes | Local; production, by hand (2026-11-27) |
 | Its tables, created with `hermet d1 migrate` | `db/migrations/STATUS_DB/` | `crates/hermet-cli/tests/d1_migrate.rs` (a mock API); `--plan` before and after applying to the production D1 | CI, every push; production, by hand (2026-11-27) |
 
 #### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)

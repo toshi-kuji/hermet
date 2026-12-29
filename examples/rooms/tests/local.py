@@ -113,18 +113,28 @@ for visitor in visitors[1:] + [again]:
 
 # A minute boundary during the exchange starts a new count. Try a fresh room then.
 for attempt in range(2):
-    sender, _ = enter(f"words-{attempt}")
-    sender.line()
+    room = f"words-{attempt}"
+    sender, _ = enter(room)
+    sender_id = sender.line()["who"]
+    peer, _ = enter(room)
+    peer_id = peer.line()["who"]
+    assert sender.line() == {"kind": "joined", "who": peer_id}
     minute = int(time.time()) // 60
     for _ in range(30):
         sender.say({"word": "hello"})
-        assert sender.line()["kind"] == "said"
+        said = {"kind": "said", "word": "hello", "who": sender_id}
+        assert sender.line() == peer.line() == said
     sender.say({"word": "hello"})
     result = sender.read()
     sender.sock.close()
     if int(time.time()) // 60 == minute:
         break
-check("the thirty-first message closes just that connection", result[:2] == ("close", 1008), result)
+    peer.close()
+check("the thirty-first message closes the sender", result[:2] == ("close", 1008), result)
+check("the other visitor sees the departure instead of the extra message", peer.line() == {"kind": "left", "who": sender_id})
+peer.say({"word": "thanks"})
+check("the other visitor can still send and receive", peer.line() == {"kind": "said", "word": "thanks", "who": peer_id})
+peer.close()
 
 # 8. Two independent per-IP counters. Invalid names reach the handler without
 # opening a room. A valid name after the limit must be refused before dispatch.

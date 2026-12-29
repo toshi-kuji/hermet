@@ -52,7 +52,7 @@ then closed when the session ends.
 The Gate applies separate limits of 30 bell requests and 30 WebSocket handshakes per minute per connecting IP.
 Each counter covers all rooms. A refusal returns 429. This leaves room for reconnecting after a network
 interruption. Cloudflare counts approximately per location. The local binding counts exactly.
-Each room accepts eight simultaneous connections. A full room answers new handshakes with 429.
+Each room accepts eight simultaneous connections. A single visitor can occupy all eight places. A full room answers new handshakes with 429.
 Each connection can send thirty messages per clock minute. The next message closes it with code 1008.
 A new connection starts a new message count and uses another handshake.
 
@@ -62,7 +62,7 @@ A new connection starts a new message count and uses another handshake.
 cargo test --locked -p hermet-rooms      # the room names, the messages as JSON, the words a room keeps (3 tests)
 hermet build
 hermet dev --no-build                    # http://127.0.0.1:8787 : open a room in two windows
-sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 27 checks
+sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 29 checks
 sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/browser.cjs http://127.0.0.1:8807    # 27 checks, needs Playwright
 ```
 
