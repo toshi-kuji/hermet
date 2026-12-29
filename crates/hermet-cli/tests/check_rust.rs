@@ -1308,6 +1308,12 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     write(PAGE, &format!("{base_rs}pub struct Frame {{ main: Markup }}\nhermet::template!(Frame, \"components/frame.html\");\npub fn frame() -> Frame {{ Frame {{ main: Markup::of(&Part) }} }}\n"));
     let (json, stderr) = check();
     assert!(json.contains("\"ok\":true"), "component in a fragment: {json}\n{stderr}");
+    // Outside an Island in a complete document, the macro checks TextValue alone.
+    fs::write(dir.join("src/components/frame.html"), "<!doctype html><html lang=\"en\"><head><title>Test</title>{hermet:head}</head><body>{main}</body></html>").unwrap();
+    write(PAGE, &format!("{base_rs}pub struct Frame {{ main: Part }}\nhermet::template!(Frame, \"components/frame.html\");\n"));
+    let (json, stderr) = check();
+    let all = format!("{json}\n{stderr}");
+    assert!(!json.contains("\"ok\":true") && all.contains("cannot be used as template text") && all.contains("Markup::of(&component)"), "component in a document: {all}");
     fs::remove_file(dir.join("src/components/frame.html")).unwrap();
     // A page and its layout with a placeholder of the same name (Issue #386). Each template is right on its own; the pair
     // is stopped where the page is put in its layout, by a `const` assertion inside a generic function. Such an assertion

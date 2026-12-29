@@ -180,6 +180,11 @@ mod sealed {
 /// `write_text` receives the output string directly, so if it could be implemented from outside, unescaped values could be inserted
 /// (a loophole even though the build stops hand-written `impl Template`). Convert site-specific types to `String` or a number
 /// before putting them in a template field.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as template text",
+    label = "expected text, an integer, `Markup`, `TrustedHtml` or a layout's `PageMarkup`",
+    note = "for a component, give the field type `Markup` and fill it with `Markup::of(&component)`"
+)]
 pub trait TextValue: sealed::Sealed {
     fn write_text(&self, out: &mut String);
 }
