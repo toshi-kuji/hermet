@@ -1585,6 +1585,8 @@ pub(crate) async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result
         return Ok(());
     }
     // Write only if everything becomes a row. If even one cannot, refuse without writing (so it never looks queued while nothing remains)
+    // Deduplicate only this submission. A later call can describe a newer change.
+    let items = crate::cache::distinct_purges(items);
     let rows: Vec<(&str, String)> = items.iter().filter_map(Purge::to_row).collect();
     if rows.len() != items.len() {
         return Err(Reject::BadRequest);

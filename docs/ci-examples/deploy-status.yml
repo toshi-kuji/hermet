@@ -1,3 +1,5 @@
+# For the existing sample, scope Workers Editor to hermet-status. Change the scope when copying the site.
+# Review the CLI, locked dependencies and cloudflare.rs before deploying. See docs/ci-examples/README.md.
 # Deploys the status demo (examples/status) to the Worker hermet-status (manual runs only). Uses none of Node.js, npm, or
 # Wrangler, as deploy-guide.yml:
 #   1. build: cargo test of the sample -> hermet build (no API token, no API calls): the checks, the Worker
