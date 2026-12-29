@@ -364,6 +364,19 @@ mod tests {
         Site { modules, main_module: "index.js", compatibility_date: "2026-11-13", compatibility_flags: vec!["nodejs_compat".to_string()] }
     }
 
+    // Use the same setup on Windows, where the Unix socket fixture is unavailable.
+    #[test]
+    fn a_failed_launch_removes_only_its_own_workspace() {
+        let base = std::env::temp_dir().join(format!("hermet check {}", value().unwrap()));
+        let other = own_folder(&base).unwrap();
+        fs::write(other.join("keep"), b"other").unwrap();
+        let result = run(&base.join("missing-workerd"), &base, &site(&answering()), Duration::from_secs(5));
+        assert!(matches!(result, Outcome::Failed(ref message) if message.contains("cannot start")));
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+        assert_eq!(fs::read(other.join("keep")).unwrap(), b"other");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn what_the_wasm_says_decides_whether_the_worker_is_asked() {
         assert_eq!(cannot_answer(&answering()), None);
