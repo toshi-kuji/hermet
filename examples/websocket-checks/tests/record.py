@@ -64,18 +64,14 @@ def operation(at_ms=None):
         return json.loads(curl(B + "/operation"))
     h = "%012x" % at_ms + "7" + os.urandom(2).hex()[:3] + "8" + os.urandom(8).hex()[:15]
     return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
-def kv(mode, path):
-    with open(os.path.join(SITE, ".hermet", "dev", mode, "admin.json")) as f:
-        admin = json.load(f)
-    return curl(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/{path}", "-H", f"x-hermet-dev-token: {admin['token']}")
 def keys(mode, prefix):
     """The keys of the local session KV under a prefix (through the admin port of hermet dev)."""
-    return [key["name"] for key in json.loads(kv(mode, "?prefix=" + urllib.parse.quote(prefix)))["keys"]]
+    return [key["name"] for key in json.loads(session_kv(mode, "?prefix=" + urllib.parse.quote(prefix)))["keys"]]
 def marker(mode, cookie):
     """The time of revocation the session store holds for a cookie's user (Unix milliseconds), or None."""
     tag = cookie.split("=", 1)[1].split(".")[0]
     key = f"revoked:{tag}"
-    return int(kv(mode, urllib.parse.quote(key))) if key in keys(mode, key) else None
+    return int(session_kv(mode, urllib.parse.quote(key))) if key in keys(mode, key) else None
 def until(what, seconds):
     """Waits until what() is true. Returns whether it became true, and after how long."""
     began = time.time()
