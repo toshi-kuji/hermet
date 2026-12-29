@@ -94,6 +94,38 @@ check("a visitor leaves: the room is told", a.line() == gone and b.line() == gon
 
 for client in (a, b, g):
     client.close()
+# Each room has its own capacity. Wait for the departure broadcast before reconnecting.
+visitors = [enter("full")[0] for _ in range(8)]
+for visitor in visitors:
+    visitor.line()
+extra, _ = enter("full")
+check("a full room returns 429", all(c.status == 101 for c in visitors) and extra.status == 429)
+extra.sock.close()
+elsewhere, _ = enter("elsewhere")
+check("another room can still open", elsewhere.status == 101)
+elsewhere.close()
+visitors[0].close()
+check("a place is released", visitors[-1].line()["kind"] == "left")
+again, _ = enter("full")
+check("a visitor can reconnect", again.status == 101)
+for visitor in visitors[1:] + [again]:
+    visitor.close()
+
+# A minute boundary during the exchange starts a new count. Try a fresh room then.
+for attempt in range(2):
+    sender, _ = enter(f"words-{attempt}")
+    sender.line()
+    minute = int(time.time()) // 60
+    for _ in range(30):
+        sender.say({"word": "hello"})
+        assert sender.line()["kind"] == "said"
+    sender.say({"word": "hello"})
+    result = sender.read()
+    sender.sock.close()
+    if int(time.time()) // 60 == minute:
+        break
+check("the thirty-first message closes just that connection", result[:2] == ("close", 1008), result)
+
 # 8. Two independent per-IP counters. Invalid names reach the handler without
 # opening a room. A valid name after the limit must be refused before dispatch.
 for attempt in range(2):
