@@ -9,8 +9,9 @@
 .bk-row,.bk-brand,.bk-tools,.bk-tools a,.bk-title,.bk-button {display:flex;align-items:center}
 .bk-row {justify-content:space-between;height:82px}
 .bk-brand {gap:20px; font-size:17px;letter-spacing:-.025em;font-weight:580}
+.bk-brand a:first-child {display:flex}
 .bk-brand img {width:112px;height:auto}
-.bk-brand span {border-left:1px solid var(--divider);padding-left:20px}
+.bk-brand a + a {border-left:1px solid var(--divider);padding-left:20px}
 .bk-dark {display:var(--logo-dark)}
 .bk-light {display:var(--logo-light)}
 .bk-tools {gap:25px;font-size:15px;font-weight:520}
@@ -119,7 +120,7 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
 }
 @media (max-width:720px) {
   .bk-brand img {width:85px}
-  .bk-brand span {padding-left:12px;font-size:14px}
+  .bk-brand a + a {padding-left:12px;font-size:14px}
   .bk-brand,.bk-tools {gap:12px}
   .bk-row {height:68px}
   .bk-tools a {font-size:14px;gap:5px}
@@ -143,7 +144,7 @@ a.bk-route:hover {border-color:var(--accent-ink);color:inherit}
 }
 @media (max-width:560px) {
   .bk-brand {display:grid;gap:1px}
-  .bk-brand span {font-size:12px;padding:0;border:none}
+  .bk-brand a + a {font-size:12px;padding:0;border:none}
   .bk-tools a:first-child svg {display:none}
   .bk-tools {gap:14px}
 }

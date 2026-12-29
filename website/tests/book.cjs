@@ -157,7 +157,11 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.match(meta.get("og:image:alt"), lang === "ja" ? /ひだまり書店/ : /Hidamari Books/, url);
     assert.equal(meta.get("twitter:card"), "summary_large_image", url);
     assert.ok(sitemap.includes(`<loc>https://hermet.build${url}</loc>`), url);
-    assert.ok(html.includes(`href="${root}#contents"`), url);
+    const header = html.match(/<header class="bk-head">([\s\S]*?)<\/header>/)[1];
+    const links = [...header.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
+    assert.deepEqual(links.map(link => link[1]), ["/", root, root + "#contents", alternate + page], url);
+    assert.equal(links[0][2].match(/alt="Hermet"/g)?.length, 2, url);
+    assert.equal(links[1][2], "Beginner’s Book", url);
     assert.ok(!html.includes('aria-current="false"'), url + ' has aria-current="false"');
     const landmarks = Array.from(html.matchAll(/<(nav|aside)\b([^>]*)>/g), m => ({
       tag: m[1],
