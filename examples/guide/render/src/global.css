@@ -1,4 +1,4 @@
-/* Site-wide CSS (plan 11.1, D39). The lower half is the code block colors: the output of fhl --print-css (fhl v0.7.2, default both:default), pasted as is.
+/* Site-wide CSS (plan 11.1, D39). The lower half is the code block colors: the output of fhl --print-css (fhl v0.8.0, default both:default), with a note about the rendered HTML.
    It applies to the <pre class="highlight"> that fhl emits in the body and to the short token classes (k, s, nf, ...) */
 body { margin: 0; font: 16px/1.8 system-ui, sans-serif; color: #1f2330; background: #fbfaf7; }
 main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
