@@ -6,7 +6,7 @@ that change the updater run its offline tests only.
 
 The workflow reads Wrangler's npm `latest` tag and requires an exact stable
 version of its workerd dependency. It checks the registry's SHA-512 integrity
-for all five archives before computing the SHA-256 values Hermet pins.
+for all five archives before computing two SHA-256 values per platform, one for the archive and one for the executable it contains.
 It checks a new Wrangler even when workerd has stayed at the same version.
 
 Two read-only jobs run on Linux x64:
