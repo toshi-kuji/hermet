@@ -318,6 +318,42 @@ fn hermet(site: &Path, repo: &Path, mock: &Mock, args: &[&str]) -> (Option<i32>,
 }
 
 #[test]
+fn token_helper_waits_for_a_valid_d1_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let (site, repo) = site("late-token");
+    fs::write(site.join("db/migrations/APP_DB/0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY);").unwrap();
+    let base = site.parent().unwrap();
+    let helper = base.join("get-token");
+    fs::write(&helper, "#!/bin/sh\nset -eu\necho called >> called\necho hermet-test-account-token\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mock = Mock::start();
+    for mode in ["local", "default"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["d1", "migrate", "APP_DB", "--plan", "--mode", mode, "--token-helper"])
+            .arg(&helper)
+            .current_dir(&site)
+            .env_remove("CLOUDFLARE_API_TOKEN")
+            .env_remove("CF_API_TOKEN")
+            .env("CLOUDFLARE_ACCOUNT_ID", "acct123")
+            .env("HERMET_TEST_API_BASE", &mock.base)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert!(!text.contains("hermet-test-account-token"));
+        if mode == "local" {
+            assert_eq!(out.status.code(), Some(1), "{text}");
+            assert!(!base.join("called").exists() && mock.queries().is_empty(), "{text}");
+        } else {
+            assert!(out.status.success(), "{text}");
+            assert_eq!(fs::read_to_string(base.join("called")).unwrap(), "called\n");
+            assert!(!mock.queries().is_empty() && mock.writes().is_empty());
+        }
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn migration_output_escapes_data_but_compares_and_sends_the_original_sql() {
     let (site, repo) = site("display");
     let file = site.join("db/migrations/APP_DB/0001_items.sql");

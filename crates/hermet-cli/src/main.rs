@@ -34,6 +34,7 @@ mod new;
 mod overlap;
 mod record;
 mod site_version;
+mod token;
 mod update;
 mod worker_build;
 mod workerd;
