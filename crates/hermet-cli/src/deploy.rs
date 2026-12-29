@@ -626,10 +626,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let public = dir.join(PUBLIC_DIR);
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
-    // Pre-flight checks (queues and the Worker's session keys): both are read-only and independent, so they run
-    // concurrently before anything is sent. Queue failures are checked before session-key failures to keep deterministic
-    // error precedence.
-    let (queue_res, keys_res) = preflight(&api, &me, &name, &script);
+    // Always check queues. Only sites that may need a key have to list secrets before the upload.
+    // Check queue failures first when both reads run.
+    let (queue_res, keys_res) = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
     let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
@@ -638,17 +637,13 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         }
     };
 
-    // The Worker's session keys (the secrets the cookies of sessions are signed with): the names are read before
-    // anything is sent. A Worker that has one keeps it as it is. A site with sessions and no key gets
-    // its first one in the upload below, with the code that reads it. The names that cannot be read stop the deploy
-    // here: a key made on a guess would replace the one the Worker's sessions were signed with
-    let mut worker_exists = true;
+    // A site with sessions and no key gets its first one with the code that reads it. Never make a key
+    // on a guess: that could replace the one the Worker's sessions were signed with.
+    let worker_exists = matches!(&keys_res, Ok(Some(SessionKeys::Numbers(_))));
     let first_key = match keys_res {
-        Ok(SessionKeys::Numbers(numbers)) if !numbers.is_empty() => None,
-        Ok(keys) => {
-            worker_exists = !matches!(keys, SessionKeys::NoWorker);
-            sessions.then(new_session_key).transpose()?
-        }
+        Ok(None) => None,
+        Ok(Some(SessionKeys::Numbers(numbers))) if !numbers.is_empty() => None,
+        Ok(Some(_)) => Some(new_session_key()?),
         Err(why) => {
             println!("Failed: session key (the names of the Worker's secrets could not be read: {why}). {NOTHING_WRITTEN}");
             return Ok(ExitCode::from(1));
@@ -1342,12 +1337,14 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     Ok(plan)
 }
 
-/// Runs the independent read-only pre-flight checks (`plan_queues` and `session_keys`) concurrently.
-fn preflight(api: &Api, me: &Resolved, name: &str, script: &str) -> (Result<QueuePlan, String>, Result<SessionKeys, String>) {
+/// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
+/// The separate, best-effort list of secrets in the final report is still useful on every site.
+fn preflight(api: &Api, me: &Resolved, name: &str, session_script: Option<&str>) -> (Result<QueuePlan, String>, Result<Option<SessionKeys>, String>) {
+    let Some(script) = session_script else { return (plan_queues(api, me, name), Ok(None)) };
     std::thread::scope(|s| {
         let keys = s.spawn(|| session_keys(api, script));
         let queues = plan_queues(api, me, name);
-        (queues, keys.join().expect("session keys lookup thread panicked"))
+        (queues, keys.join().expect("session keys lookup thread panicked").map(Some))
     })
 }
 
@@ -2388,9 +2385,9 @@ mod tests {
 
         let me = Resolved::from_config_json(r#"{"mode":"default","wrangler":{"name":"app"}}"#, false).unwrap();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let (queue_res, keys_res) = preflight(&api, &me, "app", "/workers/scripts/app");
+        let (queue_res, keys_res) = preflight(&api, &me, "app", Some("/workers/scripts/app"));
         assert!(queue_res.unwrap().unread.is_none());
-        assert!(matches!(keys_res.unwrap(), SessionKeys::Numbers(v) if v == [1]));
+        assert!(matches!(keys_res.unwrap(), Some(SessionKeys::Numbers(v)) if v == [1]));
         assert_eq!(overlap.peak(), 2, "expected plan_queues and session_keys to be in flight at the same time");
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
@@ -2409,7 +2406,7 @@ mod tests {
         )
         .unwrap();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let (queue_res, keys_res) = preflight(&api, &me_with_queue, "app", "/workers/scripts/app");
+        let (queue_res, keys_res) = preflight(&api, &me_with_queue, "app", Some("/workers/scripts/app"));
         let first_err = match queue_res {
             Err(why) => format!("Failed: queues ({why})"),
             Ok(_) => match keys_res {
@@ -2419,6 +2416,11 @@ mod tests {
         };
         assert!(first_err.contains("Failed: queues (HTTP 403: queues refused (10000))"), "{first_err}");
         assert!(keys_res.err().unwrap().contains("secrets boom"));
+
+        // The same site without sessions still checks queues, but a failed secret lookup cannot block it.
+        let (queue_res, keys_res) = preflight(&api, &me_with_queue, "app", None);
+        assert!(queue_res.err().unwrap().contains("queues refused"));
+        assert!(keys_res.unwrap().is_none());
     }
 
     #[test]
