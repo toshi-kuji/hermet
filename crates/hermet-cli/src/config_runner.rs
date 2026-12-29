@@ -20,6 +20,7 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -138,11 +139,16 @@ fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> 
         .args(["metadata", "--format-version", "1", "--filter-platform", env!("HERMET_HOST_TARGET")])
         .current_dir(site)
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
         .output()
         .map_err(|e| (None, hermet_build::cargo_start_problem("read the site's dependencies (cargo metadata)", &e)))?;
+    // Keep Cargo's own messages on stderr, including warnings from successful runs and when check prints JSON.
+    let _ = std::io::stderr().write_all(&output.stderr);
     if !output.status.success() {
-        return Err((None, format!("cargo metadata failed in {} ({})", site.display(), output.status)));
+        let mut reason = format!("cargo metadata failed in {} ({})", site.display(), output.status);
+        if let Some(name) = locked_conflict(&String::from_utf8_lossy(&output.stderr)) {
+            reason.push_str(&format!(". Cargo.lock holds {name} at a conflicting version. In the site folder, try: cargo update -p {name}"));
+        }
+        return Err((None, reason));
     }
     let text = String::from_utf8(output.stdout).map_err(|_| (None, "cargo metadata printed text that is not UTF-8".to_string()))?;
     let metadata = Json::parse(&text).ok_or((None, "cannot read the output of cargo metadata".to_string()))?;
@@ -153,6 +159,23 @@ fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> 
         Ok(config_dir) => Ok(SiteCrates { config_dir, hermet_build, lock }),
         Err(e) => Err((Some(SiteCrates { config_dir: PathBuf::new(), hermet_build, lock }), e)),
     }
+}
+
+/// Cargo has no structured diagnostic for this resolver error. Only suggest a targeted update when the
+/// previously selected version of the same crate is locked. An incompatible requirement alone is different.
+fn locked_conflict(stderr: &str) -> Option<&str> {
+    let mut lines = stderr.lines().map(str::trim);
+    // With CARGO_TERM_COLOR=always the word "error" carries ANSI color codes.
+    let (_, crate_message) = lines.find_map(|line| line.split_once(": failed to select a version for `"))?;
+    let name = crate_message.split_once('`')?.0;
+    // This name will appear in a command someone may copy.
+    if name.starts_with('-') || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    let selected = lines.find_map(|line| line.strip_prefix("previously selected package `"))?;
+    let version = selected.strip_prefix(name)?.strip_prefix(" v")?.split(['`', ' ']).next()?;
+    let via = lines.next()?.strip_prefix("... which satisfies dependency `")?;
+    (via.starts_with(&format!("{name} = ")) && via.contains(&format!("(locked to {version})"))).then_some(name)
 }
 
 /// `Cargo.lock` of the workspace root Cargo named, as a path relative to the site folder: `Cargo.lock` when the site is the
@@ -272,6 +295,20 @@ fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_locked_version_of_the_conflicting_crate_gets_an_update_hint() {
+        let error = "error: failed to select a version for `serde_json`.\n  previously selected package `serde_json v1.0.140`\n    ... which satisfies dependency `serde_json = \"^1\"` (locked to 1.0.140) of package `site v0.1.0`";
+        assert_eq!(locked_conflict(error), Some("serde_json"));
+        assert_eq!(locked_conflict(&error.replace("error:", "\x1b[91merror\x1b[0m:")), Some("serde_json"));
+        assert_eq!(locked_conflict(&error.replace("serde_json", "some-crate")), Some("some-crate"));
+        assert_eq!(locked_conflict(&error.replace(" (locked to 1.0.140)", "")), None);
+        assert_eq!(locked_conflict(&error.replace("locked to 1.0.140", "locked to 1.0.142")), None);
+        assert_eq!(locked_conflict(&error.replacen("serde_json", "different", 1)), None);
+        assert_eq!(locked_conflict(&error.replace("serde_json", "--all")), None);
+        assert_eq!(locked_conflict(&error.replace("serde_json", "a;b")), None);
+        assert_eq!(locked_conflict("error: failed to download a package"), None);
+    }
 
     /// Held by every test that changes this process's environment, so they do not see each other's variables
     /// (cargo test runs tests of one binary in parallel, and the environment is shared).
