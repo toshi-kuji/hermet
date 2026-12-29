@@ -119,6 +119,8 @@ mod manifest {
             .page(Page::at("/staff/desk", pages::desk).cache(Cache::Ttl(300)).cloudflare_access(STAFF))
             .page(Page::at("/owners/desk", pages::desk).cache(Cache::Ttl(300)).cloudflare_access(OWNERS))
             .page(Page::at("/desk", pages::desk).cache(Cache::Ttl(300)))
+            .page(Page::at("/staff/limited-desk", pages::desk).cache(Cache::Ttl(300)).cloudflare_access(STAFF).limit(Limit::brake(BRAKE).per_client()))
+            .page(Page::at("/limited-page/{id}", pages::open).cache(Cache::None).limit(Limit::brake(BRAKE).per_route()))
             .form(Form::at(cloudflare_access(STAFF, "/staff/note"), gate::note))
             .form(Form::at(cloudflare_access(STAFF, "/staff/limited"), gate::note).limit(Limit::brake(BRAKE).per_client()))
             .form(Form::at(cloudflare_access(STAFF, "/staff/editors/note"), gate::note).only_for([gate::EDITOR]))
