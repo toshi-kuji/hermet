@@ -9984,6 +9984,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     if path == hermet_syntax::MANIFEST_CHECK_PATH {
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
             let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
+            response.headers().set(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER, if app.core.sessions.is_some() { "1" } else { "0" })?;
             if !app.core.access_apps.is_empty() {
                 response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
             }

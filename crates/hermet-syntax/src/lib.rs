@@ -3231,6 +3231,10 @@ pub const MANIFEST_CHECK_BINDING: &str = "HERMET_MANIFEST_CHECK";
 /// signs for. Neither part is a secret.
 pub const MANIFEST_CHECK_ACCESS_HEADER: &str = "x-hermet-access-app";
 
+/// Whether the completed manifest declares sessions. Only an explicit "0" lets a deploy skip the first session
+/// key: earlier Workers answer the same check without this header.
+pub const MANIFEST_CHECK_SESSIONS_HEADER: &str = "x-hermet-sessions";
+
 /// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the
 /// version of the check. The runtime writes it beside the Shared Renderer, and `hermet build` reads it before it starts
 /// `workerd`, so that a Worker built with a Hermet older than the check is told apart from one whose check failed.
