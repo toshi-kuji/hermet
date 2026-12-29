@@ -12,6 +12,10 @@ inputs:
     description: "Reuse tools and build outputs for CI checks. Set to false for builds that may be deployed."
     required: false
     default: "true"
+  build-cache:
+    description: "When caching is enabled, also restore and save Cargo sources and build outputs."
+    required: false
+    default: "true"
   fhl:
     description: "if true, also install fhl (a Markdown -> HTML CLI, called by the guide sample's render)"
     required: false
@@ -21,17 +25,42 @@ runs:
   steps:
     # fhl: download the release executable, verify its SHA-256, and install it. The hash is the
     # fhl_v0.8.0_linux_amd64.tar.gz line of the release's SHA256SUMS
-    - name: Install fhl
+    - name: Identify the fhl archive
+      id: fhl
       if: inputs.fhl == 'true'
       shell: bash
       env:
         FHL_VERSION: v0.8.0
         FHL_SHA256: 8d55bf4527348aa9cedd2bdaa9e0f9c48cb79b9dc8dd74e00921a7b6e59b1d91
       run: |
+        echo "version=$FHL_VERSION" >> "$GITHUB_OUTPUT"
+        echo "sha256=$FHL_SHA256" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the fhl archive
+      if: inputs.fhl == 'true' && inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/fhl/fhl.tar.gz
+        key: hermet-fhl-${{ runner.os }}-${{ steps.fhl.outputs.version }}-${{ steps.fhl.outputs.sha256 }}
+
+    - name: Install fhl
+      if: inputs.fhl == 'true'
+      shell: bash
+      env:
+        FHL_VERSION: ${{ steps.fhl.outputs.version }}
+        FHL_SHA256: ${{ steps.fhl.outputs.sha256 }}
+        CACHE: ${{ inputs.cache }}
+      run: |
         dir="$RUNNER_TEMP/fhl"
         mkdir -p "$dir"
-        curl -fsSL --retry 3 -o "$dir/fhl.tar.gz" "https://github.com/toshi-kuji/fasthighlight/releases/download/${FHL_VERSION}/fhl_${FHL_VERSION}_linux_amd64.tar.gz"
-        echo "${FHL_SHA256}  $dir/fhl.tar.gz" | sha256sum -c -
+        check_archive() {
+          echo "${FHL_SHA256}  $dir/fhl.tar.gz" | sha256sum -c -
+        }
+        # An immutable cache entry can stay bad. Always retry from the release in that case.
+        if [[ "$CACHE" != true || ! -f "$dir/fhl.tar.gz" ]] || ! check_archive; then
+          curl -fsSL --retry 3 -o "$dir/fhl.tar.gz" "https://github.com/toshi-kuji/fasthighlight/releases/download/${FHL_VERSION}/fhl_${FHL_VERSION}_linux_amd64.tar.gz"
+          check_archive
+        fi
         tar -xzf "$dir/fhl.tar.gz" -C "$dir"
         echo "$dir/fhl_${FHL_VERSION}_linux_amd64" >> "$GITHUB_PATH"
 
@@ -43,27 +72,60 @@ runs:
 
     # Deployment always gets a fresh CLI, regardless of the cache input.
     - name: Cache (build)
-      if: inputs.cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
+      if: inputs.cache == 'true' && inputs.build-cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
-          ~/.cargo/bin/worker-build
           target
           crates/hermet-cli/target
         key: hermet-build-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
         restore-keys: |
           hermet-build-${{ runner.os }}-
 
-    # Head of workers-rs PR #1079, which Hermet relies on. worker-build 0.9.0 from crates.io does not emit the Shared Renderer entrypoint,
-    # so always install from this commit (same as worker in [workspace.dependencies] of Cargo.toml)
-    - name: worker-build
+    # worker-build can have the same version at different commits. Keep Cargo's
+    # install record with it, apart from the build cache and its fallback keys.
+    - name: Read the workers-rs revision
+      id: worker
       if: inputs.tools == 'build' || inputs.tools == 'worker-build'
       shell: bash
       run: |
-        command -v worker-build || cargo install --git https://github.com/cloudflare/workers-rs \
-          --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked
+        rev=$(sed -n 's/^pub const WORKER_BUILD_REV: .* = "\([0-9a-f]*\)";$/\1/p' crates/hermet-build/src/lib.rs)
+        [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+        echo "rev=$rev" >> "$GITHUB_OUTPUT"
+
+    - name: Cache worker-build
+      if: inputs.cache == 'true' && steps.worker.outputs.rev != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-build/${{ steps.worker.outputs.rev }}
+        key: hermet-worker-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.worker.outputs.rev }}
+
+    - name: worker-build
+      if: inputs.tools == 'build' || inputs.tools == 'worker-build'
+      shell: bash
+      env:
+        REV: ${{ steps.worker.outputs.rev }}
+        CACHE: ${{ inputs.cache }}
+      run: |
+        root="$RUNNER_TEMP/worker-build/$REV"
+        matches_pin() {
+          local bin=worker-build
+          if [[ "$RUNNER_OS" == Windows ]]; then bin=worker-build.exe; fi
+          [[ -x "$root/bin/$bin" && -f "$root/.crates2.json" ]] &&
+            jq -e --arg rev "$REV" --arg bin "$bin" '
+              [.installs | to_entries[] | select(.value.bins | index($bin)) | .key] |
+              length == 1 and (.[0] | startswith("worker-build ") and
+                endswith("(git+https://github.com/cloudflare/workers-rs?rev=\($rev)#\($rev))"))
+            ' "$root/.crates2.json" > /dev/null
+        }
+        if [[ "$CACHE" != true ]] || ! matches_pin; then
+          cargo install --root "$root" --force --git https://github.com/cloudflare/workers-rs \
+            --rev "$REV" worker-build --locked
+          matches_pin
+        fi
+        echo "$root/bin" >> "$GITHUB_PATH"
 
     - name: hermet-check-public
       if: inputs.tools == 'build'
