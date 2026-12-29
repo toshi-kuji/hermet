@@ -94,7 +94,7 @@ printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' >
     write_executable(
         &fake_workerd,
         r#"#!/usr/bin/env python3
-import http.server, os, re, socket, socketserver, sys, threading, time
+import http.server, os, re, ssl, socket, socketserver, sys, threading, time
 
 if sys.argv[1:] == ["--version"]:
     print("workerd 2026-12-07")
@@ -202,6 +202,9 @@ pub = LoopbackServer(("127.0.0.1", http_port), PublicHandler)
 adm = LoopbackServer(("127.0.0.1", admin_port), AdminHandler)
 print(f"fake-workerd: listening on http={http_port} admin={admin_port}", file=sys.stderr, flush=True)
 threading.Thread(target=pub.serve_forever, daemon=True).start()
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("admin-cert.pem", "admin-key.pem")
+adm.socket = tls.wrap_socket(adm.socket, server_side=True)
 adm.serve_forever()
 "#,
     );
@@ -270,6 +273,19 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
+
+    // A second CLI cannot reset this mode even while the first one is rebuilding.
+    let state = site.join(".hermet/dev/default/state/saved");
+    fs::write(&state, "keep").unwrap();
+    let other = Command::new(env!("CARGO_BIN_EXE_hermet"))
+        .args(["dev", "--fresh", "--no-build", "--port", &port.to_string()])
+        .current_dir(&site)
+        .env("HERMET_WORKERD_BIN", &fake_workerd)
+        .output()
+        .unwrap();
+    assert!(!other.status.success());
+    assert!(String::from_utf8_lossy(&other.stdout).contains("already running"));
+    assert_eq!(fs::read_to_string(state).unwrap(), "keep");
 
     // 2. Unchanged watch rebuild (Launched::Same): edit src/lib.rs (does not change worker-build output)
     //    -> 0 additional workerd spawns, valid v2 build record refreshed
