@@ -213,7 +213,8 @@ fn short_hash(s: &str) -> String {
 /// leaving cache entries that could not be purged by the dropped tag. Tags in the forms Hermet uses (starting with `h:`, `path:`, `hermet-`)
 /// also become `h:<hash>` so they do not mix with the site's tags.
 pub fn tag_key(tag: &str) -> String {
-    let reserved = tag.starts_with("h:") || tag.starts_with("path:") || tag.starts_with("hermet-");
+    // Cloudflare compares Cache-Tag values without regard to ASCII case.
+    let reserved = ["h:", "path:", "hermet-"].iter().any(|prefix| tag.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)));
     if valid_tag(tag) && tag.len() <= 128 && !reserved {
         tag.to_string()
     } else {
@@ -305,7 +306,7 @@ pub fn cache_tag_header(path: &str, page_tags: &[String]) -> String {
     let mut tags = vec![SHARED_RENDERER_TAG.to_string(), path_tag(path)];
     for t in page_tags {
         let key = tag_key(t);
-        if !tags.contains(&key) {
+        if !tags.iter().any(|tag| tag.eq_ignore_ascii_case(&key)) {
             tags.push(key);
         }
     }
@@ -355,7 +356,7 @@ fn purge_key(item: &Purge) -> Option<(bool, String)> {
     }
     Some(match item {
         Purge::Page(url) => (false, path_tag(url.as_str())),
-        Purge::Tag(tag) => (false, tag_key(tag)),
+        Purge::Tag(tag) => (false, tag_key(tag).to_ascii_lowercase()),
         Purge::Prefix(prefix) => (true, normalized_prefix(prefix)?),
         Purge::Everything => (true, String::new()),
     })
@@ -705,6 +706,15 @@ mod tests {
     use crate::Url;
 
     #[test]
+    fn tag_matching_keeps_the_first_spelling_and_preserves_path_case() {
+        let tag = |s: &str| Purge::Tag(s.into());
+        let items = [tag("News"), tag("NEWS"), Purge::Prefix("/A".into()), Purge::Prefix("/a".into())];
+        assert_eq!(distinct_purges(&items), [items[0].clone(), items[2].clone(), items[3].clone()]);
+        assert_eq!(cache_tag_header("/", &["News".into(), "NEWS".into()]), cache_tag_header("/", &["News".into()]));
+        assert!(tag_key("あ").starts_with("h:"));
+    }
+
+    #[test]
     fn tags_and_purge_body() {
         let p1 = path_tag("/products/1");
         assert!(p1.starts_with("path:") && p1.len() == 5 + 32 && valid_tag(&p1));
@@ -718,7 +728,7 @@ mod tests {
         let body = purge_body(&[Purge::Tag("x,y".into())]).unwrap();
         assert_eq!(body, format!(r#"{{"tags":["{}"]}}"#, parts[4]));
         // Tags that could mix with Hermet's forms are hashed
-        for t in ["hermet-shared-renderer", "path:abc", "h:abc"] {
+        for t in ["hermet-shared-renderer", "path:abc", "h:abc", "HERmet-test", "Path:abc", "H:abc"] {
             assert!(tag_key(t).starts_with("h:") && tag_key(t) != t, "{t}");
         }
         assert_eq!(tag_key(&"a".repeat(128)), "a".repeat(128));
