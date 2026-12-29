@@ -651,6 +651,18 @@ fn plain(dir: &Path) {
     fs::write(dir.join("src/pages/home.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<p>{message}</p>\n</body>\n</html>\n").unwrap();
 }
 
+/// Give a test site a session store and enable it in the manifest.
+fn enable_sessions(site: &Path) {
+    for (file, from, add) in [
+        ("src/manifest.rs", "App::new(hermet::generated!())", r#".sessions(hermet::Sessions::kv("SESSIONS"))"#),
+        ("cloudflare.rs", r#".compatibility_date("2026-11-13")"#, r#".env(Kv::binding("SESSIONS"), bindings::kv().id("test-sessions"))"#),
+    ] {
+        let text = fs::read_to_string(site.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(site.join(file), text.replace(from, &format!("{from}{add}"))).unwrap();
+    }
+}
+
 #[test]
 fn deploy_with_and_without_assets_against_a_mock_api() {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
@@ -1361,6 +1373,7 @@ fn durable_objects_against_a_mock_api() {
         [("Counter".to_string(), Declared::RenamedTo("Room".to_string())), ("Room".to_string(), Declared::Live), ("Unused".to_string(), Declared::Deleted)]
     );
     let site = site("counter", "counter", "");
+    enable_sessions(&site);
     let script = "/workers/scripts/hermet-counter".to_string();
     let put = format!("PUT {script}");
     let edit = |file: &str, from: &str, to: &str| {
@@ -1806,6 +1819,29 @@ fn session_keys_against_a_mock_api() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let site = base.join("keys");
     plain(&site);
+    // Without App::sessions, even the first upload has no key and a refusal can quote the API.
+    // --no-build uses the completed manifest of the build, without another manifest check.
+    let without = Mock::start(false);
+    let manifest = fs::read_to_string(site.join("src/manifest.rs")).unwrap();
+    without.upload_status(400);
+    let (ok, out) = deploy(&site, None, &without);
+    assert!(!ok && out.contains("mock: the upload was not taken ()"), "{out}");
+    without.upload_status(0);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &without);
+    assert!(ok && !out.contains("Session key:"), "{out}");
+    assert_eq!(without.secrets("keys"), Some(vec![]));
+
+    // Adding sessions to that Worker makes the key in the same upload. Removing sessions keeps it for rollbacks.
+    enable_sessions(&site);
+    let with_sessions = fs::read_to_string(site.join("src/manifest.rs")).unwrap();
+    let (ok, out) = deploy(&site, None, &without);
+    assert!(ok && out.contains("HERMET_SESSION_KEY_1 was made and set with this upload"), "{out}");
+    fs::write(site.join("src/manifest.rs"), manifest).unwrap();
+    let (ok, out) = deploy(&site, None, &without);
+    assert!(ok && !out.contains("Session key:"), "{out}");
+    assert_eq!(without.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_1".to_string()]));
+    fs::write(site.join("src/manifest.rs"), with_sessions).unwrap();
+
     let mock = Mock::start(false);
     let uploads = || mock.find("PUT /workers/scripts/keys").into_iter().filter(|r| r.route() == "PUT /workers/scripts/keys").collect::<Vec<_>>();
     let key_ok = |value: &str| value.len() == 43 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');

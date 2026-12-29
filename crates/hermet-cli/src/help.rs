@@ -332,10 +332,10 @@ what cloudflare.rs declares (Worker::exports). The deploy prints what was done
 as soon as the Worker is uploaded, also when a later step fails. A deletion
 removes the class's objects and their data.
 
-Session keys: a Worker that has no session key gets its first one with the
-upload: 32 random bytes made here, set as the secret HERMET_SESSION_KEY_1 and
-written nowhere else. The cookies of sessions are signed with it. A Worker that
-has one keeps it: no deploy changes or replaces a session key."#);
+Session keys: when the manifest uses App::sessions, a Worker without a key
+gets HERMET_SESSION_KEY_1 with the upload (32 random bytes made here).
+Earlier builds that do not report session use also get a key. A Worker
+that has one keeps it, even when the site stops using sessions."#);
 
 const SECRET_PUT: &str = with_auth!(r#"Usage: hermet secret put <KEY> [options]
 
@@ -362,7 +362,8 @@ Options:
 add: makes the key of the next number (a secret, HERMET_SESSION_KEY_<number>)
 and sets it on the Worker, which signs new sessions with its highest-numbered
 key from then on and still accepts the cookies signed with the others: nobody is
-logged out.
+logged out. This also works for a first key, though a site without sessions
+does not need one.
 
 remove: the new Worker version stops accepting cookies signed with the removed
 key. To remove the key used for new sessions, add the next one first.

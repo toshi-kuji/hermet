@@ -1145,7 +1145,7 @@ struct Live {
     child: Child,
     #[allow(dead_code)]
     admin_file: AdminFile,
-    record: crate::record::Record,
+    record: (crate::record::Record, bool),
     /// Local variables and migration files, which are outside the build record.
     signature: u64,
 }

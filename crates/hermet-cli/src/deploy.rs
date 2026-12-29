@@ -413,29 +413,29 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
 }
 
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
-/// `true` when the Worker completed its manifest. Otherwise why is printed, ending with `stopped`. Every build that writes
+/// On success, whether the Worker uses sessions. Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<bool, String> {
+fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<bool>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
-        manifest_check::Outcome::Passed => {
+        manifest_check::Outcome::Passed { sessions } => {
             println!("Manifest: complete (the built Worker was started once in workerd and built it)");
-            Ok(true)
+            Ok(Some(sessions))
         }
         manifest_check::Outcome::Unsupported => {
             println!("Failed: the built Worker cannot be asked whether it completes its manifest: the site builds with a version of the hermet crate older than this check. {stopped}");
             println!("  build the site with the hermet crate of this hermet ({}). With a tag in Cargo.toml: hermet update. With a path, a branch or a commit: change it in Cargo.toml by hand", env!("CARGO_PKG_VERSION"));
-            Ok(false)
+            Ok(None)
         }
         manifest_check::Outcome::Stopped(message) => {
             println!("error [build.manifest] the site's manifest stopped when the built Worker started: {message}");
             println!("Failed: the site's manifest is not complete; the Worker would stop at its first request in the same way. {stopped}");
-            Ok(false)
+            Ok(None)
         }
         manifest_check::Outcome::Failed(why) => {
             println!("Failed: the check of the manifest ({why}). {stopped}");
-            Ok(false)
+            Ok(None)
         }
     }
 }
@@ -443,7 +443,7 @@ fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str)
 /// One mode's build, read from the site folder, for `hermet dev`.
 pub(crate) struct Built {
     /// Kept by the live server to recognize the exact build that passed the manifest check.
-    pub(crate) record: Record,
+    pub(crate) record: (Record, bool),
     pub(crate) me: Resolved,
     pub(crate) mode: String,
     /// The Worker's files by module name, with their contents
@@ -461,7 +461,7 @@ pub(crate) struct Built {
 ///
 /// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
-pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&Record>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
+pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&(Record, bool)>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
     let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, true, STOPPED)? else {
         return Ok(None);
@@ -480,22 +480,30 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         return Ok(None);
     };
     let record = found.record(&mode, &me);
-    if no_build {
-        if let Err(why) = record.check(dir) {
-            println!("Failed: {why}. {STOPPED}");
-            println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
-            return Ok(None);
+    let sessions = if no_build {
+        match record.check(dir) {
+            Ok(sessions) => sessions,
+            Err(why) => {
+                println!("Failed: {why}. {STOPPED}");
+                println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
+                return Ok(None);
+            }
         }
     } else {
         // The server still serves its own snapshot. Check any changed build in a separate
         // workerd before replacing it, even when the previous on-disk record was removed.
-        if live != Some(&record) && !manifest_checked(dir, &me, &found, STOPPED)? {
-            return Ok(None);
-        }
-        record.write(dir)?;
-    }
+        let sessions = match live {
+            Some((previous, sessions)) if previous == &record => *sessions,
+            _ => {
+                let Some(sessions) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
+                sessions
+            }
+        };
+        record.write(dir, sessions)?;
+        sessions
+    };
     let Artifacts { public, modules, main_module } = found;
-    Ok(Some(Built { me, mode, modules, main_module, public, record }))
+    Ok(Some(Built { me, mode, modules, main_module, public, record: (record, sessions) }))
 }
 
 /// `hermet build [--mode <name>]`: builds a site configured in Rust for one mode, without a Cloudflare token and without
@@ -519,10 +527,10 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
-    if !manifest_checked(&dir, &me, &built, STOPPED)? {
+    let Some(sessions) = manifest_checked(&dir, &me, &built, STOPPED)? else {
         return Ok(ExitCode::from(1));
-    }
-    built.record(&mode, &me).write(&dir)?;
+    };
+    built.record(&mode, &me).write(&dir, sessions)?;
     println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
     Ok(ExitCode::SUCCESS)
@@ -571,21 +579,24 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Build the cron body before sending anything (a bad shape stops here; never silently send an empty array, which would clear the schedules)
     let schedules = me.schedules_json()?;
     const NOTHING_WRITTEN: &str = "Nothing was written to Cloudflare";
-    let (api, Artifacts { public: asset_entries, modules, main_module }) = if no_build {
+    let (api, (Artifacts { public: asset_entries, modules, main_module }, sessions)) = if no_build {
         // The artifacts in place are read and checked against the build record before the account is looked up: if they
         // are not one build's output for this mode and configuration, no API is called at all
         let Some(found) = artifacts(&dir, &me, true, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
         };
-        if let Err(why) = found.record(&mode, &me).check(&dir) {
-            println!("Failed: {why}. {NO_API}");
-            println!("  build again with hermet build --mode {mode} (with the same environment variables as this deploy), and pass the folder of main, {PUBLIC_DIR} and {} on together", record::FILE);
-            return Ok(ExitCode::from(1));
-        }
+        let sessions = match found.record(&mode, &me).check(&dir) {
+            Ok(sessions) => sessions,
+            Err(why) => {
+                println!("Failed: {why}. {NO_API}");
+                println!("  build again with hermet build --mode {mode} (with the same environment variables as this deploy), and pass the folder of main, {PUBLIC_DIR} and {} on together", record::FILE);
+                return Ok(ExitCode::from(1));
+            }
+        };
         let Some(api) = connect(auth.acquire(me.account_id())?, &me, &words) else {
             return Ok(ExitCode::from(1));
         };
-        (api, found)
+        (api, (found, sessions))
     } else {
         let warn = matches!(auth, Authentication::Environment(_));
         let Some(result) = prepare_and_connect(auth, &me, &words, || {
@@ -601,12 +612,12 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
                 return Ok(None);
             };
-            if !manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? {
+            let Some(sessions) = manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? else {
                 return Ok(None);
-            }
+            };
             // The build is complete, so it can also be sent later with --no-build.
-            built.record(&mode, &me).write(&dir)?;
-            Ok(Some(built))
+            built.record(&mode, &me).write(&dir, sessions)?;
+            Ok(Some((built, sessions)))
         })? else {
             return Ok(ExitCode::from(1));
         };
@@ -628,7 +639,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     };
 
     // The Worker's session keys (the secrets the cookies of sessions are signed with): the names are read before
-    // anything is sent. A Worker that has one keeps it as it is. A Worker that has none, or does not exist yet, gets
+    // anything is sent. A Worker that has one keeps it as it is. A site with sessions and no key gets
     // its first one in the upload below, with the code that reads it. The names that cannot be read stop the deploy
     // here: a key made on a guess would replace the one the Worker's sessions were signed with
     let mut worker_exists = true;
@@ -636,7 +647,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         Ok(SessionKeys::Numbers(numbers)) if !numbers.is_empty() => None,
         Ok(keys) => {
             worker_exists = !matches!(keys, SessionKeys::NoWorker);
-            Some(new_session_key()?)
+            sessions.then(new_session_key).transpose()?
         }
         Err(why) => {
             println!("Failed: session key (the names of the Worker's secrets could not be read: {why}). {NOTHING_WRITTEN}");
@@ -1673,7 +1684,7 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
         Ok(SessionKeys::Numbers(numbers)) => numbers,
         Ok(SessionKeys::NoWorker) => {
             println!("Failed: the Worker {name} does not exist yet. Nothing was written");
-            println!("  run hermet deploy{} first: it makes the Worker's first session key", words.flag);
+            println!("  run hermet deploy{} first: it makes the Worker's first session key if the site uses sessions", words.flag);
             return Ok(ExitCode::from(1));
         }
         Err(why) => {
@@ -1688,6 +1699,9 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
         println!("  to disable previews, set .preview_urls(false) in cloudflare.rs and run hermet deploy{}", words.flag);
     };
     let Some(number) = remove else {
+        if newest.is_none() {
+            println!("This Worker has no session keys. A site without sessions does not need one. This command adds one explicitly");
+        }
         let next = newest.map_or(1, |n| n + 1);
         if next > hermet_syntax::SESSION_KEY_NUMBER_MAX {
             println!("Failed: the Worker {name} has the session key {}, the highest number there is. Nothing was written", hermet_syntax::SESSION_KEY_NUMBER_MAX);

@@ -5,6 +5,7 @@
 //! that the Worker and the public files come from the same build: a Worker built for `dev` could be sent to `default`'s
 //! target, and after a failed static generation a new Worker sits beside the previous pages. The record ties them together:
 //!
+//! - `sessions`: whether the completed manifest needs a session key (assumed true for older builds)
 //! - `mode`: the mode the build evaluated
 //! - `config`: a hash of that mode's resolved configuration (keys in a fixed order). The configuration itself is not copied
 //!   into the record: values read with `ctx.require_env` stay out of it
@@ -62,13 +63,13 @@ impl Record {
         Record { mode: mode.to_string(), config: hex(config_text(me).as_bytes()), worker, public }
     }
 
-    fn to_json(&self) -> String {
+    fn to_json(&self, sessions: bool) -> String {
         let map = |m: &BTreeMap<String, String>| format!("{{{}}}", m.iter().map(|(k, v)| format!("{}:{}", json_string(k), json_string(v))).collect::<Vec<_>>().join(","));
         let public = self.public.as_ref().map(map).unwrap_or_else(|| "null".to_string());
-        format!("{{\"version\":{VERSION},\"mode\":{},\"config\":{},\"worker\":{},\"public\":{public}}}\n", json_string(&self.mode), json_string(&self.config), map(&self.worker))
+        format!("{{\"version\":{VERSION},\"mode\":{},\"config\":{},\"worker\":{},\"public\":{public},\"sessions\":{sessions}}}\n", json_string(&self.mode), json_string(&self.config), map(&self.worker))
     }
 
-    fn from_json(text: &str) -> Result<Record, String> {
+    fn from_json(text: &str) -> Result<(Record, bool), String> {
         let json = Json::parse(text.trim_end()).ok_or("it is not JSON")?;
         match json.get("version") {
             Some(Json::Int(VERSION)) => {}
@@ -86,7 +87,12 @@ impl Record {
             Some(Json::Null) => None,
             Some(files) => Some(map(files, "public")?),
         };
-        Ok(Record { mode: text_of("mode")?, config: text_of("config")?, worker, public })
+        let sessions = match json.get("sessions") {
+            Some(Json::Bool(value)) => *value,
+            None => true, // Version 2 records written before #583.
+            _ => return Err("sessions is not a boolean".to_string()),
+        };
+        Ok((Record { mode: text_of("mode")?, config: text_of("config")?, worker, public }, sessions))
     }
 
     /// The first difference between what was built (`self`) and what is about to be sent (`now`), in words; `None` if there is none.
@@ -118,13 +124,14 @@ impl Record {
     }
 
     /// Writes the record into the site folder `dir`.
-    pub(crate) fn write(&self, dir: &Path) -> Result<(), String> {
+    pub(crate) fn write(&self, dir: &Path, sessions: bool) -> Result<(), String> {
         let file = dir.join(FILE);
-        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, self.to_json())).map_err(|e| format!("cannot write {}: {e}", file.display()))
+        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, self.to_json(sessions))).map_err(|e| format!("cannot write {}: {e}", file.display()))
     }
 
     /// Checks that `self` (what is about to be sent) is what the record in `dir` says was built. `Err` says why not.
-    pub(crate) fn check(&self, dir: &Path) -> Result<(), String> {
+    /// On success, returns whether the checked manifest needs a session key.
+    pub(crate) fn check(&self, dir: &Path) -> Result<bool, String> {
         let file = dir.join(FILE);
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
@@ -133,10 +140,10 @@ impl Record {
             }
             Err(e) => return Err(format!("cannot read the build record {FILE}: {e}")),
         };
-        let built = Record::from_json(&text).map_err(|e| format!("cannot use the build record {FILE}: {e}"))?;
+        let (built, sessions) = Record::from_json(&text).map_err(|e| format!("cannot use the build record {FILE}: {e}"))?;
         match built.difference(self) {
             Some(d) => Err(format!("the artifacts in place do not match the build record ({FILE}): {d}")),
-            None => Ok(()),
+            None => Ok(sessions),
         }
     }
 }
@@ -208,7 +215,12 @@ mod tests {
     #[test]
     fn a_record_reads_back_as_written() {
         for r in [record("dev", "c", &[("index.js", "1"), ("a\"b.wasm", "2")], Some(&[("/x.html", "h:3"), ("_headers", "4")])), record("default", "c", &[("index.js", "1")], None)] {
-            assert_eq!(Record::from_json(&r.to_json()).unwrap(), r);
+            for sessions in [true, false] {
+                assert_eq!(Record::from_json(&r.to_json(sessions)).unwrap(), (r.clone(), sessions));
+            }
+            let legacy = r.to_json(false).replace(",\"sessions\":false", "");
+            assert_eq!(Record::from_json(&legacy).unwrap(), (r.clone(), true));
+            assert!(Record::from_json(&r.to_json(false).replace("false", "0")).is_err());
         }
         for bad in ["", "[]", "{\"version\":3,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
             assert!(Record::from_json(bad).is_err(), "{bad}");
@@ -220,7 +232,7 @@ mod tests {
     #[test]
     fn a_record_from_before_the_check_of_the_manifest_is_refused() {
         let now = record("dev", "c", &[("index.js", "1")], None);
-        let old = now.to_json().replace("\"version\":2", "\"version\":1");
+        let old = now.to_json(true).replace("\"version\":2", "\"version\":1");
         assert!(old.contains("\"version\":1"));
         let why = Record::from_json(&old).unwrap_err();
         assert!(why.contains("earlier hermet") && why.contains("manifest"), "{why}");
