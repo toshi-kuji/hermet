@@ -3050,9 +3050,11 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
         // Only pause issuance. Each outstanding request keeps its own tries and expiry.
         let hour = crate::ExactWindow::at(now, crate::Per::Hour);
         let wrong = crate::limit::Source::Login.hash(&wrong_address_key(&address));
-        let full = deps.bindings.d1(flow.db)?.prepare("SELECT count FROM hermet_limits WHERE period = ?1 AND window = ?2 AND key = ?3 AND count >= ?4")
-            .bind(&[JsValue::from(hour.period as f64), JsValue::from(hour.window as f64), JsValue::from(wrong), JsValue::from(crate::LOGIN_WRONG_PER_HOUR)])?
-            .first::<serde_json::Value>(None).await.map_err(|e| login_d1_error(&e))?;
+        let full = async {
+            deps.bindings.d1(flow.db)?.prepare("SELECT count FROM hermet_limits WHERE period = ?1 AND window = ?2 AND key = ?3 AND count >= ?4")
+                .bind(&[JsValue::from(hour.period as f64), JsValue::from(hour.window as f64), JsValue::from(wrong), JsValue::from(crate::LOGIN_WRONG_PER_HOUR)])?
+                .first::<serde_json::Value>(None).await
+        }.await.map_err(|e| login_limit_error(flow.db, e))?;
         if full.is_some() {
             return Err(Reject::RetryAfter(hour.seconds_left));
         }
@@ -3223,10 +3225,12 @@ async fn login_send_place(deps: &Deps, db: crate::D1, max: u32, per: crate::Per,
 
 // Use the same clock reading for both counters and for the release on success.
 async fn login_limit_at(deps: &Deps, limit: crate::Exact, key: &str, now: u64) -> std::result::Result<Option<u32>, Reject> {
-    exact_passes_at(&deps.bindings.env, limit, crate::limit::Source::Login, key, now).await.map_err(|e| {
-        console_error!("login: a limit cannot be counted in {}: {e}", limit.db().name());
-        Reject::Unavailable
-    })
+    exact_passes_at(&deps.bindings.env, limit, crate::limit::Source::Login, key, now).await.map_err(|e| login_limit_error(limit.db(), e))
+}
+
+fn login_limit_error(db: crate::D1, error: Error) -> Reject {
+    console_error!("login: a limit cannot be counted in {}: {error}", db.name());
+    Reject::Unavailable
 }
 
 /// Removes a request and what answers it. A failure is logged and not passed on: the request ends at its time anyway.

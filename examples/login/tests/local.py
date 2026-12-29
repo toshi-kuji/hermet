@@ -283,13 +283,14 @@ if urlsplit(B).hostname == "127.0.0.1":
         s, h, _ = call("POST", "/login/code", {"code": code_of(mails(address)[0])}, cookies={LOGIN: cookie}, ip=ip)
         check("the code form has its own allowance", s == 303 and SESSION in set_cookies(h))
 
-# Keep the clock and D1 local. Set the previous counts directly so these checks
-# need just one delivered email and no extra verification attempts.
+# Seed the local counts directly. Only the holder and the separate IPv6 network
+# receive mail. Seed both windows so a UTC hour or day rollover cannot change the result.
 if urlsplit(B).hostname == "127.0.0.1":
     def prior(key, period, count):
         window = int(time.time()) // period
         hashed = hashlib.sha256(("login:" + key).encode()).hexdigest()
-        status, _ = dev("d1", "DB", f"INSERT OR REPLACE INTO hermet_limits(period, window, key, count) VALUES({period}, {window}, '{hashed}', {count})")
+        status, _ = dev("d1", "DB", f"INSERT OR REPLACE INTO hermet_limits(period, window, key, count) VALUES "
+                                  f"({period}, {window}, '{hashed}', {count}), ({period}, {window + 1}, '{hashed}', {count})")
         assert status == 0
 
     def request(address, ip):
