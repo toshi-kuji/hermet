@@ -1294,6 +1294,20 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     let (json, stderr) = check();
     let all = format!("{json}\n{stderr}");
     assert!(!json.contains("\"ok\":true") && all.contains("`PageMarkup` is the page's HTML") && all.contains(&format!("src/pages/wired.rs:{}:", next + 1)), "the page in a fragment: {all}");
+    // The same field can embed a component as Markup. Neither a raw component nor an unrelated
+    // type is the page's HTML (#594).
+    for ty in ["Part", "bool"] {
+        write(PAGE, &format!("{base_rs}pub struct Frame {{ main: {ty} }}\nhermet::template!(Frame, \"components/frame.html\");\n"));
+        let (json, stderr) = check();
+        let all = format!("{json}\n{stderr}");
+        // rustc can qualify the component name with its module.
+        let diagnostic = all.replace("wired::Part", "Part");
+        assert!(!json.contains("\"ok\":true") && diagnostic.contains(&format!("`{ty}` cannot be used as template content here")), "{ty}: {all}");
+        assert!(!diagnostic.contains(&format!("`{ty}` is the page's HTML")) && all.contains("Markup::of(&component)") && all.contains("TrustedHtml") && all.contains("String"), "{ty}: {all}");
+    }
+    write(PAGE, &format!("{base_rs}pub struct Frame {{ main: Markup }}\nhermet::template!(Frame, \"components/frame.html\");\npub fn frame() -> Frame {{ Frame {{ main: Markup::of(&Part) }} }}\n"));
+    let (json, stderr) = check();
+    assert!(json.contains("\"ok\":true"), "component in a fragment: {json}\n{stderr}");
     fs::remove_file(dir.join("src/components/frame.html")).unwrap();
     // A page and its layout with a placeholder of the same name (Issue #386). Each template is right on its own; the pair
     // is stopped where the page is put in its layout, by a `const` assertion inside a generic function. Such an assertion

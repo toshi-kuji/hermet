@@ -427,10 +427,11 @@ impl TextValue for PageMarkup {
 /// inside a `data-island` element, and of every field of a template that is not a whole document.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is the page's HTML: it goes only in a layout document, outside any Server Island placeholder (data-island)",
-    label = "the page's HTML interpolated here",
-    note = "a placeholder's content is replaced when its Island arrives, so the page (and its own placeholders) would be lost; and a fragment holding it could be embedded anywhere",
-    note = "put `{{main}}` (the field holding `main.into_markup()`) in the layout's template, outside the elements with data-island"
+    message = "`{Self}` cannot be used as template content here",
+    label = "expected text, an integer, `Markup` or `TrustedHtml`",
+    note = "for a component, give the field type `Markup` and fill it with `Markup::of(&component)`",
+    note = "text can be `str` or `String`. Integers can be `i8` through `i64`, `u8` through `u64`, `isize` or `usize`. References to accepted types also work",
+    note = "`PageMarkup` is the page's HTML: it goes only in a layout document, outside any Server Island placeholder (data-island)"
 )]
 pub trait PlaceholderContent {}
 impl PlaceholderContent for str {}
