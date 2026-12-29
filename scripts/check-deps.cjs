@@ -31,7 +31,8 @@ const ALLOWED = {
   // getrandom takes the bytes of a new session key from the operating system's random source (deploy and session-key add)
   // cap-std and cap-fs-ext let hermet new create files relative to open folders and refuse symbolic links.
   // aws-lc-rs streams SHA-256 for cached workerd binaries. The CLI already builds it through rustls.
-  "hermet-cli": ["reqwest", "blake3", "getrandom", "cap-std", "cap-fs-ext", "aws-lc-rs"],
+  // rpassword reads a deployment token from the controlling terminal with echo off.
+  "hermet-cli": ["rpassword", "reqwest", "blake3", "getrandom", "cap-std", "cap-fs-ext", "aws-lc-rs"],
 };
 // Crates excluded from the root workspace (they have their own Cargo.lock). They run only on the local machine and never go into the Wasm.
 // In the same workspace, reqwest enabled more tokio features, and mio showed up in the check of hermet's Wasm (2026-11-21)
