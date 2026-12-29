@@ -184,6 +184,56 @@ pub(crate) fn base64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// Each isolate keeps one entry per configured issuer. A failed refresh starts a retry
+// interval but can never extend the lifetime of the last successfully read list.
+const FRESH_SECS: u64 = 600;
+const COOLDOWN_SECS: u64 = 30;
+
+#[derive(Default)]
+struct Keys<T> {
+    read: Option<u64>,
+    attempt: Option<u64>,
+    loading: bool,
+    keys: Vec<(String, T)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Lookup<T> {
+    Answer(Result<T, NoIdentity>),
+    Fetch,
+    Wait,
+}
+
+impl<T: Clone> Keys<T> {
+    fn lookup(&mut self, kid: &str, now: u64) -> Lookup<T> {
+        if self.read.is_some_and(|at| now.saturating_sub(at) < FRESH_SECS) {
+            if let Some((_, key)) = self.keys.iter().find(|(id, _)| id == kid) {
+                return Lookup::Answer(Ok(key.clone()));
+            }
+        }
+        if self.attempt.is_some_and(|at| now.saturating_sub(at) < COOLDOWN_SECS) {
+            if self.loading {
+                return Lookup::Wait;
+            }
+            return Lookup::Answer(Err(if self.read == self.attempt { NoIdentity::Signature } else { NoIdentity::Keys }));
+        }
+        self.attempt = Some(now);
+        self.loading = true;
+        Lookup::Fetch
+    }
+
+    fn finish(&mut self, at: u64, keys: Option<Vec<(String, T)>>) {
+        if self.attempt != Some(at) {
+            return;
+        }
+        self.loading = false;
+        if let Some(keys) = keys {
+            self.keys = keys;
+            self.read = Some(at);
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod check {
     use super::*;
@@ -191,23 +241,9 @@ mod check {
     use wasm_bindgen_futures::JsFuture;
     use worker::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 
-    /// How long a list of keys is used. A key the team takes away is refused after this at the latest.
-    const FRESH_SECS: u64 = 600;
-    /// How long after a list was read a `kid` it does not have is refused without asking again, so that tokens with
-    /// made-up keys do not become a request each.
-    const COOLDOWN_SECS: u64 = 30;
-    /// How long the team's keys may take to arrive, in milliseconds.
     const TIMEOUT_MS: u32 = 3000;
-
-    /// A team's keys, as they were read at `at`.
-    struct Keys {
-        issuer: String,
-        at: u64,
-        keys: Vec<(String, JsValue)>,
-    }
-
     thread_local! {
-        static KEYS: std::cell::RefCell<Vec<Keys>> = const { std::cell::RefCell::new(Vec::new()) };
+        static KEYS: std::cell::RefCell<std::collections::BTreeMap<String, Keys<JsValue>>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     }
 
     fn obj(fields: &[(&str, JsValue)]) -> JsValue {
@@ -275,36 +311,49 @@ mod check {
         import_keys(issuer, &body).await
     }
 
-    /// The key of this `kid`: from the list kept in this isolate, or from the team when the list is old
-    /// ([`FRESH_SECS`]) or does not have it ([`COOLDOWN_SECS`]). An old list is never used in place of one that cannot be
-    /// read. No promise is kept between requests: Workers does not let one wait for another's.
-    async fn key(issuer: &str, kid: &str, now: u64) -> Result<JsValue, NoIdentity> {
-        let cached = KEYS.with_borrow(|all| all.iter().find(|k| k.issuer == issuer).map(|k| (k.at, k.keys.iter().find(|(id, _)| id == kid).map(|(_, v)| v.clone()))));
-        match cached {
-            Some((at, Some(key))) if now.saturating_sub(at) < FRESH_SECS => return Ok(key),
-            Some((at, None)) if now.saturating_sub(at) < COOLDOWN_SECS => return Err(NoIdentity::Signature),
-            _ => {}
+    // Workers cannot share a pending I/O promise across requests. Concurrent callers
+    // use their own bounded timers and read the completed list from the isolate.
+    async fn key(issuer: &str, kid: &str, now: u64, ctx: &worker::Context) -> Result<JsValue, NoIdentity> {
+        let mut waited = 0;
+        let mut delay = 10;
+        loop {
+            match KEYS.with_borrow_mut(|all| all.entry(issuer.to_owned()).or_default().lookup(kid, now)) {
+                Lookup::Answer(answer) => return answer,
+                Lookup::Wait => {
+                    if waited >= TIMEOUT_MS {
+                        return Err(NoIdentity::Keys);
+                    }
+                    let ms = delay.min(TIMEOUT_MS - waited);
+                    worker::Delay::from(std::time::Duration::from_millis(ms.into())).await;
+                    waited += ms;
+                    delay = (delay * 2).min(200);
+                }
+                Lookup::Fetch => {
+                    // Keep the read alive if this client disconnects. Only the initiating
+                    // request and its own waitUntil task share the future.
+                    use futures_util::FutureExt;
+                    let issuer = issuer.to_owned();
+                    let refresh = async move {
+                        let keys = fetch_keys(&issuer).await.map_err(|e| {
+                            worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
+                        }).ok();
+                        KEYS.with_borrow_mut(|all| all.get_mut(&issuer).unwrap().finish(now, keys));
+                    }.shared();
+                    ctx.wait_until(refresh.clone());
+                    refresh.await;
+                }
+            }
         }
-        let keys = fetch_keys(issuer).await.map_err(|e| {
-            worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
-            NoIdentity::Keys
-        })?;
-        let found = keys.iter().find(|(id, _)| id == kid).map(|(_, v)| v.clone());
-        KEYS.with_borrow_mut(|all| {
-            all.retain(|k| k.issuer != issuer);
-            all.push(Keys { issuer: issuer.into(), at: now, keys });
-        });
-        found.ok_or(NoIdentity::Signature)
     }
 
-    pub(crate) async fn verify(app: AccessApp, token: &str, now: u64) -> Result<AccessIdentity, NoIdentity> {
+    pub(crate) async fn verify(app: AccessApp, token: &str, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
         let (kid, [h, p, s]) = header(token)?;
         let issuer = app.issuer();
         // What it says is read first: a token of another application costs no request for keys. Nothing of it is used
         // before the signature is checked
         let who = claims(p, &issuer, app.aud, now)?;
         let signature = base64url(s).ok_or(NoIdentity::Malformed)?;
-        let key = key(&issuer, &kid, now).await?;
+        let key = key(&issuer, &kid, now, ctx).await?;
         let args = Array::of4(&"RSASSA-PKCS1-v1_5".into(), &key, &Uint8Array::from(&signature[..]), &Uint8Array::from(format!("{h}.{p}").as_bytes()));
         match subtle("verify", &args).await {
             Ok(v) if v.as_bool() == Some(true) => Ok(who),
@@ -315,13 +364,13 @@ mod check {
 
 /// The person of the request, from the value of its `Cf-Access-Jwt-Assertion`, or why there is none.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn identify(app: AccessApp, assertion: Option<&str>, now: u64) -> Result<AccessIdentity, NoIdentity> {
-    check::verify(app, assertion.ok_or(NoIdentity::Missing)?, now).await
+pub(crate) async fn identify(app: AccessApp, assertion: Option<&str>, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
+    check::verify(app, assertion.ok_or(NoIdentity::Missing)?, now, ctx).await
 }
 
 /// There is no Web Crypto outside a Worker: no one is let in.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u64) -> Result<AccessIdentity, NoIdentity> {
+pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u64, _ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
     Err(NoIdentity::Missing)
 }
 
@@ -329,6 +378,36 @@ pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u6
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn failed_reads_have_their_own_retry_interval() {
+        use Lookup::*;
+        let mut k = Keys::<u8>::default();
+        assert_eq!(k.lookup("a", 0), Fetch);
+        assert_eq!(k.lookup("a", 1), Wait);
+        k.finish(0, None);
+        assert_eq!(k.lookup("b", 29), Answer(Err(NoIdentity::Keys)));
+        assert_eq!(k.lookup("a", 30), Fetch);
+        k.finish(30, Some(vec![("a".into(), 7)]));
+        assert_eq!(k.lookup("b", 31), Answer(Err(NoIdentity::Signature)));
+        assert_eq!(k.lookup("b", 625), Fetch);
+        k.finish(625, None);
+        assert_eq!(k.lookup("a", 629), Answer(Ok(7)));
+        assert_eq!(k.lookup("a", 630), Answer(Err(NoIdentity::Keys)));
+        assert_eq!(k.lookup("a", 655), Fetch);
+        k.finish(655, Some(vec![("a".into(), 8)]));
+        assert_eq!(k.lookup("a", 656), Answer(Ok(8)));
+    }
+
+    #[test]
+    fn abandoned_refresh_does_not_block_or_replace_a_later_result() {
+        let mut k = Keys::<u8>::default();
+        assert_eq!(k.lookup("a", 0), Lookup::Fetch);
+        assert_eq!(k.lookup("a", 30), Lookup::Fetch);
+        k.finish(30, Some(vec![("a".into(), 2)]));
+        k.finish(0, Some(vec![("a".into(), 1)]));
+        assert_eq!(k.lookup("a", 31), Lookup::Answer(Ok(2)));
+    }
 
     const AUD: &str = "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2";
     const STAFF: AccessApp = AccessApp::new("bookstore", AUD);

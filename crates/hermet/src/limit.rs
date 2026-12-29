@@ -127,9 +127,27 @@ impl ExactWindow {
     }
 }
 
-/// The key as it is stored: its SHA-256, in hex. The table then holds no user ID, IP address or typed account.
+/// The SHA-256 of the supplied key, in hex. Hermet qualifies exact keys by their source before hashing.
 pub fn limit_key_hash(key: &str) -> String {
     hermet_syntax::hex(&hermet_syntax::sha256(key.as_bytes()))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Route,
+    Login,
+    Site,
+}
+
+impl Source {
+    pub(crate) fn hash(self, key: &str) -> String {
+        let prefix = match self {
+            Self::Route => "route:",
+            Self::Login => "login:",
+            Self::Site => "site:",
+        };
+        limit_key_hash(&format!("{prefix}{key}"))
+    }
 }
 
 impl Exact {
@@ -279,6 +297,17 @@ mod tests {
 
     // Two exact limits of a route that share a row were each counted: with 3 and 9 an hour, the third request was
     // refused after two had reached the handler. They are one check, with the smaller number
+    #[test]
+    fn exact_counts_are_shared_only_within_a_source() {
+        for key in ["one", "two:three", ""] {
+            let site = Source::Site.hash(key);
+            assert_eq!(site, Source::Site.hash(key));
+            assert_ne!(site, Source::Route.hash(key));
+            assert_ne!(site, Source::Login.hash(key));
+            assert_ne!(Source::Route.hash(key), Source::Login.hash(key));
+        }
+    }
+
     #[test]
     fn exact_limits_of_a_route_that_share_a_count_are_one_check_with_the_smallest_number() {
         const DB: D1 = D1::binding("DB");
