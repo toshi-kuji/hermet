@@ -15,8 +15,8 @@ name = "hermet"
 path = "src/main.rs"
 
 [dependencies]
-# Stream the SHA-256 of cached workerd executables. Already used by rustls.
-ring = "0.17"
+# Stream the SHA-256 of cached workerd executables. Already used by reqwest through rustls.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # hermet new opens each folder relative to its parent, without following symbolic links. CLI only.
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"

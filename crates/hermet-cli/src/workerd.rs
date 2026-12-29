@@ -113,7 +113,7 @@ fn verify_executable(path: &Path, expected: &str) -> Result<(), String> {
     use std::io::Read;
     let error = |e| format!("cannot check {} ({e})", path.display());
     let mut file = fs::File::open(path).map_err(error)?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut hash = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut buf = [0; 32768];
     loop {
         let n = file.read(&mut buf).map_err(error)?;
