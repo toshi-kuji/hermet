@@ -283,5 +283,39 @@ if urlsplit(B).hostname == "127.0.0.1":
         s, h, _ = call("POST", "/login/code", {"code": code_of(mails(address)[0])}, cookies={LOGIN: cookie}, ip=ip)
         check("the code form has its own allowance", s == 303 and SESSION in set_cookies(h))
 
+# Seed the local counts directly. Only the holder and the separate IPv6 network
+# receive mail. Seed both windows so a UTC hour or day rollover cannot change the result.
+if urlsplit(B).hostname == "127.0.0.1":
+    def prior(key, period, count):
+        window = int(time.time()) // period
+        hashed = hashlib.sha256(("login:" + key).encode()).hexdigest()
+        status, _ = dev("d1", "DB", f"INSERT OR REPLACE INTO hermet_limits(period, window, key, count) VALUES "
+                                  f"({period}, {window}, '{hashed}', {count}), ({period}, {window + 1}, '{hashed}', {count})")
+        assert status == 0
+
+    def request(address, ip):
+        return call("POST", "/login", {"email": address}, ip=ip)
+
+    address = "holder@example.com"
+    ip = "192.0.2.81"
+    s, h, _ = request(address, ip)
+    cookie = set_cookies(h).get(LOGIN, (None, ""))[0]
+    check("one outstanding code", s == 303 and cookie and len(mails(address)) == 1)
+    prior(f"hermet login wrong code for {address}", 3600, 10)
+    before = len(mails())
+    s, h, _ = request(address, "192.0.2.82")
+    check("pause new sends to this address", s == 429 and h.get("retry-after", "").isdigit() and len(mails()) == before)
+    s, h, _ = call("POST", "/login/code", {"code": code_of(mails(address)[0])}, cookies={LOGIN: cookie}, ip=ip)
+    check("the owner can still use the delivered code", s == 303 and SESSION in set_cookies(h))
+
+    prior("hermet login code to daily@example.com", 86400, 20)
+    s, h, _ = request("daily@example.com", ip)
+    check("daily allowance", s == 429 and h.get("retry-after", "").isdigit() and not mails("daily@example.com"))
+    prior("hermet login code from 2001:db8:1::/64", 3600, 30)
+    check("one IPv6 network shares a send count", request("one@example.com", "2001:db8:1::7")[0] == 429)
+    check("a separate IPv6 network has its own count", request("two@example.com", "2001:db8:2::7")[0] == 303)
+    prior("hermet login code from 192.0.2.83", 3600, 30)
+    check("a shared IPv4 count applies to another destination", request("three@example.com", "192.0.2.83")[0] == 429)
+
 print("NG:", ng)
 sys.exit(1 if ng else 0)

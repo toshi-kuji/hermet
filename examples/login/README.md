@@ -39,6 +39,7 @@ email's text and `members::of`.
         .message(members::message)
         .member(members::of)
         .then("/account")
+        .send_limits(20, 30)
         .limit(Limit::brake(BRAKE).per_client())
         .limit(Limit::exact(DB, 30, Per::Hour).per_client()),
 )
@@ -52,6 +53,7 @@ What holds:
 - After ten wrong answers from one client in a clock hour, the code form answers 429 with `Retry-After` before
   checking another code. This uses no try. People sharing an IP share this limit. After waiting, ask for a new
   code if yours has expired.
+- The sample also allows 20 codes per address per UTC day and 30 requests for codes per source per clock hour. A source is an IPv4 address or IPv6 /64. Ten wrong answers for an address pause new sends for the rest of the hour. A code already delivered can still be used within the normal request and client limits. Someone who knows a member's address can use up its allowance. The member then has to wait for the next clock hour after too many wrong answers, or until 00:00 UTC after the daily limit, to request a new code.
 - At most five codes are sent to one address in each hour. The sixth request gets 429 with `Retry-After`.
 - The database holds an HMAC of the code under the secret `LOGIN_KEY`, not the code. The secret is not in the
   database, so the database alone cannot be used to log in.
