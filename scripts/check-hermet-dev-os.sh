@@ -22,6 +22,7 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows= ;; esac
 admin=.hermet/dev/default/admin.json
 # The token in admin.json: each run of hermet dev has its own
 token() { grep -o '"token" *: *"[^"]*"' "$admin" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/'; }
+certificate() { grep -o '"certificate" *: *"-----BEGIN CERTIFICATE-----[^"]*"' "$admin" 2>/dev/null; }
 # The workerd processes on this machine (a Windows runner has no pgrep)
 workerds() { if command -v tasklist >/dev/null 2>&1; then tasklist 2>/dev/null | grep -ci '^workerd' || true; else pgrep -f 'workerd serve' 2>/dev/null | wc -l | tr -d ' '; fi; }
 
@@ -82,6 +83,8 @@ limit 60 "hermet dev kv put" hermet dev kv SESSIONS put os-check "a value" --ttl
 check "hermet dev kv writes and reads the local KV" "$(is "$(limit 60 "hermet dev kv get" hermet dev kv SESSIONS get os-check)" "a value")"
 check "admin.json is there while it runs" "$([ -f "$admin" ] && echo ok || echo no)"
 first_token=$(token)
+first_certificate=$(certificate)
+check "the run has a certificate, and its startup key is gone" "$([ -n "$first_certificate" ] && [ ! -e "${admin%/*}/admin-key.pem" ] && echo ok || echo no)"
 # Refused at once; one that is not would keep running, and the limit ends it with the workerd it started
 second=$(limit 60 "a second hermet dev" hermet dev --no-build --port $((port + 1)) | tail -n 1)
 check "a second hermet dev for the same mode is refused" "$(echo "$second" | grep -q 'already running' && echo ok || echo no)" "$(echo "$second" | cut -c1-70)"
@@ -98,6 +101,8 @@ check "hermet dev starts again for the same mode" "$(grep -q '^Ready' "$log" && 
 if ! grep -q '^Ready' "$log"; then tail -n 40 "$log"; exit 1; fi
 check "the page answers 200 again" "$(is "$(answer "$page")" 200)"
 second_token=$(token)
+second_certificate=$(certificate)
+check "the new run has its own certificate" "$([ -n "$second_certificate" ] && [ "$second_certificate" != "$first_certificate" ] && echo ok || echo no)"
 check "admin.json is the new run's" "$([ -n "$second_token" ] && [ "$second_token" != "$first_token" ] && echo ok || echo no)"
 check "hermet dev kv reaches the new run (the value from before is kept)" "$(is "$(limit 60 "hermet dev kv get (new run)" hermet dev kv SESSIONS get os-check)" "a value")"
 second=$(limit 60 "a second hermet dev (new run)" hermet dev --no-build --port $((port + 1)) | tail -n 1)
