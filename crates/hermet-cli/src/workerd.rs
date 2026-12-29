@@ -108,6 +108,19 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
     Ok(bin)
 }
 
+// The largest pinned archive is about 49 MiB. Limit the stream even without Content-Length.
+const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_package(input: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes).map_err(|e| format!("cannot read the workerd package ({e})"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("the workerd package exceeds {limit} bytes"));
+    }
+    Ok(bytes)
+}
+
 /// Downloads the package at `url`, checks its SHA-256, unpacks the executable and moves it to `bin`.
 fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), String> {
     println!("workerd {VERSION}: not in {} yet. Downloading {url} (once; about 45 MB)", folder.display());
@@ -122,7 +135,7 @@ fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), St
     if !response.status().is_success() {
         return Err(format!("downloading workerd failed: {url} answered {}. {hint}", response.status().as_u16()));
     }
-    let bytes = response.bytes().map_err(|e| format!("downloading workerd failed ({}). {hint}", crate::api::chain(&e)))?;
+    let bytes = read_package(response, MAX_PACKAGE_BYTES).map_err(|e| format!("downloading workerd failed ({e}). {hint}"))?;
     let got = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
     if got != sha256 {
         return Err(format!("the downloaded workerd package is not the pinned one: its SHA-256 is {got}, expected {sha256}. Nothing was unpacked"));
@@ -193,6 +206,14 @@ mod tests {
     }
 
     /// A package whose SHA-256 is not the pinned one is refused before anything is unpacked or kept
+    #[test]
+    fn package_limit_reads_at_most_one_extra_byte() {
+        assert_eq!(read_package(&b"abcd"[..], 4).unwrap(), b"abcd");
+        let mut input = &b"abcdef"[..];
+        assert!(read_package(&mut input, 4).unwrap_err().contains("exceeds"));
+        assert_eq!(input, b"f");
+    }
+
     #[test]
     fn a_package_with_another_hash_is_refused() {
         use std::io::{Read, Write};
