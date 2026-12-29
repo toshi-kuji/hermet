@@ -7596,7 +7596,7 @@ impl Incoming {
         let url = req.url()?;
         let incoming = Incoming {
             inner: std::sync::Arc::new(IncomingInner {
-                method: req.method().to_string(),
+                method: req.inner().method(),
                 path: url.path().to_string(),
                 query: url.query().map(str::to_string),
                 headers: incoming_headers::HeaderStorage::from_worker(req.headers()),
@@ -7842,7 +7842,7 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
     }
     let mut response = match stopped {
         Some(response) => response,
-        None => run_app(app, req, env, ctx, Some(url)).await?,
+        None => run_app(app, req, env, ctx, Some((url, incoming.method()))).await?,
     };
     for after in &middleware.after {
         let extra = after(incoming.clone()).await?;
@@ -7857,8 +7857,8 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
 /// before the Gate (Client Island JS too since 2026-11-21; plan 9.2). Anything reaching the Gate does not exist (or is not in the current version), so 404
 /// (`cache-control: no-store`; no 1-year cache). Anything other than GET and HEAD to `/assets/…` gets 405.
 /// `/__hermet/…` is not meant to be called from outside (the Shared Renderer's purge entry is reachable only from the Gate), so 404.
-async fn reserved(req: &Request, path: &str) -> Result<Response> {
-    if path.starts_with("/assets/") && !matches!(req.method(), Method::Get | Method::Head) {
+fn reserved(read: bool, path: &str) -> Result<Response> {
+    if path.starts_with("/assets/") && !read {
         let res = plain(405, "Method Not Allowed")?;
         res.headers().set("allow", "GET, HEAD")?;
         return Ok(res);
@@ -8292,21 +8292,24 @@ fn page_response_headers(app: &App, shared_renderer_res: &Response, session_timi
     Ok(headers)
 }
 
-async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Option<worker::Url>) -> Result<Response> {
+async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option<(worker::Url, &str)>) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
-    let url = match parsed_url {
-        Some(url) => url,
-        None => req.url()?,
+    // workers-rs maps unknown methods to Method::Get. Dispatch on the original
+    // method so unsupported verbs follow the same 405/404 path as PUT.
+    let is_read = |method: &str| matches!(method, "GET" | "HEAD");
+    let (url, read_method) = match parsed {
+        Some((url, method)) => (url, is_read(method)),
+        None => (req.url()?, is_read(&req.inner().method())),
     };
     let path = url.path().to_string();
 
     // Paths Hermet uses (/assets/…, /__hermet/…) end here. They go to neither page matching nor forms
     // (fixed 2026-11-18 after a review comment. Before, a missing asset matched a page like /{section}/{slug} and ran all the way to the Shared Renderer)
     if crate::reserved_path(&path) {
-        return reserved(&req, &path).await;
+        return reserved(read_method, &path);
     }
-    if !matches!(req.method(), Method::Get | Method::Head) {
+    if !read_method {
         let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
         return write(app, req, env, shared_renderer, &url, &path, &ctx).await;
     }

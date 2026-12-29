@@ -11,6 +11,23 @@
 const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
 
 (async () => {
+  // An unfamiliar verb must never start the page or its Islands, or dispatch a GET API.
+  const assert = require("node:assert/strict");
+  for (const method of ["QUERY", "PROPFIND"]) {
+    for (const [path, allow] of [
+      ["/law/kenpo/1", "GET, HEAD"],
+      ["/api/plan", "GET, HEAD"],
+      ["/audio-shared/kenpo/1", "GET, HEAD"],
+      ["/logout", "POST"],
+      ["/login", "GET, HEAD, POST"],
+      ["/missing-route", null],
+    ]) {
+      const res = await fetch(base + path, { method, headers: { "sec-fetch-site": "same-origin" }, redirect: "manual" });
+      assert.equal(res.status, allow ? 405 : 404, method + " " + path);
+      assert.equal(res.headers.get("allow"), allow, method + " " + path);
+      assert.doesNotMatch(await res.text(), /<hermet-patch/);
+    }
+  }
   const login = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: "name=islands&next=%2Flaws" });
   const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
   const pages = { "/law/kenpo/1": { header: 1, favorite: 1 }, "/law/kenpo": { header: 1, "my-favorites": 1 }, "/laws": { header: 1 }, "/login": { header: 1 } };
