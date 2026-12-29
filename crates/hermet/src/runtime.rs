@@ -2605,6 +2605,7 @@ pub struct EmailLogin<Ask = NoPage, Code = NoPage, L: SiteLocale = NoLocale> {
     member: Option<LoginMemberFn>,
     then: Option<crate::LocalUrl>,
     minutes: u32,
+    send_limits: Option<SendLimits>,
     limits: Vec<crate::Limit>,
     _pages: std::marker::PhantomData<(Ask, Code, fn() -> L)>,
 }
@@ -2614,14 +2615,14 @@ impl EmailLogin {
     /// and `hermet::LIMITS_TABLE_SQL`). `mail`: the binding that sends (`bindings::send_email()`), which must be
     /// allowed to send to any address.
     pub fn new(db: impl Into<crate::D1>, mail: impl Into<crate::Email>) -> Self {
-        EmailLogin { db: db.into(), mail: mail.into(), secret: None, from_var: None, ask: None, code: None, message: None, member: None, then: None, minutes: crate::LOGIN_MINUTES, limits: Vec::new(), _pages: std::marker::PhantomData }
+        EmailLogin { db: db.into(), mail: mail.into(), secret: None, from_var: None, ask: None, code: None, message: None, member: None, then: None, minutes: crate::LOGIN_MINUTES, send_limits: None, limits: Vec::new(), _pages: std::marker::PhantomData }
     }
 }
 
 impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// The same flow at another stage of its two pages.
     fn stage<A, C>(self) -> EmailLogin<A, C, L> {
-        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: self.ask, code: self.code, message: self.message, member: self.member, then: self.then, minutes: self.minutes, limits: self.limits, _pages: std::marker::PhantomData }
+        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: self.ask, code: self.code, message: self.message, member: self.member, then: self.then, minutes: self.minutes, send_limits: self.send_limits, limits: self.limits, _pages: std::marker::PhantomData }
     }
 }
 
@@ -2696,7 +2697,7 @@ impl EmailLogin<NoPage, NoPage, NoLocale> {
     /// ```
     pub fn with_locale<L: Locale>(self) -> EmailLogin<NoPage, NoPage, L> {
         assert!(self.message.is_none(), "EmailLogin::with_locale comes after message here: give with_locale first, right after EmailLogin::new, so that the function given to message takes the language (context::Login<Lang>)");
-        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: None, code: None, message: None, member: self.member, then: self.then, minutes: self.minutes, limits: self.limits, _pages: std::marker::PhantomData }
+        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: None, code: None, message: None, member: self.member, then: self.then, minutes: self.minutes, send_limits: self.send_limits, limits: self.limits, _pages: std::marker::PhantomData }
     }
 }
 
@@ -2836,12 +2837,41 @@ impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
         self
     }
 
+    /// Also cap codes per address per UTC day and requests for codes per source
+    /// per clock hour (one IPv4 address or IPv6 /64). A full hourly wrong-answer
+    /// count for an address pauses new sends without invalidating outstanding codes.
+    /// Keep a separate entrance limit on both forms with `limit`.
+    pub fn send_limits(mut self, per_address_per_day: u32, per_network_per_hour: u32) -> Self {
+        assert!(per_address_per_day > 0 && per_network_per_hour > 0, "EmailLogin::send_limits needs two positive counts");
+        self.send_limits = Some(SendLimits { per_address_per_day, per_network_per_hour });
+        self
+    }
+
     /// A limit at the entrance of both forms, as `Form::limit`: a brake per client keeps a flood from D1 and from
     /// the sender. The numbers that must hold (codes per address, wrong codes) are counted by the flow itself.
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
     }
+}
+
+#[derive(Clone, Copy)]
+struct SendLimits {
+    per_address_per_day: u32,
+    per_network_per_hour: u32,
+}
+
+fn login_source(ip: Option<&str>) -> String {
+    use std::net::{IpAddr, Ipv6Addr};
+    match ip.and_then(|s| s.parse::<IpAddr>().ok()).map(|ip| ip.to_canonical()) {
+        Some(IpAddr::V4(ip)) => ip.to_string(),
+        Some(IpAddr::V6(ip)) => format!("{}/64", Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64))),
+        None => "unknown".into(),
+    }
+}
+
+fn wrong_address_key(address: &str) -> String {
+    format!("hermet login wrong code for {address}")
 }
 
 /// A page of a login flow must be one a guest can open, at one path: the form behind it is sent to that path, and
@@ -2867,6 +2897,7 @@ struct LoginFlow<L: SiteLocale> {
     member: LoginMemberFn,
     then: crate::LocalUrl,
     minutes: u32,
+    send_limits: Option<SendLimits>,
     /// On a site with languages, the code page and the page of `then` in each language: made when the manifest is
     /// complete (`__erase_app`), since the page of `then` may be added after the flow
     #[cfg(feature = "locales")]
@@ -3006,7 +3037,26 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
     let from = deps.bindings.var(flow.from_var)?;
     // Before anything is stored or sent: the inbox is what this number protects, and with it the number of codes that
     // can be guessed at for one address
-    deps.count_exact(crate::Limit::exact(flow.db, crate::LOGIN_CODES_PER_HOUR, crate::Per::Hour), crate::limit::Source::Login, &format!("hermet login code to {address}")).await?;
+    let now = now_secs();
+    let destination = format!("hermet login code to {address}");
+    if let Some(limits) = flow.send_limits {
+        // Count validated requests at the source even when the destination is full.
+        let network = format!("hermet login code from {}", login_source(deps.ip.as_deref()));
+        login_send_place(&deps, flow.db, limits.per_network_per_hour, crate::Per::Hour, &network, now).await?;
+        // Only pause issuance. Each outstanding request keeps its own tries and expiry.
+        let hour = crate::ExactWindow::at(now, crate::Per::Hour);
+        let wrong = crate::limit::Source::Login.hash(&wrong_address_key(&address));
+        let full = deps.bindings.d1(flow.db)?.prepare("SELECT count FROM hermet_limits WHERE period = ?1 AND window = ?2 AND key = ?3 AND count >= ?4")
+            .bind(&[JsValue::from(hour.period as f64), JsValue::from(hour.window as f64), JsValue::from(wrong), JsValue::from(crate::LOGIN_WRONG_PER_HOUR)])?
+            .first::<serde_json::Value>(None).await.map_err(|e| login_d1_error(&e))?;
+        if full.is_some() {
+            return Err(Reject::RetryAfter(hour.seconds_left));
+        }
+    }
+    login_send_place(&deps, flow.db, crate::LOGIN_CODES_PER_HOUR, crate::Per::Hour, &destination, now).await?;
+    if let Some(limits) = flow.send_limits {
+        login_send_place(&deps, flow.db, limits.per_address_per_day, crate::Per::Day, &destination, now).await?;
+    }
 
     let id = crate::session_id_from(&random_16()?);
     let digits = loop {
@@ -3124,7 +3174,7 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     let want = crate::login_mac(&secret, &key, crate::LOGIN_KIND_CODE, &typed);
     if !crate::constant_time_eq(want.as_bytes(), answer.mac.as_bytes()) {
         // Keep the client's place and count the wrong code for the address as before.
-        let address_key = format!("hermet login wrong code for {}", tried.address);
+        let address_key = wrong_address_key(&tried.address);
         let over = login_limit_at(&deps, limit, &address_key, now).await?;
         if tried.tries >= crate::LOGIN_CODE_TRIES || over.is_some() {
             login_drop(&db, &key).await;
@@ -3159,10 +3209,18 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
 
+async fn login_send_place(deps: &Deps, db: crate::D1, max: u32, per: crate::Per, key: &str, now: u64) -> std::result::Result<(), Reject> {
+    deps.bindings.check(db.name()).map_err(Reject::Internal)?;
+    match login_limit_at(deps, crate::Limit::exact(db, max, per), key, now).await? {
+        Some(seconds) => Err(Reject::RetryAfter(seconds)),
+        None => Ok(()),
+    }
+}
+
 // Use the same clock reading for both counters and for the release on success.
 async fn login_limit_at(deps: &Deps, limit: crate::Exact, key: &str, now: u64) -> std::result::Result<Option<u32>, Reject> {
     exact_passes_at(&deps.bindings.env, limit, crate::limit::Source::Login, key, now).await.map_err(|e| {
-        console_error!("login: wrong codes cannot be counted in {}: {e}", limit.db().name());
+        console_error!("login: a limit cannot be counted in {}: {e}", limit.db().name());
         Reject::Unavailable
     })
 }
@@ -7274,6 +7332,7 @@ impl<L: SiteLocale> App<L> {
         .filter_map(|(name, missing)| missing.then_some(name))
         .collect();
         assert!(missing.is_empty(), "App::email_login: the EmailLogin has no {}", missing.join(", "));
+        assert!(flow.send_limits.is_none() || !flow.limits.is_empty(), "EmailLogin::send_limits also needs an entrance limit on both forms (EmailLogin::limit)");
         let (ask_page, ask_refused) = flow.ask.expect("the type says ask was called");
         let (code_page, code_refused) = flow.code.expect("the type says code was called");
         let (ask_path, code_path) = (ask_page.pattern.source(), code_page.pattern.source());
@@ -7294,6 +7353,7 @@ impl<L: SiteLocale> App<L> {
             member: flow.member.expect("checked above"),
             then: flow.then.expect("checked above"),
             minutes: flow.minutes,
+            send_limits: flow.send_limits,
             #[cfg(feature = "locales")]
             urls: Default::default(),
         });
@@ -10478,6 +10538,21 @@ mod tests {
         assert!(awaiting_key(2, Some(1)));
         assert!(!awaiting_key(2, Some(2)));
         assert!(!awaiting_key(1, Some(2)));
+    }
+
+    #[test]
+    fn login_send_sources_group_ipv6_and_recognize_mapped_ipv4() {
+        assert_eq!(login_source(None), login_source(Some("invalid")));
+        assert_eq!(login_source(Some("::ffff:192.0.2.1")), login_source(Some("192.0.2.1")));
+        assert_ne!(login_source(Some("192.0.2.1")), login_source(Some("192.0.2.2")));
+        assert_eq!(login_source(Some("2001:db8:1:2::1")), login_source(Some("2001:db8:1:2::3")));
+        assert_ne!(login_source(Some("2001:db8:1:2::1")), login_source(Some("2001:db8:1:3::1")));
+    }
+
+    #[test]
+    #[should_panic(expected = "entrance limit")]
+    fn login_send_limits_require_a_form_limit() {
+        let _ = App::new(&GENERATED).email_login(login_flow().send_limits(20, 30).code(login_page("/code"), code_refused).ask(login_page("/"), ask_refused));
     }
 
     #[test]

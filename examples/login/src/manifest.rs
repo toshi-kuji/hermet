@@ -29,6 +29,7 @@ pub fn app() -> App {
                 .message(members::message)
                 .member(members::of)
                 .then("/account")
+                .send_limits(20, 30)
                 // Per client: a client that floods a form gets 429 before the body is read and before D1 is asked
                 .limit(Limit::brake(BRAKE).per_client())
                 // Count the two forms separately. Asking for codes across many addresses uses one
