@@ -25,7 +25,7 @@ function ttl(cacheControl) {
 }
 
 function purge(options) {
-  const tags = Array.isArray(options.tags) ? options.tags : [];
+  const tags = Array.isArray(options.tags) ? options.tags.filter((t) => typeof t === "string").map((t) => t.toLowerCase()) : [];
   const prefixes = Array.isArray(options.pathPrefixes) ? options.pathPrefixes : [];
   for (const [key, entry] of store) {
     if (options.purgeEverything === true || tags.some((t) => entry.tags.includes(t)) || prefixes.some((p) => entry.path.startsWith(p))) {
@@ -65,7 +65,7 @@ function sharedRenderer(real, props) {
     const seconds = ttl(response.headers.get("cache-control"));
     if (seconds === 0 || response.status >= 500 || response.status === 206 || response.headers.has("set-cookie")) return response;
     const body = await response.arrayBuffer();
-    const tags = (response.headers.get("cache-tag") || "").split(",").map((t) => t.trim()).filter(Boolean);
+    const tags = (response.headers.get("cache-tag") || "").toLowerCase().split(",").map((t) => t.trim()).filter(Boolean);
     store.set(key, { status: response.status, headers: [...response.headers], body, tags, path: url.pathname, expires: Date.now() + seconds * 1000 });
     const headers = new Headers(response.headers);
     headers.set("cf-cache-status", "MISS");
