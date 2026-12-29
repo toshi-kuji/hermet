@@ -17,6 +17,8 @@ pub fn app() -> App {
         .websocket(
             hermet::websocket_route!(rooms::ROOMS, "/rooms/{room}/ws", rooms::choose)
                 .limit(Limit::brake(crate::bindings::CONNECT_BRAKE).per_client())
+                .max_connections_per_room(8)
+                .messages_per_connection(30, hermet::Per::Minute)
                 .opened(rooms::opened)
                 .message(rooms::message)
                 .closed(rooms::closed)

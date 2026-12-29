@@ -295,6 +295,9 @@ fn write_message<T: Serialize>(value: &T) -> std::result::Result<String, RoomSen
 /// change of code.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Kept {
+    /// Window length, window number and messages received, retained during hibernation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<(u64, u64, u32)>,
     /// The connection's ID
     id: String,
     /// The route's values at the connection
@@ -382,6 +385,19 @@ impl KeptMember {
 }
 
 impl Kept {
+    fn take_message(&mut self, max: u32, per: crate::Per, now: u64) -> bool {
+        let window = crate::ExactWindow::at(now, per);
+        let used = match self.messages {
+            Some((period, index, count)) if (period, index) == (window.period, window.window) => count,
+            _ => 0,
+        };
+        if used >= max {
+            return false;
+        }
+        self.messages = Some((window.period, window.window, used + 1));
+        true
+    }
+
     /// Whether nothing is sent to this connection any more: a member's, at or after the session's expiry.
     fn expired(&self, now_ms: u64, ttl_secs: u64) -> bool {
         self.member.as_ref().is_some_and(|member| now_ms >= member.expires_at(ttl_secs))
@@ -967,7 +983,20 @@ pub struct WebSocketAt<B, H, S> {
     callbacks: Callbacks<B, H, S>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct RoomLimits {
+    connections: Option<usize>,
+    messages: Option<(u32, crate::Per)>,
+}
+
+impl RoomLimits {
+    fn full(self, connected: impl FnOnce() -> usize) -> bool {
+        self.connections.is_some_and(|max| connected() >= max)
+    }
+}
+
 struct Callbacks<B, H, S> {
+    limits: RoomLimits,
     opened: Option<OpenedFn<S>>,
     message: Option<MessageFn<B, S>>,
     closed: Option<ClosedFn<S>>,
@@ -1047,7 +1076,7 @@ where
         choose: Box::new(move |ctx| Box::pin(room(ctx))),
         only_for: None,
         limits: Vec::new(),
-        callbacks: Callbacks { opened: None, message: None, closed: None, from_handler: None },
+        callbacks: Callbacks { limits: RoomLimits::default(), opened: None, message: None, closed: None, from_handler: None },
     }
 }
 
@@ -1079,6 +1108,21 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
     /// the handshakes into every room share one count (with `per_client()`, one count for each client).
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
+        self
+    }
+
+    /// Allow at most this many simultaneous connections in each room. A full room
+    /// answers the next handshake with 429. Existing connections stay open.
+    pub fn max_connections_per_room(mut self, max: usize) -> Self {
+        self.callbacks.limits.connections = Some(max);
+        self
+    }
+
+    /// Count incoming text messages in fixed windows on each connection. Close
+    /// with 1008 before dispatching a message over the limit. Reconnecting starts
+    /// a new count, so keep a limit on handshakes as well.
+    pub fn messages_per_connection(mut self, max: u32, per: crate::Per) -> Self {
+        self.callbacks.limits.messages = Some((max, per));
         self
     }
 
@@ -1141,6 +1185,7 @@ enum FromHandler {
 
 /// A route's callbacks without their types: what the one room class calls for the route whose ID the room carries.
 trait RoomRoute {
+    fn limits(&self) -> RoomLimits;
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>>;
     /// `Err`: the message does not fit what the route declared, and no callback was called
     fn message(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>, text: String) -> std::result::Result<Boxed<Result<()>>, WebSocketClose>;
@@ -1153,6 +1198,10 @@ fn done() -> Boxed<Result<()>> {
 }
 
 impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> RoomRoute for Callbacks<B, H, S> {
+    fn limits(&self) -> RoomLimits {
+        self.limits
+    }
+
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>> {
         match &self.opened {
             Some(callback) => callback(context::Room::new(room.clone()), Connection { room, ws, kept, types: PhantomData }),
@@ -1436,7 +1485,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
         _ => None,
     };
     let deps = GetDeps::new(app.bindings(env), cookie_header);
-    let kept = Kept { id: hex(&runtime::random_16()?), params: params.pairs().to_vec(), member };
+    let kept = Kept { messages: None, id: hex(&runtime::random_16()?), params: params.pairs().to_vec(), member };
     let room = match (entry.choose)(context::WebSocket::new(deps, session, params)).await {
         Ok(room) => room,
         Err(reject) => return runtime::reject_response(path, reject),
@@ -1477,6 +1526,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
             console_warn!("WebSocket handshake at {path} refused by the room: the connection's permission is no longer good; 403");
             runtime::plain(403, "Forbidden")
         }
+        _ if status == 429 => runtime::plain(429, "Too Many Requests"),
         // Only the Gate builds /connect. A pre-header room rejects this upgrade with 400.
         // The browser can try a fresh handshake after rollout. Never resend metadata in the URL.
         _ if status == 400 => {
@@ -2121,6 +2171,10 @@ impl WebSocketRoomObject {
                     let status = refusal_status(code, &read, || runtime::newest_cookie_key(&room.env).ok().map(|(number, _)| number));
                     return Response::error(if status == 503 { "Service Unavailable" } else { "Access changed" }, status);
                 }
+                let full = || route.limits().full(|| self.state.get_websockets().len());
+                if full() {
+                    return Response::error("Too Many Requests", 429);
+                }
                 let pair = WebSocketPair::new()?;
                 match &read.member {
                     Some(member) => {
@@ -2133,6 +2187,11 @@ impl WebSocketRoomObject {
                                 Ok(entered) => entered,
                                 Err(refused) => return Ok(Err(refused)),
                             };
+                            // Another connection may have filled the room during the record check.
+                            // Use the usual departure path to release this admission.
+                            if full() {
+                                return Ok(Err((Response::error("Too Many Requests", 429)?, entered)));
+                            }
                             self.state.accept_websocket_with_tags(&pair.server, &[TAG_MEMBER, &format!("{TAG_USER}{}", member.tag)]);
                             let entered = later(entered, self.take_entering_number(&key));
                             pair.server.serialize_attachment(with_entered(&kept, entered))?;
@@ -2217,6 +2276,16 @@ impl WebSocketRoomObject {
         if kept.expired(runtime::now_ms(), room.ttl_secs()) {
             let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
             return Ok(());
+        }
+        // Update synchronously before any session read or callback can yield.
+        let mut kept = kept;
+        if let Some((max, per)) = route.limits().messages {
+            if !Rc::make_mut(&mut kept).take_message(max, per, runtime::now_ms() / 1000) {
+                let _ = ws.close(Some(1008), Some("message limit reached"));
+                return Ok(());
+            }
+            let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+            ws.serialize_attachment(text)?;
         }
         // Nor does the message of a member whose session has ended, or cannot be confirmed now: the room's own
         // check, due a minute after the session was last confirmed. It has closed the connection of an ended
@@ -2444,7 +2513,7 @@ mod tests {
     fn existing_connections_follow_the_current_route_and_key_set() {
         let paid = Member::new("paid");
         let staff = Member::new("staff");
-        let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
+        let guest = Kept { messages: None, id: "g".into(), params: Vec::new(), member: None };
         let mut kept = test_member("c", "s", "t", 1, 100, 2);
         let check = |who: &Kept, only: Option<&[Member]>| refused_connection(who, &[paid, staff], only, |n| n == 1);
         assert_eq!(check(&guest, None), None);
@@ -2460,11 +2529,12 @@ mod tests {
     #[test]
     fn which_connection_a_message_goes_to() {
         let member = |expires_ms, checked_ms| Kept {
+            messages: None,
             id: "c".into(),
             params: Vec::new(),
             member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0, lifetime: 0 }),
         };
-        let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
+        let guest = Kept { messages: None, id: "g".into(), params: Vec::new(), member: None };
         let now = 1_000_000;
         let since = room_check::checked_since(now);
         // A guest's connection has no session to confirm
@@ -2492,8 +2562,27 @@ mod tests {
     }
 
     #[test]
+    fn room_capacity_and_message_windows() {
+        assert!(!RoomLimits::default().full(|| panic!("unlimited")));
+        let limits = RoomLimits { connections: Some(2), messages: None };
+        assert!(!limits.full(|| 1));
+        assert!(limits.full(|| 2));
+        assert!(limits.full(|| 3));
+        let mut socket: Kept = serde_json::from_str(r#"{"id":"one","params":[]}"#).unwrap();
+        let mut other = socket.clone();
+        assert!(socket.take_message(2, crate::Per::Minute, 58));
+        let mut resumed: Kept = serde_json::from_str(&serde_json::to_string(&socket).unwrap()).unwrap();
+        assert!(resumed.take_message(2, crate::Per::Minute, 59));
+        assert!(!resumed.take_message(2, crate::Per::Minute, 59));
+        assert!(other.take_message(2, crate::Per::Minute, 59));
+        assert!(resumed.take_message(2, crate::Per::Minute, 60));
+        assert!(!resumed.take_message(0, crate::Per::Minute, 120));
+    }
+
+    #[test]
     fn what_is_kept_with_a_connection_is_read_back() {
         let kept = Kept {
+            messages: None,
             id: "c".into(),
             params: vec![("room".into(), "a".into())],
             member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0, lifetime: 0 }),
@@ -2507,7 +2596,7 @@ mod tests {
         let member = read.member.unwrap();
         assert_eq!((member.created_ms, member.expires_ms, member.checked_ms), (5, 9, 7));
         // A connection without a session, and one the room's own check has ended
-        let guest = Kept { id: "c".into(), params: Vec::new(), member: None };
+        let guest = Kept { messages: None, id: "c".into(), params: Vec::new(), member: None };
         assert_eq!(serde_json::to_string(&guest).unwrap(), r#"{"id":"c","params":[]}"#);
         assert!(serde_json::from_str::<Kept>(r#"{"id":"c","params":[]}"#).unwrap().member.is_none());
         // The attachment saved before a notice or marker check starts a close.
@@ -2821,6 +2910,7 @@ mod tests {
 
     fn test_member(id: &str, session: &str, tag: &str, created_ms: u64, expires_ms: u64, checked_ms: u64) -> Kept {
         Kept {
+            messages: None,
             id: id.into(),
             params: Vec::new(),
             member: Some(KeptMember {
