@@ -104,6 +104,8 @@ jobs:
         with:
           tools: worker-build
           fhl: "true"
+          # Leave the immutable build cache key for jobs that compile Hermet.
+          build-cache: "false"
 
   test:
     name: cargo test and differential tests against a browser (V11)

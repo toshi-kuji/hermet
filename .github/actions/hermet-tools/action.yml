@@ -12,6 +12,10 @@ inputs:
     description: "Reuse tools and build outputs for CI checks. Set to false for builds that may be deployed."
     required: false
     default: "true"
+  build-cache:
+    description: "When caching is enabled, also restore and save Cargo sources and build outputs."
+    required: false
+    default: "true"
   fhl:
     description: "if true, also install fhl (a Markdown -> HTML CLI, called by the guide sample's render)"
     required: false
@@ -68,7 +72,7 @@ runs:
 
     # Deployment always gets a fresh CLI, regardless of the cache input.
     - name: Cache (build)
-      if: inputs.cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
+      if: inputs.cache == 'true' && inputs.build-cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
