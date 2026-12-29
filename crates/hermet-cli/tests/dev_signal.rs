@@ -118,7 +118,7 @@ conn.close()
     write_executable(
         &fake_workerd,
         r#"#!/usr/bin/env python3
-import http.server, os, re, signal, socketserver, sys
+import http.server, os, re, ssl, signal, socketserver, sys
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("workerd 2026-12-07")
@@ -147,7 +147,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length:
             self.rfile.read(length)
-        body = b"{}"
+        body = b"hermet dev\n" if self.path == "/whoami" else b"{}"
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -160,7 +160,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class LoopbackServer(socketserver.TCPServer):
     allow_reuse_address = True
 
-LoopbackServer(("127.0.0.1", port), Handler).serve_forever()
+adm = LoopbackServer(("127.0.0.1", port), Handler)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("admin-cert.pem", "admin-key.pem")
+adm.socket = tls.wrap_socket(adm.socket, server_side=True)
+adm.serve_forever()
 "#,
     );
 

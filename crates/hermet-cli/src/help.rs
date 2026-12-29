@@ -286,8 +286,9 @@ finished it, 1 when it was moved to the dead letter queue or dropped.
 
 Put -- before SQL or a value that starts with --.
 
-hermet dev leaves the way in (.hermet/dev/<name>/admin.json: a port on 127.0.0.1
-and a token, for this user only) while it runs."#;
+hermet dev leaves the way in (.hermet/dev/<name>/admin.json: an HTTPS port on
+127.0.0.1, a certificate and a token, for this user only) while it runs.
+After upgrading, stop and restart hermet dev with the same CLI."#;
 
 const DEPLOY: &str = r#"Usage: hermet deploy [options]
 

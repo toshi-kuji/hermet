@@ -117,7 +117,7 @@ local = B.startswith("http://127.0.0.1:")
 # On hermet dev (tests/local.sh, and CI) the session check must run: a missing admin.json is a failure, not a skip
 check("hermet dev's admin.json is there, for the session check", not local or os.path.isfile(admin_file), admin_file)
 if local and os.path.isfile(admin_file):
-    import json, urllib.request
+    import http.client, ssl
     with open(admin_file) as f:
         admin = json.load(f)
     with open(editor) as f:
@@ -126,8 +126,17 @@ if local and os.path.isfile(admin_file):
     parts = cookie_val.split(".")
     check("the editor's session cookie has its five parts (tag, session ID, key number, expiry, MAC)", len(parts) == 5, f"{len(parts)} parts")
     sid = parts[1] if len(parts) == 5 else ""
-    kv_req = urllib.request.Request(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/session:{sid}", headers={"x-hermet-dev-token": admin["token"]})
-    stored = json.loads(urllib.request.urlopen(kv_req, timeout=5).read().decode())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=admin["certificate"])
+    conn = http.client.HTTPSConnection("127.0.0.1", admin["port"], context=context, timeout=5)
+    try:
+        conn.request("GET", "/kv/SESSIONS/session:" + sid, headers={"x-hermet-dev-token": admin["token"]})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"session KV returned HTTP {response.status}")
+        stored = json.load(response)
+    finally:
+        conn.close()
     stored_values = dict(stored.get("values", []))
     check("the editor session stored in KV holds (editor) and never EDITOR_NAME", stored_values.get("name") == "(editor)" and EDITOR not in json.dumps(stored), str(stored))
 post_id = found.group(1) if found else "0"
