@@ -458,6 +458,8 @@ When the site does not compile, the error is the compiler's (`error[E…]`, with
 
 `examples/guide` renders natively, but it still uses fhl (v0.8.0) to convert the Markdown body. Put it on your PATH or point the `FHL` environment variable at the executable. (For CI, see `.github/actions/hermet-tools/action.yml`, which downloads the release binary and verifies its SHA-256.)
 
+**Testing with a script on `workers.dev`.** Cloudflare runs [Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev) on every request, including preview URLs. Some default `User-Agent` headers (for example, Python's `urllib`) can cause error 1010 before the Worker runs. There is no entry in the Worker's logs. Cloudflare recommends sending a `User-Agent` that identifies your program. The check is always on for `workers.dev`. If you need an exception, use a custom domain and a configuration rule that turns the check off only for the paths that need it.
+
 You verify the Worker's behavior after deploying. Deploy to a Worker separate from production (another mode) and open the workers.dev URL that is printed. For a site created with `hermet new`, add a mode `dev` with its own Worker name to `cloudflare.rs`:
 
 ```rust
