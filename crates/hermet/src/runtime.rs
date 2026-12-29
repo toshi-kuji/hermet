@@ -4794,7 +4794,7 @@ impl<Lc> Page<Lc> {
     /// GET and HEAD for the registered pattern share a count, including cache hits.
     /// Static Assets serve prerendered pages outside the Gate.
     pub fn limit(mut self, limit: crate::Limit) -> Self {
-        assert!(self.prerender.is_none(), "a prerendered page is served by Static Assets and cannot have a request limit");
+        assert!(self.prerender.is_none(), "Page::limit: {} is prerendered and served by Static Assets, so it cannot have a request limit", self.pattern.source());
         self.limits.push(limit);
         self
     }
@@ -11012,6 +11012,12 @@ mod tests {
         let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
         assert_eq!(out_lazy.as_ptr(), ptr_lazy);
         assert!(out_lazy.contains(LOADER) && out_lazy.contains(MAP), "{out_lazy}");
+    }
+
+    #[test]
+    #[should_panic(expected = "Page::limit: /about is prerendered")]
+    fn a_prerendered_page_names_its_path_when_given_a_limit() {
+        let _ = Page::at("/about", login_load).prerender().limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
     }
 
     #[test]
