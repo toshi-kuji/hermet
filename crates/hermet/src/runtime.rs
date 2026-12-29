@@ -3879,6 +3879,7 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 /// for a page whose `load` reads it (`context::Page<Lang>`), [`OnlyIn`](crate::OnlyIn) for one that says its languages
 /// (`.only_in(…)`), and [`Unlocalized`] for a page marked `.unlocalized()`, with the language type its `load` reads.
 pub struct Page<Lc = NoLocale> {
+    limits: Vec<crate::Limit>,
     pattern: Pattern,
     body: PageBody<Closed, Placed, Placed>,
     cache: CachePolicy,
@@ -4709,7 +4710,7 @@ where
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page<L::Locale> {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
+        Page { limits: Vec::new(), pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
             #[cfg(feature = "locales")]
@@ -4821,7 +4822,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
+        Page { limits: Vec::new(), pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
             #[cfg(feature = "locales")]
@@ -4859,6 +4860,15 @@ impl Page {
 }
 
 impl<Lc> Page<Lc> {
+    /// Limit requests at the Gate, before rendering or starting Server Islands.
+    /// GET and HEAD for the registered pattern share a count, including cache hits.
+    /// Static Assets serve prerendered pages outside the Gate.
+    pub fn limit(mut self, limit: crate::Limit) -> Self {
+        assert!(self.prerender.is_none(), "Page::limit: {} is prerendered and served by Static Assets, so it cannot have a request limit", self.pattern.source());
+        self.limits.push(limit);
+        self
+    }
+
     /// Without the feature `locales`: does not compile, and says how to turn the feature on.
     #[cfg(not(feature = "locales"))]
     #[doc(hidden)]
@@ -4900,6 +4910,7 @@ impl<Lc> Page<Lc> {
     /// is checked when the page is added, and what is left of it is `langs`.
     fn retyped<To>(self) -> Page<To> {
         Page {
+            limits: self.limits,
             pattern: self.pattern,
             body: self.body,
             cache: self.cache,
@@ -7902,7 +7913,7 @@ enum PageSessionNeed {
 }
 
 fn page_session_need(page: &Page, is_head: bool) -> PageSessionNeed {
-    if page.only_for.is_some() || page.redirect.is_some() || page.body.per_member {
+    if page.only_for.is_some() || page.redirect.is_some() || page.body.per_member || (page.access.is_none() && limits_by_client(&page.limits)) {
         PageSessionNeed::BeforeSharedRenderer
     } else if !is_head && !page.body.islands.is_empty() {
         PageSessionNeed::ForIslands
@@ -8373,6 +8384,15 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         }
     }
     let session_need = page_session_need(page, is_head);
+    // Keep session-free pages and parallel island loads on their normal path.
+    // Access supplies the client identity even when there is also a site session.
+    if !page.limits.is_empty() && !matches!(session_need, PageSessionNeed::BeforeSharedRenderer) {
+        let user = access.as_ref().map(|person| person.subject());
+        let ip = req.headers().get("cf-connecting-ip")?;
+        if let Some(refused) = refuse_by_limit(&env, "GET", &page.pattern.source(), &page.limits, user, ip.as_deref()).await? {
+            return Ok(refused);
+        }
+    }
 
     let (session_timing, shared_renderer_dur, mut shared_renderer_res, mut ready, mut fragments) = match session_need {
         PageSessionNeed::BeforeSharedRenderer => {
@@ -8410,6 +8430,14 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                         console_warn!("{path}: {} is not allowed", s.member.name());
                     }
                     return plain(403, "Forbidden");
+                }
+            }
+
+            if !page.limits.is_empty() {
+                let user = access.as_ref().map(|person| person.subject()).or_else(|| session.as_ref().map(|s| s.user.id.as_str()));
+                let ip = req.headers().get("cf-connecting-ip")?;
+                if let Some(refused) = refuse_by_limit(&env, "GET", &page.pattern.source(), &page.limits, user, ip.as_deref()).await? {
+                    return Ok(refused);
                 }
             }
 
@@ -11075,6 +11103,12 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "Page::limit: /about is prerendered")]
+    fn a_prerendered_page_names_its_path_when_given_a_limit() {
+        let _ = Page::at("/about", login_load).prerender().limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
+    }
+
+    #[test]
     fn page_session_need_classifies_public_island_head_and_protected_pages() {
         const REGULAR: Member = Member::new("regular");
 
@@ -11121,6 +11155,14 @@ mod tests {
         let public_with_islands = Page::at("/products/{id}", island_page_load).until_deploy();
         assert_eq!(page_session_need(&public_with_islands, false), PageSessionNeed::ForIslands);
         assert_eq!(page_session_need(&public_with_islands, true), PageSessionNeed::None);
+
+        let route = public_with_islands.limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
+        assert_eq!(page_session_need(&route, false), PageSessionNeed::ForIslands);
+        assert_eq!(page_session_need(&route, true), PageSessionNeed::None);
+        let client = route.limit(crate::Limit::exact("DB", 1, crate::Per::Hour).per_client()).retyped::<NoLocale>();
+        assert_eq!(client.limits.len(), 2);
+        assert_eq!(page_session_need(&client, false), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(page_session_need(&client, true), PageSessionNeed::BeforeSharedRenderer);
 
         // Protected page (only_for): always needs session before Shared Renderer (GET and HEAD)
         let only_for_page = Page::at("/members", login_load).until_deploy().only_for([REGULAR]);

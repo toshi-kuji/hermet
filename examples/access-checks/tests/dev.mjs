@@ -89,6 +89,16 @@ try {
   is("a page that asks for both, and its Server Islands", [both.status, parts(both.text).said], [200, [clerk.join(" "), clerk.join(" ")]]);
   is("a form that asks for both", [(await note("/staff/editors/note")).status, (await note("/staff/editors/note", one)).headers.get("location")], [401, `/noted?who=${clerk[0]}&note=a`]);
   is("each API reads its own", [(await get("/staff/me.json", one)).text, (await get("/member/me.json", one)).text], [JSON.stringify(clerk), '"u-1"']);
+  const desk = "/staff/limited-desk";
+  const visits = [];
+  for (const who of [{}, one, two, {}]) visits.push(await get(desk, who));
+  is("a cached page counts once per visit before starting its islands", visits.map((v) => v.status), [200, 200, 200, 429]);
+  is("no island output on refusal", visits[3].text, "Too Many Requests");
+  const dynamic = [];
+  for (const [id, method] of [["a", "GET"], ["a", "HEAD"], ["b", "GET"], ["c", "GET"]]) {
+    dynamic.push((await fetch(base + "/limited-page/" + id, { method })).status);
+  }
+  is("HEAD and GET share one count across path values", dynamic, [200, 200, 200, 429]);
   const counted = [];
   for (const who of [{}, one, two, {}, one]) counted.push((await get("/staff/limited.json", who)).status);
   is("a limit per client counts the person of Access, whatever session is beside it", counted, [200, 200, 200, 429, 429]);
