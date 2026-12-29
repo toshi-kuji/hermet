@@ -48,6 +48,7 @@ export default { async fetch(request) {
   if (url.pathname === "/asked") return new Response(String(asked));
   if (request.url !== "${TEAM}/cdn-cgi/access/certs") return new Response("not here", { status: 404 });
   asked++;
+  if (how === "delayed") await new Promise((r) => setTimeout(r, 1500));
   if (how === "slow") await new Promise((r) => setTimeout(r, 8000));
   if (how === "error") throw new Error("the keys are down");
   if (how === "redirect") return Response.redirect("https://elsewhere.invalid/", 302);
