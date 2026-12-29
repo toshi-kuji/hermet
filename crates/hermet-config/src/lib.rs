@@ -347,7 +347,8 @@ pub mod bindings {
     }
     /// A Durable Object binding: the objects of one class this Worker exports. `export_name`, the class's name, is
     /// required, and the class is declared in [`crate::Worker::exports`] with its storage.
-    /// `bindings.durableObject({ exportName })` at Cloudflare. A class of another Worker is not in Hermet.
+    /// Cloudflare uses `bindings.durableObject({ worker, exportName })` for another Worker's class and
+    /// recommends `ctx.exports` for local classes. Hermet binds only local classes, so there is no `worker` setting.
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct DurableObjectBinding {
         pub(crate) export_name: Option<String>,
