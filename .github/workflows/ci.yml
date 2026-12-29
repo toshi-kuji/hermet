@@ -83,13 +83,28 @@ env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: 1.63.0
 
-# Which jobs run on a push to main: only `test`. The others (`guide`, `samples`, `browser`, `generator`, `deploy_mock`)
+# Which jobs run on a push to main: `test` and the tool cache warmup. The others (`guide`, `samples`, `browser`, `generator`, `deploy_mock`)
 # ran on the pull request that was merged, and run on manual runs (workflow_dispatch). `test` runs again on main because a pull request was checked against main as it
 # was at its last run (a pull request run checks the merge of the branch into main, refs/pull/<n>/merge): what main got
 # after that has not been checked together with it.
 # (The split dates from 2026-11-26, when the repository was private and the jobs counted against a monthly allowance.
 # The repository is public now and that reason is gone; the split stays because the pull request has run the rest.)
 jobs:
+  # Pull requests can restore caches from the default branch, but not from one another.
+  tools:
+    name: Populate CI tool caches on main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+        with:
+          tools: worker-build
+          fhl: "true"
+
   test:
     name: cargo test and differential tests against a browser (V11)
     runs-on: ubuntu-latest
