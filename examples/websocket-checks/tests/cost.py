@@ -68,9 +68,7 @@ def counts(user):
     return json.loads(post("/record-counts", {"user": user})[1])
 def keys(prefix=""):
     """The keys of the local session KV under a prefix (through the admin port of hermet dev)."""
-    with open(os.path.join(SITE, ".hermet", "dev", "default", "admin.json")) as f:
-        admin = json.load(f)
-    listed = curl(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/?prefix=" + urllib.parse.quote(prefix), "-H", f"x-hermet-dev-token: {admin['token']}")
+    listed = session_kv("default", "?prefix=" + urllib.parse.quote(prefix))
     return [key["name"] for key in json.loads(listed)["keys"]]
 
 def settle(user, calls, wait=15):

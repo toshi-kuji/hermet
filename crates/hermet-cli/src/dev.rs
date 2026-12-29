@@ -32,7 +32,7 @@
 //!
 //! `hermet dev d1 <BINDING> <SQL> | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list`, `hermet dev r2 <BINDING>
 //! get|put|delete|list`, `hermet dev cron` and `hermet dev queue <CONSUMER> '<JSON>'` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, run its scheduled job, and put a message into a queue it receives from, from another terminal. The running one leaves where its admin port is
-//! (127.0.0.1, with a token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
+//! (HTTPS on 127.0.0.1, with a per-run certificate and token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
 //! written once the site is ready (after the migrations), removed when the run ends.
 //!
 //! Not in this version (the command stops and says so, before anything is built): public-file
@@ -44,7 +44,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    hash::{BuildHasher, Hasher},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, ExitCode},
@@ -59,6 +58,11 @@ use crate::{
     json::Json,
     workerd, Args,
 };
+
+mod admin;
+mod private;
+use admin::AdminFile;
+use private::write_private;
 
 const ENTRY_JS: &str = include_str!("dev/entry.js");
 const FRONT_JS: &str = include_str!("dev/front.js");
@@ -391,7 +395,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     Ok(format!(
         "# Written by hermet dev. Do not edit: it is written again at every start.\n\
 using Workerd = import \"/workerd/workerd.capnp\";\n\n\
-const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n{extensions});\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, https = (tlsOptions = (keypair = (privateKey = embed \"admin-key.pem\", certificateChain = embed \"admin-cert.pem\"))), service = \"admin\"),\n  ],\n{extensions});\n\n\
 const front :Workerd.Worker = (\n  {front},\n  bindings = [\n{front_bindings}  ],\n);\n\n\
 const admin :Workerd.Worker = (\n  {admin_worker},\n  bindings = [\n{admin_bindings}  ],\n);\n\n\
 const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n{site_outbound}{site_classes});\n",
@@ -409,15 +413,11 @@ fn entry_js(main_module: &str) -> String {
     ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}")).replace("__MANIFEST_CHECK_PATH__", hermet_syntax::MANIFEST_CHECK_PATH).replace("__MANIFEST_CHECK_ACCESS_HEADER__", hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER)
 }
 
-/// A token for the admin door, from the randomness the standard library seeds its hash maps with (no extra dependency).
-fn token() -> String {
-    (0..4u64)
-        .map(|i| {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u64(i);
-            format!("{:016x}", h.finish())
-        })
-        .collect()
+/// A new token for each launch, including each watch restart.
+fn token() -> std::io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The names bound in the resolved configuration under `kind` (`d1_databases`, `kv_namespaces`, `r2_buckets`).
@@ -521,7 +521,7 @@ impl Admin {
 
     /// `post` that gives up after `wait`: for the requests that carry no file (is it up, the ready signal).
     fn post_within(&self, path: &str, body: String, wait: Duration) -> Result<(u16, String), String> {
-        let response = self.client.post(format!("{}{path}", self.base)).timeout(wait).header("x-hermet-dev-token", &self.token).header("content-type", "application/json").body(body).send().map_err(|e| crate::api::chain(&e))?;
+        let response = self.request(reqwest::Method::POST, path, wait).header("content-type", "application/json").body(body).send().map_err(|e| crate::api::chain(&e))?;
         let status = response.status().as_u16();
         Ok((status, response.text().map_err(|e| crate::api::chain(&e))?))
     }
@@ -741,24 +741,6 @@ fn local_session_key(state: &Path) -> Result<String, String> {
     Ok(key)
 }
 
-/// Writes a file only this user can read (0600 on Unix): `config.capnp` holds the token and the values of `.dev.vars`,
-/// `admin.json` the token.
-fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.mode(0o600);
-        // A file left by an earlier version may be readable by others: the mode above applies only when it is created
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        }
-    }
-    use std::io::Write;
-    options.open(path)?.write_all(content.as_bytes())
-}
-
 /// A KV key as one path segment: everything but unreserved characters as `%XX` of its UTF-8 bytes.
 pub(crate) fn path_segment(key: &str) -> String {
     key.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -879,20 +861,13 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
         println!("Failed: {}", not_running());
         return Ok(ExitCode::from(1));
     };
-    let json = Json::parse(&text).ok_or_else(|| format!("cannot read {}", file.display()))?;
-    let port = json.get("port").and_then(|p| match p {
-        Json::Int(n) if (1..=65535).contains(n) => Some(*n as u16),
-        _ => None,
-    });
-    let (Some(port), Some(token)) = (port, json.get("token").and_then(Json::str)) else {
-        return Err(format!("cannot read {}", file.display()));
-    };
+    let admin = Admin::read(&text)?;
     // Ten minutes for what carries a file (an SQL file, an object, a value from a file): it can be large. Fifteen for
     // the scheduled job, which answers when it has ended. One minute for the rest (a statement, a key, a list)
     let carries_file = sql_file.is_some() || from_file.is_some() || (kind == "r2" && matches!(words.get(1), Some(&"get")));
-    let client = reqwest::blocking::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).timeout(if kind == "cron" || kind == "queue" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT }).build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
+    let wait = if kind == "cron" || kind == "queue" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT };
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut request = client.request(method.clone(), format!("http://127.0.0.1:{port}{path}")).header("x-hermet-dev-token", token);
+    let mut request = admin.request(method.clone(), &path, wait);
     if let Some(kind_of) = &content_type {
         request = request.header("x-object-content-type", kind_of);
     }
@@ -901,9 +876,9 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     }
     let response = match request.send() {
         Ok(r) => r,
-        // admin.json was left by a hermet dev that is gone
+        // A stopped server or a different TLS identity. Never try plaintext.
         Err(e) if e.is_connect() => {
-            println!("Failed: {}", not_running());
+            println!("Failed: {} or its certificate changed. Stop and restart hermet dev for mode {mode}", not_running());
             return Ok(ExitCode::from(1));
         }
         Err(e) => return Err(crate::api::chain(&e)),
@@ -983,30 +958,6 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
-/// The admin port of the hermet dev that `admin.json` names, if that run is still there: its door takes the token of
-/// the file and says what it is. A file left by a run that was killed names a port nobody answers on, one that refuses
-/// the token, or one that another program holds by now (whatever that program answers, it does not say `hermet dev`).
-fn running(admin_file: &Path) -> Option<u16> {
-    let json = Json::parse(&fs::read_to_string(admin_file).ok()?)?;
-    let port = match json.get("port")? {
-        Json::Int(n) if (1..=65535).contains(n) => *n as u16,
-        _ => return None,
-    };
-    let token = json.get("token").and_then(Json::str)?;
-    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().ok()?;
-    let answer = client.post(format!("http://127.0.0.1:{port}/whoami")).header("x-hermet-dev-token", token).send().ok()?;
-    (answer.status().as_u16() == 200 && answer.text().ok()?.trim() == "hermet dev").then_some(port)
-}
-
-/// `admin.json` of this run: removed when the run ends, whichever way it ends.
-struct AdminFile(PathBuf);
-
-impl Drop for AdminFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return store(kind, rest);
@@ -1043,6 +994,13 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
         return Err(format!("dev: --watch {}: no such file or folder", missing.display()));
     }
+    let _lock = match admin::lock_mode(&site.dir, site.env.as_deref().unwrap_or("default")) {
+        Ok(lock) => lock,
+        Err(why) => {
+            println!("Failed: {}. Nothing was started", hermet_syntax::display_text(&why));
+            return Ok(ExitCode::from(1));
+        }
+    };
     let mut roots = vec![site.dir.clone()];
     roots.extend(watch);
     // Looked at before the first build: a file saved while it runs is a change to build
@@ -1483,12 +1441,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let admin_port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("cannot find a free local port ({e})"))?.port();
 
-    // One hermet dev per mode: a second one would run in the same folder, on the same storage, and take away the
-    // first one's admin.json (--fresh would empty the storage under it)
-    if let Some(port) = running(&folder.join(ADMIN_FILE)) {
-        println!("Failed: a hermet dev is already running for mode {mode} here (its admin port is {port}). Stop it first, or run the other one with another --mode. {STOPPED}");
-        return Ok(Launched::No);
-    }
+    admin::check_previous(&folder.join(ADMIN_FILE))?;
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }
@@ -1525,11 +1478,11 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
-    let token = token();
+    let token = token().map_err(io("cannot create the local admin token".to_string()))?;
     let plan = Plan {
         port,
         admin_port,
-        token: token.clone(),
+        token,
         compatibility_date: me.table.get("compatibility_date").and_then(|v| v.as_str()).ok_or("compatibility_date is not set")?.to_string(),
         compatibility_flags: me.table.get("compatibility_flags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         modules: modules.keys().cloned().collect(),
@@ -1551,19 +1504,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         objects: objects.clone(),
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
-    // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
-    // removed now; this run's is written once the site is ready, and removed however this run ends
-    let admin_file = AdminFile(folder.join(ADMIN_FILE));
-    let _ = fs::remove_file(&admin_file.0);
-    let admin_text = format!("{{\"port\":{admin_port},\"token\":{},\"pid\":{}}}\n", json_string(&plan.token), std::process::id());
-
+    let (startup_files, admin, admin_text) = admin::StartupFiles::prepare(&folder, admin_port, &plan.token)?;
     let mut child = start(&bin, &folder)?;
-    let admin = Admin {
-        // The wait is set per request (post, post_within)
-        client: reqwest::blocking::Client::builder().no_proxy().build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?,
-        base: format!("http://127.0.0.1:{admin_port}"),
-        token,
-    };
     let stop = |child: &mut Child, why: String| {
         // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
         forget_child();
@@ -1572,10 +1514,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("Failed: {}. The local server was stopped", hermet_syntax::display_text(&why));
         Ok(Launched::No)
     };
-    // Up when the admin door answers (any answer: this request names no database)
+    // Only proceed after this launch answers over its own authenticated connection.
     let began = Instant::now();
     // Each try gives up after 2 seconds: a port that takes the connection and never answers must not outlast the 30
-    while admin.post_within("/", String::new(), Duration::from_secs(2)).is_err() {
+    while !matches!(admin.post_within("/whoami", String::new(), Duration::from_secs(2)), Ok((200, body)) if body.trim() == "hermet dev") {
         if let Some(status) = child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
             forget_child();
             println!("Failed: workerd stopped while starting ({status}); its message is above");
@@ -1585,6 +1527,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
             return stop(&mut child, "workerd did not answer within 30 seconds".to_string());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Err(e) = startup_files.finish() {
+        return stop(&mut child, format!("cannot remove the local TLS files ({e})"));
     }
     let mut lines: BTreeMap<&str, String> = BTreeMap::new();
     for binding in &d1_names {
@@ -1607,9 +1552,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Err(why) => return stop(&mut child, format!("the local server did not take the ready signal ({why})")),
     };
     // Only now can hermet dev d1, kv, r2 and cron find this run: not while the tables were being made
-    if let Err(e) = write_private(&admin_file.0, &admin_text) {
-        return stop(&mut child, format!("cannot write {} ({e})", admin_file.0.display()));
-    }
+    let admin_file = match AdminFile::publish(folder.join(ADMIN_FILE), admin_text) {
+        Ok(file) => file,
+        Err(why) => return stop(&mut child, why),
+    };
     println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
     for binding in &d1_names {
         println!("  D1 {binding}: local ({})", lines[binding.as_str()]);
@@ -1942,7 +1888,7 @@ mod tests {
         let text = config(&plan()).unwrap();
         // Both sockets are on 127.0.0.1 only; the site is reached through the front
         assert!(text.contains("(name = \"http\", address = \"127.0.0.1:8787\", http = (), service = \"front\")"));
-        assert!(text.contains("(name = \"admin\", address = \"127.0.0.1:40000\", http = (), service = \"admin\")"));
+        assert!(text.contains("(name = \"admin\", address = \"127.0.0.1:40000\", https = (tlsOptions = (keypair = (privateKey = embed \"admin-key.pem\", certificateChain = embed \"admin-cert.pem\"))), service = \"admin\")"));
         assert!(!text.contains("\"*:"));
         // The Worker's files, under worker/, by kind
         assert!(text.contains("(name = \"worker/index.js\", esModule = embed \"worker/index.js\")"));
@@ -2131,37 +2077,6 @@ mod tests {
         assert!(run("d1", &["DB", "--", "-- a comment", "extra"]).starts_with("usage:"));
     }
 
-    /// Whether a hermet dev is running, from the `admin.json` it left (review of 03e2119): only a door that says it is
-    /// hermet dev's counts. Another program that took the port of a run that was killed is not one, whatever it answers.
-    #[test]
-    fn only_a_door_that_says_hermet_dev_is_a_running_one() {
-        use std::io::{Read, Write};
-        let folder = std::env::temp_dir().join(format!("hermet-dev-running-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let file = folder.join(ADMIN_FILE);
-        for (status, body, expected) in [("200 OK", "hermet dev\n", true), ("200 OK", "something else\n", false), ("404 Not Found", "not found\n", false), ("405 Method Not Allowed", "", false), ("403 Forbidden", "forbidden\n", false)] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
-            });
-            fs::write(&file, format!("{{\"port\":{port},\"token\":\"t\",\"pid\":1}}\n")).unwrap();
-            assert_eq!(running(&file), expected.then_some(port), "{status} {body:?}");
-            server.join().unwrap();
-        }
-        // Nobody on the port, a file that is not JSON, no file
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        fs::write(&file, format!("{{\"port\":{free},\"token\":\"t\"}}")).unwrap();
-        assert_eq!(running(&file), None);
-        fs::write(&file, "not json").unwrap();
-        assert_eq!(running(&file), None);
-        fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(running(&file), None);
-    }
-
     #[test]
     fn kv_keys_as_path_segments() {
         assert_eq!(path_segment("session:abc-DEF_1.2~"), "session%3Aabc-DEF_1.2~");
@@ -2172,7 +2087,7 @@ mod tests {
     #[test]
     fn only_the_mode_and_its_storage_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("hermet-dev-storage-{}", token()));
+        let root = std::env::temp_dir().join(format!("hermet-dev-storage-{}", token().unwrap()));
         let hermet = root.join(".hermet");
         let dev = hermet.join("dev");
         let folder = dev.join("default");
@@ -2210,7 +2125,7 @@ mod tests {
     #[test]
     fn linked_storage_must_already_be_private() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let root = std::env::temp_dir().join(format!("hermet-dev-link-{}", token()));
+        let root = std::env::temp_dir().join(format!("hermet-dev-link-{}", token().unwrap()));
         let folder = root.join("default");
         let other = root.join("other");
         fs::create_dir_all(&folder).unwrap();
@@ -2235,7 +2150,7 @@ mod tests {
     #[test]
     fn a_broken_link_or_a_link_to_a_file_stops_startup_even_for_unused_mail() {
         use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("hermet-dev-mail-link-{}", token()));
+        let root = std::env::temp_dir().join(format!("hermet-dev-mail-link-{}", token().unwrap()));
         let folder = root.join("default");
         let target = root.join("missing");
         fs::create_dir_all(&folder).unwrap();
@@ -2270,7 +2185,7 @@ mod tests {
     /// does not hold a key
     #[test]
     fn the_local_session_key_is_kept_in_the_state_folder() {
-        let state = std::env::temp_dir().join(format!("hermet-dev-session-key-{}-{}", std::process::id(), token()));
+        let state = std::env::temp_dir().join(format!("hermet-dev-session-key-{}-{}", std::process::id(), token().unwrap()));
         fs::create_dir_all(&state).unwrap();
         let first = local_session_key(&state).unwrap();
         assert!(hermet_syntax::session_key_value_ok(&first));
@@ -2295,7 +2210,7 @@ mod tests {
 
     #[test]
     fn tokens_differ() {
-        let (a, b) = (token(), token());
+        let (a, b) = (token().unwrap(), token().unwrap());
         assert!(a.len() == 64 && a != b);
     }
 

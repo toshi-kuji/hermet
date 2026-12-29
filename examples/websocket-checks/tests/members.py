@@ -72,12 +72,10 @@ def login_with(user, cookie=None, **more):
     return int(head.split()[1]), answer, (found.group(1) if found else None)
 def stored_sessions(mode="default"):
     """The keys of the sessions the local session KV holds (through the admin port of hermet dev)."""
-    with open(os.path.join(SITE, ".hermet", "dev", mode, "admin.json")) as f:
-        admin = json.load(f)
     keys, cursor = set(), None
     while True:
         query = "prefix=session:" + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else "")
-        page = json.loads(curl(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/?{query}", "-H", f"x-hermet-dev-token: {admin['token']}"))
+        page = json.loads(session_kv(mode, "?" + query))
         keys.update(key["name"] for key in page["keys"])
         cursor = page.get("cursor")
         if page.get("list_complete", True) or not cursor:
