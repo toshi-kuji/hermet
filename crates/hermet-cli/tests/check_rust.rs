@@ -109,17 +109,19 @@ impl Drop for Site {
 fn check_and_build_name_the_crate_held_back_by_the_lockfile() {
     let site = Site::new("locked", CLOUDFLARE_RS);
     let package = |name: &str, version: &str| format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n[workspace]\n");
-    for (dir, name, version) in [("old", "hermet-test-shared", "1.0.0"), ("new", "hermet-test-shared", "1.1.0"), ("helper", "helper", "1.0.0")] {
+    for (dir, name, version) in [("old", "hermet-test-shared", "1.0.0"), ("other", "hermet-test-shared", "2.0.0"), ("new", "hermet-test-shared", "1.1.0"), ("helper", "helper", "1.0.0")] {
         fs::create_dir_all(site.0.join(dir).join("src")).unwrap();
         site.write(&format!("{dir}/Cargo.toml"), &package(name, version));
         site.write(&format!("{dir}/src/lib.rs"), "");
     }
-    let manifest = package("site", "1.0.0") + r#"exclude = ["old", "new", "helper"]
+    let manifest = package("site", "1.0.0") + r#"exclude = ["old", "new", "other", "helper"]
 [dependencies]
 hermet-test-shared = "1"
+second = { package = "hermet-test-shared", version = "2" }
 helper = { path = "helper" }
 [patch.crates-io]
 hermet-test-shared = { path = "old" }
+other = { package = "hermet-test-shared", path = "other" }
 "#;
     site.write("Cargo.toml", &manifest);
     let cargo = |args: &[&str]| Command::new("cargo").args(args).arg("--offline").current_dir(&site.0).status().unwrap();
@@ -130,9 +132,9 @@ hermet-test-shared = { path = "old" }
         let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).env("CARGO_NET_OFFLINE", "true").current_dir(&site.0).output().unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(!out.status.success() && stderr.contains("failed to select a version"), "{stdout}\n{stderr}");
-        assert!(stdout.contains("cargo update -p hermet-test-shared"), "{stdout}\n{stderr}");
+        assert!(stdout.contains("cargo update -p hermet-test-shared@1.0.0"), "{stdout}\n{stderr}");
     }
-    assert!(cargo(&["update", "-p", "hermet-test-shared"]).success());
+    assert!(cargo(&["update", "-p", "hermet-test-shared@1.0.0"]).success());
 }
 
 /// A mistake the site checks find without the configuration and without compiling: component CSS that does not start from

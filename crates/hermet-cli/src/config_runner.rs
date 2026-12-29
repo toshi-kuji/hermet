@@ -20,7 +20,7 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -129,24 +129,46 @@ fn hermet_config_dir(site: &Path) -> Result<PathBuf, String> {
     site_crates(site).map(|c| c.config_dir).map_err(|(_, e)| e)
 }
 
+/// Show Cargo's progress even while it waits for a lock or a download. Drain stdout concurrently
+/// so a large dependency graph cannot fill the other pipe and block Cargo.
+fn metadata_output(cargo: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    let mut child = cargo.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let messages = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut copy = Vec::new();
+        let mut buf = [0; 8192];
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => return Ok(copy),
+                Ok(n) => {
+                    let _ = std::io::stderr().write_all(&buf[..n]);
+                    copy.extend_from_slice(&buf[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    });
+    let mut output = child.wait_with_output()?;
+    output.stderr = messages.join().map_err(|_| std::io::Error::other("Cargo stderr reader stopped"))??;
+    Ok(output)
+}
+
 /// What the site's build script is built with ([`SiteCrates`]). When `hermet-config` cannot be told (the error), the
 /// `hermet-build` found is still returned with it, if `cargo metadata` could be read.
 fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> {
-    let output = credentials::command("cargo")
+    let output = metadata_output(credentials::command("cargo")
         // --filter-platform: only the dependencies that are active for this machine. A build script (and what it links) is
         // built for the machine doing the build, so a dependency under [target.'cfg(windows)'.build-dependencies] counts
         // only on Windows. Cargo evaluates the cfg expressions; without the filter every target's dependencies are listed
         .args(["metadata", "--format-version", "1", "--filter-platform", env!("HERMET_HOST_TARGET")])
         .current_dir(site)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| (None, hermet_build::cargo_start_problem("read the site's dependencies (cargo metadata)", &e)))?;
-    // Keep Cargo's own messages on stderr, including warnings from successful runs and when check prints JSON.
-    let _ = std::io::stderr().write_all(&output.stderr);
     if !output.status.success() {
         let mut reason = format!("cargo metadata failed in {} ({})", site.display(), output.status);
-        if let Some(name) = locked_conflict(&String::from_utf8_lossy(&output.stderr)) {
-            reason.push_str(&format!(". Cargo.lock holds {name} at a conflicting version. In the site folder, try: cargo update -p {name}"));
+        if let Some((name, version)) = locked_conflict(&String::from_utf8_lossy(&output.stderr)) {
+            reason.push_str(&format!(". Cargo.lock holds {name} at {version}. In the site folder, try: cargo update -p {name}@{version}"));
         }
         return Err((None, reason));
     }
@@ -163,7 +185,7 @@ fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> 
 
 /// Cargo has no structured diagnostic for this resolver error. Only suggest a targeted update when the
 /// previously selected version of the same crate is locked. An incompatible requirement alone is different.
-fn locked_conflict(stderr: &str) -> Option<&str> {
+fn locked_conflict(stderr: &str) -> Option<(&str, &str)> {
     let mut lines = stderr.lines().map(str::trim);
     // With CARGO_TERM_COLOR=always the word "error" carries ANSI color codes.
     let (_, crate_message) = lines.find_map(|line| line.split_once(": failed to select a version for `"))?;
@@ -174,8 +196,16 @@ fn locked_conflict(stderr: &str) -> Option<&str> {
     }
     let selected = lines.find_map(|line| line.strip_prefix("previously selected package `"))?;
     let version = selected.strip_prefix(name)?.strip_prefix(" v")?.split(['`', ' ']).next()?;
+    if !version.starts_with(|c: char| c.is_ascii_digit()) || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
+        return None;
+    }
     let via = lines.next()?.strip_prefix("... which satisfies dependency `")?;
-    (via.starts_with(&format!("{name} = ")) && via.contains(&format!("(locked to {version})"))).then_some(name)
+    let (requirement, rest) = via.strip_prefix(name)?.strip_prefix(" = \"")?.split_once("\"` ")?;
+    // Updating the lockfile cannot change an exact requirement in Cargo.toml.
+    if requirement.split(',').any(|part| part.trim().starts_with('=')) {
+        return None;
+    }
+    rest.starts_with(&format!("(locked to {version})")).then_some((name, version))
 }
 
 /// `Cargo.lock` of the workspace root Cargo named, as a path relative to the site folder: `Cargo.lock` when the site is the
@@ -299,14 +329,16 @@ mod tests {
     #[test]
     fn only_a_locked_version_of_the_conflicting_crate_gets_an_update_hint() {
         let error = "error: failed to select a version for `serde_json`.\n  previously selected package `serde_json v1.0.140`\n    ... which satisfies dependency `serde_json = \"^1\"` (locked to 1.0.140) of package `site v0.1.0`";
-        assert_eq!(locked_conflict(error), Some("serde_json"));
-        assert_eq!(locked_conflict(&error.replace("error:", "\x1b[91merror\x1b[0m:")), Some("serde_json"));
-        assert_eq!(locked_conflict(&error.replace("serde_json", "some-crate")), Some("some-crate"));
+        assert_eq!(locked_conflict(error), Some(("serde_json", "1.0.140")));
+        assert_eq!(locked_conflict(&error.replace("error:", "\x1b[91merror\x1b[0m:")), Some(("serde_json", "1.0.140")));
+        assert_eq!(locked_conflict(&error.replace("serde_json", "some-crate")), Some(("some-crate", "1.0.140")));
         assert_eq!(locked_conflict(&error.replace(" (locked to 1.0.140)", "")), None);
         assert_eq!(locked_conflict(&error.replace("locked to 1.0.140", "locked to 1.0.142")), None);
         assert_eq!(locked_conflict(&error.replacen("serde_json", "different", 1)), None);
         assert_eq!(locked_conflict(&error.replace("serde_json", "--all")), None);
         assert_eq!(locked_conflict(&error.replace("serde_json", "a;b")), None);
+        assert_eq!(locked_conflict(&error.replace("^1", "=1.0.140")), None);
+        assert_eq!(locked_conflict(&error.replace("1.0.140", "1.0.140;x")), None);
         assert_eq!(locked_conflict("error: failed to download a package"), None);
     }
 
