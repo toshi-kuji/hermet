@@ -1,3 +1,5 @@
+# For the existing sample, scope Workers Editor to hermet-law. Change the scope when copying the site.
+# Review the CLI, locked dependencies and cloudflare.rs before deploying. See docs/ci-examples/README.md.
 # Deploys the law sample (examples/law) to the production Worker (manual runs only).
 # Also uploads the public files (fonts and images in static/; plan 11.2).
 # Public file uploads do not get through from the work environment (the proxy replaces Authorization), so it deploys from here.

@@ -18,7 +18,11 @@ any secrets. A workflow that names a missing environment can create it with no r
 
 Use a crates.io token scoped to publishing `hermet-syntax`, `hermet-config`, `hermet-build`
 and `hermet-cli`. For Cloudflare, scope the token to updating the existing `hermet-website`
-Worker. The deployment leaves its domain assignment in place. Keep `CLOUDFLARE_ACCOUNT_ID`
+Worker. Select **Workers Editor** and restrict the resource to that Worker in
+[Cloudflare's permission policy](https://developers.cloudflare.com/workers/authorization/workers/).
+The deployment leaves its domain assignment in place, so it needs no route changes.
+The deploy job runs the pinned CLI and evaluates `cloudflare.rs`. Review changes to
+that configuration, the CLI and its locked dependencies before deployment. Keep `CLOUDFLARE_ACCOUNT_ID`
 as a repository variable.
 
 Keep the two new names exclusive to their environments. GitHub can resolve a missing

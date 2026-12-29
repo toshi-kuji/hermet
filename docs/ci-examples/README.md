@@ -19,6 +19,21 @@ Only the steps that call Cloudflare receive the API token. Neither job restores 
    Set `CLOUDFLARE_ACCOUNT_ID` as a repository variable.
 4. Copy the staging script as described below, review the workflow and run it manually on `main`.
 
+## Limit deployment permissions
+
+For an existing Worker, select **Workers Editor** and restrict the resource to the
+Worker named by the selected mode in `cloudflare.rs`. See [Cloudflare Workers
+permissions](https://developers.cloudflare.com/workers/authorization/workers/).
+Provision a new Worker separately before assigning a Worker-specific token.
+Grant additional permissions only for the resources the workflow actually uses,
+such as its D1 migration checks. Changing routes or custom domains also requires
+Workers Routes Write on the affected zones.
+
+If you copy several workflows into one repository, give each Worker its own
+environment or secret name and update the workflow references accordingly.
+Review the pinned CLI, its locked dependencies and the site's configuration.
+The deployment job runs the CLI and evaluates `cloudflare.rs` even with `--no-build`.
+
 ## Transfer the build
 
 Copy [stage-deploy.py](../../.github/scripts/stage-deploy.py) to `.github/scripts/` too. The deploy job downloads
