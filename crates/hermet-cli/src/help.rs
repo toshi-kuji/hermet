@@ -289,7 +289,24 @@ Put -- before SQL or a value that starts with --.
 hermet dev leaves the way in (.hermet/dev/<name>/admin.json: a port on 127.0.0.1
 and a token, for this user only) while it runs."#;
 
-const DEPLOY: &str = r#"Usage: hermet deploy [options]
+macro_rules! with_auth {
+    ($command:literal) => {
+        concat!($command, r#"
+
+Cloudflare API token (choose one):
+  CLOUDFLARE_API_TOKEN    Environment variable (default)
+  --token-prompt          Read the terminal without echo. Leave stdin alone.
+  --token-helper <path>   Run a trusted executable outside the site by absolute
+                          path, in its own folder. Print only the token, close
+                          stdout and exit within 10 seconds.
+
+Both options request the token after local checks. Unset CLOUDFLARE_API_TOKEN
+and CF_API_TOKEN first. The account comes from Config::account_id, then
+CLOUDFLARE_ACCOUNT_ID, then the single account visible to the token."#)
+    };
+}
+
+const DEPLOY: &str = with_auth!(r#"Usage: hermet deploy [options]
 
 Run the checks of check --deploy, build, and deploy the Worker of one mode
 through the Cloudflare REST API.
@@ -303,7 +320,11 @@ Options:
 artifacts (the folder of main and .hermet/public) after the same checks. They
 must be what hermet build (or a deploy that built) left: the build record must
 be there and match the mode, its configuration, the Worker's files and the
-public files, or no API is called.
+public files, or no API is called. This still evaluates cloudflare.rs.
+
+With --token-prompt or --token-helper, the build and artifact checks finish
+before the account is chosen. With an environment token and a build, the
+account is chosen before the build.
 
 Durable Objects: the classes are created, renamed and deleted by Cloudflare from
 what cloudflare.rs declares (Worker::exports). The deploy prints what was done
@@ -313,14 +334,9 @@ removes the class's objects and their data.
 Session keys: a Worker that has no session key gets its first one with the
 upload: 32 random bytes made here, set as the secret HERMET_SESSION_KEY_1 and
 written nowhere else. The cookies of sessions are signed with it. A Worker that
-has one keeps it: no deploy changes or replaces a session key.
+has one keeps it: no deploy changes or replaces a session key."#);
 
-Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
-Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
-variable, then the single account visible to the token (the same order as
-Wrangler)."#;
-
-const SECRET_PUT: &str = r#"Usage: hermet secret put <KEY> [options]
+const SECRET_PUT: &str = with_auth!(r#"Usage: hermet secret put <KEY> [options]
 
 Set one secret on the Worker of one mode. The value is read from standard input.
 Deploy first.
@@ -330,14 +346,9 @@ Options:
   --dir <folder>  Site folder (default: the current folder)
 
 The names of Hermet's session keys (HERMET_SESSION_KEY_<number>) are refused:
-those are made by deploy and session-key add.
+those are made by deploy and session-key add."#);
 
-Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
-Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
-variable, then the single account visible to the token (the same order as
-Wrangler)."#;
-
-const SESSION_KEY: &str = r#"Usage: hermet session-key add [options]
+const SESSION_KEY: &str = with_auth!(r#"Usage: hermet session-key add [options]
        hermet session-key remove <number> [options]
 
 Change the key used to sign session cookies. No manual deploy is needed.
@@ -357,14 +368,9 @@ key. To remove the key used for new sessions, add the next one first.
 
 Check this Worker's preview URLs in Cloudflare before rotating keys and after
 removing one. Older versions keep their keys. To disable previews, set
-.preview_urls(false) in cloudflare.rs and run hermet deploy for the same mode.
+.preview_urls(false) in cloudflare.rs and run hermet deploy for the same mode."#);
 
-Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
-Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
-variable, then the single account visible to the token (the same order as
-Wrangler)."#;
-
-const D1_MIGRATE: &str = r#"Usage: hermet d1 migrate <BINDING> [options]
+const D1_MIGRATE: &str = with_auth!(r#"Usage: hermet d1 migrate <BINDING> [options]
 
 Apply the numbered SQL files that are not applied yet to the D1 database that
 cloudflare.rs binds to <BINDING> in one mode, in order. The database must exist
@@ -399,12 +405,7 @@ are compared with the database:
     without the ones it drops.
   - A table whose foreign keys name what a later statement renames is compared
     under the new names.
-  - Rows, and changes to a table that no file makes, are not checked.
-
-Needs the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
-Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment
-variable, then the single account visible to the token (the same order as
-Wrangler)."#;
+  - Rows, and changes to a table that no file makes, are not checked."#);
 
 #[cfg(test)]
 mod tests {
@@ -431,6 +432,16 @@ mod tests {
         }
         for template in &crate::new::TEMPLATES {
             assert!(NEW.contains(&format!("\n  {}  ", template.name)), "{}", template.name);
+        }
+    }
+
+    #[test]
+    fn only_remote_commands_offer_token_input() {
+        for (command, help) in TOPICS {
+            let remote = matches!(command, "deploy" | "d1 migrate" | "secret put" | "session-key");
+            for option in ["--token-prompt", "--token-helper"] {
+                assert_eq!(help.contains(option), remote, "{command}: {option}");
+            }
         }
     }
 
