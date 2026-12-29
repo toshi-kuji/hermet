@@ -118,7 +118,7 @@ conn.close()
     write_executable(
         &fake_workerd,
         r#"#!/usr/bin/env python3
-import http.server, os, re, signal, sys
+import http.server, os, re, signal, socketserver, sys
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("workerd 2026-12-07")
@@ -156,7 +156,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+# Avoid HTTPServer's getfqdn lookup before the CLI can reach the admin port.
+class LoopbackServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+LoopbackServer(("127.0.0.1", port), Handler).serve_forever()
 "#,
     );
 
