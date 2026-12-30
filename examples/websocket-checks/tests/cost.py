@@ -145,7 +145,7 @@ with Dev("default") as dev:
     rev_op = operation()
     status, answer = revoke(rev_user, operation=rev_op)
     check("(revoke with a connection answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
-    step("a revocation with a connection in one room: at most 3 loads (initial, after KV put, after room notice)", rev_user, {"calls": 1, "loads": 3, "notices": 1})
+    step("a revocation with a connection in one room: 2 loads (initial, and one merged load after KV put and room notice)", rev_user, {"calls": 1, "loads": 2, "saves": 2, "notices": 1})
     rev_conn.close()
     status, answer = revoke(rev_user, operation=rev_op)
     check("(the same revocation sent again answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))

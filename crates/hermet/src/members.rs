@@ -8,7 +8,7 @@
 //! The record also writes the user's time of revocation to the session store (the KV key `revoked:<tag>`), and it
 //! alone does where a Worker has it: KV has no write that depends on the value stored, so two Gates that each
 //! write a time can leave the older one. The record keeps the latest time, which does not go back, and writes it
-//! one write at a time ([`WebSocketRegistryObject::store`]).
+//! one write at a time ([`WebSocketRegistryObject::store_io`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -644,6 +644,48 @@ impl Drop for TurnHeld<'_> {
     }
 }
 
+/// Outcome of the KV marker write I/O branch, merged into the record in one post-I/O save alongside room notices.
+enum StoreOutcome {
+    /// Storage already holds a timestamp covering this request (or nothing pending): no KV change to persist.
+    AlreadyPersisted,
+    /// KV holds at least this revocation timestamp (either just written or already confirmed in memory).
+    Written(u64),
+    /// KV write failed (rate-limited or other error); `seen` is the failure count read when the try began.
+    Failed { seen: u32, by_alarm: bool, status: Stored },
+}
+
+/// A notice can take longer than the delay before a repair. An earlier KV result
+/// must not satisfy that repair or cancel its retry, even for the same timestamp.
+#[derive(Default)]
+struct StoreProgress {
+    generation: Cell<u64>,
+    stored_ms: Cell<Option<u64>>,
+}
+
+impl StoreProgress {
+    fn begin_repair(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.stored_ms.set(None);
+    }
+
+    fn remember(&self, generation: u64, at_ms: u64) {
+        if generation == self.generation.get() {
+            self.stored_ms.set(Some(self.stored_ms.get().map_or(at_ms, |s| s.max(at_ms))));
+        }
+    }
+
+    fn apply(&self, generation: u64, outcome: &StoreOutcome, record: &mut Record, now: u64, variation: f64) {
+        if generation != self.generation.get() {
+            return;
+        }
+        match outcome {
+            StoreOutcome::Written(at_ms) => record.stored(*at_ms),
+            StoreOutcome::Failed { seen, by_alarm, .. } => record.not_stored(*seen, *by_alarm, now, variation),
+            StoreOutcome::AlreadyPersisted => {}
+        }
+    }
+}
+
 /// What the class `HermetWebSocketRegistry` does: one object is the record of one user's connections and of the
 /// user's revocations.
 #[doc(hidden)]
@@ -654,6 +696,7 @@ pub struct WebSocketRegistryObject {
     app: fn() -> std::rc::Rc<crate::App>,
     /// The turn of the one write to the session store that is under way
     storing: Turn,
+    progress: StoreProgress,
     /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
     no_rooms: std::cell::OnceCell<bool>,
     /// Whether the record as last read had something its alarm was to try ([`Record::next_alarm_ms`]): the alarm
@@ -696,6 +739,7 @@ impl WebSocketRegistryObject {
             work_at_load: Default::default(),
             stored: Default::default(),
             storing: Turn::default(),
+            progress: StoreProgress::default(),
             #[cfg(feature = "test-faults")]
             fault: Default::default(),
             #[cfg(feature = "test-faults")]
@@ -857,51 +901,59 @@ impl WebSocketRegistryObject {
         kv.put(&crate::revoked_key(tag), at_ms.to_string()).map_err(|e| e.to_string())?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(|e| e.to_string())
     }
 
-    /// Writes the user's latest time of revocation to the session store, if it is still to be written, and answers
-    /// what became of it. `at_least`: a call's own time of revocation; the call has nothing to write when the store
-    /// holds a time at or after it. The record's alarm gives `None`.
+    /// Writes the user's latest time of revocation to the session store, if it is still to be written, without
+    /// saving the record afterwards. `at_least`: a call's own time of revocation; the call has nothing to write when
+    /// the store holds a time at or after it. The record's alarm gives `None`.
     ///
     /// **One write at a time.** A write waits for the one before it to end, then reads the record again and writes
     /// the latest time it finds there. So of two writes of this object, the later one begins after the earlier one
     /// has ended and never carries an earlier time: the order in which KV receives them is the order of the times.
-    /// Without the turn that would not hold: the object takes other calls while it waits for KV, and two calls
-    /// would each have a write under way at the same time.
-    ///
-    /// A write that fails leaves the time in the record as still to be written, and the alarm writes again
-    /// ([`Record::not_stored`]). `Err`: the record itself could not be read or written.
-    async fn store(&self, tag: &str, record: &mut Record, at_least: Option<u64>) -> Result<Stored> {
-        let (_turn, waited) = self.storing.take().await;
-        if waited {
-            *record = self.load().await?;
-        }
-        if at_least.is_some_and(|at| record.has_stored(at)) {
-            return Ok(Stored::Stored);
-        }
-        let Some((at_ms, seen)) = record.storing() else {
-            return Ok(Stored::Stored);
-        };
-        let written = self.put_marker(tag, at_ms).await;
-        // Other calls came while KV was waited for: the record is read again before it is changed
-        let now = runtime::now_ms();
-        *record = self.load().await?;
-        let stored = match &written {
-            Ok(()) => {
-                record.stored(at_ms);
-                Stored::Stored
+    /// The turn is dropped right after `put_marker` ends so slow room notices never block a later KV write.
+    async fn store_io(&self, generation: u64, tag: &str, initial: Option<(u64, u32)>, at_least: Option<u64>) -> Result<StoreOutcome> {
+        let (turn, waited) = self.storing.take().await;
+        let (at_ms, seen) = if waited {
+            let current = self.load().await?;
+            if at_least.is_some_and(|at| current.has_stored(at)) {
+                drop(turn);
+                return Ok(StoreOutcome::AlreadyPersisted);
             }
+            let Some(storing) = current.storing() else {
+                drop(turn);
+                return Ok(StoreOutcome::AlreadyPersisted);
+            };
+            storing
+        } else {
+            let Some(storing) = initial else {
+                drop(turn);
+                return Ok(StoreOutcome::AlreadyPersisted);
+            };
+            storing
+        };
+        if let Some(mem_stored) = self.progress.stored_ms.get() {
+            if at_least.map_or(mem_stored >= at_ms, |at| mem_stored >= at) {
+                drop(turn);
+                return Ok(StoreOutcome::Written(mem_stored));
+            }
+        }
+        let written = self.put_marker(tag, at_ms).await;
+        if written.is_ok() {
+            self.progress.remember(generation, at_ms);
+        }
+        // Release the KV turn immediately so slow room notices cannot block subsequent KV writes.
+        drop(turn);
+        match written {
+            Ok(()) => Ok(StoreOutcome::Written(at_ms)),
             Err(e) => {
-                record.not_stored(seen, at_least.is_none(), now, runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0));
-                if crate::names_status_429(e) {
+                let status = if crate::names_status_429(&e) {
                     console_warn!("record: the session store did not take the user's time of revocation for its rate (one write a second to a key): {e}. The record writes it again");
                     Stored::Limited
                 } else {
                     console_error!("record: the user's time of revocation could not be written to the session store ({e}). Until it is, the user's sessions from before it are accepted where the Gate reads the store. The record writes it again");
                     Stored::Failed
-                }
+                };
+                Ok(StoreOutcome::Failed { seen, by_alarm: at_least.is_none(), status })
             }
-        };
-        self.save(record, now).await?;
-        Ok(stored)
+        }
     }
 
     /// Carries one notice to its room. `true`: the room confirmed.
@@ -932,27 +984,62 @@ impl WebSocketRegistryObject {
         }
     }
 
+    /// Carries notices to their rooms side by side, without reading or saving the record.
+    async fn carry_io(&self, tag: &str, notices: &[Notice]) -> Vec<bool> {
+        all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await
+    }
+
+    /// Runs the session store write and/or room notices concurrently when both are needed, then reloads and saves
+    /// the record once with both outcomes merged. Does no post-I/O load or save when neither branch has changes to
+    /// persist.
+    async fn store_and_carry(&self, tag: &str, record: &mut Record, do_store: bool, at_least: Option<u64>, notices: Vec<Notice>) -> Result<Option<Stored>> {
+        if !do_store && notices.is_empty() {
+            return Ok(None);
+        }
+        let generation = self.progress.generation.get();
+        let initial_storing = if do_store { record.storing() } else { None };
+        // How often each notice was tried when this try begins: a try that fails counts once, also when another
+        // carries the same notice at the same time (a call of the site's and the alarm)
+        let seen_notices: Vec<u32> = notices.iter().map(|notice| record.attempts(notice.closing).unwrap_or(0)).collect();
+        let (store_outcome, confirmed) = match (do_store, notices.is_empty()) {
+            (true, false) => {
+                let (store_res, confirmed) = futures_util::future::join(self.store_io(generation, tag, initial_storing, at_least), self.carry_io(tag, &notices)).await;
+                (Some(store_res?), confirmed)
+            }
+            (true, true) => (Some(self.store_io(generation, tag, initial_storing, at_least).await?), Vec::new()),
+            (false, false) => (None, self.carry_io(tag, &notices).await),
+            (false, true) => unreachable!(),
+        };
+        let persist_store = !matches!(store_outcome, None | Some(StoreOutcome::AlreadyPersisted));
+        let persist_notices = !notices.is_empty();
+        if persist_store || persist_notices {
+            // Other calls can reach the record while KV or rooms are waited for: read once and merge both outcomes
+            let now = runtime::now_ms();
+            let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
+            *record = self.load().await?;
+            if let Some(outcome) = &store_outcome {
+                self.progress.apply(generation, outcome, record, now, variation);
+            }
+            for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen_notices) {
+                if confirmed {
+                    record.confirmed(notice.closing);
+                } else {
+                    record.not_confirmed(notice.closing, seen, now, variation);
+                }
+            }
+            self.save(record, now).await?;
+        }
+        Ok(store_outcome.map(|outcome| match outcome {
+            StoreOutcome::AlreadyPersisted | StoreOutcome::Written(_) => Stored::Stored,
+            StoreOutcome::Failed { status, .. } => status,
+        }))
+    }
+
     /// Carries notices to their rooms, side by side, and writes into the record which of them were confirmed. Other
     /// calls can reach the record while the rooms are asked, so the record is read again before it is changed.
     async fn carry(&self, tag: &str, record: &mut Record, notices: Vec<Notice>) -> Result<()> {
-        if notices.is_empty() {
-            return Ok(());
-        }
-        // How often each was tried when this try begins: a try that fails counts once, also when another carries
-        // the same notice at the same time (a call of the site's and the alarm)
-        let seen: Vec<u32> = notices.iter().map(|notice| record.attempts(notice.closing).unwrap_or(0)).collect();
-        let confirmed = all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await;
-        let now = runtime::now_ms();
-        let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
-        *record = self.load().await?;
-        for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen) {
-            if confirmed {
-                record.confirmed(notice.closing);
-            } else {
-                record.not_confirmed(notice.closing, seen, now, variation);
-            }
-        }
-        self.save(record, now).await
+        self.store_and_carry(tag, record, false, None, notices).await?;
+        Ok(())
     }
 
     pub async fn fetch(&self, mut req: Request) -> Result<Response> {
@@ -1110,12 +1197,12 @@ impl WebSocketRegistryObject {
                     false
                 };
                 self.save(&mut record, now).await?;
+                let stored = self.store_and_carry(tag, &mut record, to_write, Some(revoked.at_ms), revoked.fixed.notices).await?;
                 let stored = match (store, to_write) {
                     (false, _) => None,
                     (true, false) => Some(Stored::Stored),
-                    (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
+                    (true, true) => stored,
                 };
-                self.carry(tag, &mut record, revoked.fixed.notices).await?;
                 let closing = record.revocation_closing(&operation, revoked.at_ms);
                 answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
             },
@@ -1152,13 +1239,12 @@ impl WebSocketRegistryObject {
         let due = record.due(now);
         // The write after an older Gate's own, when its time has come: it writes the latest time whatever the
         // record wrote before
-        record.begin_repair(now);
+        if record.begin_repair(now) {
+            self.progress.begin_repair();
+        }
         let store = record.store_due(now);
         self.save(&mut record, now).await?;
-        if store {
-            self.store(&tag, &mut record, None).await?;
-        }
-        self.carry(&tag, &mut record, due).await?;
+        self.store_and_carry(&tag, &mut record, store, None, due).await?;
         Response::empty()
     }
 }
@@ -1177,6 +1263,28 @@ pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delayed_completion_cannot_cancel_a_repair_retry() {
+        let progress = StoreProgress::default();
+        let mut record = Record::default();
+        let now = 1_800_000_000_000;
+        record.revoke(now, &uuid_v7(now, &[1; 10]), now).unwrap();
+        record.repair_from(now + STORE_AFTER_GATE_MS);
+        let old = progress.generation.get();
+        progress.remember(old, now);
+        let repair = now + STORE_AFTER_GATE_MS;
+        assert!(record.begin_repair(repair));
+        progress.begin_repair();
+        record.not_stored(0, true, repair, 0.5);
+        // The earlier call finishes waiting for a room after the repair failed.
+        progress.remember(old, now);
+        progress.apply(old, &StoreOutcome::Written(now), &mut record, repair, 0.5);
+        assert_eq!(progress.stored_ms.get(), None);
+        assert_eq!(record.storing(), Some((now, 1)));
+        progress.apply(progress.generation.get(), &StoreOutcome::Written(now), &mut record, repair, 0.5);
+        assert!(record.storing().is_none());
+    }
 
     #[test]
     fn admission_reserves_space_for_existing_sessions_and_revocation() {
