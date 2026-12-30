@@ -2,6 +2,7 @@
 
 Run `node --test tests/cleanup.cjs` offline to check Worker cleanup. For the cache checks on
 `hermet dev`, see [tests/local.cjs](tests/local.cjs).
+For two versions of the Worker at once, as while a deploy spreads, see [tests/versions.mjs](tests/versions.mjs).
 
 ## Seven deployments on Cloudflare
 

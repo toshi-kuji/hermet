@@ -8270,8 +8270,33 @@ fn version_missing(path: &str) -> Result<Response> {
 
 /// The Shared Renderer, called with the props a response is cached under ([`crate::cache::shared_renderer_props`]). Every GET the
 /// Gate sends to the Shared Renderer goes through here: a call without props would be shared by every version of the Worker.
-fn shared_renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
-    Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", props)?))
+///
+/// While a deploy spreads, the call can reach the Shared Renderer of another version of the Worker, which refuses it
+/// ([`SHARED_RENDERER_REFUSED`]; Issue #673). The response is then rendered here, by the same code with the same input
+/// (the path and the props: nothing of the visitor), and is not cached.
+async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, props: serde_json::Value, range: Option<&str>) -> Result<Response> {
+    let headers = Headers::new();
+    if let Some(range) = range {
+        headers.set("range", range)?;
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+    let req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
+    let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", &props)?);
+    let res = shared_renderer.fetch_request(req).await?;
+    if !res.headers().has(SHARED_RENDERER_REFUSED)? {
+        return Ok(res);
+    }
+    // Boxed: this is rare, and every page request would carry the state of the render otherwise
+    let res = Box::pin(render_shared(app, path.to_string(), env.clone(), Some(props))).await?;
+    if res.headers().has(SHARED_RENDERER_REFUSED)? {
+        // This version refuses its own props: not a deploy but a mistake in Hermet, and the refusal is the answer
+        console_error!("{path}: this version of the Worker does not accept the props it made for the Shared Renderer; {}", res.status_code());
+    } else {
+        console_warn!("{path}: the Shared Renderer that was reached is of another version of the Worker (a deploy is spreading); rendered in the Gate, not cached");
+    }
+    // The callers stream the body, which only a response that came from JavaScript can do
+    Ok(Response::from(worker::web_sys::Response::from(res)))
 }
 
 /// Whether and when a page request needs to load the visitor's session from KV.
@@ -8408,6 +8433,10 @@ type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
 /// Internal Shared Renderer -> Gate header carrying the hex bitset of `page_styles` indices already present in the
 /// Shared Renderer's `<head>` (never forwarded to browsers by [`page_response_headers`]).
 const SHARED_RENDERER_STYLES_HEADER: &str = "x-hermet-styles";
+
+/// Internal Shared Renderer -> Gate header on the refusal of a call that this version of the Worker does not make: props
+/// it would not cache the response under, or a path or a member type it does not have. Such a response is never stored.
+const SHARED_RENDERER_REFUSED: &str = "x-hermet-shared-renderer-refused";
 
 /// Wraps a stream of Server Island patches so any scoped stylesheet `<link>` already present in the page's `<head>`
 /// (from `seen`) or emitted by an earlier fragment is skipped, preserving the `<head>` stylesheet cascade order.
@@ -8717,9 +8746,9 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
     let mut read_accept = || req.headers().get("accept-language");
     let (page, params, locale) = match resolve_get(app, &path, Some(&mut read_accept))? {
         // Public text
-        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _, _) => return download(&req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _, _) => return download(app, &req, &env, &ctx, &path).await,
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
-        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _, _) => return public_file(&req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _, _) => return public_file(app, &req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
         ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => return logged_in_api(app, &req, env, &url, &path, api, params, &ctx).await,
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
@@ -8854,11 +8883,8 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
                 console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
                 return plain(500, "Internal Server Error");
             }
-            // The Request passed to the Shared Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
+            // The Request passed to the Shared Renderer is rebuilt (ask_shared_renderer). It holds only the method and path: no query, no cookies, no headers.
             // Site code cannot touch it (plan 5.2).
-            let mut init = RequestInit::new();
-            init.with_method(Method::Get);
-            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
             // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::shared_renderer_props):
             // - the Worker's version, so that a deploy starts from an empty cache;
             // - for a page with a Shared Renderer per member type, the member type name too, so the cache splits per member type.
@@ -8872,7 +8898,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
                 _ => None,
             };
             let kept = page.kept_key(html_key(app));
-            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, member_name, kept.as_deref()))?;
+            let props = crate::cache::shared_renderer_props(&version, member_name, kept.as_deref());
             // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
             // Islands start at the same time the Shared Renderer is called (V12. Starting them after waiting for the Shared Renderer delayed everything by the Shared Renderer's time on a cache miss).
             // The order sent does not change (after the Shared Renderer). If the Shared Renderer is not 200, the results are discarded.
@@ -8896,7 +8922,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
             // Keep advancing Islands while waiting for the Shared Renderer response. Fragments that finish first are buffered
             let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
             let t_shared_renderer_start = now_ms();
-            let mut shared_renderer_fut = Box::pin(target.fetch_request(shared_renderer_req));
+            let mut shared_renderer_fut = Box::pin(ask_shared_renderer(app, &env, &ctx, &path, props, None));
             let shared_renderer_res = loop {
                 if fragments.is_empty() {
                     break shared_renderer_fut.await?;
@@ -8920,13 +8946,10 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
             let Some(version) = worker_version(&env) else {
                 return version_missing(&path);
             };
-            let mut init = RequestInit::new();
-            init.with_method(Method::Get);
-            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
             let kept = page.kept_key(html_key(app));
-            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, None, kept.as_deref()))?;
+            let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
             let t_shared_renderer_start = now_ms();
-            let shared_renderer_res = target.fetch_request(shared_renderer_req).await?;
+            let shared_renderer_res = ask_shared_renderer(app, &env, &ctx, &path, props, None).await?;
             let t_shared_renderer = now_ms();
             (SessionTiming::Measured(0), t_shared_renderer.saturating_sub(t_shared_renderer_start), shared_renderer_res, Vec::new(), FuturesUnordered::new())
         }
@@ -8938,11 +8961,8 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
             let Some(version) = worker_version(&env) else {
                 return version_missing(&path);
             };
-            let mut init = RequestInit::new();
-            init.with_method(Method::Get);
-            let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
             let kept = page.kept_key(html_key(app));
-            let target = shared_renderer_with(&ctx, &crate::cache::shared_renderer_props(&version, None, kept.as_deref()))?;
+            let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
 
             let cookie_header = req.headers().get("cookie")?;
             let query_str = url.query().map(str::to_string);
@@ -8970,7 +8990,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
 
             let t_shared_renderer_start = now_ms();
             let overlapped = overlap_shared_renderer_and_session(
-                target.fetch_request(shared_renderer_req),
+                ask_shared_renderer(app, &env, &ctx, &path, props, None),
                 session_fut,
                 Response::status_code,
                 move |session| {
@@ -9369,16 +9389,13 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
 
 /// Public text (plan 12.1, stage 2 of D32). As with pages, the Shared Renderer is called with a GET that holds only the path (no query, cookies,
 /// or headers). Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the allow list, it is not returned.
-async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
-    let mut init = RequestInit::new();
-    init.with_method(Method::Get);
-    let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
+async fn download(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
     };
-    let shared_renderer = shared_renderer_with(ctx, &crate::cache::shared_renderer_props(&version, None, None))?;
-    let mut shared_renderer_res = shared_renderer.fetch_request(shared_renderer_req).await?;
+    let props = crate::cache::shared_renderer_props(&version, None, None);
+    let mut shared_renderer_res = ask_shared_renderer(app, env, ctx, path, props, None).await?;
     let status = shared_renderer_res.status_code();
     let content_type = shared_renderer_res.headers().get("content-type")?.unwrap_or_default();
     let headers = Headers::new();
@@ -9654,25 +9671,17 @@ const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
 
 /// A file that is the same for everyone (a `File` at `shared(…)`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
 /// Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
-async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
+async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let headers = req.headers();
     let head = req.method() == Method::Head;
     // Range is used only for a single range, without If-Range, on GET (HEAD answers the whole size)
     let range = crate::range_for_method(!head, crate::single_range(crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref())));
-    let mut init = RequestInit::new();
-    init.with_method(Method::Get);
-    let shared_renderer_headers = Headers::new();
-    if let Some(r) = &range {
-        shared_renderer_headers.set("range", r)?;
-    }
-    init.with_headers(shared_renderer_headers);
-    let shared_renderer_req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
     };
-    let shared_renderer = shared_renderer_with(ctx, &crate::cache::shared_renderer_props(&version, None, None))?;
-    let mut shared_renderer_res = shared_renderer.fetch_request(shared_renderer_req).await?;
+    let props = crate::cache::shared_renderer_props(&version, None, None);
+    let mut shared_renderer_res = ask_shared_renderer(app, env, ctx, path, props, range.as_deref()).await?;
     let status = shared_renderer_res.status_code();
     let sh = shared_renderer_res.headers();
     // Headers added to every response (protection, and the state of the Shared Renderer cache)
@@ -10391,16 +10400,22 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             return Ok(response);
         }
     }
+    render_shared(app, path, env, ctx.props::<serde_json::Value>().ok()).await
+}
+
+/// The response the Shared Renderer returns for `path`. Called behind the cache with the props of the call, and by the
+/// Gate when the Shared Renderer it reached is of another version ([`ask_shared_renderer`]). It has no part of the
+/// visitor's request in either case.
+async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_json::Value>) -> Result<Response> {
     // What this call was made with, and what the Gate makes for the response about to be returned
     // (crate::cache::shared_renderer_props): the two must be the same, or the response would be cached where no later request
-    // looks for it, or where another deploy would find it. A programming error in Hermet, not something a site can
-    // cause; it answers 500 without storing, so it shows at the first request
-    let props = ctx.props::<serde_json::Value>().ok();
+    // looks for it, or where another deploy would find it. They differ when the Gate is of another version of the Worker,
+    // while a deploy spreads. The refusal is not stored, and says it is one, so that the Gate renders the response itself
     let version = worker_version(&env);
     let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::shared_renderer_props_match(props.as_ref(), v, member, kept));
     let not_keyed = || {
-        console_error!("{path}: the Shared Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
-        shared_renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
+        console_warn!("{path}: the Shared Renderer was called with props that do not name this response's cache entry ({props:?}), as the Gate of another version of the Worker does while a deploy spreads; refused, nothing stored");
+        refused(shared_renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), ""))
     };
     // On a site with languages, resolve the route and locale in one pass, as the Gate resolved it
     #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
@@ -10466,23 +10481,24 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             };
         }
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
-        // Per-user files are served by the Gate alone and never rendered here
+        // Per-user files are served by the Gate alone and never rendered here. The Gate asks only for what its own version
+        // has, so here it is a path the Gate's version has and this one has not
         ResolvedGet::Matched(GetRoute::LoggedIn(_), _, _) | ResolvedGet::Unmatched => {
-            return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
+            return refused(shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), ""));
         }
         #[cfg(feature = "locales")]
         ResolvedGet::Redirect(_) | ResolvedGet::LocaleNotFound | ResolvedGet::Broken(_) => {
-            return shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), "");
+            return refused(shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), ""));
         }
     };
     // Shared Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
-    // If not found, do not render (the Gate has already checked, so only a programming error lands here)
+    // If not found, do not render (the Gate has already checked, so only the Gate of another version lands here)
     let member = if page.body.per_member {
         let name = props.as_ref().and_then(|p| p.get("member")?.as_str().map(str::to_string));
         let found = name.as_deref().and_then(|n| page.only_for.as_ref()?.iter().copied().find(|m| m.name() == n));
         let Some(found) = found else {
             console_error!("{path}: a per_member page did not receive an allowed member type ({name:?})");
-            return shared_renderer_response(403, "no-store", shared_renderer_message("Forbidden"), "");
+            return refused(shared_renderer_response(403, "no-store", shared_renderer_message("Forbidden"), ""));
         };
         Some(found)
     } else {
@@ -10554,6 +10570,13 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "")
         }
     }
+}
+
+/// Marks a response as the Shared Renderer's refusal of a call this version of the Worker does not make ([`SHARED_RENDERER_REFUSED`]).
+fn refused(response: Result<Response>) -> Result<Response> {
+    let response = response?;
+    response.headers().set(SHARED_RENDERER_REFUSED, "1")?;
+    Ok(response)
 }
 
 /// Runs [`hermet_syntax::postprocess_rendered_html_with_lazy`] on an owned HTML buffer, reusing its allocation
