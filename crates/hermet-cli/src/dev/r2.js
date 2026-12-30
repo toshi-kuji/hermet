@@ -75,6 +75,28 @@ function later(a, b) {
   return x.length > y.length;
 }
 
+// Exclusive UTF-8 upper bound for keys starting with prefix, or undefined if unbounded
+function prefixEnd(prefix) {
+  let i = prefix.length;
+  while (i > 0) {
+    let cp = prefix.charCodeAt(i - 1);
+    let start = i - 1;
+    if (cp >= 0xdc00 && cp <= 0xdfff && start > 0) {
+      const hi = prefix.charCodeAt(start - 1);
+      if (hi >= 0xd800 && hi <= 0xdbff) {
+        cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000;
+        start--;
+      }
+    }
+    if (cp < 0x10ffff) {
+      const next = cp >= 0xd7ff && cp <= 0xdfff ? 0xe000 : cp + 1;
+      return prefix.slice(0, start) + String.fromCodePoint(next);
+    }
+    i = start;
+  }
+  return undefined;
+}
+
 const includesEtag = (conditions, etag, comparison) => conditions.some((c) => c.type === "wildcard" || (c.value === etag && (c.type === "strong" || comparison === "weak")));
 
 // Whether onlyIf holds for an object (row undefined: there is none)
@@ -204,6 +226,20 @@ export class Bucket extends DurableObject {
     return answer(describe(row, undefined));
   }
 
+  range(op, lower, upper, limit) {
+    return upper === undefined
+      ? this.sql.exec(`SELECT * FROM objects WHERE key ${op} ?1 ORDER BY key LIMIT ?2`, lower, limit).toArray()
+      : this.sql.exec(`SELECT * FROM objects WHERE key ${op} ?1 AND key < ?2 ORDER BY key LIMIT ?3`, lower, upper, limit).toArray();
+  }
+
+  lastInGroup(group) {
+    const end = prefixEnd(group);
+    const row = end === undefined
+      ? this.sql.exec("SELECT key FROM objects WHERE key >= ?1 ORDER BY key DESC LIMIT 1", group).toArray()[0]
+      : this.sql.exec("SELECT key FROM objects WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT 1", group, end).toArray()[0];
+    return row.key;
+  }
+
   list(call) {
     const prefix = call.prefix ?? "";
     let limit = call.limit ?? MAX_LIST_KEYS;
@@ -218,25 +254,61 @@ export class Bucket extends DurableObject {
       if (after === undefined || later(fromCursor, after)) after = fromCursor;
     }
     const delimiter = call.delimiter === "" ? undefined : call.delimiter;
-    const rows = this.sql.exec("SELECT * FROM objects WHERE substr(key, 1, length(?1)) = ?1 AND key > ?2 ORDER BY key", prefix, after ?? "").toArray();
-    // One entry per object, or per run of keys that share the text up to the delimiter after the prefix
-    const entries = [];
-    for (const row of rows) {
-      const at = delimiter === undefined ? -1 : row.key.indexOf(delimiter, prefix.length);
-      const group = at === -1 ? undefined : row.key.slice(0, at + delimiter.length);
-      const last = entries[entries.length - 1];
-      if (group !== undefined && last && last.group === group) last.lastKey = row.key;
-      else entries.push({ group, row, lastKey: row.key });
-    }
-    // The rows came in key order (SQLite's: UTF-8 bytes), and a delimited prefix stands where its first key is
-    const page = entries.slice(0, limit);
-    const more = entries.length > limit;
+    const upper = prefixEnd(prefix);
+    const floor = after ?? "";
+    const usePrefix = later(prefix, floor);
     const strip = (row) => ({ ...row, http: include.includes(0) || include.includes("httpMetadata") ? row.http : "{}", custom: include.includes(1) || include.includes("customMetadata") ? row.custom : "{}" });
+    if (delimiter === undefined) {
+      const rows = this.range(usePrefix ? ">=" : ">", usePrefix ? prefix : floor, upper, limit + 1);
+      const more = rows.length > limit;
+      const page = rows.slice(0, limit);
+      return answer({
+        objects: page.map((row) => describe(strip(row), undefined)),
+        truncated: more,
+        cursor: more ? btoa(String.fromCharCode(...encoder.encode(page[page.length - 1].key))) : undefined,
+        delimitedPrefixes: [],
+      });
+    }
+    // Step through bounded queries and jump past each delimited group by advancing the lower bound to prefixEnd(group)
+    const entries = [];
+    let more = false;
+    let curOp = usePrefix ? ">=" : ">";
+    let curLower = usePrefix ? prefix : floor;
+    let step = 1;
+    outer: while (true) {
+      const need = limit - entries.length + 1;
+      const take = Math.min(step, need);
+      const rows = this.range(curOp, curLower, upper, take);
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        if (entries.length === limit) {
+          more = true;
+          break outer;
+        }
+        const at = row.key.indexOf(delimiter, prefix.length);
+        const group = at === -1 ? undefined : row.key.slice(0, at + delimiter.length);
+        entries.push({ group, row });
+        if (group !== undefined) {
+          const groupEnd = prefixEnd(group);
+          if (groupEnd === undefined || (upper !== undefined && !later(upper, groupEnd))) break outer;
+          curOp = ">=";
+          curLower = groupEnd;
+          step = 1;
+          continue outer;
+        }
+      }
+      if (rows.length < take) break;
+      curOp = ">";
+      curLower = rows[rows.length - 1].key;
+      step = Math.min(step * 2, MAX_LIST_KEYS + 1);
+    }
+    const last = entries[entries.length - 1];
+    const lastKey = more ? (last.group === undefined ? last.row.key : this.lastInGroup(last.group)) : undefined;
     return answer({
-      objects: page.filter((e) => e.group === undefined).map((e) => describe(strip(e.row), undefined)),
+      objects: entries.filter((e) => e.group === undefined).map((e) => describe(strip(e.row), undefined)),
       truncated: more,
-      cursor: more ? btoa(String.fromCharCode(...encoder.encode(page[page.length - 1].lastKey))) : undefined,
-      delimitedPrefixes: page.filter((e) => e.group !== undefined).map((e) => e.group),
+      cursor: more ? btoa(String.fromCharCode(...encoder.encode(lastKey))) : undefined,
+      delimitedPrefixes: entries.filter((e) => e.group !== undefined).map((e) => e.group),
     });
   }
 
@@ -245,7 +317,12 @@ export class Bucket extends DurableObject {
   async admin(request, url) {
     if (url.pathname === "/__hermet_dev/list") {
       const prefix = url.searchParams.get("prefix") ?? "";
-      const rows = this.sql.exec("SELECT key, size, etag, uploaded FROM objects WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key", prefix).toArray();
+      const upper = prefixEnd(prefix);
+      const rows = prefix === ""
+        ? this.sql.exec("SELECT key, size, etag, uploaded FROM objects ORDER BY key").toArray()
+        : upper === undefined
+          ? this.sql.exec("SELECT key, size, etag, uploaded FROM objects WHERE key >= ?1 ORDER BY key", prefix).toArray()
+          : this.sql.exec("SELECT key, size, etag, uploaded FROM objects WHERE key >= ?1 AND key < ?2 ORDER BY key", prefix, upper).toArray();
       return Response.json({ objects: rows });
     }
     const key = url.searchParams.get("key") ?? "";

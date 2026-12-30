@@ -9,6 +9,45 @@ const listed = (l) => JSON.stringify({ keys: l.keys.map((k) => ({ ...k, expirati
 export default {
   async fetch(request, env) {
     const kv = env.KV;
+    if (new URL(request.url).pathname === "/regression") {
+      const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const eq = (got, want, msg) => check(JSON.stringify(got) === JSON.stringify(want), `${msg}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+      const clear = async () => { for (;;) { const l = await kv.list(); for (const k of l.keys) await kv.delete(k.name); if (l.list_complete) break; } };
+      await clear();
+      const seed = [
+        "a", "dir/", "dir/a", "dir/b", "dir0",
+        "per%20", "per%cent", "per_cent", "perXcent",
+        "é/1", "é/2", "ê/1",
+        "a\uD7FF/1", "a\uD7FF/2", "a\uE000/1",
+        "\uFF5E/1", "\u{1F600}/a", "\u{1F600}/b", "\u{1F601}/a",
+        "a\u{10FFFF}/1", "a\u{10FFFF}/2", "b/1",
+        "\u{10FFFF}", "\u{10FFFF}/1", "\u{10FFFF}\u{10FFFF}/2",
+      ];
+      for (const k of seed) await kv.put(k, k);
+      const names = async (opts) => (await kv.list(opts)).keys.map((k) => k.name);
+      eq(await names({ prefix: "per%" }), ["per%20", "per%cent"], "per% prefix");
+      eq(await names({ prefix: "é" }), ["é/1", "é/2"], "2-byte UTF-8 prefix");
+      eq(await names({ prefix: "a\uD7FF" }), ["a\uD7FF/1", "a\uD7FF/2"], "U+D7FF surrogate-skip prefix");
+      eq(await names({ prefix: "\u{1F600}" }), ["\u{1F600}/a", "\u{1F600}/b"], "4-byte UTF-8 prefix");
+      eq(await names({ prefix: "a\u{10FFFF}" }), ["a\u{10FFFF}/1", "a\u{10FFFF}/2"], "U+10FFFF carry prefix");
+      eq(await names({ prefix: "\u{10FFFF}" }), ["\u{10FFFF}", "\u{10FFFF}/1", "\u{10FFFF}\u{10FFFF}/2"], "all-U+10FFFF unbounded prefix");
+      eq(await names({ prefix: "dir/" }), ["dir/", "dir/a", "dir/b"], "prefix exact match");
+      eq(await names({ prefix: "dir/", cursor: b64("a") }), ["dir/", "dir/a", "dir/b"], "cursor before prefix");
+      eq(await names({ prefix: "dir/", cursor: b64("dir/") }), ["dir/a", "dir/b"], "cursor equal to prefix");
+      eq(await names({ prefix: "dir/", cursor: b64("dir/a") }), ["dir/b"], "cursor inside prefix");
+      const past = await kv.list({ prefix: "dir/", cursor: b64("dir0") });
+      eq(past.keys, [], "cursor at upper bound");
+      eq(past.list_complete, true, "cursor at upper bound list_complete");
+      const p1 = await kv.list({ prefix: "dir/", limit: 2 });
+      eq(p1.keys.map((k) => k.name), ["dir/", "dir/a"], "prefix page 1");
+      eq(p1.list_complete, false, "prefix page 1 truncated");
+      const p2 = await kv.list({ prefix: "dir/", limit: 2, cursor: p1.cursor });
+      eq(p2.keys.map((k) => k.name), ["dir/b"], "prefix page 2");
+      eq(p2.list_complete, true, "prefix page 2 complete");
+      await clear();
+      return new Response("ok\n");
+    }
     const lines = [];
     const step = async (name, run) => { try { lines.push(`${name} -> ${await run()}`); } catch (e) { lines.push(`${name} -> ERROR ${String(e.message).split("\n")[0].replace(/\b1\d{9}\b/, "<a time>")}`); } };
     const put = (name, key, value, options) => step(`put ${name}`, async () => String(await kv.put(key, value, options)));
