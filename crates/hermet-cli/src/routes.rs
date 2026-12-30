@@ -13,6 +13,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use hermet_build::{Diagnostic, CONFIG_RS};
+use hermet_syntax::prerender;
 
 use crate::{
     access,
@@ -43,13 +44,50 @@ fn meet(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether a page of the manifest (`/docs/{slug}`) can be at a path the route matches.
+/// Whether a page of the manifest (`/docs/{slug}`) can be at a path the route matches. Compared segment by segment, as
+/// the manifest matches a request: a `{param}` is one segment that is not empty.
 fn reaches(route: &str, page: &str) -> bool {
-    match page.find('{') {
-        // Every path that starts as the page does: more than the page has, never less
-        Some(at) => meet(route, &format!("{}*", &page[..at])),
-        None => matches(route, page),
+    let (path, open) = route.strip_suffix('*').map_or((route, false), |path| (path, true));
+    let (route, page): (Vec<&str>, Vec<&str>) = (path.split('/').collect(), page.split('/').collect());
+    let last = route.len() - 1;
+    (route.len() == page.len() || (open && route.len() < page.len()))
+        && route.iter().zip(&page).enumerate().all(|(i, (route, page))| match (open && i == last, page.starts_with('{')) {
+            // The segment the * stands in: any end of it will do
+            (true, param) => param || page.starts_with(route),
+            (false, true) => !route.is_empty(),
+            (false, false) => route == page,
+        })
+}
+
+/// The files of `files` that the HTML of the page at `url` asks for: the URLs in its attributes, and those in its
+/// scripts and styles. Text that only names a file (`<code>/sw.js</code>`), a comment and a script that is data ask for none.
+pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    for element in prerender::scan(html) {
+        let code = match element.name.as_str() {
+            "style" => true,
+            "script" => element.attrs.iter().find(|(name, _)| name == "type").is_none_or(|(_, kind)| {
+                let kind = kind.trim().to_ascii_lowercase();
+                matches!(kind.as_str(), "" | "module" | "importmap") || kind.contains("javascript")
+            }),
+            _ => false,
+        };
+        let code = element.content.as_deref().filter(|_| code).unwrap_or_default();
+        let named = |file: &str| {
+            let is = |value: &str| prerender::resolve(url, value).as_deref() == Some(&file[1..]);
+            code.contains(file)
+                || element.attrs.iter().any(|(name, value)| match name.as_str() {
+                    "src" | "href" | "poster" | "data" | "xlink:href" => is(value),
+                    "srcset" | "imagesrcset" => value.split_ascii_whitespace().any(|part| is(part.trim_matches(','))),
+                    "style" => value.contains(file),
+                    _ => false,
+                })
+        };
+        found.extend(files.iter().copied().filter(|file| named(file)));
     }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// What the build knows of the pages, for [`missing_files`].
@@ -66,7 +104,7 @@ pub(crate) struct Pages<'a> {
 /// `/assets/…`, and the site that is there answers. One problem for each such host.
 ///
 /// An API or a webhook needs no file, so a route with no page under it is never a problem, whatever files the site has.
-/// The files of a generated page are read from its HTML. Those of a page the Worker renders are not known before it is
+/// The files of a generated page are the ones its HTML asks for ([`asked_for`]). Those of a page the Worker renders are not known before it is
 /// rendered, so there every file the build made for pages counts.
 pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages) -> Vec<Diagnostic> {
     let mut hosts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -86,7 +124,7 @@ pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages
         let mut needing = rendered.clone();
         let mut needed: Vec<&str> = if rendered.is_empty() { Vec::new() } else { outside.clone() };
         for (url, html) in pages.generated.iter().filter(|(url, _)| paths.iter().any(|path| matches(path, url))) {
-            let used: Vec<&str> = outside.iter().copied().filter(|file| html.contains(file)).collect();
+            let used = asked_for(url, html, &outside);
             if !used.is_empty() {
                 needing.push(url);
                 needed.extend(used);
@@ -128,8 +166,8 @@ fn some(list: &[&str]) -> String {
     }
 }
 
-/// Whether the site's code declares sessions (`Sessions::kv(…)`), as far as its text says: what `check --deploy` has
-/// without a build. A deploy knows it from the built Worker.
+/// Whether the site's code declares sessions (`Sessions::kv(…)`), as far as its text says. For `hermet check --deploy`
+/// alone, which has no build: a test's code counts too. A build and a deploy know it from the built Worker.
 pub(crate) fn sessions_in_source(dir: &Path) -> bool {
     fn any(folder: &Path) -> bool {
         let Ok(entries) = fs::read_dir(folder) else { return false };
@@ -358,6 +396,14 @@ mod tests {
             ("/docs/a/*", "/docs/{slug}/edit", true),
             ("/hook", "/{slug}", true),
             ("/hook", "/docs/{slug}", false),
+            // What is written after a parameter counts too, and a parameter is one segment that is not empty
+            ("/api/v1/*", "/{lang}/docs/{slug}", false),
+            ("/en/docs/*", "/{lang}/docs/{slug}", true),
+            ("/en/do*", "/{lang}/docs/{slug}", true),
+            ("/en/docs/a/*", "/{lang}/docs/{slug}", false),
+            ("/en//*", "/{lang}/{slug}/edit", false),
+            ("/en/docs", "/{lang}/docs/{slug}", false),
+            ("/en/docs/a", "/{lang}/docs/{slug}", true),
         ] {
             assert_eq!(reaches(route, page), expected, "{route} {page}");
         }
@@ -399,6 +445,31 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("(/docs/) use files that no route covers (/static/logo.3.svg)") && !found[0].contains("assets"), "{found:?}");
         assert!(check(&[], &["example.com/docs/*"], &[], &[("/docs/", "<p>text</p>")]).is_empty());
+    }
+
+    #[test]
+    fn only_what_a_page_asks_for_counts() {
+        let files = ["/sw.js", "/assets/app.1.js", "/static/logo.3.svg", "/static/big.4.svg"];
+        let asked = |html: &str| asked_for("/docs/a", html, &files).join(" ");
+        for text in [
+            "<code>/sw.js</code>",
+            "<p>&lt;script src=\"/assets/app.1.js\"&gt;</p>",
+            "<!-- <script src=\"/assets/app.1.js\"></script> -->",
+            "<img alt=\"/static/logo.3.svg\" src=\"https://example.org/static/logo.3.svg\">",
+            "<script type=\"application/ld+json\">{\"text\":\"/sw.js\"}</script>",
+        ] {
+            assert_eq!(asked(text), "", "{text}");
+        }
+        for (html, expected) in [
+            ("<script>{const u=\"/sw.js\"}</script>", "/sw.js"),
+            ("<script type=\"importmap\">{\"imports\":{\"app\":\"/assets/app.1.js\"}}</script>", "/assets/app.1.js"),
+            ("<script type=module src=/assets/app.1.js></script>", "/assets/app.1.js"),
+            ("<img src=\"../static/logo.3.svg?x\" srcset=\"/static/logo.3.svg 1x, /static/big.4.svg 2x\">", "/static/big.4.svg /static/logo.3.svg"),
+            ("<style>a{background:url(\"/static/logo.3.svg\")}</style>", "/static/logo.3.svg"),
+            ("<a href=\"/static/logo.3.svg\">the logo</a>", "/static/logo.3.svg"),
+        ] {
+            assert_eq!(asked(html), expected, "{html}");
+        }
     }
 
     #[test]

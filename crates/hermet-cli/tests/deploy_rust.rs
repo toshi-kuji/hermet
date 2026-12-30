@@ -147,7 +147,8 @@ fn path_with_worker_build() -> std::ffi::OsString {
 /// configuration, as the Shared Renderer of a real Worker does. In a site with `manifest-panics`, it prints a panic and answers
 /// 500, as a Worker whose manifest stops; with `manifest-answers-wrong`, it answers another value; with
 /// `manifest-redirects`, it answers with a redirect; with
-/// `files-change-during-the-check`, it changes the site's `build/index.js` while it answers.
+/// `files-change-during-the-check`, it changes the site's `build/index.js` while it answers. The lines of
+/// `manifest-headers` are headers of its answer.
 fn fake_workerd() -> PathBuf {
     write_tools();
     tools().join("workerd")
@@ -193,6 +194,9 @@ elif os.path.exists(os.path.join(site, "manifest-redirects")):
 if os.path.exists(os.path.join(site, "files-change-during-the-check")):
     open(os.path.join(site, "build", "index.js"), "a").write("// changed while the check ran\n")
 extra = "location: http://127.0.0.1:9/elsewhere\r\n" if status == 307 else ""
+headers = os.path.join(site, "manifest-headers")
+if os.path.exists(headers):
+    extra += "".join(line + "\r\n" for line in open(headers).read().splitlines())
 conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
 conn.close()
 time.sleep(600)
@@ -741,6 +745,60 @@ fn a_build_is_recorded_only_when_its_worker_completes_its_manifest() {
     assert_eq!(code, Some(0), "{out}");
 }
 
+/// A site with a route (#88): whether it has sessions, and which pages are under the route, is what its built Worker says.
+/// The text of its code decides nothing but `hermet check --deploy`, which has no build: a declaration in a test stops
+/// neither a build nor a deploy, and a Worker that says it has sessions is stopped, also with `--no-build`. A Worker that
+/// does not say which pages it renders is told apart from one that renders none.
+#[test]
+fn what_a_route_needs_is_read_from_the_built_worker() {
+    let site = Site::new("routes", "");
+    let config = |agreed: &str| {
+        site.write_config(&format!("use hermet_config::*;\npub fn site() -> Site {{ Site::new(default) }}\nfn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().account_id(\"accountdefault\").worker(Worker::new(\"deploy-site\").compatibility_date(\"2026-11-13\").triggers([triggers::fetch(\"example.com/api/*\")]){agreed})) }}\n"))
+    };
+    let says = |headers: &str| fs::write(site.0.join("manifest-headers"), headers).unwrap();
+    let run = |args: &[&str], token: bool| {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert!(mock.writes().is_empty(), "{args:?}: {out}");
+        (code, out)
+    };
+    let record = site.0.join(".hermet/build-record.json");
+    config("");
+    fs::write(site.0.join("src/lib.rs"), "#[cfg(test)]\nmod tests {\n    fn app() { App::new().sessions(Sessions::kv(TEST_KV)); }\n}\n").unwrap();
+
+    // The text is all the check has, and it says so
+    let (code, out) = run(&["check", "--deploy"], false);
+    assert!(code == Some(1) && out.contains("error [deploy.route_sessions]") && out.contains("Found by the text Sessions::kv( in src/"), "{out}");
+
+    // The built Worker has no sessions and renders no page
+    says("x-hermet-sessions: 0\nx-hermet-pages: \n");
+    site.build("default");
+    // --no-build goes by the record: it gets as far as the zone of the route, which the mock does not know
+    let (code, out) = run(&["deploy", "--no-build"], true);
+    assert!(code == Some(1) && !out.contains("deploy.route_sessions") && out.contains("does not show the zone of example.com"), "{out}");
+
+    // The built Worker has sessions: no command goes on without the host, whatever the text says
+    let kept = fs::read_to_string(&record).unwrap();
+    fs::write(site.0.join("src/lib.rs"), "").unwrap();
+    assert!(run(&["check", "--deploy"], false).1.contains("No problems"));
+    says("x-hermet-sessions: 1\nx-hermet-pages: \n");
+    for (args, token) in [(&["build"][..], false), (&["deploy"][..], true)] {
+        let (code, out) = run(args, token);
+        assert!(code == Some(1) && out.contains("error [deploy.route_sessions]") && !record.exists(), "{args:?}: {out}");
+    }
+    assert!(kept.contains("\"sessions\":false"), "{kept}");
+    fs::write(&record, kept.replace("\"sessions\":false", "\"sessions\":true")).unwrap();
+    let (code, out) = run(&["deploy", "--no-build"], true);
+    assert!(code == Some(1) && out.contains("error [deploy.route_sessions]") && out.contains("No Cloudflare API was called"), "{out}");
+    config(".shared_session_hosts([\"example.com\"])");
+    site.build("default");
+
+    // A Worker built with an older Hermet does not say which pages it has
+    says("x-hermet-sessions: 1\n");
+    let (code, out) = run(&["build"], false);
+    assert!(code == Some(1) && out.contains("does not say which pages it renders") && !record.exists(), "{out}");
+}
+
 /// The Worker names a JS file that is not in the public directory (Issue #495: the folder holds the files of a build of
 /// another kind). `build`, `deploy` and `dev` stop after their build, name the file, write no build record and upload
 /// nothing; the next build is told to write the public files again. `--no-build` stops too, and writes nothing.
@@ -1058,6 +1116,35 @@ fn the_written_file_runs_the_site_with_wrangler_dev() {
     assert!(!dir.join(".hermet/wrangler/default.json").exists(), "{output}");
     assert!(fs::read_to_string(dir.join(".hermet/build-record.json")).unwrap_or_default().contains("\"mode\":\"dev\""), "{output}");
     assert_eq!(mock.requests(), Vec::<String>::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `hermet dev` of a site that names its own build command writes a record that `hermet deploy --no-build` takes, so it runs
+/// the checks of `hermet build`: a page under a route whose files are not covered (#88) stops it, and nothing is recorded.
+/// Real tools, as below.
+#[test]
+fn hermet_dev_checks_a_build_that_a_deploy_may_send() {
+    if !real_tools() {
+        return;
+    }
+    let (dir, repo, _) = prerender_site("dev-routes");
+    let toml = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let native = "native = \"prerender-site-dev-routes\"";
+    assert!(toml.contains(native));
+    fs::write(dir.join("Cargo.toml"), toml.replace(native, &format!("{native}\nbuild = [\"worker-build\", \"--release\"]"))).unwrap();
+    let config = fs::read_to_string(dir.join("cloudflare.rs")).unwrap();
+    let date = "Worker::new(\"prerender-site\").compatibility_date(\"2026-11-13\")";
+    assert!(config.contains(date));
+    fs::write(dir.join("cloudflare.rs"), config.replace(date, &format!("{date}.triggers([triggers::fetch(\"example.com/live*\")])"))).unwrap();
+    fs::create_dir_all(dir.join("static")).unwrap();
+    fs::write(dir.join("static/dot.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+    for command in [&["dev", "--no-watch"][..], &["build"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(command).arg("--dir").arg(&dir).env("CARGO_TARGET_DIR", repo.join("target")).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command:?}: {text}");
+        assert!(text.contains("error [deploy.route_files]") && text.contains("(/live)"), "{command:?}: {text}");
+        assert!(!dir.join(".hermet/build-record.json").exists(), "{command:?}: {text}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

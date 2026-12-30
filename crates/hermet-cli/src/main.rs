@@ -371,11 +371,12 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
     found.extend(problems);
     if let (true, Some(me)) = (deploy, &resolved) {
         found.extend(target::diagnose_resolved(me));
-        // Only for the commands that look at the site's code
-        if hermet_version && routes::sessions_in_source(dir) {
-            found.extend(routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts));
-        }
+        // Only `hermet check` goes by the site's text. The other commands ask the built Worker, or its record
         if with_build_tools {
+            if let Some(problem) = routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts).filter(|_| routes::sessions_in_source(dir)) {
+                let message = format!("{}. (Found by the text Sessions::kv( in src/. hermet build goes by the built Worker)", problem.message);
+                found.push(Diagnostic { message, ..problem });
+            }
             found.extend(worker_build_tool_of(dir, me, false).0);
         }
     }

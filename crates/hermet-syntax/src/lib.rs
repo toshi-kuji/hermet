@@ -3422,7 +3422,8 @@ pub const MANIFEST_CHECK_SESSIONS_HEADER: &str = "x-hermet-sessions";
 
 /// The header of the answer to [`MANIFEST_CHECK_PATH`] that lists the pages the Worker renders, as they are written in the
 /// manifest (`/docs/{slug}`), separated by spaces: what `hermet deploy` compares the Worker's routes with. On a site with
-/// languages, each is there without a language and under each prefix. A page generated at build time is not in it: its file is.
+/// languages, each is there without a language and under each prefix. A page generated at build time is not in it: its file is. Always there, and empty when the Worker
+/// renders no page: a Worker without it was built with a Hermet older than the list, which `hermet build` tells apart.
 pub const MANIFEST_CHECK_PAGES_HEADER: &str = "x-hermet-pages";
 
 /// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the

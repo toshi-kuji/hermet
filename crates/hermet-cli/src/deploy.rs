@@ -450,10 +450,11 @@ pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool,
 }
 
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
-/// On success, whether the Worker uses sessions, and the pages it renders. Otherwise why is printed, ending with `stopped`. Every build that writes
+/// On success, whether the Worker uses sessions, and the pages it renders (`None`: it is built with a Hermet that does
+/// not say). Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Vec<String>)>, String> {
+fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Option<Vec<String>>)>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
         manifest_check::Outcome::Passed { sessions, pages } => {
@@ -487,13 +488,18 @@ fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
 }
 
 /// Whether the pages under the mode's routes have their files under a route too ([`routes::missing_files`]). If not, the
-/// problems are printed, ending with `stopped`. Run by every build whose record a deploy takes, after the check of the
-/// manifest, which says which pages the Worker renders: `hermet deploy --no-build` sends only what passed it.
-fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: &[String], stopped: &str) -> Result<bool, String> {
+/// problems are printed, ending with `stopped`.
+fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: Option<&[String]>, stopped: &str) -> Result<bool, String> {
     let declared = me.routes();
     if declared.is_empty() {
         return Ok(true);
     }
+    // "No page" and "does not say" are told apart: without the list, a page under a route could miss its files
+    let Some(rendered) = rendered else {
+        println!("Failed: the built Worker does not say which pages it renders, so whether the files of the pages under its routes are covered is not known: the site builds with a version of the hermet crate older than this hermet. {stopped}");
+        println!("  build the site with the hermet crate of this hermet ({})", env!("CARGO_PKG_VERSION"));
+        return Ok(false);
+    };
     let files: Vec<String> = built.public.iter().flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone())).collect();
     let mut generated = Vec::new();
     for file in files.iter().filter(|file| file.ends_with(".html")) {
@@ -509,6 +515,18 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: &[Stri
         println!("Problems: {}. {stopped}", problems.len());
     }
     Ok(problems.is_empty())
+}
+
+/// The checks of a build that a deploy may send, and then its record. Every build that writes such a record goes through
+/// here (`hermet build`, `hermet deploy`, and `hermet dev` where it builds as they do), so `hermet deploy --no-build`
+/// sends only what passed them. On success, whether the Worker uses sessions. Otherwise why is printed.
+fn checked_and_recorded(dir: &Path, me: &Resolved, mode: &str, built: &Artifacts, stopped: &str) -> Result<Option<bool>, String> {
+    let Some((sessions, pages)) = manifest_checked(dir, me, built, stopped)? else { return Ok(None) };
+    if !sessions_agreed(me, sessions, stopped) || !routes_checked(dir, me, built, pages.as_deref(), stopped)? {
+        return Ok(None);
+    }
+    built.record(mode, me).write(dir, Facts { sessions, development: false })?;
+    Ok(Some(sessions))
 }
 
 /// One mode's build, read from the site folder, for `hermet dev`.
@@ -565,16 +583,25 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
     } else {
         // The server still serves its own snapshot. Check any changed build in a separate
         // workerd before replacing it, even when the previous on-disk record was removed.
-        let sessions = match live {
-            Some((previous, facts)) if previous == &record => facts.sessions,
-            _ => {
-                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
-                sessions
+        match live {
+            // The same files and configuration, so the checks of that build are the checks of this one. A build that a
+            // deploy may send is taken from another such build only: a development build passed fewer checks
+            Some((previous, passed)) if previous == &record && (development || !passed.development) => {
+                let facts = Facts { sessions: passed.sessions, development };
+                record.write(dir, facts)?;
+                facts
             }
-        };
-        let facts = Facts { sessions, development };
-        record.write(dir, facts)?;
-        facts
+            _ if development => {
+                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
+                let facts = Facts { sessions, development };
+                record.write(dir, facts)?;
+                facts
+            }
+            _ => {
+                let Some(sessions) = checked_and_recorded(dir, &me, &mode, &found, STOPPED)? else { return Ok(None) };
+                Facts { sessions, development }
+            }
+        }
     };
     let Artifacts { public, modules, main_module } = found;
     Ok(Some(Built { me, mode, modules, main_module, public, record: (record, facts) }))
@@ -601,13 +628,9 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
-    let Some((sessions, pages)) = manifest_checked(&dir, &me, &built, STOPPED)? else {
-        return Ok(ExitCode::from(1));
-    };
-    if !sessions_agreed(&me, sessions, STOPPED) || !routes_checked(&dir, &me, &built, &pages, STOPPED)? {
+    if checked_and_recorded(&dir, &me, &mode, &built, STOPPED)?.is_none() {
         return Ok(ExitCode::from(1));
     }
-    built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
     println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
     Ok(ExitCode::SUCCESS)
@@ -670,6 +693,10 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
                 return Ok(ExitCode::from(1));
             }
         };
+        // Asked again: the record of an earlier Hermet was written without this check
+        if !sessions_agreed(&me, sessions, NO_API) {
+            return Ok(ExitCode::from(1));
+        }
         let Some(api) = connect(auth.acquire(me.account_id())?, &me, &words) else {
             return Ok(ExitCode::from(1));
         };
@@ -689,15 +716,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
                 return Ok(None);
             };
-            let Some((sessions, pages)) = manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? else {
-                return Ok(None);
-            };
-            if !routes_checked(&dir, &me, &built, &pages, NOTHING_WRITTEN)? {
-                return Ok(None);
-            }
             // The build is complete, so it can also be sent later with --no-build.
-            built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
-            Ok(Some((built, sessions)))
+            Ok(checked_and_recorded(&dir, &me, &mode, &built, NOTHING_WRITTEN)?.map(|sessions| (built, sessions)))
         })? else {
             return Ok(ExitCode::from(1));
         };
@@ -706,11 +726,6 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let public = dir.join(PUBLIC_DIR);
     let receives_email = receives_email(&modules)?;
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
-
-    // Also with --no-build: the checks before this read the site's text, and the built Worker is what knows
-    if !sessions_agreed(&me, sessions, NOTHING_WRITTEN) {
-        return Ok(ExitCode::from(1));
-    }
 
     // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
