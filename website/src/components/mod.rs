@@ -169,6 +169,7 @@ impl CodeCheck {
 
 /// The commands to start with, and a copy button.
 pub struct StartCommands {
+    commands: &'static str,
     copy: &'static str,
 }
 hermet::template!(StartCommands, "components/start_commands.html");
@@ -176,6 +177,7 @@ hermet::template!(StartCommands, "components/start_commands.html");
 impl StartCommands {
     pub fn new(lang: Lang) -> Self {
         Self {
+            commands: lang.pick("Getting started commands", "最初に実行するコマンド"),
             copy: lang.pick("Copy", "コピー"),
         }
     }
