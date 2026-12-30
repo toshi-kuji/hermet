@@ -362,6 +362,22 @@ jobs:
           hermet build --mode local
           hermet-check-public
           hermet dev exec --mode local --fresh -- cargo test --locked --test e2e -- --ignored
+      # APIs for programs outside the browser (examples/programs), against hermet dev: who is let in, what a browser gets,
+      # what each route declares (request headers, status codes, body limit), a limit per token, and a small MCP server.
+      # The tokens are local test values; nothing reaches Cloudflare
+      - name: Programs - hermet build, and the APIs for programs in a running Worker (tests/local.py)
+        working-directory: examples/programs
+        run: |
+          hermet build
+          printf 'STATUS_TOKEN=status-new\nSTATUS_TOKEN_OLD=status-old\n' > .dev.vars
+          sh ../../scripts/with-hermet-dev.sh 8815 / default python3 tests/local.py 8815
+      # A form with a file (examples/upload), against hermet dev: files that reach the local R2 as they were sent, and what is
+      # refused (too large, a field after the file, a row that D1 refuses) leaves nothing there. Nothing reaches Cloudflare
+      - name: Upload - hermet build, and a form with a file in a running Worker (tests/local.py)
+        working-directory: examples/upload
+        run: |
+          hermet build
+          sh ../../scripts/with-hermet-dev.sh 8816 / default python3 tests/local.py 8816
       # A Durable Object that counts (examples/counter): the build (which compares the declared class with what the
       # built Worker exports), and the flow against hermet dev, which runs the class in the same local Worker: a form
       # that adds one, 20 forms at once that are all counted, and the number read by a Server Island (tests/local.py);

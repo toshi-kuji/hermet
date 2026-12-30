@@ -259,7 +259,8 @@ impl Pattern {
 
 /// Picks the one route among those that answer GET (pages, and GET APIs with a kind on their path) that matches `path` (decided 2026-11-19 after a review comment).
 /// The rule is `Pattern::beats`: the one whose fixed segment comes first wins. It does not depend on registration order or route kind.
-/// The Gate and the Shared Renderer both choose with this, so they choose the same route. Before, public text was checked before pages, so
+/// The Gate and the Shared Renderer both choose by this rule, through `RouteTrie::lookup`, so they choose the same route; the tests compare
+/// the two. Before, public text was checked before pages, so
 /// adding public text at `/docs/{slug}` hid the `/docs/search` page. Pages among themselves were also decided by registration order.
 pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, path: &str) -> Option<(T, RouteParams)> {
     let mut best: Option<(&Pattern, T, RouteParams)> = None;
@@ -277,6 +278,126 @@ pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, pat
         }
     }
     best.map(|(_, route, params)| (route, params))
+}
+
+#[derive(Debug, Clone)]
+struct TrieEntry {
+    value: usize,
+    param_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TrieNode {
+    /// Fixed child segments kept sorted by segment name for binary search without `HashMap`
+    /// monomorphization or hashing overhead.
+    fixed: Vec<(String, TrieNode)>,
+    param: Option<Box<TrieNode>>,
+    entry: Option<TrieEntry>,
+}
+
+impl TrieNode {
+    fn find_fixed(&self, seg: &str) -> Result<usize, usize> {
+        self.fixed.binary_search_by(|(k, _)| k.as_str().cmp(seg))
+    }
+}
+
+/// Segment trie for route shapes. Fixed children are stored in a sorted `Vec` per node and
+/// parameterized segments share a single `param` child, giving O(depth * log k) shape checks and
+/// fixed-child-first backtracking lookup that preserves [`Pattern::beats`] precedence
+/// regardless of registration order without pulling in `HashMap` monomorphizations.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RouteTrie {
+    root: TrieNode,
+}
+
+impl RouteTrie {
+    pub(crate) fn new() -> Self {
+        Self { root: TrieNode::default() }
+    }
+
+    /// Returns the value registered under the same shape as `pattern`, if any.
+    pub(crate) fn find_same_shape(&self, pattern: &Pattern) -> Option<usize> {
+        let mut node = &self.root;
+        for segment in &pattern.0 {
+            node = match segment {
+                Segment::Fixed(fixed) => &node.fixed[node.find_fixed(fixed.as_str()).ok()?].1,
+                Segment::Param(_) => node.param.as_deref()?,
+            };
+        }
+        node.entry.as_ref().map(|entry| entry.value)
+    }
+
+    /// Inserts `value` under `pattern`'s shape. If the same shape is already present, keeps the
+    /// earlier entry (matching [`best_match`]).
+    pub(crate) fn insert(&mut self, pattern: &Pattern, value: usize) {
+        let mut node = &mut self.root;
+        let mut param_names = Vec::new();
+        for segment in &pattern.0 {
+            node = match segment {
+                Segment::Fixed(fixed) => match node.find_fixed(fixed.as_str()) {
+                    Ok(idx) => &mut node.fixed[idx].1,
+                    Err(idx) => {
+                        node.fixed.insert(idx, (fixed.clone(), TrieNode::default()));
+                        &mut node.fixed[idx].1
+                    }
+                },
+                Segment::Param(name) => {
+                    param_names.push(name.clone());
+                    node.param.get_or_insert_with(|| Box::new(TrieNode::default()))
+                }
+            };
+        }
+        if node.entry.is_none() {
+            node.entry = Some(TrieEntry { value, param_names });
+        }
+    }
+
+    /// Finds the highest-precedence route matching `path` under [`Pattern::beats`] and decodes
+    /// any `{param}` segments via [`decode_segment`].
+    pub(crate) fn lookup(&self, path: &str) -> Option<(usize, RouteParams)> {
+        let rest = path.strip_prefix('/')?;
+        let mut values = Vec::new();
+        let entry = lookup_node(&self.root, rest, &mut values)?;
+        let params = if entry.param_names.is_empty() {
+            RouteParams::default()
+        } else {
+            RouteParams(entry.param_names.iter().cloned().zip(values).collect())
+        };
+        Some((entry.value, params))
+    }
+}
+
+fn lookup_node<'a>(node: &'a TrieNode, rest: &str, params: &mut Vec<String>) -> Option<&'a TrieEntry> {
+    let (seg, next) = match rest.split_once('/') {
+        Some((seg, next)) => (seg, Some(next)),
+        None => (rest, None),
+    };
+    if let Ok(idx) = node.find_fixed(seg) {
+        let child = &node.fixed[idx].1;
+        let found = match next {
+            Some(next_rest) => lookup_node(child, next_rest, params),
+            None => child.entry.as_ref(),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    if !seg.is_empty() {
+        if let Some(child) = node.param.as_deref() {
+            if let Some(decoded) = decode_segment(seg) {
+                params.push(decoded);
+                let found = match next {
+                    Some(next_rest) => lookup_node(child, next_rest, params),
+                    None => child.entry.as_ref(),
+                };
+                if found.is_some() {
+                    return found;
+                }
+                params.pop();
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -566,6 +687,11 @@ mod tests {
                 "/does/not/exist",
             ];
 
+            let mut trie = RouteTrie::new();
+            for (pattern, id) in &routes {
+                trie.insert(pattern, *id);
+            }
+
             // Verify expected matches before timing
             assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[0]).map(|(id, _)| id), Some(0));
             assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[1]).map(|(id, _)| id), Some(route_count - 5));
@@ -576,6 +702,12 @@ mod tests {
             assert_eq!(file_id, route_count - 2);
             assert_eq!(file_params.get("name"), Some("report v1.pdf"));
             assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[4]), None);
+
+            for &q in &queries {
+                let linear = best_match(routes.iter().map(|(p, id)| (p, *id)), q);
+                let indexed = trie.lookup(q);
+                assert_eq!(indexed, linear, "trie mismatch for {q}");
+            }
 
             if !time_lookups {
                 continue;
@@ -595,6 +727,185 @@ mod tests {
             let total_lookups = (iterations * queries.len()) as u128;
             let ns_per_lookup = elapsed.as_nanos() / total_lookups;
             eprintln!("best_match ({route_count} routes, {total_lookups} lookups): {elapsed:?} (~{ns_per_lookup} ns/lookup)");
+
+            let start_trie = Instant::now();
+            let mut matched_trie = 0usize;
+            for _ in 0..iterations {
+                for &q in &queries {
+                    if let Some((id, _)) = trie.lookup(black_box(q)) {
+                        matched_trie += id + 1;
+                    }
+                }
+            }
+            let elapsed_trie = start_trie.elapsed();
+            black_box(matched_trie);
+            assert_eq!(matched_trie, matched);
+            let trie_ns_per_lookup = elapsed_trie.as_nanos() / total_lookups;
+            eprintln!("RouteTrie::lookup ({route_count} routes, {total_lookups} lookups): {elapsed_trie:?} (~{trie_ns_per_lookup} ns/lookup)");
         }
+    }
+
+    #[test]
+    fn route_trie_matches_best_match_across_permutations_and_edge_cases() {
+        let specs = [
+            "/",
+            "/docs",
+            "/docs/search",
+            "/docs/{slug}",
+            "/docs/guide/intro",
+            "/docs/guide/{slug}",
+            "/docs/{section}/intro",
+            "/docs/{section}/{slug}",
+            "/{a}/{b}/{c}",
+            "/{section}/{x}",
+            "/a/x/{b}",
+            "/a/{y}/c",
+            "/tags/{tag}",
+            "/%E3%81%82/{val}",
+            "/bad/a%2Fb/fixed",
+            "/bad/{p}/fixed",
+        ];
+        let parsed: Vec<Pattern> = specs.iter().map(|s| Pattern::parse(s)).collect();
+
+        let paths = [
+            "",
+            "docs",
+            "/",
+            "//",
+            "/docs",
+            "/docs/",
+            "/docs/search",
+            "/docs/search/",
+            "/docs/intro",
+            "/docs/guide/intro",
+            "/docs/guide/intro/",
+            "/docs/guide/intro/extra",
+            "/docs/guide/setup",
+            "/docs/ref/intro",
+            "/docs/ref/api",
+            "/docs/ref/c%2B%2B",
+            "/blog/1",
+            "/blog/1/2",
+            "/a/x/c",
+            "/a/z/c",
+            "/a/x/z",
+            "/a//c",
+            "/tags/c%2B%2B",
+            "/tags/%E6%86%B2%E6%B3%95",
+            "/tags/a%20b",
+            "/tags/a+b",
+            "/tags/100%",
+            "/tags/%zz",
+            "/tags/a%2Fb",
+            "/tags/%2f",
+            "/tags/%FF",
+            "/tags/%E6%86",
+            "/tags/a%00b",
+            "/tags/a%0Ab",
+            "/tags/a%0D%0Ab",
+            "/tags/a%09b",
+            "/tags/a%5Cb",
+            "/tags/a\\b",
+            "/tags/%7F",
+            "/tags/%C2%85",
+            "/%E3%81%82/hello%20world",
+            "/%E3%81%82/bad%2Fseg",
+            "/bad/a%2Fb/fixed",
+            "/bad/ok/fixed",
+            "/bad/a%2Fb/other",
+            "/nothing",
+        ];
+
+        let n = parsed.len();
+        let orders: Vec<Vec<usize>> = vec![
+            (0..n).collect(),
+            (0..n).rev().collect(),
+            (0..n).map(|i| (i * 5 + 3) % n).collect(),
+            (0..n).map(|i| (i * 7 + 11) % n).collect(),
+        ];
+
+        for order in orders {
+            let mut trie = RouteTrie::new();
+            for &idx in &order {
+                assert_eq!(trie.find_same_shape(&parsed[idx]), None);
+                trie.insert(&parsed[idx], idx);
+                assert_eq!(trie.find_same_shape(&parsed[idx]), Some(idx));
+            }
+            // Different parameter names still collide on shape
+            assert_eq!(trie.find_same_shape(&Pattern::parse("/docs/{other}")), Some(3));
+            assert_eq!(trie.find_same_shape(&Pattern::parse("/a/{other}/c")), Some(11));
+
+            for path in paths {
+                let expected = best_match(order.iter().map(|&i| (&parsed[i], i)), path);
+                let actual = trie.lookup(path);
+                assert_eq!(actual, expected, "mismatch for path {path:?} with order {order:?}");
+            }
+        }
+
+        // Duplicate shapes preserve the first registered route
+        let mut dup_trie = RouteTrie::new();
+        dup_trie.insert(&Pattern::parse("/items/{a}"), 0usize);
+        dup_trie.insert(&Pattern::parse("/items/{b}"), 1usize);
+        assert_eq!(dup_trie.find_same_shape(&Pattern::parse("/items/{c}")), Some(0));
+        let (id, params) = dup_trie.lookup("/items/x").unwrap();
+        assert_eq!(id, 0);
+        assert_eq!(params.get("a"), Some("x"));
+    }
+
+    #[test]
+    #[ignore = "manual scaling benchmark, compares elapsed times"]
+    fn route_trie_lookup_scaling_regression_50_vs_500_routes() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn measure_trie(route_count: usize) -> u128 {
+            let mut trie = RouteTrie::new();
+            for i in 0..route_count {
+                let spec = match i % 5 {
+                    0 => format!("/section-{i}/index"),
+                    1 => format!("/section-{i}/{{slug}}"),
+                    2 => format!("/docs/topic-{i}/{{slug}}"),
+                    3 => format!("/files/group-{i}/{{name}}/download"),
+                    _ => format!("/catalog/cat-{i}/item"),
+                };
+                trie.insert(&Pattern::parse(&spec), i);
+            }
+            let queries = [
+                "/section-0/index".to_string(),
+                format!("/section-{}/index", route_count - 5),
+                format!("/docs/topic-{}/getting-started", route_count - 3),
+                format!("/files/group-{}/report%20v1.pdf/download", route_count - 2),
+                "/does/not/exist".to_string(),
+            ];
+            let rounds = 5usize;
+            let iterations = 400usize;
+            let mut samples = Vec::with_capacity(rounds);
+            for _ in 0..rounds {
+                let start = Instant::now();
+                let mut acc = 0usize;
+                for _ in 0..iterations {
+                    for q in &queries {
+                        if let Some((id, _)) = trie.lookup(black_box(q.as_str())) {
+                            acc += id + 1;
+                        }
+                    }
+                }
+                black_box(acc);
+                samples.push(start.elapsed().as_nanos());
+            }
+            samples.sort_unstable();
+            samples[rounds / 2]
+        }
+
+        // Warm up once before measuring.
+        let _ = measure_trie(50);
+        let t50 = measure_trie(50).max(1);
+        let t500 = measure_trie(500);
+        // 10x routes would grow ~10x under linear scanning; trie stays near-constant (~1x).
+        assert!(
+            t500 <= t50 * 4,
+            "RouteTrie::lookup regressed toward linear scaling: 50 routes={t50}ns, 500 routes={t500}ns (ratio={:.2}x)",
+            t500 as f64 / t50 as f64
+        );
     }
 }

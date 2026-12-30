@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+label { display: block; }
+.problem { padding: 0.5rem 1rem; border: 1px solid currentcolor; }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 1rem; padding: 0; list-style: none; }
+.photos figure { margin: 0; }
+.photos img { width: 100%; height: auto; }
