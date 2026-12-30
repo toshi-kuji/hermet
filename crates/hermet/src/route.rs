@@ -259,7 +259,8 @@ impl Pattern {
 
 /// Picks the one route among those that answer GET (pages, and GET APIs with a kind on their path) that matches `path` (decided 2026-11-19 after a review comment).
 /// The rule is `Pattern::beats`: the one whose fixed segment comes first wins. It does not depend on registration order or route kind.
-/// The Gate and the Shared Renderer both choose with this, so they choose the same route. Before, public text was checked before pages, so
+/// The Gate and the Shared Renderer both choose by this rule, through `RouteTrie::lookup`, so they choose the same route; the tests compare
+/// the two. Before, public text was checked before pages, so
 /// adding public text at `/docs/{slug}` hid the `/docs/search` page. Pages among themselves were also decided by registration order.
 pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, path: &str) -> Option<(T, RouteParams)> {
     let mut best: Option<(&Pattern, T, RouteParams)> = None;

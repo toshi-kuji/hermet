@@ -14770,6 +14770,41 @@ mod tests {
         assert_eq!(app.get_pattern_for("/docs/search").map(Pattern::source).as_deref(), Some("/docs/search"));
         assert!(app.get_pattern_for("/api/only-post").is_none());
 
+        // Pages, shared GET APIs and logged-in GET APIs are in one trie: each path leads to its own kind and its own route
+        async fn shared_text(_ctx: context::SharedApiGet) -> Result<crate::Text> {
+            Ok(crate::Text::plain("x"))
+        }
+        async fn own_text(_ctx: context::LoggedInApiGet) -> std::result::Result<crate::Text, Reject> {
+            Ok(crate::Text::plain("x"))
+        }
+        let mixed = App::new(&UNSORTED)
+            .api(Api::get(logged_in("/x/{id}/own"), own_text))
+            .api(Api::get(shared("/x/{id}"), shared_text).cache(Cache::Ttl(60)))
+            .page(Page::at("/x/{id}/page", dummy_page).until_deploy())
+            .api(Api::get(logged_in("/x/me"), own_text))
+            .page(Page::at("/x/about", dummy_page).until_deploy())
+            .api(Api::get(shared("/x/feed"), shared_text).cache(Cache::Ttl(60)));
+        let found = |path: &str| {
+            let (route, params) = mixed.find_get(path)?;
+            let (kind, pattern) = match route {
+                GetRoute::Page(p) => ("page", &p.pattern),
+                GetRoute::Cached(a) => ("shared", &a.pattern),
+                GetRoute::LoggedIn(a) => ("logged in", &a.pattern),
+            };
+            Some((kind, pattern.source(), params.get("id").map(str::to_string)))
+        };
+        for (path, kind, source, id) in [
+            ("/x/about", "page", "/x/about", None),
+            ("/x/7/page", "page", "/x/{id}/page", Some("7")),
+            ("/x/feed", "shared", "/x/feed", None),
+            ("/x/7", "shared", "/x/{id}", Some("7")),
+            ("/x/me", "logged in", "/x/me", None),
+            ("/x/me/own", "logged in", "/x/{id}/own", Some("me")),
+        ] {
+            assert_eq!(found(path), Some((kind, source.to_string(), id.map(str::to_string))), "{path}");
+        }
+        assert_eq!(found("/x/7/none"), None);
+
         // allow_for reflects exact GET/POST combinations
         assert_eq!(app.allow_for("/docs/search"), "GET, HEAD");
         assert_eq!(app.allow_for("/api/ping"), "GET, HEAD, POST");
