@@ -22,6 +22,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod free_port;
+use free_port::free_port;
+
 /// A request the mock API received: method, path, body.
 type Req = (String, String, Vec<u8>);
 
@@ -1045,7 +1048,6 @@ fn the_written_file_runs_the_site_with_wrangler_dev() {
     let Some(modules) = wrangler_modules() else { return };
     let (dir, repo, _) = prerender_site("wrangler");
     std::os::unix::fs::symlink(modules, dir.join("node_modules")).unwrap();
-    let free_port = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     // `hermet` on PATH, as on a machine where it is installed (the build command in the file is `hermet build ...`)
     let hermet_dir = Path::new(env!("CARGO_BIN_EXE_hermet")).parent().unwrap().to_path_buf();
     let mut paths = vec![hermet_dir];
@@ -1855,7 +1857,7 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     assert!(lines.last().is_some_and(|line| line.starts_with("The page is src/pages/home.html")), "{printed}");
 
     let log = base.join("steps.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     // Everything but the last step runs to its end; the last one is the server
     let mut child = shell(&format!("{} && {} --port {port}", steps[0], steps[1]), &base, &repo, &log);
     let greeting = "<h1>Hello, Hermet!</h1>";
@@ -1979,7 +1981,7 @@ pub async fn never_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) 
     // Through the Gate, with the check's binding set, the path is a 404 without the value
     let value = "0123456789abcdef0123456789abcdef";
     fs::write(site.join(".dev.vars"), format!("{}={value}\n", "HERMET_MANIFEST_CHECK")).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log = base.join("gate.log");
     let mut child = shell(&format!("export CARGO_TERM_COLOR=never; hermet dev --no-watch --port {port}"), &site, &repo, &log);
     let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
@@ -2149,7 +2151,7 @@ pub async fn load(_ctx: context::BundledPage) -> Result<Option<FieldView>> {
     fs::write(&manifest, manifest_text.replacen(start, &format!("{start}        .page(Page::at(\"/field\", crate::pages::field::load).layout(layout(\"Field\")).until_deploy())\n"), 1)).unwrap();
 
     let log = base.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let mut child = shell(&format!("hermet dev --no-watch --port {port}"), &site, &repo, &log);
     let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
     let first = http_get_with_head(port, "/field");
@@ -2178,7 +2180,7 @@ fn hermet_dev_serves_the_public_files_of_the_build_it_started_with() {
     }
     let (dir, repo, _) = prerender_site("dev-copy");
     let log = dir.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let mut child = shell(&format!("hermet dev --no-watch --port {port}"), &dir, &repo, &log);
     let first = wait_for(&mut child, port, "/notes/hello/", |status, _| status.contains(" 200"));
     let file = dir.join(".hermet/public/notes/hello/index.html");
@@ -2220,7 +2222,7 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
     fs::write(&lib, text.replace(gate, &format!("    if req.path() == \"/var\" {{\n        return Response::ok(env.var(\"GREETING\")?.to_string());\n    }}\n{gate}"))).unwrap();
 
     let log = base.join("watch.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let mut child = shell(&format!("hermet build && npx wrangler dev --config .hermet/wrangler/default.json --port {port} --ip 127.0.0.1"), &site, &repo, &log);
     // First start: the value in the file
     let first = wait_for(&mut child, port, "/var", |status, _| status.contains(" 200"));

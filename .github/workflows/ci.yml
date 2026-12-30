@@ -318,13 +318,15 @@ jobs:
       # on hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Shared Renderer
       # refuses a call under any other), the kept page with Server Islands is cached with its placeholders and the Gate
       # fills them, and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a deploy does to each
-      # is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token)
-      - name: Kept pages - cached under the key the Gate names, purged by Purge::Page (tests/local.cjs)
+      # is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token). tests/versions.mjs runs the build as two
+      # versions at once in workerd: a Gate that reaches the Shared Renderer of the other version still answers (Issue #673)
+      - name: Kept pages - cached under the key the Gate names, purged by Purge::Page; two versions at once (tests/local.cjs, tests/versions.mjs)
         working-directory: examples/keep-checks
         run: |
           node tests/cleanup.cjs
           hermet build
           sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.cjs http://127.0.0.1:8795
+          node tests/versions.mjs
       # The status demo (examples/status): its tests on a saved copy of the status JSON, and the build (the Worker and the
       # help pages rendered natively). No Worker is run here: the demo is checked on Cloudflare (deploy-status.yml, mode check)
       - name: Status demo - tests and hermet build (static generation and pages rendered on request in one site)
