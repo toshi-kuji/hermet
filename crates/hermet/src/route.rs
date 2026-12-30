@@ -1,7 +1,5 @@
 //! Route matching. Handles only shapes like `/products/{id}`.
 
-use std::collections::HashMap;
-
 /// Values taken from the path. Received by Load and by an Island's Render.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouteParams(Vec<(String, String)>);
@@ -282,64 +280,66 @@ pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, pat
 }
 
 #[derive(Debug, Clone)]
-struct TrieEntry<T> {
-    value: T,
+struct TrieEntry {
+    value: usize,
     param_names: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-struct TrieNode<T> {
-    fixed: HashMap<String, TrieNode<T>>,
-    param: Option<Box<TrieNode<T>>>,
-    entry: Option<TrieEntry<T>>,
+#[derive(Debug, Clone, Default)]
+struct TrieNode {
+    /// Fixed child segments kept sorted by segment name for binary search without `HashMap`
+    /// monomorphization or hashing overhead.
+    fixed: Vec<(String, TrieNode)>,
+    param: Option<Box<TrieNode>>,
+    entry: Option<TrieEntry>,
 }
 
-impl<T> Default for TrieNode<T> {
-    fn default() -> Self {
-        Self { fixed: HashMap::new(), param: None, entry: None }
+impl TrieNode {
+    fn find_fixed(&self, seg: &str) -> Result<usize, usize> {
+        self.fixed.binary_search_by(|(k, _)| k.as_str().cmp(seg))
     }
 }
 
-/// Segment trie for route shapes. Fixed children are stored in a `HashMap` per node and
-/// parameterized segments share a single `param` child, giving O(depth) shape checks and
+/// Segment trie for route shapes. Fixed children are stored in a sorted `Vec` per node and
+/// parameterized segments share a single `param` child, giving O(depth * log k) shape checks and
 /// fixed-child-first backtracking lookup that preserves [`Pattern::beats`] precedence
-/// regardless of registration order.
-#[derive(Debug, Clone)]
-pub(crate) struct RouteTrie<T> {
-    root: TrieNode<T>,
+/// regardless of registration order without pulling in `HashMap` monomorphizations.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RouteTrie {
+    root: TrieNode,
 }
 
-impl<T> Default for RouteTrie<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> RouteTrie<T> {
+impl RouteTrie {
     pub(crate) fn new() -> Self {
         Self { root: TrieNode::default() }
     }
 
     /// Returns the value registered under the same shape as `pattern`, if any.
-    pub(crate) fn find_same_shape(&self, pattern: &Pattern) -> Option<&T> {
+    pub(crate) fn find_same_shape(&self, pattern: &Pattern) -> Option<usize> {
         let mut node = &self.root;
         for segment in &pattern.0 {
             node = match segment {
-                Segment::Fixed(fixed) => node.fixed.get(fixed.as_str())?,
+                Segment::Fixed(fixed) => &node.fixed[node.find_fixed(fixed.as_str()).ok()?].1,
                 Segment::Param(_) => node.param.as_deref()?,
             };
         }
-        node.entry.as_ref().map(|entry| &entry.value)
+        node.entry.as_ref().map(|entry| entry.value)
     }
 
     /// Inserts `value` under `pattern`'s shape. If the same shape is already present, keeps the
     /// earlier entry (matching [`best_match`]).
-    pub(crate) fn insert(&mut self, pattern: &Pattern, value: T) {
+    pub(crate) fn insert(&mut self, pattern: &Pattern, value: usize) {
         let mut node = &mut self.root;
         let mut param_names = Vec::new();
         for segment in &pattern.0 {
             node = match segment {
-                Segment::Fixed(fixed) => node.fixed.entry(fixed.clone()).or_default(),
+                Segment::Fixed(fixed) => match node.find_fixed(fixed.as_str()) {
+                    Ok(idx) => &mut node.fixed[idx].1,
+                    Err(idx) => {
+                        node.fixed.insert(idx, (fixed.clone(), TrieNode::default()));
+                        &mut node.fixed[idx].1
+                    }
+                },
                 Segment::Param(name) => {
                     param_names.push(name.clone());
                     node.param.get_or_insert_with(|| Box::new(TrieNode::default()))
@@ -353,7 +353,7 @@ impl<T> RouteTrie<T> {
 
     /// Finds the highest-precedence route matching `path` under [`Pattern::beats`] and decodes
     /// any `{param}` segments via [`decode_segment`].
-    pub(crate) fn lookup(&self, path: &str) -> Option<(&T, RouteParams)> {
+    pub(crate) fn lookup(&self, path: &str) -> Option<(usize, RouteParams)> {
         let rest = path.strip_prefix('/')?;
         let mut values = Vec::new();
         let entry = lookup_node(&self.root, rest, &mut values)?;
@@ -362,16 +362,17 @@ impl<T> RouteTrie<T> {
         } else {
             RouteParams(entry.param_names.iter().cloned().zip(values).collect())
         };
-        Some((&entry.value, params))
+        Some((entry.value, params))
     }
 }
 
-fn lookup_node<'a, T>(node: &'a TrieNode<T>, rest: &str, params: &mut Vec<String>) -> Option<&'a TrieEntry<T>> {
+fn lookup_node<'a>(node: &'a TrieNode, rest: &str, params: &mut Vec<String>) -> Option<&'a TrieEntry> {
     let (seg, next) = match rest.split_once('/') {
         Some((seg, next)) => (seg, Some(next)),
         None => (rest, None),
     };
-    if let Some(child) = node.fixed.get(seg) {
+    if let Ok(idx) = node.find_fixed(seg) {
+        let child = &node.fixed[idx].1;
         let found = match next {
             Some(next_rest) => lookup_node(child, next_rest, params),
             None => child.entry.as_ref(),
@@ -703,7 +704,7 @@ mod tests {
 
             for &q in &queries {
                 let linear = best_match(routes.iter().map(|(p, id)| (p, *id)), q);
-                let indexed = trie.lookup(q).map(|(&id, params)| (id, params));
+                let indexed = trie.lookup(q);
                 assert_eq!(indexed, linear, "trie mismatch for {q}");
             }
 
@@ -730,7 +731,7 @@ mod tests {
             let mut matched_trie = 0usize;
             for _ in 0..iterations {
                 for &q in &queries {
-                    if let Some((&id, _)) = trie.lookup(black_box(q)) {
+                    if let Some((id, _)) = trie.lookup(black_box(q)) {
                         matched_trie += id + 1;
                     }
                 }
@@ -827,15 +828,15 @@ mod tests {
             for &idx in &order {
                 assert_eq!(trie.find_same_shape(&parsed[idx]), None);
                 trie.insert(&parsed[idx], idx);
-                assert_eq!(trie.find_same_shape(&parsed[idx]), Some(&idx));
+                assert_eq!(trie.find_same_shape(&parsed[idx]), Some(idx));
             }
             // Different parameter names still collide on shape
-            assert_eq!(trie.find_same_shape(&Pattern::parse("/docs/{other}")), Some(&3));
-            assert_eq!(trie.find_same_shape(&Pattern::parse("/a/{other}/c")), Some(&11));
+            assert_eq!(trie.find_same_shape(&Pattern::parse("/docs/{other}")), Some(3));
+            assert_eq!(trie.find_same_shape(&Pattern::parse("/a/{other}/c")), Some(11));
 
             for path in paths {
                 let expected = best_match(order.iter().map(|&i| (&parsed[i], i)), path);
-                let actual = trie.lookup(path).map(|(&i, params)| (i, params));
+                let actual = trie.lookup(path);
                 assert_eq!(actual, expected, "mismatch for path {path:?} with order {order:?}");
             }
         }
@@ -844,8 +845,8 @@ mod tests {
         let mut dup_trie = RouteTrie::new();
         dup_trie.insert(&Pattern::parse("/items/{a}"), 0usize);
         dup_trie.insert(&Pattern::parse("/items/{b}"), 1usize);
-        assert_eq!(dup_trie.find_same_shape(&Pattern::parse("/items/{c}")), Some(&0));
-        let (&id, params) = dup_trie.lookup("/items/x").unwrap();
+        assert_eq!(dup_trie.find_same_shape(&Pattern::parse("/items/{c}")), Some(0));
+        let (id, params) = dup_trie.lookup("/items/x").unwrap();
         assert_eq!(id, 0);
         assert_eq!(params.get("a"), Some("x"));
     }
@@ -883,7 +884,7 @@ mod tests {
                 let mut acc = 0usize;
                 for _ in 0..iterations {
                     for q in &queries {
-                        if let Some((&id, _)) = trie.lookup(black_box(q.as_str())) {
+                        if let Some((id, _)) = trie.lookup(black_box(q.as_str())) {
                             acc += id + 1;
                         }
                     }

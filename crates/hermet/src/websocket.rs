@@ -1267,7 +1267,7 @@ pub(crate) struct WebSocketHooks {
     pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
     /// Stops the manifest (a panic, as the other checks of its routes) when a route of it has the shape of
     /// `pattern`, the path of something that answers GET and is registered after the route.
-    pub(crate) refuse_same_shape: fn(&crate::route::RouteTrie<usize>, &str, &Pattern),
+    pub(crate) refuse_same_shape: fn(&crate::route::RouteTrie, &str, &Pattern),
     /// The end of a session (its tag, its ID, its expiry, whether the session store did not show it, and whether the
     /// expiry is the one its cookie carried under the site's MAC): told to
     /// the user's record, which closes the session's connections and gives no later permission for it. Answers the
@@ -1317,8 +1317,8 @@ fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url
     Some(Box::pin(connect(app, entry, params, req, env, url, path)))
 }
 
-fn refuse_same_shape(trie: &crate::route::RouteTrie<usize>, kind: &str, pattern: &Pattern) {
-    if let Some(&entry) = trie.find_same_shape(pattern) {
+fn refuse_same_shape(trie: &crate::route::RouteTrie, kind: &str, pattern: &Pattern) {
+    if let Some(entry) = trie.find_same_shape(pattern) {
         let source = ROUTES.with(|all| all.borrow()[entry].pattern.source());
         panic!("{kind} path {} has the same shape as the WebSocket route {source}, declared earlier (one of the two would never be selected)", pattern.source());
     }
@@ -1371,7 +1371,7 @@ fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
 /// wins, and a GET API, a page or a file that would win over it by the same rule keeps the path.
 fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
-    let (&entry_idx, params) = app.core.websocket_trie.lookup(path)?;
+    let (entry_idx, params) = app.core.websocket_trie.lookup(path)?;
     let entry = ROUTES.with(|all| all.borrow()[entry_idx].clone());
     if app.get_pattern_for(path).is_some_and(|other| other.beats(&entry.pattern)) {
         return None;
