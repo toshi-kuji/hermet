@@ -2467,7 +2467,9 @@ fn add(site: App<Lang>) -> App<Lang> {
     ///
     /// - **The file field is the last field of the form.** Its other fields, `{hermet:lang-field}` too, come before it, and
     ///   a button after it has no `name`. The handler has their values before the file is read, and Hermet knows from the
-    ///   order how long the file is. A form with a field after the file gets 400, and nothing is stored
+    ///   order how long the file is. A form with a field after the file gets 400, and nothing is stored,
+    ///   also when the handler refuses the form without storing the file. The handler may have run by then. Of a file over
+    ///   twice the limit the rest is not read, and the handler's answer is sent
     /// - Who may send it (the Origin, `only_for`, [`cloudflare_access`]) and the declared limits are checked before the body
     ///   is read. The handler is called when the fields were read, and the file is stored when it calls
     ///   [`IncomingFile::store`](crate::IncomingFile::store)

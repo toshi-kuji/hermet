@@ -102,6 +102,16 @@ refused("a later step that fails", send(field("caption", "small") + file(PNG + b
 # The file is the last field
 refused("a field after a short file", send(file(PNG) + field("caption", "c") + END), 400)
 refused("a field after a long file", send(field("caption", "c") + file(PNG + b"x" * MIB) + field("more", "") + END), 400)
+# The same answer when the handler refuses the form and stores nothing, wherever in the body the field is
+for name, content in {"short": PNG, "long": PNG + b"x" * MIB, "too large": PNG + b"x" * (11 * MIB)}.items():
+    refused(f"no caption, and a field after a {name} file", send(field("caption", "") + file(content) + field("more", "") + END), 400)
+    refused(f"no caption, and a {name} file", send(field("caption", "") + file(content) + END), 422, "Write a caption")
+# The rest of a file over twice the limit is not read: this client may be cut off while it sends, before it gets an answer
+try:
+    status = send(field("caption", "") + file(PNG + b"x" * (20 * MIB)) + field("more", "") + END)[0]
+except OSError:
+    status = 422
+refused("a field after a file over twice the limit", (status, ""), 422)
 refused("a file in another field", send(field("caption", "c") + file(PNG, field="other") + END), 400)
 refused("no closing line", send(field("caption", "c") + file(PNG + b"x" * MIB)), 400)
 refused("fields over 64 KiB", send(field("caption", "c" * 65536) + file(PNG) + END), 413)

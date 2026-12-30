@@ -59,7 +59,6 @@ pub struct IncomingFile {
     size: u64,
     first: Vec<u8>,
     source: Source,
-    end: FileEnd,
     bucket: worker::Bucket,
     stored: Stored,
 }
@@ -98,8 +97,37 @@ impl Body {
     }
 }
 
-/// What is left of the body, which [`run`] keeps too
-type Source = Rc<RefCell<Option<Body>>>;
+/// The body from the first byte of the file on, checked as it is read.
+struct Rest {
+    /// What was read before the handler was called
+    first: Option<Vec<u8>>,
+    body: Body,
+    end: FileEnd,
+}
+
+impl Rest {
+    /// The next bytes of the file, and whether they are the last. The last of them wait for the end of the body.
+    async fn next(&mut self) -> std::result::Result<(Vec<u8>, bool), &'static str> {
+        loop {
+            let chunk = match self.first.take() {
+                Some(first) => Some(Ok(first)),
+                None => self.body.next().await,
+            };
+            match chunk {
+                Some(Ok(chunk)) => {
+                    if let Some(bytes) = self.end.push(chunk)? {
+                        return Ok((bytes, false));
+                    }
+                }
+                Some(Err(_)) => return Err(BROKEN),
+                None => return Ok((self.end.finish()?, true)),
+            }
+        }
+    }
+}
+
+/// `None` once [`IncomingFile::store`] took it. What it did not take, [`run`] reads
+type Source = Rc<RefCell<Option<Rest>>>;
 /// The key of the object this request made
 type Stored = Rc<RefCell<Option<String>>>;
 
@@ -124,7 +152,7 @@ impl IncomingFile {
     /// The start of the file: 512 bytes, or the whole file if it is shorter. For telling a kind of file by the bytes it
     /// begins with, such as `\x89PNG\r\n\x1a\n`. Such a start does not prove that the rest is a sound file of that kind.
     pub fn first_bytes(&self) -> &[u8] {
-        &self.first[..self.first.len().min(FIRST_BYTES).min(self.size as usize)]
+        &self.first
     }
 
     /// A new name for an object, from 128 random bits: 32 characters of `0-9a-f`.
@@ -144,9 +172,9 @@ impl IncomingFile {
         if key.is_empty() || key.len() > 1024 {
             return Err(internal(format!("IncomingFile::store: the key has {} bytes (R2 takes 1 to 1024)", key.len())));
         }
-        let IncomingFile { size, first, source, end, bucket, stored, .. } = self;
+        let IncomingFile { size, source, bucket, stored, .. } = self;
         let broken = Rc::new(Cell::new(None));
-        let body = file_stream(first, source, end, broken.clone());
+        let body = file_stream(source, broken.clone());
         let put = bucket
             .put(key, worker::FixedLengthStream::wrap(body, size))
             .http_metadata(worker::HttpMetadata { content_type: Some(kind.content_type().to_string()), ..Default::default() })
@@ -169,34 +197,18 @@ impl IncomingFile {
     }
 }
 
-/// The bytes of the file alone, checked as they pass. The last of them wait for the end of the body.
-fn file_stream(first: Vec<u8>, source: Source, end: FileEnd, broken: Rc<Cell<Option<&'static str>>>) -> impl stream::Stream<Item = Result<Vec<u8>>> {
-    let body = source.borrow_mut().take();
-    stream::unfold(Some((Some(first), body, end)), move |state| {
+/// The bytes of the file alone, for R2.
+fn file_stream(source: Source, broken: Rc<Cell<Option<&'static str>>>) -> impl stream::Stream<Item = Result<Vec<u8>>> {
+    let rest = source.borrow_mut().take();
+    stream::unfold(rest, move |rest| {
         let broken = broken.clone();
         async move {
-            let (mut first, mut body, mut end) = state?;
-            loop {
-                let chunk = match first.take() {
-                    Some(first) => Some(Ok(first)),
-                    None => match body.as_mut() {
-                        Some(body) => body.next().await,
-                        None => None,
-                    },
-                };
-                let last = chunk.is_none();
-                let out = match chunk {
-                    Some(Ok(chunk)) => end.push(chunk),
-                    Some(Err(_)) => Err(BROKEN),
-                    None => end.finish().map(Some),
-                };
-                match out {
-                    Ok(None) => continue,
-                    Ok(Some(bytes)) => return Some((Ok(bytes), (!last).then_some((None, body, end)))),
-                    Err(why) => {
-                        broken.set(Some(why));
-                        return Some((Err(Error::RustError(why.into())), None));
-                    }
+            let mut rest = rest?;
+            match rest.next().await {
+                Ok((bytes, last)) => Some((Ok(bytes), (!last).then_some(rest))),
+                Err(why) => {
+                    broken.set(Some(why));
+                    Some((Err(Error::RustError(why.into())), None))
                 }
             }
         }
@@ -261,26 +273,42 @@ pub(crate) async fn run(upload: Upload, req: Request, bucket: worker::Bucket, ca
                     None => return refused(400, "Bad Request", BROKEN),
                 }
             }
-            // A short file with a field after it is seen here, before the handler runs. One further on is seen by store()
+            // A short file with a field after it is seen here, before the handler runs. One further on is seen by store(),
+            // or below when the handler does not call it
             if find(&buf, &end.closing[..end.closing.len() - 4]).is_some_and(|at| (at as u64) < size) {
                 return refused(400, "Bad Request", FIELD_AFTER);
             }
-            *source.borrow_mut() = Some(body);
+            let first = buf[..buf.len().min(FIRST_BYTES).min(size as usize)].to_vec();
+            *source.borrow_mut() = Some(Rest { first: Some(buf), body, end });
             if file.name.is_empty() && size == 0 {
                 SentFile::Nothing
             } else if size > upload.limit.bytes() as u64 {
                 SentFile::TooLarge
             } else {
-                SentFile::File(IncomingFile { name: file.name, content_type: file.content_type, size, first: buf, source: source.clone(), end, bucket: bucket.clone(), stored: stored.clone() })
+                SentFile::File(IncomingFile { name: file.name, content_type: file.content_type, size, first, source: source.clone(), bucket: bucket.clone(), stored: stored.clone() })
             }
         }
     };
     let answer = call(head.fields, sent).await;
     // A file the handler did not store is read to its end and dropped, up to twice the limit: a browser that is still
-    // sending when the connection closes may show an error of its own in place of the answer
+    // sending when the connection closes may show an error of its own in place of the answer. The form is checked on the
+    // way as store() checks it, so that a field after the file is a 400 whatever the handler answered. An error of the
+    // site stays one: it belongs in the log
     let unread = source.borrow_mut().take();
-    if let Some(mut body) = unread.filter(|_| left <= 2 * upload.limit.bytes() as u64) {
-        while let Some(Ok(_)) = body.next().await {}
+    if let Some(mut rest) = unread.filter(|_| left <= 2 * upload.limit.bytes() as u64) {
+        let checked = loop {
+            match rest.next().await {
+                Ok((_, false)) => {}
+                Ok((_, true)) => break Ok(()),
+                Err(why) => break Err(why),
+            }
+        };
+        if let Err(why) = checked {
+            while let Some(Ok(_)) = rest.body.next().await {}
+            if !matches!(answer, Err(Reject::Internal(_))) {
+                return refused(400, "Bad Request", why);
+            }
+        }
     }
     let made = stored.borrow_mut().take();
     if let (Err(_), Some(key)) = (&answer, made) {
