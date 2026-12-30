@@ -83,7 +83,7 @@ Why under `src/pages/`, and not in `src/components/`? Two reasons. `src/componen
 なぜ`src/components/`ではなく`src/pages/`の下なのでしょうか。理由は2つあります。まず、`src/components/`には共有するものだけが入るので、2つを見分けやすくなります。次に、ページとコンポーネントは同じ名前になることがあります（`cart`ページと、商品数を表示する`cart`コンポーネントなど）。両方を`src/components/`の下に置くと、ページのパーツとコンポーネントのパーツが、`components/cart/`という同じフォルダに入ってしまいます。
 
 The part gets no `.rs` of its own. `hermet::template!` works in any `.rs` of the site, so the build does not check this. Hermet recommends it for what the list of files then says: a `.rs` beside an HTML file means work of its own (reading data, a function that a template wires), and an HTML file alone means a part that only fills values. You see which is which without opening them.
-このパーツには、専用の`.rs`を作りません。`hermet::template!`はサイトのどの`.rs`でも使えるので、ビルドではこの点を確認しません。それでもこの書き方をすすめるのは、ファイルの一覧から意味が読み取れるようになるからです。HTMLファイルの隣に`.rs`があれば、独自の仕事（データの読み取りや、テンプレートが結び付ける関数）があるパーツです。HTMLファイルだけなら、値を入れるだけのパーツです。ファイルを開かなくても、どちらなのかがわかります。
+このパーツには、専用の`.rs`を作りません。`hermet::template!`はサイトのどの`.rs`でも使えるので、ビルドではこの点を確認しません。それでもこの書き方をすすめるのは、ファイルの一覧から意味が読み取れるようになるからです。HTMLファイルの隣に`.rs`があれば、独自の処理（データの読み取りや、テンプレートが結び付ける関数）があるパーツです。HTMLファイルだけなら、値を入れるだけのパーツです。ファイルを開かなくても、どちらなのかがわかります。
 
 Looking directly inside `pages/` then shows the pages of the site, and nothing else.
 こうしておくと、`pages/`の直下に見えるのは、サイトのページだけになります。
@@ -389,7 +389,7 @@ Reading data that everyone shares (Shared), and typed names
 共有のデータの読み取り（Shared）と、型の付いた名前
 
 Cloudflare has **D1**, which handles data with SQL, **KV**, which stores pairs of names and values, and **R2**, which stores files. To use them from a Worker, give each one that you connect to a name in `cloudflare.rs`. Such a named connection is called a **binding**.
-Cloudflareには、SQLでデータを扱う**D1**、名前と値の組を保存する**KV**、ファイルを保存する**R2**があります。Workerから使うには、つなぐものそれぞれに、`cloudflare.rs`で名前を付けます。この名前付きの接続を**バインディング**と呼びます。
+Cloudflareには、SQLでデータを扱う**D1**、キーと値の組を保存する**KV**、ファイルを保存する**R2**があります。Workerから使うには、つなぐものそれぞれに、`cloudflare.rs`で名前を付けます。この名前付きの接続を**バインディング**と呼びます。
 
 `Shared` is the way in for a page's Load to read shared data. The build makes a Rust constant for each binding, which holds the binding's name and kind (`hermet::D1`, `hermet::Kv`, `hermet::R2`). In `src/lib.rs`, put `pub mod bindings { hermet::bindings!(); }`. Then you can pass the constants as they are to the manifest, to queries and to R2 files.
 `Shared`は、ページのLoadが共有のデータを読むための入り口です。ビルドは、バインディングごとに、名前と種類を持つRustの定数（`hermet::D1`、`hermet::Kv`、`hermet::R2`）を作ります。`src/lib.rs`に`pub mod bindings { hermet::bindings!(); }`と書くと、この定数を、マニフェスト、クエリ、R2のファイルにそのまま渡せます。
@@ -419,7 +419,7 @@ Putting data that everyone shares in KV
 共有のデータをKVに置く
 
 Data for which pairs of names and values are enough, such as notices or settings, can also go in KV. Declare the KV with `App::shared_kv` in the manifest, and a Load can read it through `Shared`. `Shared` only reads it.
-お知らせや設定のように、名前と値の組で足りるデータは、KVにも置けます。マニフェストでKVを`App::shared_kv`で宣言すると、Loadが`Shared`で読めるようになります。`Shared`は読み取り専用です。
+お知らせや設定のように、キーと値の組で足りるデータは、KVにも置けます。マニフェストでKVを`App::shared_kv`で宣言すると、Loadが`Shared`で読めるようになります。`Shared`は読み取り専用です。
 
 There are four ways to read: `kv_text` for text, `kv_json` to turn JSON into your own type, `kv_bytes` for bytes, and `kv_html` for HTML that is already converted (only HTML that passes the check for safe HTML).
 読み取り方は4つあります。文字列なら`kv_text`、JSONを自分の型に変えるなら`kv_json`、バイト列なら`kv_bytes`、変換済みのHTMLなら`kv_html`（安全なHTMLかどうかの検査に通ったものだけ）です。

@@ -20,7 +20,7 @@ Your cart count is added to it.
 そこに、あなたのカートの商品数を加えます。
 
 The steps below are the same flow in more detail, with the name of each part that does the work.
-次の手順は、同じ流れを、それぞれの仕事をする部分の名前と一緒に詳しく書いたものです。
+次の手順は、同じ流れを、それぞれの処理をする部分の名前と一緒に詳しく書いたものです。
 
 The request for the page goes to the Worker's entrypoint called the **Gate**. The Gate checks the login state and whether the user may view the page. When it needs the shared HTML, it uses the URL path (for example `/products/mug`) to ask the **Shared Renderer** for it.
 ページへのリクエストは、Workerの**Gate**というエントリーポイントに届きます。Gateは、ログイン状態と、そのユーザーがページを見てよいかを確認します。共有HTMLが必要なときは、URLのパス（たとえば`/products/mug`）を使って**Shared Renderer**に依頼します。
@@ -56,7 +56,7 @@ Where each part of Hermet runs
 Hermetの各部分が動く場所
 
 Hermet's work is split into four parts, by when and where each one runs. Server Islands and Client Islands are what your site adds: the Gate renders the first, and the browser runs the second.
-Hermetの仕事は、いつ、どこで動くかによって4つの部分に分かれています。Server IslandとClient Islandは、サイトが加えるものです。前者はGateが描画し、後者はブラウザが動かします。
+Hermetの処理は、いつ、どこで動くかによって4つの部分に分かれています。Server IslandとClient Islandは、サイトが加えるものです。前者はGateが描画し、後者はブラウザが動かします。
 
 Part
 部分

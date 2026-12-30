@@ -413,7 +413,7 @@ The handler returns a `Text` or a `File`. For JSON, return `Text::json(&value)?`
 **APIの会員の種類は、パスに書きます。** GETでもPOSTでも同じです。ページとフォームでは、あとに書きます: `Page::at(…).only_for([EDITOR])`。
 
 An API that is not cached takes a limit, `.limit(…)`. It is applied after who may ask and before the handler. At a path with a `{name}`, the values share one count: `/audio/1` and `/audio/2` are counted together.
-キャッシュしないAPIには、`.limit(…)`で制限を付けられます。誰が呼び出せるかの確認のあと、ハンドラーの前に適用します。`{name}`のあるパスでは、値が違ってもまとめて数えます。`/audio/1`と`/audio/2`は、合わせて1つの数です。
+キャッシュしないAPIには、`.limit(…)`で制限を付けられます。誰が呼び出せるかの確認のあと、ハンドラーの前に適用します。`{name}`のあるパスでは、値が違ってもまとめて数えます。たとえば、`/audio/1`と`/audio/2`は同じ上限を共有します。
 
 An API for programs outside the browser
 ブラウザ以外のプログラム向けのAPI
@@ -860,7 +860,7 @@ Put a limit on a form, API or page in the manifest. For a page, chain `.limit(�
 **ルートの制限**（`Form`、`Api::post`、`Api::get`、WebSocketルート）は、Originの確認と、誰が呼び出せるかの確認のあと、本文を読む前に、Gateが適用します。制限を超えたリクエストには429を返し、ハンドラーは呼び出しません。
 
 **Say what the count is kept for.** `per_client()` counts per logged-in user, per person at `cloudflare_access(…)`, or per connecting IP for a guest (read from `cf-connecting-ip` only). `per_route()` keeps one count for the route, whoever sends. At a path with a `{name}`, both count for the route and not for each value: the handshakes at `/rooms/{room}/ws` share one count whatever the room is. Many people can share one IP, so `per_client()` suits a loose brake.
-**何を単位に数えるかを書きます。** `per_client()`は、ログインしているユーザーごと、`cloudflare_access(…)`では人ごと、ゲストでは接続元のIPごと（`cf-connecting-ip`だけから読みます）に数えます。`per_route()`は、誰が送っても、ルートに1つの数です。`{name}`のあるパスでは、どちらも値ごとではなくルートで数えます。`/rooms/{room}/ws`のハンドシェイクは、どのルームでもまとめて数えます。多くの人が1つのIPを共有することがあるので、`per_client()`は緩やかなブレーキに向いています。
+**何を単位に数えるかを書きます。** `per_client()`は、ログインしているユーザーごと、`cloudflare_access(…)`では人ごと、ゲストでは接続元のIPごと（`cf-connecting-ip`だけから読みます）に数えます。`per_route()`は、誰が送っても、ルート全体でまとめて数えます。`{name}`のあるパスでは、どちらも値ごとではなくルートで数えます。`/rooms/{room}/ws`のハンドシェイクは、どのルームでもまとめて数えます。多くの人が1つのIPを共有することがあるので、`per_client()`は緩やかなブレーキに向いています。
 
 The key of a limit on a route carries the method and the route, so two routes that use one binding do not share a count. The key given to `ctx.limit` is used as written.
 ルートの制限のキーには、メソッドとルートが入るので、1つのバインディングを使う2つのルートの数は、別々になります。`ctx.limit`に渡したキーは、書いたとおりに使います。

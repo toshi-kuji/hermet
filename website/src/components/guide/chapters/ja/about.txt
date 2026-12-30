@@ -5,7 +5,7 @@ About this guide
 このガイドについて
 
 Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.
-対象の読者、前提とする知識、ライブラリの入ローカル、章を読む順番。
+対象の読者、前提とする知識、ライブラリの入手元、章を読む順番。
 
 **Who it is for**: people who use Hermet and Cloudflare Workers for the first time.
 **対象の読者**: HermetやCloudflare Workersを初めて使う方。

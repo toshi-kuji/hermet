@@ -68,7 +68,7 @@ Where the type goes. **A part's type goes in the `.rs` of its owner. Only a shar
 型を書く場所について。**パーツを使うページやコンポーネントが1つだけなら、その`.rs`にパーツの型を書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。** `hermet::template!`はサイトのどの`.rs`でも使えるので、これは整理のしかたの問題です。Hermetがすすめるのは、値を入れるだけのコンポーネントには専用の`.rs`を作らない、という形です。型と`hermet::template!`の行は、`src/components/mod.rs`に書きます。使うページが1つだけなら、そのページの`.rs`に書きます。
 
 The reason is what the list of files then says. A `.rs` beside an HTML file (`cart.rs` and `cart.html`) means that the component has work of its own, such as reading data or the function of a Server Island. An HTML file alone (`badge.html`) means that it only fills values. With a `.rs` for every component, you would have to open each one to see which has work in it.
-こうすると、ファイルの一覧から意味が読み取れるようになります。HTMLファイルの隣に`.rs`があれば（`cart.rs`と`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があるコンポーネントです。HTMLファイルだけなら（`badge.html`）、値を入れるだけのコンポーネントです。すべてのコンポーネントに`.rs`があると、仕事があるものを探すために、1つずつ開かなければなりません。
+こうすると、ファイルの一覧から意味が読み取れるようになります。HTMLファイルの隣に`.rs`があれば（`cart.rs`と`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があるコンポーネントです。HTMLファイルだけなら（`badge.html`）、値を入れるだけのコンポーネントです。すべてのコンポーネントに`.rs`があると、処理があるものを探すために、1つずつ開かなければなりません。
 
 When a component gets work of its own, give it a `.rs` beside its HTML, and name that file in `mod.rs` (`pub mod cart;`).
 コンポーネントに独自の処理ができたら、HTMLの隣に`.rs`を作り、`mod.rs`にそのファイルの名前を書きます（`pub mod cart;`）。

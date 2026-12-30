@@ -35,7 +35,7 @@ The four roles
 4つの役割
 
 Four parts of a Hermet site share the work.
-Hermetのサイトでは、4つの部分が仕事を分担します。
+Hermetのサイトでは、4つの部分が処理を分担します。
 
 Role
 役割
