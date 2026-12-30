@@ -28,3 +28,4 @@ mkdir "$work/state" && cp worker.js config.capnp "$work/" && cp ../../src/dev/r2
 pid=$!
 for i in $(seq 30); do curl -s -m 60 -o "$work/got.txt" -f "http://127.0.0.1:8794/run" && break; sleep 0.5; done
 if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "r2.js: $(wc -l < expected.txt) answers, all as Wrangler 4.177.0's local R2 gave them"; else echo "r2.js differs from the recorded answers (< recorded, > r2.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi
+if ! curl -s -m 60 -o "$work/reg.txt" -f "http://127.0.0.1:8794/regression"; then echo "r2.js regression checks failed:"; cat "$work/reg.txt"; tail -10 "$work/log"; exit 1; fi

@@ -28,3 +28,4 @@ mkdir "$work/state" && cp worker.js config.capnp "$work/" && cp ../../src/dev/kv
 pid=$!
 for i in $(seq 30); do curl -s -m 60 -o "$work/got.txt" -f "http://127.0.0.1:8790/run" && break; sleep 0.5; done
 if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "kv.js: $(wc -l < expected.txt) answers, all as Wrangler 4.177.0's local KV gave them"; else echo "kv.js differs from the recorded answers (< recorded, > kv.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi
+if ! curl -s -m 60 -o "$work/reg.txt" -f "http://127.0.0.1:8790/regression"; then echo "kv.js regression checks failed:"; cat "$work/reg.txt"; tail -10 "$work/log"; exit 1; fi

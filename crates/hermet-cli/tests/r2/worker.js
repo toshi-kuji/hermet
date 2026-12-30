@@ -17,6 +17,66 @@ const listed = (l) => JSON.stringify({ objects: l.objects.map((o) => ({ key: o.k
 export default {
   async fetch(request, env) {
     const b = env.BUCKET;
+    if (new URL(request.url).pathname === "/regression") {
+      const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const eq = (got, want, msg) => check(JSON.stringify(got) === JSON.stringify(want), `${msg}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      const decodeCursor = (c) => new TextDecoder().decode(Uint8Array.from(atob(c), (ch) => ch.charCodeAt(0)));
+      const clear = async () => { for (;;) { const l = await b.list(); if (l.objects.length > 0) await b.delete(l.objects.map((o) => o.key)); if (!l.truncated) break; } };
+      await clear();
+      const seed = [
+        "g/01", "g/02", "g/03", "g/04", "h", "i/1", "i/2", "j",
+        "per%20", "per%cent", "per_cent", "perXcent",
+        "é/1", "é/2", "ê/1",
+        "a\uD7FF/1", "a\uD7FF/2", "a\uE000/1",
+        "\uFF5E/1", "\u{1F600}/a", "\u{1F600}/b", "\u{1F601}/a",
+        "a\u{10FFFF}/1", "a\u{10FFFF}/2", "b/1",
+        "\u{10FFFF}/1", "\u{10FFFF}/2",
+      ];
+      for (const k of seed) await b.put(k, k);
+      const keys = async (opts) => (await b.list(opts)).objects.map((o) => o.key);
+      eq(await keys({ prefix: "per%" }), ["per%20", "per%cent"], "per% prefix");
+      eq(await keys({ prefix: "é" }), ["é/1", "é/2"], "2-byte UTF-8 prefix");
+      eq(await keys({ prefix: "a\uD7FF" }), ["a\uD7FF/1", "a\uD7FF/2"], "U+D7FF surrogate-skip prefix");
+      eq(await keys({ prefix: "\u{1F600}" }), ["\u{1F600}/a", "\u{1F600}/b"], "4-byte UTF-8 prefix");
+      eq(await keys({ prefix: "a\u{10FFFF}" }), ["a\u{10FFFF}/1", "a\u{10FFFF}/2"], "U+10FFFF carry prefix");
+      eq(await keys({ prefix: "\u{10FFFF}" }), ["\u{10FFFF}/1", "\u{10FFFF}/2"], "all-U+10FFFF unbounded prefix");
+      const maxDelim = await b.list({ prefix: "\u{10FFFF}", delimiter: "/" });
+      eq(maxDelim.objects, [], "all-U+10FFFF delimiter objects");
+      eq(maxDelim.delimitedPrefixes, ["\u{10FFFF}/"], "all-U+10FFFF delimiter prefixes");
+      eq(maxDelim.truncated, false, "all-U+10FFFF delimiter not truncated");
+      // Delimited pagination ending on a multi-key group must set cursor to the group's last key
+      const p1 = await b.list({ limit: 1, startAfter: "f", delimiter: "/" });
+      eq(p1.objects, [], "delimited page 1 objects");
+      eq(p1.delimitedPrefixes, ["g/"], "delimited page 1 prefixes");
+      eq(p1.truncated, true, "delimited page 1 truncated");
+      eq(decodeCursor(p1.cursor), "g/04", "delimited page 1 cursor is last key of g/");
+      const p2 = await b.list({ limit: 1, cursor: p1.cursor, delimiter: "/" });
+      eq(p2.objects.map((o) => o.key), ["h"], "delimited page 2 objects");
+      eq(p2.delimitedPrefixes, [], "delimited page 2 prefixes");
+      eq(p2.truncated, true, "delimited page 2 truncated");
+      const p3 = await b.list({ limit: 1, cursor: p2.cursor, delimiter: "/" });
+      eq(p3.delimitedPrefixes, ["i/"], "delimited page 3 prefixes");
+      eq(decodeCursor(p3.cursor), "i/2", "delimited page 3 cursor is last key of i/");
+      const p4 = await b.list({ limit: 1, cursor: p3.cursor, delimiter: "/" });
+      eq(p4.objects.map((o) => o.key), ["j"], "delimited page 4 objects");
+      // startAfter inside a delimited group under a prefix
+      const midGroup = await b.list({ prefix: "g", startAfter: "g/02", delimiter: "/" });
+      eq(midGroup.objects, [], "mid-group objects");
+      eq(midGroup.delimitedPrefixes, ["g/"], "mid-group prefix");
+      eq(midGroup.truncated, false, "mid-group not truncated");
+      // Multi-byte UTF-8 delimiter
+      const utf8Delim = await b.list({ prefix: "\u{1F600}", delimiter: "/" });
+      eq(utf8Delim.delimitedPrefixes, ["\u{1F600}/"], "4-byte prefix with delimiter");
+      eq(utf8Delim.truncated, false, "4-byte prefix with delimiter not truncated");
+      // Admin /__hermet_dev/list prefix range queries
+      const adminList = async (prefix) => (await (await env.ADMIN.fetch(`http://r2/__hermet_dev/list?prefix=${encodeURIComponent(prefix)}`)).json()).objects.map((o) => o.key);
+      eq(await adminList("per%"), ["per%20", "per%cent"], "admin per% prefix");
+      eq(await adminList("a\uD7FF/"), ["a\uD7FF/1", "a\uD7FF/2"], "admin U+D7FF prefix");
+      eq(await adminList("a\u{10FFFF}/"), ["a\u{10FFFF}/1", "a\u{10FFFF}/2"], "admin U+10FFFF carry prefix");
+      eq(await adminList("\u{10FFFF}/"), ["\u{10FFFF}/1", "\u{10FFFF}/2"], "admin all-U+10FFFF prefix");
+      await clear();
+      return new Response("ok\n");
+    }
     const lines = [];
     const step = async (name, run) => { try { lines.push(`${name} -> ${await run()}`); } catch (e) { lines.push(`${name} -> ERROR ${String(e.message).split("\n")[0]}`); } };
     const put = (key, value, options) => step(`put ${key}`, async () => show(await b.put(key, value, options)));

@@ -15,6 +15,34 @@ const MAX_BULK_KEYS = 100;
 const PIECE = 1024 * 1024;
 const encoder = new TextEncoder();
 const bytes = (text) => encoder.encode(text).length;
+// Whether a comes after b in UTF-8 byte order
+function later(a, b) {
+  const x = encoder.encode(a);
+  const y = encoder.encode(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return x.length > y.length;
+}
+// Exclusive UTF-8 upper bound for keys starting with prefix, or undefined if unbounded
+function prefixEnd(prefix) {
+  let i = prefix.length;
+  while (i > 0) {
+    let cp = prefix.charCodeAt(i - 1);
+    let start = i - 1;
+    if (cp >= 0xdc00 && cp <= 0xdfff && start > 0) {
+      const hi = prefix.charCodeAt(start - 1);
+      if (hi >= 0xd800 && hi <= 0xdbff) {
+        cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000;
+        start--;
+      }
+    }
+    if (cp < 0x10ffff) {
+      const next = cp >= 0xd7ff && cp <= 0xdfff ? 0xe000 : cp + 1;
+      return prefix.slice(0, start) + String.fromCodePoint(next);
+    }
+    i = start;
+  }
+  return undefined;
+}
 // The binding puts the status text, not the body, in the error it throws
 class Refusal extends Error {
   constructor(status, message) {
@@ -48,6 +76,7 @@ export class Namespace extends DurableObject {
     // kv.value is the first piece of the value; kv_rest has the pieces after it
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB NOT NULL, expiration INTEGER, metadata TEXT)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS kv_rest (key TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, n))");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS kv_expiration ON kv (expiration) WHERE expiration IS NOT NULL");
   }
 
   async fetch(request) {
@@ -136,7 +165,13 @@ export class Namespace extends DurableObject {
       // The cursor is the last key of the page before, in base64 (anything else is read as some key all the same)
       const cursor = url.searchParams.get("cursor");
       const after = cursor === null ? "" : fromBase64(cursor);
-      const rows = sql.exec("SELECT key, expiration, metadata FROM kv WHERE substr(key, 1, length(?1)) = ?1 AND key > ?2 ORDER BY key LIMIT ?3", prefix, after, limit + 1).toArray();
+      const upper = prefixEnd(prefix);
+      const usePrefix = later(prefix, after);
+      const op = usePrefix ? ">=" : ">";
+      const lower = usePrefix ? prefix : after;
+      const rows = upper === undefined
+        ? sql.exec(`SELECT key, expiration, metadata FROM kv WHERE key ${op} ?1 ORDER BY key LIMIT ?2`, lower, limit + 1).toArray()
+        : sql.exec(`SELECT key, expiration, metadata FROM kv WHERE key ${op} ?1 AND key < ?2 ORDER BY key LIMIT ?3`, lower, upper, limit + 1).toArray();
       const more = rows.length > limit;
       // The binding wants each metadata as the JSON text it was given
       const keys = rows.slice(0, limit).map((r) => ({ name: r.key, ...(r.expiration === null ? {} : { expiration: r.expiration }), ...(r.metadata === null ? {} : { metadata: r.metadata }) }));

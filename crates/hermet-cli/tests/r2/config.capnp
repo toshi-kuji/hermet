@@ -3,7 +3,7 @@ using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "site", worker = (modules = [(name = "worker.js", esModule = embed "worker.js")], compatibilityDate = "2026-11-13",
-      bindings = [(name = "BUCKET", r2Bucket = "r2-BUCKET")])),
+      bindings = [(name = "BUCKET", r2Bucket = "r2-BUCKET"), (name = "ADMIN", service = "r2-BUCKET")])),
     (name = "r2-BUCKET", worker = (modules = [(name = "r2.js", esModule = embed "r2.js")], compatibilityDate = "2026-11-01",
       durableObjectNamespaces = [(className = "Bucket", uniqueKey = "r2-BUCKET", enableSql = true)], durableObjectStorage = (localDisk = "state"),
       bindings = [(name = "BUCKET", durableObjectNamespace = "Bucket")])),
