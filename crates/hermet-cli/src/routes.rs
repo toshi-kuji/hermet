@@ -78,7 +78,7 @@ pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a
             code.contains(file)
                 || element.attrs.iter().any(|(name, value)| match name.as_str() {
                     "src" | "href" | "poster" | "data" | "xlink:href" => is(value),
-                    "srcset" | "imagesrcset" => value.split_ascii_whitespace().any(|part| is(part.trim_matches(','))),
+                    "srcset" | "imagesrcset" => prerender::srcset_urls(value).any(is),
                     "style" => value.contains(file),
                     _ => false,
                 })
@@ -465,6 +465,9 @@ mod tests {
             ("<script type=\"importmap\">{\"imports\":{\"app\":\"/assets/app.1.js\"}}</script>", "/assets/app.1.js"),
             ("<script type=module src=/assets/app.1.js></script>", "/assets/app.1.js"),
             ("<img src=\"../static/logo.3.svg?x\" srcset=\"/static/logo.3.svg 1x, /static/big.4.svg 2x\">", "/static/big.4.svg /static/logo.3.svg"),
+            // No space after the comma, and a comma in a URL
+            ("<img srcset=\"/a.png 1x,/static/logo.3.svg 2x\">", "/static/logo.3.svg"),
+            ("<link rel=preload as=image imagesrcset=\"/cdn/w=1,q=2/a.png 1x, /static/big.4.svg 2x\">", "/static/big.4.svg"),
             ("<style>a{background:url(\"/static/logo.3.svg\")}</style>", "/static/logo.3.svg"),
             ("<a href=\"/static/logo.3.svg\">the logo</a>", "/static/logo.3.svg"),
         ] {

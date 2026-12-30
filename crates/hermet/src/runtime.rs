@@ -7155,17 +7155,16 @@ impl<L: SiteLocale> App<L> {
             if !path.is_ascii() || path.contains(' ') {
                 continue;
             }
-            list.push_str(&path);
-            list.push(' ');
             #[cfg(feature = "locales")]
-            if let Some(hooks) = self.core.locales {
-                for prefix in (0..(hooks.count)()).filter_map(|index| (hooks.prefix_at)(index)) {
-                    list.push('/');
-                    list.push_str(prefix);
-                    list.push_str(path.trim_end_matches('/'));
+            if let Some(hooks) = self.core.locales.filter(|_| page.langs != PageLangs::UNLOCALIZED) {
+                for index in (0..(hooks.count)()).filter(|index| page.langs.has(*index)) {
+                    list.push_str(&url_in_language(hooks, index, &path));
                     list.push(' ');
                 }
+                continue;
             }
+            list.push_str(&path);
+            list.push(' ');
         }
         list.truncate(list.trim_end().len());
         list
@@ -14821,6 +14820,27 @@ mod tests {
             let std::task::Poll::Ready(nested) = outer.as_mut().poll(&mut cx) else { panic!("done") };
             assert_eq!(nested, ("ar rtl".to_string(), "ja ltr".to_string()));
             assert!(crate::locale::site_default_is_empty());
+        }
+
+        /// What `hermet build` compares the site's routes with (#88): the URLs that are rendered, and no other
+        #[test]
+        fn rendered_pages_are_listed_in_the_languages_they_are_in() {
+            let list = |app: App| app.rendered_pages();
+            let app = App::new(&GENERATED)
+                .locales::<Lang>()
+                .page(Page::at("/", campaign).until_deploy())
+                .page(Page::at("/articles/{id}", article).until_deploy())
+                .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                .page(Page::at("/plans", campaign).until_deploy().only_in([Lang::En]))
+                .page(Page::at("/api/status", fixed).until_deploy().unlocalized())
+                .page(Page::at("/about", campaign).prerender());
+            assert_eq!(list(__erase_app(app)), "/ /ja /ar /articles/{id} /ja/articles/{id} /ar/articles/{id} /ja/campaign /plans /api/status");
+            // A prefix on every language: no page is rendered without one
+            let app = App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/", status).until_deploy()).page(Page::at("/docs/{slug}", status).until_deploy().only_in([Prefixed::Ja])).page(Page::at("/api/status", fixed).until_deploy().unlocalized());
+            assert_eq!(list(__erase_app(app)), "/en /ja /ja/docs/{slug} /api/status");
+            // No languages, and no page
+            assert_eq!(list(App::new(&GENERATED).page(Page::at("/status", fixed).until_deploy())), "/status");
+            assert_eq!(list(App::new(&GENERATED)), "");
         }
 
         #[test]
