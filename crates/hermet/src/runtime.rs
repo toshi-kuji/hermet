@@ -5837,7 +5837,7 @@ impl Webhook {
 impl Webhook {
     fn into_route(self) -> ServiceRoute {
         let (pattern, secrets, hook) = (self.pattern.clone(), self.verify.secrets.clone(), std::rc::Rc::new(self));
-        ServiceRoute { pattern, secrets, run: Box::new(move |call| { let hook = hook.clone(); Box::pin(async move { webhook(&hook, call).await }) }) }
+        ServiceRoute { pattern, secrets, bare: false, run: Box::new(move |call| { let hook = hook.clone(); Box::pin(async move { webhook(&hook, call).await }) }) }
     }
 }
 
@@ -5847,6 +5847,8 @@ pub(crate) struct ServiceRoute {
     pub(crate) pattern: Pattern,
     /// The Workers secrets its callers are checked with, which `Bindings` refuses to the site's code
     pub(crate) secrets: Vec<&'static str>,
+    /// Whether what Hermet refuses has no body, the 405 of a GET too, which does not come to `run`
+    pub(crate) bare: bool,
     pub(crate) run: Box<dyn Fn(ServiceCall) -> Boxed<Result<Response>>>,
 }
 
@@ -8581,11 +8583,15 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
         ResolvedGet::Broken(why) => return Err(Error::RustError(why)),
         ResolvedGet::Unmatched => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
-            if app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
+            let service = app.core.services.iter().find(|s| s.pattern.matches(&path).is_some());
+            if service.is_some()
+                || app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
                 || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-                || app.core.services.iter().any(|s| s.pattern.matches(&path).is_some())
             {
-                let res = plain(405, "Method Not Allowed")?;
+                let res = match service {
+                    Some(service) if service.bare => Response::empty()?.with_status(405).with_headers(write_headers()?),
+                    _ => plain(405, "Method Not Allowed")?,
+                };
                 res.headers().set("allow", "POST")?;
                 return Ok(res);
             }
