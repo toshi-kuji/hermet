@@ -1,6 +1,8 @@
+<div class="table-scroll" role="region" aria-label="Cart items" tabindex="0">
 <table>
-  <thead><tr><th>Product</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Subtotal</th><th></th></tr></thead>
+  <thead><tr><th scope="col">Product</th><th scope="col" class="num">Price</th><th scope="col" class="num">Qty</th><th scope="col" class="num">Subtotal</th><th scope="col">Action</th></tr></thead>
   <tbody>{rows}</tbody>
-  <tfoot><tr><th>Total</th><td></td><td class="num">{count}</td><td class="num" data-cart-total="{total_raw}">¥{total}</td><td></td></tr></tfoot>
+  <tfoot><tr><th scope="row">Total</th><td></td><td class="num">{count}</td><td class="num" data-cart-total="{total_raw}">¥{total}</td><td></td></tr></tfoot>
 </table>
+</div>
 <form method="post" action="/cart/clear"><button type="submit">Empty the cart</button></form>

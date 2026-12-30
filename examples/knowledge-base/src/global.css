@@ -131,7 +131,11 @@ label { font-weight: 600; }
 
 .review .row { overflow-wrap: anywhere; }
 .review-body { white-space: pre-wrap; margin-top: 1em; }
-.review-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.reject-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.reject-confirm-field { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; }
+.reject-form input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.reject-confirm { display: inline-flex; align-items: center; min-height: 24px; font-weight: 400; color: var(--ink); cursor: pointer; }
 .reject { background: var(--surface); color: var(--ink); border: 1px solid var(--control-border); }
 
 .post-form { display: grid; gap: 16px; margin-top: 16px; }
