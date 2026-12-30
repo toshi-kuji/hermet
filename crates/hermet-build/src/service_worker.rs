@@ -311,6 +311,19 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// Compact metadata for an in-scope generated page, retained after dropping the HTML buffer.
+struct PageSummary {
+    bytes: u64,
+    sha256_hex: String,
+    files: Vec<String>,
+}
+
+/// Compact metadata for a referenced static asset, retained after dropping the raw byte buffer.
+struct AssetSummary {
+    bytes: u64,
+    sha256_hex: String,
+}
+
 /// Writes the Service Worker into the output of static generation (`out`, the temporary directory of the finished
 /// pages), before the checks and the publication. `public` is the public directory the build wrote (`static/`,
 /// `public/`, Client Island JS).
@@ -349,7 +362,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
 
     // Every generated page registers the Service Worker, in the scope or not
     let script = registration_script(scope);
-    let mut pages: BTreeMap<String, String> = BTreeMap::new();
+    let mut pages: BTreeMap<String, Option<PageSummary>> = BTreeMap::new();
     for rel in &files {
         let Some(url) = served_url(rel) else { continue };
         let file = out.join(rel);
@@ -362,7 +375,12 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             }
             None => html,
         };
-        pages.insert(url, html);
+        let summary = url.starts_with(scope.as_str()).then(|| PageSummary {
+            bytes: html.len() as u64,
+            sha256_hex: hex(&sha256(html.as_bytes())),
+            files: page_files(&url, &html),
+        });
+        pages.insert(url, summary);
     }
     let hash = registration_hash(scope);
     let all: Vec<&str> = pages.keys().map(String::as_str).collect();
@@ -382,47 +400,51 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     // Each stored page's own version, beside its URL (16 characters of a SHA-256 in hex). Kept apart from `Stored`,
     // whose `pages` is the list of URLs it has been since 0.10.0
     let mut page_versions: Vec<(String, String)> = Vec::new();
-    let mut needed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut needed: BTreeMap<String, AssetSummary> = BTreeMap::new();
     let mut hash_input = String::new();
     let mut bytes = 0u64;
-    for (url, html) in pages.iter().filter(|(url, _)| url.starts_with(scope.as_str())) {
-        let html_sum = hex(&sha256(html.as_bytes()));
+    for (url, summary) in &mut pages {
+        let Some(summary) = summary else { continue };
+        let html_sum = &summary.sha256_hex;
         let page_version = hex(&sha256(
             format!("page\n{url}\n{html_sum}\n{}\n{}", current_index.matching(url), headers_index.matching(url)).as_bytes(),
         ))[..16]
             .to_string();
         stored.pages.push(url.clone());
         page_versions.push((url.clone(), page_version));
-        bytes += html.len() as u64;
+        bytes += summary.bytes;
         hash_input.push_str(&format!("page {url} {html_sum}\n"));
-        let mut wanted = page_files(url, html);
+        let mut wanted = std::mem::take(&mut summary.files);
         while let Some(rel) = wanted.pop() {
             // A page is stored as a page (or not at all, outside the scope), never as a file of another page
             if needed.contains_key(&rel) || rel == SCRIPT_FILE || served_url(&rel).is_some() {
                 continue;
             }
-            let Some(bytes) = read(&rel) else { continue };
+            let Some(asset_bytes) = read(&rel) else { continue };
             let file_url = format!("/{rel}");
             let lower = rel.to_ascii_lowercase();
-            let text = || String::from_utf8_lossy(&bytes).into_owned();
             // What a stored file names in turn: the fonts of a stylesheet, the icons of a web app manifest
             let more = if lower.ends_with(".css") {
-                css_urls(&text())
+                css_urls(&String::from_utf8_lossy(&asset_bytes))
             } else if lower.ends_with(".webmanifest") {
-                manifest_urls(&text())
+                manifest_urls(&String::from_utf8_lossy(&asset_bytes))
             } else {
                 Vec::new()
             };
             wanted.extend(more.iter().filter_map(|value| resolve(&file_url, value)));
-            needed.insert(rel, bytes);
+            let asset_summary = AssetSummary {
+                bytes: asset_bytes.len() as u64,
+                sha256_hex: hex(&sha256(&asset_bytes)),
+            };
+            needed.insert(rel, asset_summary);
         }
     }
-    bytes += needed.values().map(|b| b.len() as u64).sum::<u64>();
-    for (rel, bytes) in &needed {
-        let sum = hex(&sha256(bytes));
+    bytes += needed.values().map(|asset| asset.bytes).sum::<u64>();
+    for (rel, asset) in needed {
+        let sum = asset.sha256_hex;
         // A hash in the name counts for a file the build wrote. One in the output was placed by the render program or the
         // assembly: there it counts only when it is the hash of the contents (the JS a render package writes with its pages)
-        let hashed = hashed_name(rel) && (indexed_file(rel, &out_set).is_none() || names_its_contents(rel, &sum));
+        let hashed = hashed_name(&rel) && (indexed_file(&rel, &out_set).is_none() || names_its_contents(&rel, &sum));
         hash_input.push_str(&format!("{} /{rel} {sum}\n", if hashed { "hashed" } else { "fixed" }));
         if hashed { &mut stored.hashed } else { &mut stored.fixed }.push((format!("/{rel}"), sum));
     }
@@ -672,7 +694,7 @@ fn matching_rules(headers: &str, page_url: &str) -> String {
 }
 
 /// The rules in `headers` that are not exact rules for a generated page in `pages` (asset rules and wildcard rules).
-fn non_page_rules(headers: &str, pages: &BTreeMap<String, String>) -> String {
+fn non_page_rules<V>(headers: &str, pages: &BTreeMap<String, V>) -> String {
     let mut keep = false;
     let mut out = String::new();
     for line in headers.split_inclusive('\n') {
@@ -1274,5 +1296,124 @@ mod tests {
             );
             let _ = fs::remove_dir_all(out.parent().unwrap());
         }
+    }
+
+    struct TrackingAllocator;
+
+    static LIVE_BYTES: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    static PEAK_BYTES: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    #[global_allocator]
+    static TEST_ALLOCATOR: TrackingAllocator = TrackingAllocator;
+
+    fn track_add(n: usize) {
+        let cur = LIVE_BYTES.fetch_add(n as isize, std::sync::atomic::Ordering::Relaxed) + n as isize;
+        PEAK_BYTES.fetch_max(cur, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn track_sub(n: usize) {
+        LIVE_BYTES.fetch_sub(n as isize, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    unsafe impl std::alloc::GlobalAlloc for TrackingAllocator {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let ptr = std::alloc::System.alloc(layout);
+            if !ptr.is_null() {
+                track_add(layout.size());
+            }
+            ptr
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let ptr = std::alloc::System.alloc_zeroed(layout);
+            if !ptr.is_null() {
+                track_add(layout.size());
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            std::alloc::System.dealloc(ptr, layout);
+            track_sub(layout.size());
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+            let ptr = std::alloc::System.realloc(ptr, layout, new_size);
+            if !ptr.is_null() {
+                if new_size >= layout.size() {
+                    track_add(new_size - layout.size());
+                } else {
+                    track_sub(layout.size() - new_size);
+                }
+            }
+            ptr
+        }
+    }
+
+    #[test]
+    fn apply_bounds_peak_live_heap_below_total_site_bytes() {
+        let root = std::env::temp_dir().join(format!("hermet-sw-heap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (out, public) = (root.join("out"), root.join("public"));
+        fs::create_dir_all(public.join("static/img")).unwrap();
+        fs::write(public.join("_headers"), "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n").unwrap();
+
+        // 24 assets * 512 KB = 12 MB
+        let asset_count = 24usize;
+        let asset_size = 512 * 1024;
+        let mut total_site_bytes = 0u64;
+        let mut img_tags = String::new();
+        for a in 0..asset_count {
+            let mut data = vec![b'a' + (a % 26) as u8; asset_size];
+            let tag = format!("{a:06}");
+            data[..tag.len()].copy_from_slice(tag.as_bytes());
+            let sum = &hex(&sha256(&data))[..16];
+            let rel = format!("static/img/a{a:02}.{sum}.png");
+            fs::write(public.join(&rel), &data).unwrap();
+            total_site_bytes += data.len() as u64;
+            img_tags.push_str(&format!("<img src=\"/{rel}\">"));
+        }
+
+        // 48 in-scope pages (~128 KB each) + 48 out-of-scope pages (~128 KB each) = ~12 MB HTML
+        let pad_chunk = "<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor.</p>\n";
+        let pad = pad_chunk.repeat((128 * 1024) / pad_chunk.len());
+        let mut headers = String::new();
+        for i in 0..48usize {
+            let dir = out.join(format!("docs/p{i:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            let html = format!("<!doctype html><html><head><title>Doc {i}</title></head><body>{img_tags}{pad}</body></html>");
+            total_site_bytes += html.len() as u64;
+            fs::write(dir.join("index.html"), html).unwrap();
+            headers.push_str(&format!("/docs/p{i:03}/\n  content-security-policy: {CSP}\n"));
+        }
+        for i in 0..48usize {
+            let dir = out.join(format!("blog/b{i:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            let html = format!("<!doctype html><html><head><title>Blog {i}</title></head><body>{pad}</body></html>");
+            total_site_bytes += html.len() as u64;
+            fs::write(dir.join("index.html"), html).unwrap();
+            headers.push_str(&format!("/blog/b{i:03}/\n  content-security-policy: {CSP}\n"));
+        }
+        fs::write(out.join("_headers"), headers).unwrap();
+
+        let base = LIVE_BYTES.load(std::sync::atomic::Ordering::SeqCst);
+        PEAK_BYTES.store(base, std::sync::atomic::Ordering::SeqCst);
+
+        let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+
+        let peak = PEAK_BYTES.load(std::sync::atomic::Ordering::SeqCst);
+        let peak_delta = (peak - base).max(0) as u64;
+
+        let Applied::Stores { pages, files, bytes, .. } = applied else { panic!("expected Stores") };
+        assert_eq!(pages, 48);
+        assert_eq!(files, asset_count);
+        assert!(bytes > (asset_count * asset_size) as u64);
+        // Peak live heap delta should stay well below total site HTML + asset bytes (~24 MB)
+        assert!(
+            peak_delta < total_site_bytes / 3,
+            "peak live heap delta ({peak_delta} bytes) was too high relative to total site size ({total_site_bytes} bytes)"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
