@@ -589,6 +589,11 @@ fn inherit_lock(_: &mut Command, _: &fs::File) {}
 /// Copies `.hermet/public` and the record, as they are before the run, to `.hermet/previous`. It is built in `previous.tmp` and then renamed, so
 /// if `previous` exists, it is complete (if copying stops midway, a partial copy is never used as `previous`).
 /// A symbolic link at or in `.hermet/public` stops the run here, before anything is built or changed ([`copy_dir`]).
+///
+/// Regular files are hard-linked into `.hermet/previous/public` when possible (falling back to copying). Standard Hermet builds
+/// clear `.hermet/public` with `fs::remove_dir_all` (`crate::write_static`), which unlinks entries without mutating the backup;
+/// note that a custom `build` command that overwrites existing files inside `.hermet/public` in place without unlinking them
+/// could mutate the hard-linked backup in `.hermet/previous/public`.
 fn keep_previous(hermet: &Path, public: &Path) -> Result<(), String> {
     let dir = hermet.join(PREVIOUS);
     let tmp = hermet.join("previous.tmp");
@@ -843,11 +848,19 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
             // the file as service_worker::apply wrote it, so the same output can be published again
             Some(script) => fs::write(&to, script).map_err(fail)?,
             None => {
-                fs::copy(out.join(rel), &to).map_err(fail)?;
+                link_or_copy(&out.join(rel), &to).map_err(fail)?;
             }
         }
     }
-    fs::write(next.join("_headers"), &combined).map_err(fail)?;
+    // Unlink any hard-linked `_headers` cloned from `public` before writing the combined headers so `public/_headers`
+    // is never mutated in place prior to swapping `next` into `public`.
+    let next_headers = next.join("_headers");
+    match fs::remove_file(&next_headers) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e)),
+    }
+    fs::write(&next_headers, &combined).map_err(fail)?;
     fs::rename(public, &old).map_err(fail)?;
     fs::rename(&next, public).map_err(fail)?;
     let _ = fs::remove_dir_all(&old);
@@ -1057,7 +1070,7 @@ pub fn remove_previous(hermet: &Path, public: &Path) -> Result<(usize, usize), S
     if let Ok(current) = fs::read_to_string(&headers) {
         let (kept, n) = remove_rules(&current, &urls);
         if n > 0 {
-            fs::write(&headers, kept).map_err(|e| format!("cannot write {}: {e}", headers.display()))?;
+            write_replacing(&headers, kept.as_bytes()).map_err(|e| format!("cannot write {}: {e}", headers.display()))?;
         }
         rules = n;
     }
@@ -1162,10 +1175,40 @@ fn walk_entries(root: &Path, dir: &Path, files: &mut Vec<String>, mut dirs: Opti
     Ok(())
 }
 
-/// Copies the folder `from` to `to`. Only regular files and folders are copied: a symbolic link (`from` itself, or
-/// anything in it) and any other kind of entry stop the copy with an error that names it. A link is never followed:
-/// following one would write the contents of a file outside the folder into the copy, and restoring the copy would
-/// put that file in the link's place.
+/// Transfers a regular file from `from` to `to`, preferring a same-filesystem hard link and
+/// falling back to `fs::copy` when hard-linking fails (such as across filesystems or on
+/// filesystems that do not support hard links).
+fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    link_or_copy_with(from, to, |src, dst| fs::hard_link(src, dst))
+}
+
+fn link_or_copy_with(from: &Path, to: &Path, hard_link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    match hard_link(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(from, to).map(|_| ()),
+    }
+}
+
+/// Replaces `path` by writing to a sibling temporary file and renaming it over `path`, so any
+/// existing hard link to the previous inode is never mutated in place.
+fn write_replacing(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("hermet-tmp");
+    let _ = fs::remove_file(&tmp);
+    if let Err(e) = fs::write(&tmp, contents) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Copies the folder `from` to `to` (hard-linking regular files when possible, with `fs::copy` fallback). Only regular files
+/// and folders are copied: a symbolic link (`from` itself, or anything in it) and any other kind of entry stop the copy with
+/// an error that names it. A link is never followed: following one would write the contents of a file outside the folder into
+/// the copy, and restoring the copy would put that file in the link's place.
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     // `from` is looked at as it is (not through a link): `read_dir` below would follow one
     let ft = fs::symlink_metadata(from)?.file_type();
@@ -1189,7 +1232,7 @@ fn copy_entries(from: &Path, to: &Path) -> std::io::Result<()> {
         if ft.is_dir() {
             copy_entries(&path, &target)?;
         } else if ft.is_file() {
-            fs::copy(&path, &target)?;
+            link_or_copy(&path, &target)?;
         } else {
             return Err(not_copied(&path, ft));
         }
@@ -3116,6 +3159,239 @@ https://one.example/detached/*
         eprintln!(
             "[indexed_lookup]      pages={pages} refs={refs_per_page} disk={disk_ms:7.2} ms  mem={mem_ms:7.2} ms  speedup={speedup:5.2}x"
         );
+    }
+
+    #[cfg(unix)]
+    fn file_id(path: &Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    }
+
+    /// `remove_previous` after `keep_previous` must replace `.hermet/public/_headers` with a new inode
+    /// rather than mutating the hard-linked backup in `.hermet/previous/public/_headers`, and `restore_previous`
+    /// must restore the exact pre-run `_headers` and manifest bytes.
+    #[test]
+    fn remove_previous_does_not_mutate_backup_headers_and_restore_recovers_bytes() {
+        let site = previous_site("remove-previous-headers-isolation", r#"["true"]"#);
+        let hermet = site.join(".hermet");
+        let public = hermet.join("public");
+        let before_headers = fs::read(public.join("_headers")).unwrap();
+        let before_manifest = fs::read(hermet.join(MANIFEST)).unwrap();
+
+        keep_previous(&hermet, &public).unwrap();
+        let backup_headers = hermet.join(PREVIOUS).join("public/_headers");
+        assert_eq!(fs::read(&backup_headers).unwrap(), before_headers);
+
+        let removed = remove_previous(&hermet, &public).unwrap();
+        assert_eq!(removed, (1, 1));
+        assert_ne!(fs::read(public.join("_headers")).unwrap(), before_headers, "public/_headers lost the previous prerender rule");
+        assert_eq!(fs::read(&backup_headers).unwrap(), before_headers, "backup _headers must not be mutated in place");
+        #[cfg(unix)]
+        assert_ne!(file_id(&public.join("_headers")), file_id(&backup_headers), "public/_headers must have a distinct inode from backup");
+
+        restore_previous(&hermet, &public).unwrap();
+        assert_eq!(fs::read(public.join("_headers")).unwrap(), before_headers, "restore_previous restores exact pre-run _headers bytes");
+        assert_eq!(fs::read(hermet.join(MANIFEST)).unwrap(), before_manifest, "restore_previous restores exact pre-run manifest bytes");
+        assert!(!hermet.join(PREVIOUS).exists());
+    }
+
+    /// `reflect_inner` must write `public.next/_headers` to a distinct inode from `public/_headers` before
+    /// swapping directories, and leave `public/_headers` unchanged if publishing fails before the swap.
+    #[test]
+    fn reflect_isolates_headers_inode_and_preserves_public_on_pre_swap_failure() {
+        // 1. Successful publish writes `_headers` to a new inode, leaving any prior hard-linked backup intact.
+        let (out, public, built_headers) = setup("reflect-headers-isolation-ok", "<p>b</p>");
+        let backup_dir = public.parent().unwrap().join("backup-check");
+        copy_dir(&public, &backup_dir).unwrap();
+        #[cfg(unix)]
+        let orig_headers_id = file_id(&public.join("_headers"));
+
+        reflect_inner(&out, &public, false, false).unwrap();
+        let published_headers = fs::read_to_string(public.join("_headers")).unwrap();
+        assert!(published_headers.contains("/guide/a/"), "{published_headers}");
+        assert_eq!(fs::read_to_string(backup_dir.join("_headers")).unwrap(), built_headers, "hard-linked backup _headers must remain unchanged");
+        #[cfg(unix)]
+        assert_ne!(file_id(&public.join("_headers")), orig_headers_id, "published _headers must be a fresh inode");
+
+        // 2. If publishing fails after writing `public.next/_headers` and before swapping directories,
+        //    `public.next/_headers` has a distinct inode and `public/_headers` is untouched.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (out, public, built_headers) = setup("reflect-headers-isolation-fail", "<p>b</p>");
+            let orig_headers_id = file_id(&public.join("_headers"));
+            let old = public.with_extension("old");
+            write(&old.join("blocker"), "keep");
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).unwrap();
+
+            // Only assert pre-swap failure when the current user is restricted by 0o555 (non-root).
+            let probe = old.join("blocker");
+            let can_block = fs::remove_file(&probe).is_err();
+            if can_block {
+                let err = reflect_inner(&out, &public, false, false).unwrap_err();
+                assert_eq!(err[0].step, Step::Reflect, "{err:?}");
+                let next_headers = public.with_extension("next").join("_headers");
+                assert!(next_headers.is_file(), "public.next/_headers should have been written before rename failed");
+                assert_ne!(file_id(&next_headers), orig_headers_id, "public.next/_headers must have a distinct inode from public/_headers");
+                assert_eq!(file_id(&public.join("_headers")), orig_headers_id, "public/_headers inode must be unchanged");
+                assert_eq!(fs::read_to_string(public.join("_headers")).unwrap(), built_headers, "public/_headers bytes must be unchanged");
+            }
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = fs::remove_dir_all(&old);
+        }
+    }
+
+    /// Regular files in `keep_previous` and `reflect_inner` share inodes on the same filesystem,
+    /// `out` stays reusable across repeated publishes, and `link_or_copy` falls back to `fs::copy`
+    /// when hard-linking is unavailable.
+    #[test]
+    fn hard_link_shares_inodes_and_falls_back_to_copy() {
+        let (out, public, _) = setup("hard-link-inodes", "<p>b</p>");
+        let hermet = public.parent().unwrap().join(".hermet");
+        fs::create_dir_all(&hermet).unwrap();
+
+        #[cfg(unix)]
+        let orig_asset_id = file_id(&public.join("assets/x.js"));
+        #[cfg(unix)]
+        let orig_page_id = file_id(&out.join("guide/a/index.html"));
+
+        // keep_previous shares inodes for regular files in public
+        keep_previous(&hermet, &public).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            file_id(&hermet.join(PREVIOUS).join("public/assets/x.js")),
+            orig_asset_id,
+            "keep_previous should hard-link regular files on the same filesystem"
+        );
+
+        // reflect_inner shares inodes for unchanged public files and staged out files
+        reflect_inner(&out, &public, false, false).unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(file_id(&public.join("assets/x.js")), orig_asset_id, "reflect_inner should hard-link unchanged public files");
+            assert_eq!(file_id(&public.join("guide/a/index.html")), orig_page_id, "reflect_inner should hard-link staged files from out");
+        }
+        // `out` remains intact and reusable for a second publish into a fresh public directory
+        let public2 = public.parent().unwrap().join("public2");
+        write(&public2.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        write(&public2.join("assets/x.js"), "x");
+        reflect_inner(&out, &public2, false, false).unwrap();
+        assert_eq!(fs::read_to_string(public2.join("guide/a/index.html")).unwrap(), fs::read_to_string(out.join("guide/a/index.html")).unwrap());
+
+        // Fallback to fs::copy when hard-linking fails (e.g., cross-device link / unsupported filesystem)
+        let dir = tmp("hard-link-fallback");
+        let src = dir.join("src.bin");
+        let dst = dir.join("dst.bin");
+        fs::write(&src, b"fallback payload").unwrap();
+        link_or_copy_with(&src, &dst, |_, _| Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "simulated EXDEV"))).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"fallback payload");
+        assert_eq!(fs::read(&src).unwrap(), b"fallback payload");
+        #[cfg(unix)]
+        assert_ne!(file_id(&src), file_id(&dst), "fallback copy must create a distinct inode");
+
+        // Real fs::hard_link failure (destination already exists) also falls back to fs::copy cleanly
+        let dst_existing = dir.join("dst-existing.bin");
+        fs::write(&dst_existing, b"old").unwrap();
+        link_or_copy(&src, &dst_existing).unwrap();
+        assert_eq!(fs::read(&dst_existing).unwrap(), b"fallback payload");
+        #[cfg(unix)]
+        assert_ne!(file_id(&src), file_id(&dst_existing));
+    }
+
+    /// Reproducible release benchmark comparing byte-for-byte `fs::copy` against hard-link-first
+    /// backup + publish across 10 MB, 50 MB, and 100 MB of static assets and 500 x 10 KB HTML pages.
+    /// Run: `cargo test --release -p hermet-build prerender_tree_copy_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn prerender_tree_copy_bench() {
+        fn copy_dir_bytewise(from: &Path, to: &Path) -> std::io::Result<()> {
+            fs::create_dir_all(to)?;
+            for e in fs::read_dir(from)? {
+                let e = e?;
+                let (path, ft, target) = (e.path(), e.file_type()?, to.join(e.file_name()));
+                if ft.is_dir() {
+                    copy_dir_bytewise(&path, &target)?;
+                } else if ft.is_file() {
+                    fs::copy(&path, &target)?;
+                }
+            }
+            Ok(())
+        }
+
+        let root = tmp("tree-copy-bench");
+        let page_bytes = vec![b'P'; 10 * 1024]; // 10 KB per page, 500 pages = 5 MB
+        for asset_mb in [10usize, 50, 100] {
+            let asset_bytes = vec![b'A'; 1024 * 1024]; // 1 MB per asset file
+            let setup_tree = |label: &str| -> (PathBuf, PathBuf, PathBuf) {
+                let base = root.join(format!("{label}-{asset_mb}mb"));
+                let _ = fs::remove_dir_all(&base);
+                let hermet = base.join(".hermet");
+                let public = hermet.join("public");
+                let out = hermet.join("prerender/public");
+                fs::create_dir_all(public.join("static")).unwrap();
+                fs::create_dir_all(&out).unwrap();
+                for i in 0..asset_mb {
+                    fs::write(public.join(format!("static/asset-{i:03}.bin")), &asset_bytes).unwrap();
+                }
+                fs::write(public.join("_headers"), "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n").unwrap();
+                for i in 0..500 {
+                    let dir = out.join(format!("p/{i:04}"));
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join("index.html"), &page_bytes).unwrap();
+                }
+                (hermet, public, out)
+            };
+
+            // Baseline: byte-for-byte fs::copy for keep_previous + reflect_inner (clone public + copy staged files)
+            let (hermet_base, public_base, out_base) = setup_tree("baseline");
+            let t_base = Instant::now();
+            {
+                copy_dir_bytewise(&public_base, &hermet_base.join("previous.tmp/public")).unwrap();
+                fs::rename(hermet_base.join("previous.tmp"), hermet_base.join(PREVIOUS)).unwrap();
+                let next = public_base.with_extension("next");
+                let old = public_base.with_extension("old");
+                copy_dir_bytewise(&public_base, &next).unwrap();
+                copy_dir_bytewise(&out_base, &next).unwrap();
+                fs::write(next.join("_headers"), "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n").unwrap();
+                fs::rename(&public_base, &old).unwrap();
+                fs::rename(&next, &public_base).unwrap();
+                let _ = fs::remove_dir_all(&old);
+            }
+            let base_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+            let _ = fs::remove_dir_all(root.join(format!("baseline-{asset_mb}mb")));
+
+            // Post-fix: hard-link-first keep_previous + copy_dir + link_or_copy for staged files
+            let (hermet_opt, public_opt, out_opt) = setup_tree("hardlink");
+            let t_opt = Instant::now();
+            {
+                keep_previous(&hermet_opt, &public_opt).unwrap();
+                let next = public_opt.with_extension("next");
+                let old = public_opt.with_extension("old");
+                copy_dir(&public_opt, &next).unwrap();
+                for i in 0..500 {
+                    let rel = format!("p/{i:04}/index.html");
+                    let to = next.join(&rel);
+                    fs::create_dir_all(to.parent().unwrap()).unwrap();
+                    link_or_copy(&out_opt.join(&rel), &to).unwrap();
+                }
+                let next_headers = next.join("_headers");
+                let _ = fs::remove_file(&next_headers);
+                fs::write(&next_headers, "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n").unwrap();
+                fs::rename(&public_opt, &old).unwrap();
+                fs::rename(&next, &public_opt).unwrap();
+                let _ = fs::remove_dir_all(&old);
+            }
+            let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+            let _ = fs::remove_dir_all(root.join(format!("hardlink-{asset_mb}mb")));
+
+            let speedup = base_ms / opt_ms.max(0.001);
+            eprintln!(
+                "[prerender_tree_copy] assets={asset_mb:3}MB pages=500 baseline={base_ms:8.2} ms  hardlink={opt_ms:7.2} ms  speedup={speedup:5.1}x"
+            );
+            assert!(opt_ms < base_ms, "expected hard-link backup+publish ({opt_ms:.2} ms) to be faster than fs::copy ({base_ms:.2} ms)");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }
 
