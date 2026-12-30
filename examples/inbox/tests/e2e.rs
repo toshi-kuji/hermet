@@ -42,23 +42,30 @@ fn email_is_stored_once_and_read_afterwards() {
     assert_eq!(status, 0, "{output}");
     assert_eq!(rows(), [row(1, first.len(), "read")]);
 
-    // A message whose first delivery ended before it was stored: the next one finishes it, under the same number
+    // A message whose first delivery ended before it was stored: the next one finishes it, under the same number. Its bytes
+    // are not the same (a server on the way added a header), and the row has the size of what is in R2
+    let again = [b"Received: from relay.example\r\n", &first[..]].concat();
     let (status, output) = hermet_dev(&["d1", "DB", "UPDATE messages SET state = 'arriving' WHERE id = 1"]);
     assert_eq!(status, 0, "{output}");
     assert_eq!(hermet_dev(&["r2", "MAIL", "delete", "messages/1.eml"]).0, 0);
+    let (status, output) = email(&again, "a@visitor.example", INBOX);
+    assert_eq!(status, 0, "{output}");
+    wait_for(&[row(1, again.len(), "read")]);
+    assert!(stored(1) == again);
+    // Once it is stored, a delivery with other bytes changes nothing
     let (status, output) = email(&first, "a@visitor.example", INBOX);
     assert_eq!(status, 0, "{output}");
-    wait_for(&[row(1, first.len(), "read")]);
-    assert!(stored(1) == first);
+    assert_eq!(rows(), [row(1, again.len(), "read")]);
+    assert!(stored(1) == again);
 
     // The same Message-ID from another sender is another message. Without a Message-ID, every message is a new one
-    // (The numbers 2 and 3 are passed over: SQLite counts on for an INSERT that finds its row there)
+    // (The numbers 2 to 4 are passed over: SQLite counts on for an INSERT that finds its row there)
     let bare = b"Subject: No ID\n\nHello\n";
     for (message, from) in [(&first[..], "b@visitor.example"), (bare, "c@visitor.example"), (bare, "c@visitor.example")] {
         let (status, output) = email(message, from, INBOX);
         assert_eq!(status, 0, "{output}");
     }
-    let four = [row(1, first.len(), "read"), row(4, first.len(), "read"), row(5, bare.len(), "read"), row(6, bare.len(), "read")];
+    let four = [row(1, again.len(), "read"), row(5, first.len(), "read"), row(6, bare.len(), "read"), row(7, bare.len(), "read")];
     wait_for(&four);
 
     // Another address: rejected for good, with the reason the sender is told
@@ -70,7 +77,7 @@ fn email_is_stored_once_and_read_afterwards() {
     // The page shows the number, the size and the state, and nothing that a message says
     let mut answer = ureq::Agent::from(ureq::Agent::config_builder().proxy(None).build()).get(format!("{url}/")).call().unwrap();
     let page = answer.body_mut().read_to_string().unwrap();
-    assert!(page.contains(&format!(r#"<tr data-state="read"><td>1</td><td>{}</td><td><span class="state">Read</span></td></tr>"#, first.len())), "{page}");
+    assert!(page.contains(&format!(r#"<tr data-state="read"><td>1</td><td>{}</td><td><span class="state">Read</span></td></tr>"#, again.len())), "{page}");
     assert!(!page.contains("Hello") && !page.contains("visitor.example"), "{page}");
 
     // The brake: ten a minute from one address. A message over it is a temporary failure and leaves no row. The minute

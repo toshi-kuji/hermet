@@ -40,13 +40,29 @@ const answer = (from, to, raw = "raw") => ({ from, to, raw });
 }
 // Answered: once, to the sender, from the domain the message came to, and only with a Message-ID
 {
+  await assert.rejects(make().message.reply(answer("inbox@example.org", "b@example.com")), /to the sender/);
+  await assert.rejects(make().message.reply(answer("inbox@example.net", "a@example.com")), /domain/);
   const { message, done } = make();
-  await assert.rejects(message.reply(answer("inbox@example.org", "b@example.com")), /to the sender/);
-  await assert.rejects(message.reply(answer("inbox@example.net", "a@example.com")), /domain/);
   await message.reply(answer("inbox@Example.org", "A@example.com", new Response("from a stream").body));
   await assert.rejects(message.reply(answer("inbox@example.org", "a@example.com")), /once/);
   assert.deepEqual(done().reply, { from: "inbox@Example.org", to: "A@example.com", raw: "from a stream" });
   await assert.rejects(make("Subject: x\r\n\r\n").message.reply(answer("inbox@example.org", "a@example.com")), /Message-ID/);
+}
+// A reply that was refused is the one reply: a correct one after it is refused too
+{
+  const { message, done } = make();
+  await assert.rejects(message.reply(answer("inbox@example.net", "a@example.com")), /domain/);
+  await assert.rejects(message.reply(answer("inbox@example.org", "a@example.com")), /once/);
+  assert.equal(done().reply, null);
+}
+// References: 100 entries are answered, 101 are not
+for (const [count, end] of [[100, "\r\n"], [100, "\n"], [101, "\r\n"], [101, "\n"]]) {
+  const references = Array.from({ length: count }, (_, i) => `<${i}@example.com>`).join(end + " ");
+  const { message, done } = make(["Message-ID: <1@example.com>", "References: " + references, "", "text"].join(end));
+  const reply = message.reply(answer("inbox@example.org", "a@example.com"));
+  if (count > 100) await assert.rejects(reply, /more than 100 entries in References/);
+  else await reply;
+  assert.equal(done().reply !== null, count === 100);
 }
 // The first line is empty: no headers, and what follows is the body, whatever it looks like
 for (const end of ["\r\n", "\n"]) {

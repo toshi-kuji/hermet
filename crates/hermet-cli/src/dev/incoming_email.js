@@ -4,10 +4,12 @@
 // What it follows of Cloudflare's Email Routing (its documentation, 2026-12): the envelope's from and to, the headers,
 // `raw` as a stream that can be read once and that does not say its length (R2 refuses one, there as here, until
 // FixedLengthStream gives it), rawSize, setReject, forward with X- headers only, and one reply for each message: from
-// an address of the domain the message came to, to its sender, and only to a message with a Message-ID.
+// an address of the domain the message came to, to its sender, and only to a message with a Message-ID and at most 100
+// entries in References. A reply that is refused counts as the one reply.
 // What it cannot know, and so accepts: whether a destination address is verified, and the sender's DMARC result.
 
 const PIECE = 64 * 1024;
+const REFERENCES = 100;
 
 // The header block of a message: up to the first empty line, with a value that goes on over several lines as one
 export function headersOf(bytes) {
@@ -43,6 +45,7 @@ const domain = (address) => address.slice(address.lastIndexOf("@") + 1).toLowerC
 export function incomingEmail({ from, to, bytes }) {
   const headers = headersOf(bytes);
   const did = { rejected: null, forwarded: [], reply: null };
+  let answered = false;
   let at = 0;
   const raw = new ReadableStream({
     pull(controller) {
@@ -69,8 +72,10 @@ export function incomingEmail({ from, to, bytes }) {
       return { messageId: headers.get("message-id") ?? "" };
     },
     async reply(answer) {
-      if (did.reply) throw new Error("reply: a message can be answered once");
+      if (answered) throw new Error("reply: a message can be answered once, and a reply that failed counts");
+      answered = true;
       if (!headers.get("message-id")) throw new Error("reply: the message has no Message-ID, so it cannot be answered");
+      if ((headers.get("references")?.match(/<[^<>]*>/g) ?? []).length > REFERENCES) throw new Error(`reply: the message has more than ${REFERENCES} entries in References, so it cannot be answered`);
       if (String(answer.to).toLowerCase() !== from.toLowerCase()) throw new Error(`reply: the answer goes to the sender (${from}) only, not to ${answer.to}`);
       if (domain(String(answer.from)) !== domain(to)) throw new Error(`reply: the answer comes from the domain the message was sent to (${domain(to)}), not from ${answer.from}`);
       did.reply = { from: String(answer.from), to: String(answer.to), raw: "" };

@@ -57,10 +57,14 @@ pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::Forwa
     let db = ctx.bindings().d1(DB)?;
     // A message without a Message-ID cannot be told from another one: it is a new row each time it arrives
     let message_id = worker::Headers(message.headers()).get("message-id")?.map_or(JsValue::NULL, JsValue::from);
+    // The size can differ from one delivery to the next (servers on the way add headers): it is the one of the bytes that
+    // go to R2 below, so a message that is stored keeps its own
     let row: Row = db
         .prepare(
             "INSERT INTO messages (recipient, sender, message_id, size) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (recipient, sender, message_id) DO UPDATE SET id = id RETURNING id, state",
+             ON CONFLICT (recipient, sender, message_id)
+             DO UPDATE SET size = CASE state WHEN 'arriving' THEN excluded.size ELSE size END
+             RETURNING id, state",
         )
         .bind(&[ADDRESS.into(), message.from().into(), message_id, message.raw_size().into()])?
         .first(None)
