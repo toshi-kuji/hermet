@@ -76,7 +76,7 @@ pub enum Lang {
     let list = lang.url(&amp;Lang::path("/articles")?);  // /ja/articles
     // …
 }</code></pre></x-code><ul>
-<li><code>Lang::path("/articles")</code> checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (<code>/ja/../about</code>). <code>Lang::urls(&amp;path)</code> gives the URL in each language. Hermet writes the <code>hreflang</code> links of <a href="#hreflang">generated pages</a> itself.</li>
+<li><code>Lang::path("/articles")</code> checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (<code>/ja/../about</code>). <code>Lang::urls(&amp;path)</code> gives the URL in each language. Hermet writes the <a href="#hreflang"><code>hreflang</code> links</a> itself.</li>
 <li>Each copy of a page is cached apart: <code>/ja/articles/1</code> and <code>/en/articles/1</code> are two entries.</li>
 <li>A template writes <code>&lt;html lang="&#123;hermet:lang}" dir="&#123;hermet:dir}"&gt;</code>, and each copy gets its language's tag and direction. A page in languages whose template writes <code>lang="en"</code> as text is refused when the server starts, since every copy would say English.</li>
 </ul><h2 id="words">Words in each language</h2><p>Hermet has no file of translations. The words a page shows in each language are the site's Rust: a <code>match</code> on the language.</p><p>For a few words, write the <code>match</code> where they are used, and give the result to the template.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.rs</span><pre><code>pub async fn load(ctx: context::Page&lt;Lang&gt;) -&gt; Result&lt;Option&lt;ArticleView&gt;&gt; &#123;
@@ -199,7 +199,16 @@ pub fn url(slug: &amp;str, lang: Lang) -&gt; Url {
 <li><code>x-default</code> is for visitors whose language is none of these. It is the page in the default language, and it is left out when the page is not written in that language.</li>
 <li>The pages of a folder of Markdown have them too.</li>
 <li>If the page's <code>&lt;head&gt;</code> already has a <code>&lt;link rel="alternate" hreflang="…"&gt;</code>, Hermet adds none.</li>
-<li>A page the Worker renders on request has none, because Hermet does not know at build time which languages it has.</li>
+</ul><p>A page the Worker renders on request has the same links when its <code>load</code> says which languages the page is available in. Hermet cannot know them, so read them from your own data, and give the page's own language too.</p><x-code class="doc-code"><pre><code>pub async fn load(ctx: context::Page&lt;Lang&gt;) -&gt; Result&lt;Option&lt;Article&gt;&gt; {
+    let id = ctx.params().require("id")?;
+    let languages: Vec&lt;Lang&gt; = languages_of(ctx.shared(), id).await?;  // your own query
+    ctx.set_available_languages(&amp;languages);
+    // …
+}</code></pre></x-code><ul>
+<li>A page in one language has no links, and neither has a page that does not call it. The order of the list does not matter. When it is called twice, the last call wins.</li>
+<li>An empty list, a language given twice, a list without the page's own language, and a language left out by <code>.only_in(…)</code> write no links. The page is served as usual, and the log says why.</li>
+<li>The URLs may differ only in the language's prefix, as <code>/articles/apple</code> and <code>/ja/articles/apple</code> do. If the Japanese page is at <code>/ja/articles/ringo</code>, a list of languages cannot say that the two belong together. Write the links in the template of such a page, with absolute URLs.</li>
+<li>The links are in the cached HTML of each language. When you add or remove a translation, purge the page in every language with <a href="#cache-and-purges"><code>Lang::purges</code></a>, or the cached copies keep their old links until their TTL ends.</li>
 </ul><h2 id="markdown">A folder of Markdown in languages</h2><p>A folder of Markdown (<code>App::markdown</code>, with <code>features = ["markdown", "locales"]</code>) on a site with languages has a folder per language, named with the language's tag as the site declares it. <code>layout.html</code> and <code>style.css</code> stay at the root, for the pages of every language. To add a Markdown folder to an existing site, follow the steps in <a href="/guide/static#add-a-blog-to-a-site">Add a blog to a site</a>, with the changes described in this section.</p><x-code class="doc-code" data-file><span class="doc-file">Site folder</span><pre><code>content/docs/        .markdown(hermet::markdown!("content/docs").at("/docs/"), hermet::markdown::page)
   layout.html        optional, for every language
   style.css          optional, for every language

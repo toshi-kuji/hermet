@@ -1337,7 +1337,8 @@ impl Config {
     /// - `<link rel="canonical" href="<origin><path>">` in the `<head>` of every page, rendered by the Worker or generated
     ///   at build time (a page with `only_for` or `cloudflare_access` gets none, and `Page::canonical` names another URL or none);
     /// - on a site with languages, `<link rel="alternate" hreflang="…">` for each language a page is generated in, and
-    ///   `x-default` for the default one, in each page generated in more than one;
+    ///   `x-default` for the default one, in each page generated in more than one. A page rendered on request has them
+    ///   when its `load` says its languages (`ctx.set_available_languages`);
     /// - `sitemap.xml`, written by static generation with the URL of every generated page (a sitemap index naming
     ///   `sitemap-1.xml`, `sitemap-2.xml`, … above 50,000 URLs or 25 MiB).
     ///

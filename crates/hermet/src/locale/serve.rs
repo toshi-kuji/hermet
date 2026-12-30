@@ -54,6 +54,44 @@ impl<L: Locale> TakesUnlocalized for L {}
 pub struct Here<L> {
     pub(crate) locale: L,
     pub(crate) url: Url,
+    available: std::rc::Rc<Available>,
+}
+
+impl<L: Locale> Here<L> {
+    /// What `ctx.set_available_languages` keeps for the Shared Renderer. The last call wins.
+    pub(crate) fn set_available(&self, languages: &[L]) {
+        let languages = languages.iter().map(|l| (L::ALL.iter().position(|of_site| of_site == l).unwrap_or(usize::MAX), l.tag())).collect();
+        self.available.0.replace(Some((languages, crate::runtime::name_languages as NameLanguages)));
+    }
+}
+
+/// The languages a page's `load` said the page is available in ([`Here::set_available`]): the index in [`Locale::ALL`]
+/// and the tag of each, as the site gave them. The `load` and the Shared Renderer each hold it, one per call of a `load`.
+///
+/// With them, the function that writes them into the page: only a site that calls `set_available_languages` names it, so
+/// the Worker of a site that does not is without that code.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Available(std::cell::RefCell<Option<(Languages, NameLanguages)>>);
+
+type Languages = Vec<(usize, &'static str)>;
+
+type NameLanguages = for<'a> fn(crate::runtime::RenderedPage<'a>, &[(usize, &'static str)], String) -> std::result::Result<String, String>;
+
+impl Available {
+    /// Writes the languages into the page's HTML; as it is for a page whose `load` said none.
+    pub(crate) fn write(&self, page: crate::runtime::RenderedPage, html: String) -> std::result::Result<String, String> {
+        match self.0.take() {
+            Some((languages, name_languages)) => name_languages(page, &languages, html),
+            None => Ok(html),
+        }
+    }
+
+    /// The languages the `load` said, for the tests
+    #[cfg(test)]
+    pub(crate) fn said(&self) -> Option<Languages> {
+        self.0.borrow().as_ref().map(|(languages, _)| languages.clone())
+    }
 }
 
 impl<L: Locale> SiteLocale for L {
@@ -72,8 +110,8 @@ impl<L: Locale> SiteLocale for L {
     }
     fn here() -> Here<L> {
         PAGE.with(|page| match &*page.borrow() {
-            Some((locale, path)) => Here { locale: L::ALL[usize::from(locale.index)], url: Url::local(path).unwrap_or_else(|| default_url::<L>()) },
-            None => Here { locale: L::DEFAULT, url: default_url::<L>() },
+            Some((locale, path, available)) => Here { locale: L::ALL[usize::from(locale.index)], url: Url::local(path).unwrap_or_else(|| default_url::<L>()), available: available.clone() },
+            None => Here { locale: L::DEFAULT, url: default_url::<L>(), available: Default::default() },
         })
     }
 }
@@ -119,9 +157,10 @@ pub struct PageLocale {
 }
 
 std::thread_local! {
-    /// The language and the path of the page whose `load` is being called. Set by the Shared Renderer just before it calls the
+    /// The language and the path of the page whose `load` is being called, and where it says the languages the page is
+    /// available in. Set by the Shared Renderer just before it calls the
     /// `load` and put back just after (no `await` between the two): the call reads it before it returns its future.
-    static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>)>> = const { std::cell::RefCell::new(None) };
+    static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>, std::rc::Rc<Available>)>> = const { std::cell::RefCell::new(None) };
     /// The language of the page whose template is being written: `{hermet:lang}` and `{hermet:dir}` read it. Set around
     /// the writing alone, which does not wait for anything.
     static RENDERING: std::cell::Cell<Option<PageLocale>> = const { std::cell::Cell::new(None) };
@@ -134,16 +173,22 @@ pub(crate) fn rendering_is_empty() -> bool {
 }
 
 /// Runs `f` with `locale` and `path` as the page whose `load` is called, and puts back what was there, also when `f`
-/// panics.
+/// panics. The languages the `load` says the page is available in are not read: static generation knows the languages it
+/// writes the page in.
 pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
-    struct Restore(Option<(PageLocale, std::rc::Rc<str>)>);
+    with_page_saying(locale, path, &Default::default(), f)
+}
+
+/// [`with_page`], with where the `load` says the languages the page is available in.
+pub(crate) fn with_page_saying(locale: PageLocale, path: &str, available: &std::rc::Rc<Available>, f: &mut dyn FnMut()) {
+    struct Restore(Option<(PageLocale, std::rc::Rc<str>, std::rc::Rc<Available>)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             PAGE.with(|page| *page.borrow_mut() = before);
         }
     }
-    let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path)))));
+    let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path), available.clone()))));
     // What the call writes before it returns its future (static generation polls it here, at once) is in the page's
     // language; what it writes later, the Shared Renderer's future writes in it ([`InLanguage`])
     let _rendering = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
@@ -153,7 +198,7 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
 /// The language of the page whose `load` is being called, taken when the call is made: what its template is written
 /// with later.
 pub(crate) fn page_locale() -> Option<PageLocale> {
-    PAGE.with(|page| page.borrow().as_ref().map(|(locale, _)| *locale))
+    PAGE.with(|page| page.borrow().as_ref().map(|(locale, ..)| *locale))
 }
 
 /// Writes a template with `locale` as the language of `{hermet:lang}` and `{hermet:dir}`, and puts back the language
@@ -430,7 +475,6 @@ pub struct LocaleHooks {
     pub(crate) prefix_at: fn(usize) -> Option<&'static str>,
     pub(crate) count: fn() -> usize,
     /// The language at this index of `Locale::ALL` (the render program writes a page in the language of its URL)
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) locale_at: fn(usize) -> PageLocale,
 }
 
@@ -469,7 +513,6 @@ impl<L: Locale> HooksOf<L> {
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
-        #[cfg(not(target_arch = "wasm32"))]
         locale_at: locale_of::<L>,
     };
 
