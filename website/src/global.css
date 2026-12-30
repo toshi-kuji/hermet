@@ -436,8 +436,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .doc strong { font-weight: 700; }
 .doc code { padding: .05em .4em; border: 1px solid var(--divider); border-radius: var(--space-4); background: var(--raised); font: 400 .875em/1.6 var(--font-mono); overflow-wrap: anywhere; }
 
-/* The Q&A and the security page: the line under the title, and the line that says where to read more. The text of these
-   pages is a file for each language, so its classes are here */
+/* The Q&A and the security page: the line under the title, and the line that says where to read more */
 .doc-intro { color: var(--muted); font-size: 18px; }
 .doc-more { color: var(--muted); font-size: 14px; }
 
