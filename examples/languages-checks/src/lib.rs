@@ -6,6 +6,8 @@
 //! - `/en/checks/notes/{id}`, `/ja/checks/notes/{id}`: the note in the language of the page, cached in each language
 //!   with one policy for all; a 404 while it has no text in that language, cached as one;
 //! - `/en/checks/kept/{id}`, `/ja/checks/kept/{id}`: the same, kept across deploys;
+//! - both say the languages the note has a text in (`ctx.set_available_languages`, Issue #515), so each copy names them
+//!   with `hreflang`. An empty text takes the note out of that language;
 //! - `/checks/plain/{id}`: at its path only (`.unlocalized()`), one entry in the cache (`<id>:plain`).
 //!
 //! The contact form (`POST /checks/contact`, Issue #302 part 6) takes the language of the page it was sent from
@@ -42,7 +44,7 @@
 //! `GET /checks/up` answers once the site is up (the probe of `scripts/with-hermet-dev.sh`), at its path only, as an API is.
 //!
 //! The form (`POST /checks/notes`) and the queue's consumer (`TRANSLATED`) write a text and purge the note's pages in
-//! that language alone (a translation changed), in every language (a translation added, with `Lang::purges`), or not
+//! that language alone (a translation changed), in every language (one added or removed, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
 use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
@@ -209,10 +211,22 @@ pub struct Note {
 }
 hermet::template!(Note, "pages/note.html");
 
-/// The note in the language of the page; a 404 while it has no text there
+/// The note in the language of the page; a 404 while it has no text there. It is available in the languages it has a
+/// text in
 async fn note(ctx: context::Page<Lang>) -> Result<Option<Note>> {
-    let key = format!("{}:{}", ctx.params().require("id")?, ctx.locale().tag());
-    Ok(ctx.shared().kv_text(NOTES, &key).await?.map(|text| Note { text }))
+    let id = ctx.params().require("id")?;
+    let mut here = None;
+    let mut available = Vec::new();
+    for lang in Lang::ALL {
+        if let Some(text) = ctx.shared().kv_text(NOTES, &format!("{id}:{}", lang.tag())).await? {
+            available.push(*lang);
+            if *lang == ctx.locale() {
+                here = Some(Note { text });
+            }
+        }
+    }
+    ctx.set_available_languages(&available);
+    Ok(here)
 }
 
 /// At its path only
@@ -227,7 +241,7 @@ async fn plain(ctx: context::Page<Lang>) -> Result<Option<Note>> {
 pub enum Purged {
     /// The note's pages in the language written: one translation changed
     One,
-    /// The note's pages in every language: a translation added, which each language's copy may link to, and the 404
+    /// The note's pages in every language: a translation added or removed, which each language's copy names, and the 404
     /// cached where it was missing
     Every,
     /// None: the cached copies keep the text they were rendered with
@@ -300,8 +314,12 @@ async fn translated(ctx: context::Queue, translation: Translation) -> std::resul
     }
 }
 
+/// Writes a text; an empty one is deleted
 async fn put(kv: &worker::kv::KvStore, key: &str, text: &str) -> Result<()> {
-    kv.put(key, text)?.execute().await?;
+    match text {
+        "" => kv.delete(key).await?,
+        text => kv.put(key, text)?.execute().await?,
+    }
     Ok(())
 }
 

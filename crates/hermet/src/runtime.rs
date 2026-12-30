@@ -3743,7 +3743,7 @@ type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
 /// [`load_in_language`], as a hook of a site with languages
 #[cfg(feature = "locales")]
-type LoadPage = fn(Option<crate::locale::PageLocale>, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
+type LoadPage = fn(Option<crate::locale::PageLocale>, &str, &std::sync::Arc<crate::locale::Available>, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
 /// `None`: the Island leaves its placeholder as the Shared Renderer rendered it (only an Island that takes the query can)
 type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query, crate::locale::IslandLang) -> Boxed<Result<Option<String>>>>;
 
@@ -10215,13 +10215,14 @@ fn in_site<T: 'static>(app: &App, make: impl FnOnce() -> Boxed<std::result::Resu
 /// before the future is awaited: the call takes the language into the page's context, and into its template's
 /// rendering. The future is polled in the language as well ([`crate::locale::InLanguage`]), for the views the `load`
 /// renders itself. A path that is not a page in a language (what is not a page, which has none) calls it as it is.
-pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
+/// `available` keeps the languages the `load` says the page is available in.
+pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: &str, available: &std::sync::Arc<crate::locale::Available>, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
     let Some(locale) = locale else {
         return load(shared, params, member);
     };
     let mut args = Some((shared, params));
     let mut loaded = None;
-    crate::locale::with_page(locale, path, &mut || {
+    crate::locale::with_page_saying(locale, path, available, &mut || {
         if let Some((shared, params)) = args.take() {
             loaded = Some(load(shared, params, member));
         }
@@ -10289,7 +10290,7 @@ fn alternates_of(planned: &[PlannedPage]) -> std::collections::HashMap<String, V
 /// language in the order of the site's declaration, then `x-default` for the default language when the page is in it.
 /// None for a page in one language, for a page that is not among `urls` itself (each page of a set names itself too),
 /// and when a language has two URLs for it: nothing says which one is the page.
-#[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
+#[cfg(feature = "locales")]
 fn alternate_links<'a>(hooks: &crate::locale::LocaleHooks, urls: &'a [(usize, String)], canonical: Option<&str>) -> Vec<(&'static str, &'a str)> {
     let mut urls: Vec<(usize, &str)> = urls.iter().map(|(index, url)| (*index, url.as_str())).collect();
     urls.sort_unstable();
@@ -10300,6 +10301,84 @@ fn alternate_links<'a>(hooks: &crate::locale::LocaleHooks, urls: &'a [(usize, St
     let default = usize::from((hooks.default_locale)().index);
     let x_default = urls.iter().find(|(index, _)| *index == default).map(|(_, url)| ("x-default", *url));
     urls.iter().map(|(index, url)| ((hooks.locale_at)(*index).tag, *url)).chain(x_default).collect()
+}
+
+/// A page the Shared Renderer rendered at `path`, for the languages its `load` said it is available in.
+#[cfg(feature = "locales")]
+#[derive(Clone, Copy)]
+pub(crate) struct RenderedPage<'a> {
+    hooks: &'static crate::locale::LocaleHooks,
+    page: &'a Page,
+    locale: crate::locale::PageLocale,
+    path: &'a str,
+    origin: Option<&'a str>,
+    canonical: Option<&'a str>,
+}
+
+/// Writes the `hreflang` links of a page rendered on request into its HTML, from the languages its `load` said it is
+/// available in, with the rules of a generated page ([`alternate_links`]). Languages that cannot be right write no link,
+/// and the log says why: the page itself is served as it is.
+#[cfg(feature = "locales")]
+pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said, html: String) -> std::result::Result<String, String> {
+    let urls = match available_urls(at, said) {
+        Ok(urls) => urls,
+        Err(why) => {
+            let warning = format!("{}: no hreflang is written: {why}", at.path);
+            #[cfg(target_arch = "wasm32")]
+            console_warn!("{warning}");
+            #[cfg(not(target_arch = "wasm32"))]
+            eprintln!("{warning}");
+            return Ok(html);
+        }
+    };
+    let links = alternate_links(at.hooks, &urls, at.canonical);
+    if links.is_empty() {
+        return Ok(html);
+    }
+    Ok(hermet_syntax::insert_alternates(&html, &links)?.unwrap_or(html))
+}
+
+/// The absolute URL of a page rendered on request in each of the languages its `load` said; why, for languages that
+/// cannot be right (also on a site without a public origin, so that `hermet dev` says it). Empty where the page names no
+/// language: no public origin, a page marked `.unlocalized()`, and one with a canonical URL of its own (`Page::canonical`
+/// is not told the language, so it names one URL for them all).
+#[cfg(feature = "locales")]
+fn available_urls(at: RenderedPage, said: &crate::locale::Said) -> std::result::Result<Vec<(usize, String)>, String> {
+    if at.page.langs == PageLangs::UNLOCALIZED {
+        return Ok(Vec::new());
+    }
+    let languages = &said.languages;
+    if languages.is_empty() {
+        return Err("set_available_languages was given no language. Give every language the page is available in, its own among them".to_string());
+    }
+    for (n, (index, tag)) in languages.iter().enumerate() {
+        if languages[..n].iter().any(|(before, _)| before == index) {
+            return Err(format!("set_available_languages was given {tag} twice"));
+        }
+        if !at.page.langs.has(*index) {
+            return Err(format!("set_available_languages was given {tag}, and the page is not in {tag} (.only_in(…))"));
+        }
+    }
+    let own = usize::from(at.locale.index);
+    if !languages.iter().any(|(index, _)| *index == own) {
+        return Err(format!("set_available_languages was not given {}, the language of this page", at.locale.tag));
+    }
+    let without = match (at.hooks.prefix_at)(own) {
+        None => at.path,
+        Some(prefix) => match &at.path[1 + prefix.len()..] {
+            "" => "/",
+            without => without,
+        },
+    };
+    // /ja/ja of the route /{slug}: its path in the default language, /ja, is the Japanese top page. The page's own URL is
+    // right, so a list of that language alone passes
+    if let (true, Some(why)) = (languages.len() > 1, (said.path_refused)(without)) {
+        return Err(format!("the page has no path that every language can have: {why}"));
+    }
+    let Some(origin) = at.origin.filter(|_| at.page.canonical.is_none()) else {
+        return Ok(Vec::new());
+    };
+    Ok(languages.iter().map(|(index, _)| (*index, format!("{origin}{}", url_in_language(at.hooks, *index, without)))).collect())
 }
 
 /// On a site with languages: why a URL generated for what is in no language (a page marked `.unlocalized()`, a page
@@ -10497,9 +10576,11 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     // (a site that declares none, whose load renders a part with the field: the manifest sees the page's templates, not
     // what the load renders), from the call that makes it to its end (crate::locale::Watched)
     #[cfg(feature = "locales")]
+    let available = std::sync::Arc::<crate::locale::Available>::default();
+    #[cfg(feature = "locales")]
     let (loaded, field_refused) = crate::locale::watch(|| match app.core.load_in {
         None => (page.body.load)(app.shared(&env), params, member),
-        Some(load_in) => load_in(locale, &path, &page.body.load, app.shared(&env), params, member),
+        Some(load_in) => load_in(locale, &path, &available, &page.body.load, app.shared(&env), params, member),
     })
     .await;
     #[cfg(not(feature = "locales"))]
@@ -10536,6 +10617,18 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
                     console_error!("{path}: {problem}");
                     return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
                 }
+            };
+            // The languages the load said the page is available in go after the canonical URL, into the cached page too
+            #[cfg(feature = "locales")]
+            let html = match (app.core.locales, locale) {
+                (Some(hooks), Some(locale)) => match available.write(RenderedPage { hooks, page, locale, path: &path, origin: app.core.generated.public_origin, canonical: canonical.as_deref() }, html) {
+                    Ok(html) => html,
+                    Err(problem) => {
+                        console_error!("{path}: {problem}");
+                        return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
+                    }
+                },
+                _ => html,
             };
             let res = shared_renderer_response(200, &page.cache.cache_control(), html, &tags)?;
             if !styles_mask.is_empty() {
@@ -13588,9 +13681,9 @@ mod tests {
             let (page_ja, params_ja, locale_ja) = resolve_page("/ja/articles/1");
             let (page_ar, params_ar, locale_ar) = resolve_page("/ar/articles/1");
             let (page_en, params_en, locale_en) = resolve_page("/articles/1");
-            let ja = load_in(locale_ja, "/ja/articles/1", &page_ja.body.load, shared(), params_ja, None);
-            let ar = load_in(locale_ar, "/ar/articles/1", &page_ar.body.load, shared(), params_ar, None);
-            let en = load_in(locale_en, "/articles/1", &page_en.body.load, shared(), params_en, None);
+            let ja = load_in(locale_ja, "/ja/articles/1", &Default::default(), &page_ja.body.load, shared(), params_ja, None);
+            let ar = load_in(locale_ar, "/ar/articles/1", &Default::default(), &page_ar.body.load, shared(), params_ar, None);
+            let en = load_in(locale_en, "/articles/1", &Default::default(), &page_en.body.load, shared(), params_en, None);
             assert_eq!((crate::locale::page_locale(), crate::locale::rendering_is_empty()), (None, true), "nothing is left set between requests");
             assert_eq!(rendered(crate::prerender::finished(ar)), "<html lang=\"ar\" dir=\"rtl\"><head></head><body>ar /ar/articles/1</body></html>");
             assert_eq!(rendered(crate::prerender::finished(en)), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /articles/1</body></html>");
@@ -13807,6 +13900,186 @@ mod tests {
                 assert_eq!(languages_named(&out, file), named(&[("en", "/en/about"), ("ja", "/ja/about"), ("x-default", "/en/about")]), "{file}");
             }
             let _ = std::fs::remove_dir_all(&out);
+        }
+
+        /// The page at `path`, rendered as the Shared Renderer does, its languages written into it: the `hreflang` links,
+        /// as `(hreflang, path on the public origin)`, and why none was written, for languages that cannot be right
+        fn rendered_at(app: &App, path: &str) -> (Vec<(String, String)>, Option<String>) {
+            let ResolvedGet::Matched(GetRoute::Page(page), params, Some(locale)) = resolve_get(app, path, None).unwrap() else { panic!("{path} is a page") };
+            let origin = app.core.generated.public_origin;
+            let canonical = page.canonical_url(origin, path, &params);
+            let at = RenderedPage { hooks: app.core.locales.unwrap(), page, locale, path, origin, canonical: canonical.as_deref() };
+            let said = std::sync::Arc::<crate::locale::Available>::default();
+            let load = app.core.load_in.unwrap()(Some(locale), path, &said, &page.body.load, Shared { env: None, names: Default::default() }, params, None);
+            let html = match crate::prerender::finished(load).unwrap().unwrap() {
+                Some(html) => html.0.into_html(),
+                None => return (Vec::new(), None),
+            };
+            let why = said.said().and_then(|said| available_urls(at, &said).err());
+            let html = said.write(at, html).unwrap();
+            let links = html.split("<link rel=\"alternate\" hreflang=\"").skip(1).map(|link| {
+                let (language, rest) = link.split_once("\" href=\"https://example.com").unwrap();
+                (language.to_string(), rest.split_once('"').unwrap().0.to_string())
+            });
+            (links.collect(), why)
+        }
+
+        /// A page rendered on request names the languages its `load` says it is available in (#515), with the rules of a
+        /// generated page
+        #[test]
+        fn a_page_rendered_on_request_names_the_languages_its_load_says() {
+            // The languages are in the path: /articles/en-ja is in English and Japanese
+            async fn said(ctx: context::Page<Lang>) -> crate::Result<Option<Article>> {
+                let id = ctx.params().require("id")?;
+                let languages: Vec<Lang> = id.split('-').filter_map(Lang::from_tag).collect();
+                match id {
+                    "unsaid" => {}
+                    // The last call wins, over a right list and over a wrong one
+                    "again" => {
+                        ctx.set_available_languages(&[]);
+                        ctx.set_available_languages(Lang::ALL);
+                        ctx.set_available_languages(&[Lang::Ja, Lang::En]);
+                    }
+                    "missing" => {
+                        ctx.set_available_languages(Lang::ALL);
+                        return Ok(None);
+                    }
+                    _ => ctx.set_available_languages(&languages),
+                }
+                Ok(Some(Article { said: String::new() }))
+            }
+            async fn every(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
+                ctx.set_available_languages(Lang::ALL);
+                Ok(Article { said: String::new() })
+            }
+            struct ByHand;
+            impl crate::Islands for ByHand {}
+            impl crate::DocumentTemplate for ByHand {}
+            impl crate::Template for ByHand {
+                fn __hermet_render(&self, out: &mut String) {
+                    out.push_str("<html><head><link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr\"></head><body></body></html>");
+                }
+            }
+            async fn by_hand(ctx: context::Page<Lang>) -> crate::Result<ByHand> {
+                ctx.set_available_languages(Lang::ALL);
+                Ok(ByHand)
+            }
+            let site = |generated| {
+                __erase_app(
+                    App::new(generated)
+                        .locales::<Lang>()
+                        .page(Page::at("/", every).until_deploy())
+                        .page(Page::at("/articles/{id}", said).cache(Cache::Ttl(60)))
+                        .page(Page::at("/some/{id}", said).cache(Cache::Ttl(60)).only_in([Lang::En, Lang::Ja]))
+                        .page(Page::at("/copy", every).until_deploy().canonical(|_| Url::local("/")))
+                        .page(Page::at("/self", every).until_deploy().canonical(|_| Url::local("/self")))
+                        .page(Page::at("/hidden", every).until_deploy().canonical(|_| None))
+                        .page(Page::at("/one", every).until_deploy().unlocalized())
+                        .page(Page::at("/by-hand", by_hand).cache(Cache::None)),
+                )
+            };
+            let app = site(&WITH_ORIGIN);
+            let links = |path: &str| match rendered_at(&app, path) {
+                (links, None) => links,
+                (_, Some(why)) => panic!("{path}: {why}"),
+            };
+            // Every page of a set names the same set, also the top page, whose path in a language has no / at the end
+            for path in ["/", "/ja", "/ar"] {
+                assert_eq!(links(path), named(&[("en", "/"), ("ja", "/ja"), ("ar", "/ar"), ("x-default", "/")]), "{path}");
+            }
+            for path in ["/articles/en-ja", "/ja/articles/en-ja"] {
+                assert_eq!(links(path), named(&[("en", "/articles/en-ja"), ("ja", "/ja/articles/en-ja"), ("x-default", "/articles/en-ja")]), "{path}");
+            }
+            // In the order of the enum, whatever the order given; no x-default without the default language
+            assert_eq!(links("/ja/articles/ar-ja"), named(&[("ja", "/ja/articles/ar-ja"), ("ar", "/ar/articles/ar-ja")]));
+            assert_eq!(links("/articles/again"), named(&[("en", "/articles/again"), ("ja", "/ja/articles/again"), ("x-default", "/articles/again")]));
+            // None, and nothing wrong: one language, nothing said, a 404, another canonical URL or none, a page in no language
+            for path in ["/articles/en", "/ja/articles/ja", "/articles/unsaid", "/articles/missing", "/copy", "/ja/copy", "/self", "/ja/self", "/hidden", "/one"] {
+                assert_eq!(links(path), [], "{path}");
+            }
+            // The site's own list is left as it is
+            assert_eq!(links("/ja/by-hand"), named(&[("fr", "/fr")]));
+            // What cannot be right writes no link, and says why, also without a public origin
+            let without_origin = site(&GENERATED);
+            for (path, why) in [
+                ("/articles/none", "given no language"),
+                ("/articles/en-ja-en", "given en twice"),
+                ("/ar/articles/en-ja", "not given ar, the language of this page"),
+                ("/some/en-ar", "given ar, and the page is not in ar (.only_in(…))"),
+            ] {
+                for app in [&app, &without_origin] {
+                    let (links, said) = rendered_at(app, path);
+                    assert_eq!(links, [], "{path}");
+                    assert!(said.as_deref().is_some_and(|said| said.contains(why)), "{path}: {said:?}");
+                }
+            }
+            assert_eq!(rendered_at(&without_origin, "/articles/en-ja"), (Vec::new(), None));
+        }
+
+        /// A page whose path without its language starts with a language's prefix (/{slug} at /ja/ja) has no path that
+        /// `Lang::path` takes: the URL in the default language would be another page's (/ja, the Japanese top page)
+        #[test]
+        fn a_page_whose_path_starts_with_a_languages_prefix_names_no_language() {
+            async fn slug(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
+                match ctx.params().get("slug") {
+                    Some("ar") => ctx.set_available_languages(&[ctx.locale()]),
+                    _ => ctx.set_available_languages(&[Lang::En, Lang::Ja]),
+                }
+                Ok(Article { said: String::new() })
+            }
+            async fn both(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
+                ctx.set_available_languages(Prefixed::ALL);
+                Ok(Article { said: String::new() })
+            }
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/{slug}", slug).until_deploy()).page(Page::at("/{slug}/{part}", slug).until_deploy()));
+            for path in ["/ja/ja", "/ja/ja/part"] {
+                let (links, why) = rendered_at(&app, path);
+                assert_eq!(links, [], "{path}");
+                assert!(why.as_deref().is_some_and(|why| why.contains("already starts with the prefix of the language ja")), "{path}: {why:?}");
+            }
+            // One language alone has no other URL to be wrong about; a slug that only begins with the letters is no prefix
+            assert_eq!(rendered_at(&app, "/ja/ar"), (Vec::new(), None));
+            assert_eq!(rendered_at(&app, "/ja/jazz"), (named(&[("en", "/jazz"), ("ja", "/ja/jazz"), ("x-default", "/jazz")]), None));
+            // With a prefix on every language too, as Lang::path refuses it there
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/{slug}", both).until_deploy()));
+            let (links, why) = rendered_at(&app, "/en/ja");
+            assert_eq!(links, []);
+            assert!(why.is_some_and(|why| why.contains("prefix of the language ja")));
+        }
+
+        /// The contexts of a page that reads no store can be sent and shared between threads, on a site with languages too
+        #[test]
+        fn the_contexts_of_a_bundled_page_are_send_and_sync() {
+            fn check<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+            check::<context::BundledPage<Lang>>();
+            check::<context::BundledMemberPage<Lang>>();
+        }
+
+        /// A generated page names the languages it was generated in, whatever its `load` says
+        #[test]
+        fn a_generated_page_does_not_take_its_languages_from_its_load() {
+            async fn wrong(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
+                ctx.set_available_languages(&[Lang::Ar]);
+                Ok(Article { said: String::new() })
+            }
+            let out = out_dir("alternates-said");
+            __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/about", wrong).prerender().only_in([Lang::En, Lang::Ja]))).write_prerendered_with(&out, None).unwrap();
+            assert_eq!(languages_named(&out, "ja/about.html"), named(&[("en", "/about"), ("ja", "/ja/about"), ("x-default", "/about")]));
+            let _ = std::fs::remove_dir_all(&out);
+        }
+
+        /// With a prefix on every language, each URL has its own, the default language's among them
+        #[test]
+        fn a_page_rendered_on_request_names_the_prefixed_urls() {
+            async fn both(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
+                ctx.set_available_languages(Prefixed::ALL);
+                Ok(Article { said: String::new() })
+            }
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/", both).until_deploy()).page(Page::at("/about", both).until_deploy()));
+            for (path, top) in [("/en", ""), ("/ja", ""), ("/en/about", "/about"), ("/ja/about", "/about")] {
+                let (en, ja) = (format!("/en{top}"), format!("/ja{top}"));
+                assert_eq!(rendered_at(&app, path), (named(&[("en", &en), ("ja", &ja), ("x-default", &en)]), None), "{path}");
+            }
         }
 
         #[cfg(feature = "markdown")]
@@ -14145,7 +14418,7 @@ mod tests {
                 _ => panic!("the status page is a page"),
             };
             let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
-            let html = rendered(crate::prerender::finished(load_in(locale, "/status", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let html = rendered(crate::prerender::finished(load_in(locale, "/status", &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
             // ctx.locale() is the default language, ctx.url() the path itself, and <html lang> the default language.
             // No other language's URL is written (no hreflang)
             assert_eq!(html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>");
@@ -14359,7 +14632,7 @@ mod tests {
                     ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
                     _ => panic!("{path} is a page"),
                 };
-                let html = rendered(crate::prerender::finished(load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
+                let html = rendered(crate::prerender::finished(load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
                 assert!(html.contains(&format!("<body>{said}</body>")), "{path}: {html}");
             }
             // Generated at build time, one page per language
@@ -14381,7 +14654,7 @@ mod tests {
                     ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
                     _ => panic!("the contact page is a page"),
                 };
-                let html = rendered(crate::prerender::finished(load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+                let html = rendered(crate::prerender::finished(load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
                 assert_eq!(html, format!("<html lang=\"{tag}\"><head></head><body>{}</body></html>", field_of(tag)), "{path}");
                 assert!(crate::locale::rendering_is_empty(), "nothing is left set after the load");
             }
@@ -14727,7 +15000,7 @@ mod tests {
                 _ => panic!("the article is a page"),
             };
             let load_in = localized.core.load_in.expect("a site with languages calls a load in its language");
-            let _ = rendered(crate::prerender::finished(load_in(locale, "/ja/articles/1", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let _ = rendered(crate::prerender::finished(load_in(locale, "/ja/articles/1", &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
             let without = Page::at("/about", campaign).until_deploy();
             let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::prerender::finished((without.body.load)(Shared { env: None, names: Default::default() }, RouteParams::default(), None))
@@ -14852,7 +15125,7 @@ mod tests {
                     _ => panic!("{path} should match in Renderer"),
                 };
                 assert!(std::ptr::eq(page, r_page));
-                let _ = (params, rendered(crate::prerender::finished(load_in(r_locale, path, &r_page.body.load, Shared { env: None, names: Default::default() }, r_params, None))));
+                let _ = (params, rendered(crate::prerender::finished(load_in(r_locale, path, &Default::default(), &r_page.body.load, Shared { env: None, names: Default::default() }, r_params, None))));
                 assert_eq!(take_find_get_calls(), 1, "Renderer GET {path} must call find_get exactly once");
             }
 
@@ -15012,7 +15285,7 @@ mod tests {
                     ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
                     _ => panic!("expected page"),
                 };
-                let fut = load_in(locale, path, &page.body.load, Shared { env: None, names: Default::default() }, params, None);
+                let fut = load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None);
                 let _ = std::hint::black_box(fut);
             });
 

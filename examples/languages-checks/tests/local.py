@@ -11,6 +11,9 @@
 #  3. A purge of the Japanese copy alone: the Japanese copy has its new text, and the English copy is still a HIT with
 #     its old text, though the English text changed too
 #  4. A page kept across deploys is purged the same way, in one language or in every language
+#     1 to 4 also follow the hreflang links of the note, from the languages its load says (ctx.set_available_languages,
+#     Issue #515): none while it is in English alone, both languages and x-default on each copy once the Japanese text
+#     is added and every language purged, and none again once it is removed and every language purged
 #  5. A page at its path only is one entry: its language paths are 404s that are never cached
 #  6. A queue's consumer writes and purges as the form does (hermet dev queue), for a page and a page kept across
 #     deploys: in every language, and in Japanese alone
@@ -51,6 +54,14 @@ def cached(path):
     note = re.search(r'<p class="note">([^<]*)</p>', body)
     return int(status), headers.get("x-hermet-shared-renderer-cache", ""), note.group(1) if note else None
 
+def languages(path):
+    """What the Shared Renderer's cache answered, and the page's hreflang links as {language: path}."""
+    out = curl("-D", "-", B + path)
+    head, _, body = out.partition("\r\n\r\n")
+    cache = re.search(r"(?mi)^x-hermet-shared-renderer-cache: (.*?)\r?$", head)
+    links = re.findall(r'<link rel="alternate" hreflang="([^"]*)" href="https://languages-checks\.example([^"]*)">', body.split("</head>")[0])
+    return cache.group(1) if cache else "", links
+
 def write(id, lang, text, purge):
     """The form: writes a note's text and purges its pages in that language (one), in every language, or none."""
     return curl("-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "origin: " + B, "--data-urlencode", f"id={id}", "--data-urlencode", f"lang={lang}",
@@ -62,12 +73,15 @@ for page, id in [("notes", 1), ("kept", 3)]:
     # 1. Cached in each language
     check(f"{page}: the English text is written (303)", write(id, "en", "one", "every") == "303")
     check(f"{en}: 200 MISS, then HIT", cached(en) == (200, "MISS", "one") and cached(en) == (200, "HIT", "one"), cached(en))
+    check(f"{en}: in English alone, so no hreflang", languages(en) == ("HIT", []), languages(en))
     # 2. No Japanese text yet: a 404, cached as one. A translation added, every language purged: the 404 goes
     check(f"{ja}: 404 MISS, then a cached 404 (HIT)", cached(ja)[:2] == (404, "MISS") and cached(ja)[:2] == (404, "HIT"), cached(ja))
     check(f"{page}: the Japanese text is added, every language purged (303)", write(id, "ja", "一", "every") == "303")
     check(f"{ja}: the cached 404 is gone: 200 MISS with the text", cached(ja) == (200, "MISS", "一"), cached(ja))
     check(f"{en}: purged too: MISS", cached(en) == (200, "MISS", "one"), cached(en))
     check(f"{ja} and {en}: HIT again", cached(ja)[1] == "HIT" and cached(en)[1] == "HIT")
+    both = [("en", en), ("ja", ja), ("x-default", en)]
+    check(f"{en} and {ja}: each names both languages, in the cached copy", languages(en) == ("HIT", both) and languages(ja) == ("HIT", both), (languages(en), languages(ja)))
     # 3. The English text changes with no purge, then the Japanese one with a purge of Japanese alone
     check(f"{page}: the English text changes, nothing purged (303)", write(id, "en", "two", "none") == "303")
     check(f"{page}: the Japanese text changes, Japanese purged alone (303)", write(id, "ja", "二", "one") == "303")
@@ -77,6 +91,12 @@ for page, id in [("notes", 1), ("kept", 3)]:
     check(f"{page}: the English text is written again, every language purged (303)", write(id, "en", "two", "every") == "303")
     check(f"{en}: MISS with its new text", cached(en) == (200, "MISS", "two"), cached(en))
     check(f"{ja}: MISS too, with its text", cached(ja) == (200, "MISS", "二"), cached(ja))
+    # The Japanese text is removed. Without a purge the English copy still names it; with every language purged it does not
+    check(f"{page}: the Japanese text is removed, nothing purged (303)", write(id, "ja", "", "none") == "303")
+    check(f"{en}: a HIT that still names both languages", languages(en) == ("HIT", both), languages(en))
+    check(f"{page}: the Japanese text is removed, every language purged (303)", write(id, "ja", "", "every") == "303")
+    check(f"{en}: MISS, and no hreflang", languages(en) == ("MISS", []), languages(en))
+    check(f"{ja}: a 404", cached(ja)[0] == 404, cached(ja))
 
 # 5. At its path only: one entry, and no entry at a language's path
 plain = "/checks/plain/1"
