@@ -2,7 +2,7 @@
 // Verifies:
 //  - loading / at 1280x800 fetches only the 2 eager module scripts (headline, theme_toggle) before scrolling
 //  - anchor jumps to #cache, #rust, #ai, and #start load and upgrade each deferred island cleanly
-//  - loading /guide/forms at 1280x800 (< 1320px) never fetches outline JS, while resizing to 1320px fetches and activates x-outline
+//  - loading /guide/forms at 1280x800 (< 1320px) never fetches outline or code_copy JS, while resizing to 1320px fetches and activates x-outline and scrolling down fetches and upgrades x-code
 //  - scrolling /guide/forms updates aria-current="location", selects the last heading at page bottom, auto-scrolls an overflowing outline panel, and makes zero heading getBoundingClientRect() calls during scroll
 //  - zero console, page, CSP, or Trusted Types errors across all scenarios
 // Exits with status 1 if a check fails.
@@ -136,16 +136,22 @@ const setupMonitoring = async (page) => {
         check("/guide/forms (1280x800): answers 200", res !== null && res.status() === 200, res && res.status());
         await page.waitForFunction(() =>
           document.querySelector("x-guide-search")?.dataset.ready === "1" &&
-          document.querySelector("x-code")?.dataset.ready === "1",
+          document.querySelector("x-theme-toggle")?.dataset.ready === "1",
         );
 
         const narrowState = await page.evaluate(() => ({
           outlineDefined: customElements.get("x-outline") !== undefined,
           outlineWidth: document.querySelector("x-outline")?.offsetWidth ?? null,
+          codeDefined: customElements.get("x-code") !== undefined,
         }));
         check(
           "/guide/forms (1280x800): never requests outline JS and keeps x-outline undefined",
           !requestedScripts.includes("outline") && !narrowState.outlineDefined && narrowState.outlineWidth === 0,
+          { requestedScripts: [...new Set(requestedScripts)].sort(), narrowState },
+        );
+        check(
+          "/guide/forms (1280x800): never requests code_copy JS and keeps x-code undefined before scrolling",
+          !requestedScripts.includes("code_copy") && !narrowState.codeDefined,
           { requestedScripts: [...new Set(requestedScripts)].sort(), narrowState },
         );
 
@@ -233,6 +239,23 @@ const setupMonitoring = async (page) => {
           "/guide/forms (1320x800): scrolling triggers zero heading getBoundingClientRect() calls",
           endState.headingRectCalls === 0,
           { headingRectCalls: endState.headingRectCalls },
+        );
+
+        // Scrolling down to a code block should fetch code_copy JS and upgrade x-code.
+        await page.locator("x-code").first().scrollIntoViewIfNeeded();
+        await page.waitForFunction(
+          () => customElements.get("x-code") !== undefined && document.querySelector("x-code")?.dataset.ready === "1",
+          null,
+          { timeout: 5000 },
+        );
+        const codeState = await page.evaluate(() => ({
+          codeDefined: customElements.get("x-code") !== undefined,
+          firstReady: document.querySelector("x-code")?.dataset.ready ?? null,
+        }));
+        check(
+          "/guide/forms: scrolling to <x-code> fetches code_copy JS and sets dataset.ready = \"1\"",
+          requestedScripts.includes("code_copy") && codeState.codeDefined && codeState.firstReady === "1",
+          { requestedScripts: [...new Set(requestedScripts)].sort(), codeState },
         );
 
         // Short viewport at 1320px width makes x-outline overflow vertically so scrolling auto-scrolls the panel.

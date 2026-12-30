@@ -86,7 +86,7 @@ const expectedCounts = new Map([
   ["/", { eager: 2, deferred: 5 }],
   ["/faq", { eager: 1, deferred: 0 }],
   ["/guide", { eager: 2, deferred: 0 }],
-  ["/guide/forms", { eager: 3, deferred: 1 }],
+  ["/guide/forms", { eager: 2, deferred: 2 }],
 ]);
 
 const expectedDeferredAll = new Set([
@@ -95,6 +95,7 @@ const expectedDeferredAll = new Set([
   "x-terminal",
   "x-code-check",
   "x-copy-code",
+  "x-code",
   "x-outline",
 ]);
 
@@ -118,7 +119,7 @@ for (const file of htmlFiles) {
       [...integrityPaths].map((src) => scriptToTag.get(src)).filter(Boolean),
     );
     check(
-      "/: importmap integrity lists all 6 deferred scripts",
+      "/: importmap integrity lists all 7 deferred scripts",
       integrityPaths.size === expectedDeferredAll.size &&
         importmapTags.size === expectedDeferredAll.size &&
         [...expectedDeferredAll].every((tag) => integrityPaths.has(tagToScript.get(tag))),
