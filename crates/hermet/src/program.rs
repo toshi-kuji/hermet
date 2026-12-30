@@ -22,7 +22,8 @@ type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 pub const PROGRAM_BODY_LIMIT_MAX: BodyLimit = BodyLimit::mib(4);
 
 /// How large the body of a request may be, as a route declares it: `BodyLimit::kib(256)`, `BodyLimit::mib(1)`. A request
-/// over it gets 413, and no more of it is read. A route that declares none has 64 KiB.
+/// over it gets 413, and no more of it is read. A route that declares none has 64 KiB. For a form with a file
+/// ([`crate::Upload::to`]) it is how large the file may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BodyLimit(usize);
 
