@@ -240,9 +240,10 @@ macro_rules! bindings {
         include!(concat!(env!("OUT_DIR"), "/hermet_bindings.rs"));
         $(
             // The generated constants name the type of a queue's messages by this alias. A type and a constant can have
-            // the same name
+            // the same name. It is private to the module: importing a constant must not bring a type of the same name,
+            // which would collide with a message type called like its binding
             #[allow(non_camel_case_types, dead_code)]
-            pub type $name = $message;
+            type $name = $message;
             // The constant is there, is of this kind and carries this type: the alias of a consumer whose queue the
             // site also sends to is not the one its constant is made with
             const _: $crate::$kind<$message> = $name;

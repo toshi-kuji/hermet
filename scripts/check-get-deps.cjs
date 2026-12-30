@@ -333,6 +333,7 @@ pub fn f(_: hermet::GetDeps) {}` },
   { name: "a batch of another type cannot be sent to a queue", ok: false, want: "this queue carries `Job`, and what is sent is `u32`", edit: ["src/jobs.rs", "send_batch(jobs)", "send_batch([7u32])"] },
   { name: "a consumer cannot take another type than its queue is sent", ok: false, want: ["expected fn pointer `fn(hermet::context::Queue, Job) -> _`", "closure has signature: `fn(_, u32)"], edit: ["src/manifest.rs", ".consumer(RUN, jobs::run)", ".consumer(RUN, |_ctx, _job: u32| async { Ok(()) })"] },
   { name: "a consumer cannot be given another type than the queue it shares with a binding", ok: false, want: "expected `Consumer<u32>`, found `Consumer<Job>`", edit: ["src/lib.rs", "JOBS: Queue<crate::jobs::Job>,", "JOBS: Queue<crate::jobs::Job>, RUN: Consumer<u32>,"] },
+  { name: "a constant brings no type of its name out of the bindings module", ok: false, want: "type alias `JOBS` is private", edit: ["src/manifest.rs", "pub fn app()", "pub fn message(_: crate::bindings::JOBS) {}\npub fn app()"] },
   { name: "a queue the site sends to needs its type", ok: false, want: "r#JOBS // from hermet::bindings! { JOBS: Queue<crate::YourMessage> }", edit: ["src/lib.rs", "JOBS: Queue<crate::jobs::Job>,", ""] },
   { name: "a queue the site only receives from needs its type", ok: false, want: "r#GIVEN_UP // from hermet::bindings! { GIVEN_UP: Consumer<crate::YourMessage> }", edit: ["src/lib.rs", "GIVEN_UP: Consumer<crate::jobs::Job>,", ""] },
 ];
