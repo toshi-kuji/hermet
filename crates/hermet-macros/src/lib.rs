@@ -454,7 +454,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
         // may hold is the file's own: its text, its <style>, the elements of Client Islands, {hermet:head}
         // The line is the one of the placeholder the parser found: the same text may be in a comment before it
         let field = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find_map(|(part, at)| match part {
-            Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
+            Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
             Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => None,
         });
         if let Some((f, l)) = field {
@@ -504,7 +504,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     for part in parts {
         match &part {
             Part::Lit(s) => size_hint = size_hint.saturating_add(s.len()),
-            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => {
+            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => {
                 size_hint = size_hint.saturating_add(32);
             }
         }
@@ -513,6 +513,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
             Part::Text(f) => format!("::hermet::TextValue::write_text(&self.{f}, out);"),
             Part::Attr(f) => format!("::hermet::AttrValue::write_attr(&self.{f}, out);"),
             Part::Url(f) => format!("::hermet::Url::write_attr_url(&self.{f}, out);"),
+            Part::SrcsetUrl(f) => format!("::hermet::SrcsetUrl::write_srcset_url(&self.{f}, out);"),
             Part::Head => "out.push_str(::hermet::head());".to_string(),
             // The language of the page being rendered: what the Shared Renderer set for it (a site with languages)
             Part::PageLang => "::hermet::AttrValue::write_attr(&::hermet::locale::__page_lang(), out);".to_string(),

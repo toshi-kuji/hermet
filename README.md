@@ -1042,7 +1042,8 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - Create templates only with `hermet::template!`. A hand-written `impl Template` fails the build.
 - `href` and `src` accept only the validated `Url` type (as do `xlink:href`, `action`, `formaction`, `poster`, `cite`, `data`, and `ping`). The whole attribute value must be a single `{field}`.
 - A `Url` is made three ways: `Url::local("/products/1")` (a path on the same site), `Url::https("https://example.com/")` (another site), and `Url::fragment("install")` (`#install`, a place on the same page: a table of contents, a "skip to the content" link, a link to a footnote). The name of a fragment is the `id` of the element as it is written there (Hermet encodes `%` and `:~:` in the link, which a browser would read as something else than the `id`); whitespace, control characters, `"` `'` `<` `>` `&` `` ` `` and the characters that change the direction of text are refused. A fragment is for links: `Page::canonical` writes nothing for it and `Purge::Page` refuses it.
-- You cannot interpolate into `srcset` or `imagesrcset` (URL lists) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
+- `srcset` of `<img>` and `<source>` takes one `{field}` of type `SrcsetUrl` for the URL of each candidate, and the descriptor is text: `srcset="{small} 640w, {large} 1280w"` ([Images in several sizes](#images-in-several-sizes-srcset)).
+- You cannot interpolate into `imagesrcset` (a URL list) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
 - SVG animation elements (`<set>`, `<animate>`, `<animateMotion>`, `<animateTransform>`) can change attributes such as link targets, so none of their attributes accept interpolation. Animations with literal values are fine.
 - Event-handler attributes such as `onclick`, and the `style` attribute, are not allowed.
   - The page's CSP allows styles by hash, and an attribute cannot have one. What to write instead of a per-element `style="…"`:
@@ -1154,6 +1155,33 @@ static/
   - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
   - `"deferred"`: the same file as `external`, loaded without blocking rendering (fetched with `<link rel="preload">`, then a small script allowed by hash adds the stylesheet; without JS, a `<link>` inside `<noscript>` is used). With `font-display: swap`, text is shown in a system font until the web font arrives. In a site where Hermet emits no JS, this loads the same way as `external`.
 - A page opened just before a deploy may request a file from the previous version and get a 404. For a font, the text is shown in a system font, and reloading fixes it.
+
+#### Images in several sizes (`srcset`)
+
+A template can offer one image in several sizes or formats, and the browser fetches the one that fits its screen. Each file is in `static/`, and its URL goes in a field of type `SrcsetUrl`:
+
+```rust
+pub struct Header {
+    pub logo_1x: SrcsetUrl,
+    pub logo_2x: SrcsetUrl,
+}
+hermet::template!(Header, "components/header.html");
+
+Header {
+    logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
+    logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+}
+```
+
+```html
+<img src="{logo_1x}" srcset="{logo_1x} 1x, {logo_2x} 2x" width="141" height="40" alt="Hermet">
+```
+
+- Hermet does not make the sizes: put a file for each in `static/`.
+- For an image whose width follows the page, write the width of each file, and how wide the image is shown in `sizes`: `srcset="{small} 640w, {large} 1280w" sizes="100vw"`. For formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
+- Each candidate is one `{field}` and then an optional descriptor written as text: a pixel density (`2x`) or a width (`640w`). The template does not compile when a list mixes the two, has a descriptor twice (no descriptor is `1x`), or mixes fields with URLs written as text. A `srcset` without any field is left as it is written.
+- `SrcsetUrl::new` takes any `Url` and returns an error when it contains ASCII whitespace or a comma, which separate the candidates of a list. The URL is refused and not encoded, because a server may answer `%2C` with another file than `,`. With `?` in a page's Load, the page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither character.
+- A `SrcsetUrl` can also fill `src` and the other attributes that take a `Url`.
 
 ### Files at a fixed URL (`public/`)
 
@@ -3981,6 +4009,13 @@ To compare template parsing and escaping against how a browser (Chromium) parses
 ```sh
 HERMET_V11_CASES=100000 HERMET_V11_OUT=/tmp/v11.jsonl cargo test -p hermet --test v11_fuzz
 node crates/hermet/tests/v11_browser.cjs /tmp/v11.jsonl   # requires Playwright
+```
+
+To check which image a browser chooses from a `srcset` that a template wrote:
+
+```sh
+HERMET_SRCSET_OUT=/tmp/srcset.json cargo test -p hermet --test srcset
+node crates/hermet/tests/srcset_browser.cjs /tmp/srcset.json   # requires Playwright
 ```
 
 ### Samples

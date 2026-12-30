@@ -29,6 +29,7 @@ const FRAGMENTS: &[&str] = &[
     "{F}", "{F}{F}", "a{F}b",
     "<div class=\"{F}\">", "<div class='{F}'>", "<div class={F}>", "<div class=\"a {F} b\">", "<p title=\"{F}\" lang=\"{F}\">",
     "<a href=\"{F}\">", "<a href='{F}'>", "<a href=\"x{F}\">", "<a href=\" {F}\">", "<img src=\"{F}\" alt=\"{F}\">", "<form action=\"{F}\">",
+    "<img srcset=\"{F} 1x, {F} 2x\">", "<source srcset='{F}, {F} 2x'>",
     "<base href=\"{F}\">", "<meta content=\"{F}\">", "<input value=\"{F}\">", "<option label=\"{F}\">",
     "<p onclick=\"{F}\">", "<p style=\"{F}\">", "<p {F}>", "<{F}>", "</{F}>", "<p title=\"x\" {F}=\"y\">", "<p data-x=\"{F}\">",
     "<p =\"{F} \">", "<p a=\"1\"=\"{F} \">", "<p/=\"{F} \">", "<p.=\"a {F} \">", "<p:a=\"x {F} \">",
@@ -73,7 +74,9 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
                 escape_attr(&value(field), &mut out);
                 field += 1;
             }
-            Part::Url(_) => {
+            // The same escaping as a Url. The dangerous value holds spaces, which SrcsetUrl refuses: here it is only the
+            // escaping that is compared, and tests/srcset.rs has the URLs a srcset takes
+            Part::Url(_) | Part::SrcsetUrl(_) => {
                 // The Url type is a same-site path (validated). Url::local also accepts paths that contain dangerous characters
                 let url = Url::local(&format!("/{}", value(field))).expect("same-site path");
                 url.write_attr_url(&mut out);
@@ -91,6 +94,7 @@ fn kinds(parts: &[Part]) -> Vec<&'static str> {
             Part::Text(_) => Some("text"),
             Part::Attr(_) => Some("attr"),
             Part::Url(_) => Some("url"),
+            Part::SrcsetUrl(_) => Some("srcset"),
             _ => None,
         })
         .collect()

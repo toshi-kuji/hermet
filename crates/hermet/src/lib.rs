@@ -67,7 +67,7 @@ pub use websocket::{
     WebSocketRoute, WebSocketSendError, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
 };
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
-pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
+pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, SrcsetUrl, Template, TextValue, TrustedHtml, Url};
 
 mod limit;
 mod members;
