@@ -17,9 +17,9 @@ pub fn site() -> Site {
 }
 
 /// The KV, the queue, the database and the sender exist only locally, and the login key is written here because it
-/// protects nothing
+/// protects nothing. The public origin is for the canonical URLs and the `hreflang` links; nothing is served there
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(
+    Ok(Config::new().public_origin("https://languages-checks.example").worker(
         Worker::new("hermet-languages-checks")
             .compatibility_date("2026-11-13")
             .env(NOTES, bindings::kv().id("languages-checks-notes"))
