@@ -56,6 +56,8 @@ pub enum Part {
     Attr(String),
     /// The value of an attribute that takes a URL. Only accepts the validated Url type
     Url(String),
+    /// The URL of one candidate of a `srcset`. Only accepts the SrcsetUrl type, which is a Url that stands as one candidate
+    SrcsetUrl(String),
     /// `{hermet:head}`. Where the `<script>` decided at build time goes
     Head,
     /// `{hermet:lang}`: the language tag of the page being rendered, as the value of `lang` on `<html>`
@@ -101,7 +103,8 @@ pub struct SyntaxError {
 /// `xlink:href` is the old SVG form (`<svg><a xlink:href>`) and is a navigation target like href (2026-11-21, added after review).
 const URL_ATTRS: &[&str] = &["href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data", "ping"];
 
-/// Attributes that take a list of URLs (`url 2x, url 640w`). A single Url type cannot validate it, so no value can be interpolated (2026-11-21).
+/// Attributes that take a list of URLs (`url 2x, url 640w`). `srcset` of `<img>` and `<source>` takes a value for the URL of
+/// each candidate ([`srcset_list`]); nothing else here takes a value.
 const URL_LIST_ATTRS: &[&str] = &["srcset", "imagesrcset"];
 
 fn err<T>(src: &str, at: usize, msg: &str) -> Result<T, SyntaxError> {
@@ -2486,7 +2489,7 @@ pub fn page_language(parts: &[Part]) -> u8 {
         match part {
             Part::Lit(s) => text.push_str(s),
             Part::PageLang | Part::PageDir => text.push(MARK),
-            Part::Text(_) | Part::Attr(_) | Part::Url(_) => text.push('x'),
+            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push('x'),
             Part::Head | Part::LangField => {}
         }
     }
@@ -2536,7 +2539,7 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
                 fields.push((text.len(), f));
                 text.push(MARK);
             }
-            Part::Attr(_) | Part::Url(_) | Part::PageLang | Part::PageDir => text.push('x'),
+            Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => text.push('x'),
             Part::Head => {}
             // A void element: what it writes holds no placeholder
             Part::LangField => text.push_str("<input>"),
@@ -2993,6 +2996,69 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
     Ok((parts, offsets))
 }
 
+/// Reads the value of a `srcset` that takes values: candidates separated by commas, each one `{field}` and then an optional
+/// descriptor written as text (`2x`, `640w`). Returns each field with where its placeholder starts and ends in `value`, or
+/// where the list is wrong and why. The list is one that a browser reads as it is written here, whatever the URLs are, as
+/// long as a URL holds no ASCII whitespace and no comma (the SrcsetUrl type).
+fn srcset_list(value: &str) -> Result<Vec<(usize, &str, usize)>, (usize, String)> {
+    let blank = |from: usize| from + value[from..].len() - value[from..].trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+    let mut fields = Vec::new();
+    // The number and the unit of each descriptor, as a browser reads them: no descriptor is 1x, and 1.0x is 1x
+    let mut descriptors: Vec<(f64, char)> = Vec::new();
+    let mut at = blank(0);
+    loop {
+        let Some((field, end)) = placeholder(value, at) else {
+            return Err((at, "in a srcset that takes a value, each candidate is one {field} (of type SrcsetUrl) and then an optional descriptor, separated by commas: srcset=\"{small} 640w, {large} 1280w\"".to_string()));
+        };
+        if is_hermet_value(field) {
+            return Err((at, misplaced(field)));
+        }
+        let from = blank(end);
+        let stop = value[from..].find(|c: char| c == ',' || c.is_ascii_whitespace()).map_or(value.len(), |n| from + n);
+        let written = &value[from..stop];
+        if !written.is_empty() && from == end {
+            return Err((end, format!("write a space between {{{field}}} and what follows it in srcset: the whole URL of a candidate is one {{field}}")));
+        }
+        let descriptor = if written.is_empty() { (1.0, 'x') } else {
+            srcset_descriptor(written).ok_or_else(|| (from, format!("{written:?} is not a descriptor of srcset. After {{{field}}}, write a width (640w) or a pixel density (2x, 1.5x) above 0 as text, or nothing (the same as 1x)")))?
+        };
+        if descriptors.first().is_some_and(|first| first.1 != descriptor.1) {
+            return Err((at, "a srcset has widths (640w) or pixel densities (2x), not both. A candidate without a descriptor is 1x".to_string()));
+        }
+        if descriptors.contains(&descriptor) {
+            return Err((at, format!("two candidates of this srcset have the descriptor {}{}: a browser never uses the second. A candidate without a descriptor is 1x", descriptor.0, descriptor.1)));
+        }
+        descriptors.push(descriptor);
+        fields.push((at, field, end));
+        let comma = blank(stop);
+        if comma == value.len() {
+            return Ok(fields);
+        }
+        if !value[comma..].starts_with(',') {
+            return Err((comma, format!("a candidate of srcset has one descriptor. Write a comma after {written:?}")));
+        }
+        at = blank(comma + 1);
+        // Without the space, a browser reads the comma and what follows it as more of the URL
+        if comma == end && at == comma + 1 {
+            return Err((comma, format!("write a space after the comma that follows {{{field}}} in srcset: without it, a browser reads the next URL as part of this one")));
+        }
+    }
+}
+
+/// A descriptor of `srcset`: digits and `w`, or digits with an optional fraction and `x`. `None` for anything else, for 0,
+/// and for a number a browser does not hold.
+fn srcset_descriptor(written: &str) -> Option<(f64, char)> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (number, unit) = if let Some(width) = written.strip_suffix('w') {
+        (f64::from(digits(width).then(|| width.parse::<i32>().ok())??), 'w')
+    } else {
+        let density = written.strip_suffix('x')?;
+        let (whole, fraction) = density.split_once('.').unwrap_or((density, "0"));
+        ((digits(whole) && digits(fraction)).then(|| density.parse::<f64>().ok())??, 'x')
+    };
+    (number > 0.0 && number.is_finite()).then_some((number, unit))
+}
+
 /// Reads from `<` to `>`. Returns the next position, the lowercase tag name, and whether it is an end tag.
 /// `offsets` gets the position in `src` of each placeholder it adds to `parts`.
 fn parse_tag(
@@ -3095,7 +3161,22 @@ fn parse_tag(
             let value = &src[value_start..value_start + len];
             lit.push(quote);
             if URL_LIST_ATTRS.contains(&attr_lower.as_str()) && has_placeholder(value) {
-                return err(src, value_start, &format!("a value cannot be interpolated into {attr_lower} (a URL list cannot be validated by the Url type). To interpolate, use src with {{field}} (of type Url)"));
+                if attr_lower != "srcset" || !matches!(name.as_str(), "img" | "source") {
+                    return err(src, value_start, &format!("a value cannot be interpolated into {attr_lower} of <{name}>. Only srcset of <img> and <source> takes values, one {{field}} (of type SrcsetUrl) for the URL of each candidate"));
+                }
+                let fields = srcset_list(value).map_err(|(at, msg)| SyntaxError { line: src[..value_start + at].matches('\n').count() + 1, msg })?;
+                let mut from = 0;
+                for (at, field, end) in fields {
+                    lit.push_str(&value[from..at]);
+                    flush(lit, parts);
+                    parts.push(Part::SrcsetUrl(field.to_string()));
+                    offsets.push(value_start + at);
+                    from = end;
+                }
+                lit.push_str(&value[from..]);
+                lit.push(quote);
+                i = value_start + len + 1;
+                continue;
             }
             if svg_animation && has_placeholder(value) {
                 return err(src, value_start, &format!("a value cannot be interpolated into <{name}> (an SVG animation element; it could change attributes such as link targets without the Url check)"));
@@ -3811,7 +3892,7 @@ mod tests {
         let named: Vec<&str> = parts
             .iter()
             .filter_map(|part| match part {
-                Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some(f.as_str()),
+                Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => Some(f.as_str()),
                 Part::Head => Some("hermet:head"),
                 Part::PageLang => Some("hermet:lang"),
                 Part::PageDir => Some("hermet:dir"),
@@ -5045,16 +5126,88 @@ mod tests {
         assert_eq!(parse_template(r#"<a href="/fixed">x</a>"#).unwrap(), vec![lit(r#"<a href="/fixed">x</a>"#)]);
     }
 
-    /// xlink:href is a URL; srcset and <meta> with http-equiv cannot be interpolated (2026-11-21, review feedback)
+    /// The URL of each candidate of a srcset is one {field}; the descriptors are text (#242)
+    #[test]
+    fn srcset_takes_one_field_for_each_candidate() {
+        let url = |f: &str| Part::SrcsetUrl(f.into());
+        let (parts, offsets) = parse_template_with_offsets(r#"<img src="{a}" srcset="{a} 1x, {b} 2x" alt="">"#).unwrap();
+        assert_eq!(parts, vec![lit(r#"<img src=""#), Part::Url("a".into()), lit(r#"" srcset=""#), url("a"), lit(" 1x, "), url("b"), lit(r#" 2x" alt="">"#)]);
+        assert_eq!(offsets, [10, 23, 31]);
+        for (ok, count) in [
+            ("{a}", 1),
+            ("{a}, {b} 2x", 2),
+            ("{a} ,{b} 2x", 2),
+            ("{a} 1x,{b} 1.5x,{c} 3x", 3),
+            ("\n  {a} 640w,\n  {b} 1280w\n", 2),
+        ] {
+            for template in [format!("<img srcset=\"{ok}\">"), format!("<picture><SOURCE SRCSET='{ok}'><img src=\"/a.png\"></picture>")] {
+                let parts = parse_template(&template).unwrap_or_else(|e| panic!("{template}: {}", e.msg));
+                assert_eq!(parts.iter().filter(|part| matches!(part, Part::SrcsetUrl(_))).count(), count, "{template}");
+                // The text around the fields stays as it was written
+                let back: String = parts.iter().map(|part| match part {
+                    Part::Lit(s) => s.clone(),
+                    Part::SrcsetUrl(f) => format!("{{{f}}}"),
+                    other => panic!("{other:?}"),
+                }).collect();
+                assert_eq!(back, template);
+            }
+        }
+        for (bad, why) in [
+            // Each candidate is one {field}
+            ("/a.png 1x, {b} 2x", "each candidate is one {field}"),
+            ("{a} 1x, /b.png 2x", "each candidate is one {field}"),
+            ("/img/{a} 1x", "each candidate is one {field}"),
+            ("{a} 1x,", "each candidate is one {field}"),
+            (", {a} 1x", "each candidate is one {field}"),
+            ("{a} 1x,, {b} 2x", "each candidate is one {field}"),
+            ("{a}.png 1x", "write a space between {a}"),
+            ("{a}{b} 1x", "write a space between {a}"),
+            ("{a}1x", "write a space between {a}"),
+            ("{hermet:head} 1x", "{hermet:head} is written only in <head>"),
+            // The browser would read "a.png,b.png" as one URL
+            ("{a},{b} 2x", "write a space after the comma"),
+            // The descriptor is text: a width or a density, above 0
+            ("{a} {width}w", "is not a descriptor"),
+            ("{a} {b}", "is not a descriptor"),
+            ("{a} 0x", "is not a descriptor"),
+            ("{a} 0w", "is not a descriptor"),
+            ("{a} -1x", "is not a descriptor"),
+            ("{a} +2x", "is not a descriptor"),
+            ("{a} 1.5w", "is not a descriptor"),
+            ("{a} 1.x", "is not a descriptor"),
+            ("{a} 2X", "is not a descriptor"),
+            ("{a} 640", "is not a descriptor"),
+            ("{a} 480h", "is not a descriptor"),
+            ("{a} 99999999999w", "is not a descriptor"),
+            ("{a} 2x&#44;", "is not a descriptor"),
+            ("{a} 640w 480h", "has one descriptor"),
+            ("{a} 1x {b} 2x", "has one descriptor"),
+            // One kind of descriptor, each once
+            ("{a} 640w, {b} 2x", "not both"),
+            ("{a}, {b} 640w", "not both"),
+            ("{a} 2x, {b} 2x", "the descriptor 2x"),
+            ("{a} 640w, {b} 0640w", "the descriptor 640w"),
+            ("{a}, {b} 1x", "the descriptor 1x"),
+            ("{a} 1.0x, {b}", "the descriptor 1x"),
+        ] {
+            let found = parse_template(&format!("<img srcset=\"{bad}\">")).expect_err(bad);
+            assert!(found.msg.contains(why), "{bad}: {}", found.msg);
+        }
+        // The line of the candidate, in a list on several lines
+        assert_eq!(parse_template("<img\n srcset=\"{a} 1x,\n {b} 1x\">").unwrap_err().line, 3);
+        // Only <img> and <source>, and not imagesrcset
+        for bad in [r#"<div srcset="{a} 1x"></div>"#, r#"<link rel="preload" as="image" imagesrcset="{a} 1x">"#, "<img srcset={a}>"] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// xlink:href is a URL; imagesrcset and <meta> with http-equiv cannot be interpolated (2026-11-21, review feedback)
     #[test]
     fn url_lists_and_meta_refresh() {
         let parts = parse_template(r#"<svg><a xlink:href="{back}">x</a></svg>"#).unwrap();
         assert_eq!(parts, vec![lit(r#"<svg><a xlink:href=""#), Part::Url("back".into()), lit(r#"">x</a></svg>"#)]);
         assert!(parse_template(r#"<svg><a XLINK:HREF="/p/{id}">x</a></svg>"#).is_err());
         for bad in [
-            r#"<img srcset="{a}">"#,
-            r#"<img srcset="/a.png 1x, {b} 2x">"#,
-            r#"<source SRCSET='{a}'>"#,
             r#"<link rel="preload" as="image" imagesrcset="{a}">"#,
             r#"<meta http-equiv="refresh" content="0;url={to}">"#,
             r#"<meta content="0;url={to}" http-equiv="refresh">"#,

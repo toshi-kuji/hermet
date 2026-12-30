@@ -5,10 +5,24 @@
 <li>Put <strong>only files that anyone may see</strong> here. They are served without going through the Gate, so do not put members-only images here.</li>
 <li>Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed.</li>
 <li>In templates, use <code>hermet::static_url!("img/logo.png")</code>. A missing file is a compile error.</li>
+<li>To offer an image in several sizes, put a file for each size here and give their URLs to <code>srcset</code>: see <a href="#images-in-several-sizes-srcset">Images in several sizes</a> below.</li>
 <li>Fonts are referenced in <code>global.css</code>, inside <code>@font-face</code>, for example <code>url("fonts/serif-0.woff2")</code>.</li>
 <li>An image can be used in CSS the same way, in a component, a page or <code>global.css</code>: <code>background: url("img/pattern.png")</code>. The build checks that the file is there and writes its served path. See <a href="/guide/styles#more">Styles (CSS)</a>.</li>
 <li>Hermet adds the public directory to the configuration by itself. After you create or remove the <code>static/</code> or <code>public/</code> folder itself, build with <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code>. If you use <code>cargo build</code> or a similar command directly, the build may not notice a new folder until the next change to the sources.</li>
 <li>Files that you want at a fixed URL, such as <code>/favicon.ico</code> or <code>/robots.txt</code>, go in <code>public/</code> (files in <code>static/</code> get a hash in their names, so their URLs change).</li>
+</ul><h3 id="images-in-several-sizes-srcset">Images in several sizes (<code>srcset</code>)</h3><p>A template can offer one image in several sizes, and the browser fetches the one that fits its screen. The URL of each file goes in a field of type <code>SrcsetUrl</code>.</p><x-code class="doc-code" data-file><span class="doc-file">The view (Rust)</span><pre><code>pub struct Header {
+    pub logo_1x: SrcsetUrl,
+    pub logo_2x: SrcsetUrl,
+}
+
+Header {
+    logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
+    logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+}</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">The template (HTML)</span><pre><code>&lt;img src="&#123;logo_1x}" srcset="&#123;logo_1x} 1x, &#123;logo_2x} 2x" width="141" height="40" alt="Hermet"&gt;</code></pre></x-code><ul>
+<li>Hermet does not make the sizes. Put a file for each in <code>static/</code>.</li>
+<li>Write the descriptor as text in the template: a pixel density (<code>2x</code>) or a width (<code>640w</code>, together with the <code>sizes</code> attribute). A list that mixes the two, or has one twice, is a compile error.</li>
+<li>For several formats, use <code>&lt;picture&gt;</code> with <code>&lt;source type="image/avif" srcset="&#123;avif}"&gt;</code>.</li>
+<li><code>SrcsetUrl::new</code> returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of <code>hermet::static_url!</code> never contain them.</li>
 </ul><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code"><pre><code>public/
   favicon.ico                  → /favicon.ico
   robots.txt                   → /robots.txt
