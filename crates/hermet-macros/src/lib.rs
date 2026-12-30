@@ -500,7 +500,14 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let checks: String = checked.iter().map(|f| format!("::hermet::placeholder_content(&self.{f});")).collect();
 
     let mut body = checks;
+    let mut size_hint: usize = 0;
     for part in parts {
+        match &part {
+            Part::Lit(s) => size_hint = size_hint.saturating_add(s.len()),
+            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => {
+                size_hint = size_hint.saturating_add(32);
+            }
+        }
         body.push_str(&match part {
             Part::Lit(s) => format!("out.push_str({s:?});"),
             Part::Text(f) => format!("::hermet::TextValue::write_text(&self.{f}, out);"),
@@ -518,7 +525,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     let document = if document { format!(" impl ::hermet::DocumentTemplate for {ty} {{}}") } else { String::new() };
     // include_str! is there so cargo rebuilds when the HTML changes
     Ok((format!(
-        "impl ::hermet::Template for {ty} {{ fn __hermet_render(&self, out: &mut ::std::string::String) {{ const _: &str = include_str!({path:?}); {body} }} }}{document}",
+        "impl ::hermet::Template for {ty} {{ fn __hermet_render(&self, out: &mut ::std::string::String) {{ const _: &str = include_str!({path:?}); {body} }} fn __hermet_size_hint(&self) -> usize {{ {size_hint} }} }}{document}",
         path = path.to_string_lossy()
     ), problem, islands_impl))
 }

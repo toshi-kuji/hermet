@@ -13,8 +13,13 @@ pub trait Template: Islands {
     #[doc(hidden)]
     fn __hermet_render(&self, out: &mut String);
 
+    #[doc(hidden)]
+    fn __hermet_size_hint(&self) -> usize {
+        0
+    }
+
     fn to_html(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.__hermet_size_hint());
         self.__hermet_render(&mut out);
         out
     }
@@ -107,6 +112,10 @@ impl<T: Islands + ?Sized> Islands for &T {
 impl<T: Template + ?Sized> Template for &T {
     fn __hermet_render(&self, out: &mut String) {
         (**self).__hermet_render(out)
+    }
+
+    fn __hermet_size_hint(&self) -> usize {
+        (**self).__hermet_size_hint()
     }
 }
 impl<T: EmbeddableTemplate + ?Sized> EmbeddableTemplate for &T {}
@@ -202,26 +211,46 @@ impl sealed::Sealed for TrustedHtml {}
 impl sealed::Sealed for PageMarkup {}
 
 pub fn escape_text(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let escaped = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        if last < i {
+            out.push_str(&s[last..i]);
         }
+        out.push_str(escaped);
+        last = i + 1;
+    }
+    if last < bytes.len() {
+        out.push_str(&s[last..]);
     }
 }
 
 pub fn escape_attr(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let escaped = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        if last < i {
+            out.push_str(&s[last..i]);
         }
+        out.push_str(escaped);
+        last = i + 1;
+    }
+    if last < bytes.len() {
+        out.push_str(&s[last..]);
     }
 }
 
@@ -261,10 +290,14 @@ macro_rules! numbers {
         impl sealed::Sealed for $t {}
         impl PlaceholderContent for $t {}
         impl TextValue for $t {
-            fn write_text(&self, out: &mut String) { out.push_str(&self.to_string()); }
+            fn write_text(&self, out: &mut String) {
+                let _ = ::std::fmt::Write::write_fmt(out, format_args!("{self}"));
+            }
         }
         impl AttrValue for $t {
-            fn write_attr(&self, out: &mut String) { out.push_str(&self.to_string()); }
+            fn write_attr(&self, out: &mut String) {
+                let _ = ::std::fmt::Write::write_fmt(out, format_args!("{self}"));
+            }
         }
     )*};
 }
@@ -299,8 +332,17 @@ impl Markup {
     /// them (`Markup::each(&rows)`). A template with Server Island placeholders is refused ([`EmbeddableTemplate`]): the
     /// same placeholder would appear once per item.
     pub fn each<T: EmbeddableTemplate>(items: impl IntoIterator<Item = T>) -> Self {
-        let mut out = String::new();
-        for item in items {
+        let mut iter = items.into_iter();
+        let Some(first) = iter.next() else {
+            return Markup::empty();
+        };
+        let cap = first.__hermet_size_hint().saturating_mul(iter.size_hint().0.saturating_add(1));
+        // One large Markup followed by many small ones can overestimate the
+        // output by orders of magnitude. Bound only the speculative reservation.
+        let mut out = String::with_capacity(cap.min(64 * 1024));
+        first.__hermet_render(&mut out);
+        drop(first);
+        for item in iter {
             item.__hermet_render(&mut out);
         }
         Markup(out)
@@ -369,6 +411,10 @@ impl Markup {
 impl Template for Markup {
     fn __hermet_render(&self, out: &mut String) {
         out.push_str(&self.0);
+    }
+
+    fn __hermet_size_hint(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -692,6 +738,68 @@ mod tests {
         let mut out = String::new();
         escape_attr("\" onx='1' <&>", &mut out);
         assert_eq!(out, "&quot; onx=&#39;1&#39; &lt;&amp;&gt;");
+    }
+
+    #[test]
+    fn escapes_utf8_and_edge_cases() {
+        for (input, expected_text, expected_attr) in [
+            ("", "", ""),
+            ("plain ascii text", "plain ascii text", "plain ascii text"),
+            ("日本語と絵文字🦀", "日本語と絵文字🦀", "日本語と絵文字🦀"),
+            ("&<>\"'", "&amp;&lt;&gt;\"'", "&amp;&lt;&gt;&quot;&#39;"),
+            ("第一条<a href=\"x\"> & '第二条'🦀", "第一条&lt;a href=\"x\"&gt; &amp; '第二条'🦀", "第一条&lt;a href=&quot;x&quot;&gt; &amp; &#39;第二条&#39;🦀"),
+            ("&leading", "&amp;leading", "&amp;leading"),
+            ("trailing>", "trailing&gt;", "trailing&gt;"),
+        ] {
+            let mut text_out = String::new();
+            escape_text(input, &mut text_out);
+            assert_eq!(text_out, expected_text, "escape_text({input:?})");
+
+            let mut attr_out = String::new();
+            escape_attr(input, &mut attr_out);
+            assert_eq!(attr_out, expected_attr, "escape_attr({input:?})");
+        }
+    }
+
+    #[test]
+    fn size_hint_preallocates_to_html_and_each() {
+        struct Hinted(&'static str);
+        impl super::Islands for Hinted {}
+        impl super::EmbeddableTemplate for Hinted {}
+        impl super::Template for Hinted {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str(self.0);
+            }
+            fn __hermet_size_hint(&self) -> usize {
+                64
+            }
+        }
+
+        let item = Hinted("hi");
+        assert_eq!(item.__hermet_size_hint(), 64);
+        assert_eq!((&item).__hermet_size_hint(), 64);
+        let rendered = item.to_html();
+        assert_eq!(rendered, "hi");
+        assert!(rendered.capacity() >= 64);
+
+        let markup = Markup::of(&item);
+        assert_eq!(markup.__hermet_size_hint(), 2);
+        assert_eq!((&markup).__hermet_size_hint(), 2);
+
+        let empty = Markup::each::<Hinted>([]).into_html();
+        assert_eq!(empty, "");
+        assert_eq!(empty.capacity(), 0);
+
+        let items = [Hinted("a"), Hinted("b"), Hinted("c")];
+        let each = Markup::each(&items).into_html();
+        assert_eq!(each, "abc");
+        assert!(each.capacity() >= 64 * 3);
+
+        let large = Markup("x".repeat(8192));
+        let items = std::iter::once(large).chain((0..1023).map(|_| Markup::empty()));
+        let uneven = Markup::each(items).into_html();
+        assert_eq!(uneven.len(), 8192);
+        assert!(uneven.capacity() <= 64 * 1024);
     }
 
     #[test]
