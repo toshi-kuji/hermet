@@ -9,6 +9,8 @@ body { margin: 0; font: 16px/1.8 system-ui, sans-serif; color: #141a2a; backgrou
 h1 { font-size: 1.5rem; margin: 0 0 8px; }
 a { color: #b4540a; }
 small { color: #5c6475; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.table-scroll:focus-visible { outline: 2px solid #141a2a; outline-offset: 2px; }
 table { border-collapse: collapse; width: 100%; background: #fff; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #dcdad3; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
