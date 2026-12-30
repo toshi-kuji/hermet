@@ -6,6 +6,8 @@
 //! target, and after a failed static generation a new Worker sits beside the previous pages. The record ties them together:
 //!
 //! - `sessions`: whether the completed manifest needs a session key (assumed true for older builds)
+//! - `development`: `true` when `hermet dev` made the Worker without optimizing it. `hermet dev --no-build` takes such a
+//!   record and a deploy does not. It is written as version 3, which a `hermet` from before it refuses as well
 //! - `mode`: the mode the build evaluated
 //! - `config`: a hash of that mode's resolved configuration (keys in a fixed order). The configuration itself is not copied
 //!   into the record: values read with `ctx.require_env` stay out of it
@@ -30,6 +32,19 @@ pub(crate) const FILE: &str = ".hermet/build-record.json";
 /// 2: the build also checked the manifest of the Worker it made (#398). A record of version 1 says nothing of that, and
 /// is not taken: the build that wrote it may have made a Worker whose manifest stops at its first request.
 const VERSION: i64 = 2;
+
+/// The version of a record of a development build (`hermet dev`; Issue #565). A version of its own, because a `hermet`
+/// that knows only version 2 would pass over a field it does not know, and deploy the build.
+const DEVELOPMENT_VERSION: i64 = 3;
+
+/// What the record says of a build beside what [`Record`] compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Facts {
+    /// The completed manifest needs a session key
+    pub(crate) sessions: bool,
+    /// The Worker is a development build of `hermet dev`: not one to deploy
+    pub(crate) development: bool,
+}
 
 /// What a deploy sends, as the record describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,19 +78,22 @@ impl Record {
         Record { mode: mode.to_string(), config: hex(config_text(me).as_bytes()), worker, public }
     }
 
-    fn to_json(&self, sessions: bool) -> String {
+    fn to_json(&self, facts: Facts) -> String {
+        let Facts { sessions, development } = facts;
+        let (version, development) = if development { (DEVELOPMENT_VERSION, ",\"development\":true") } else { (VERSION, "") };
         let map = |m: &BTreeMap<String, String>| format!("{{{}}}", m.iter().map(|(k, v)| format!("{}:{}", json_string(k), json_string(v))).collect::<Vec<_>>().join(","));
         let public = self.public.as_ref().map(map).unwrap_or_else(|| "null".to_string());
-        format!("{{\"version\":{VERSION},\"mode\":{},\"config\":{},\"worker\":{},\"public\":{public},\"sessions\":{sessions}}}\n", json_string(&self.mode), json_string(&self.config), map(&self.worker))
+        format!("{{\"version\":{version},\"mode\":{},\"config\":{},\"worker\":{},\"public\":{public},\"sessions\":{sessions}{development}}}\n", json_string(&self.mode), json_string(&self.config), map(&self.worker))
     }
 
-    fn from_json(text: &str) -> Result<(Record, bool), String> {
+    fn from_json(text: &str) -> Result<(Record, Facts), String> {
         let json = Json::parse(text.trim_end()).ok_or("it is not JSON")?;
-        match json.get("version") {
-            Some(Json::Int(VERSION)) => {}
+        let development = match json.get("version") {
+            Some(Json::Int(VERSION)) => false,
+            Some(Json::Int(DEVELOPMENT_VERSION)) => true,
             Some(Json::Int(1)) => return Err("it was written by an earlier hermet, whose build did not check the manifest of the Worker it made".to_string()),
             _ => return Err(format!("it is not a version {VERSION} record")),
-        }
+        };
         let text_of = |key: &str| json.get(key).and_then(|v| v.str()).map(str::to_string).ok_or(format!("it has no {key}"));
         let map = |value: &Json, key: &str| -> Result<BTreeMap<String, String>, String> {
             let Json::Obj(fields) = value else { return Err(format!("{key} is not an object")) };
@@ -92,7 +110,7 @@ impl Record {
             None => true, // Version 2 records written before #583.
             _ => return Err("sessions is not a boolean".to_string()),
         };
-        Ok((Record { mode: text_of("mode")?, config: text_of("config")?, worker, public }, sessions))
+        Ok((Record { mode: text_of("mode")?, config: text_of("config")?, worker, public }, Facts { sessions, development }))
     }
 
     /// The first difference between what was built (`self`) and what is about to be sent (`now`), in words; `None` if there is none.
@@ -124,14 +142,14 @@ impl Record {
     }
 
     /// Writes the record into the site folder `dir`.
-    pub(crate) fn write(&self, dir: &Path, sessions: bool) -> Result<(), String> {
+    pub(crate) fn write(&self, dir: &Path, facts: Facts) -> Result<(), String> {
         let file = dir.join(FILE);
-        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, self.to_json(sessions))).map_err(|e| format!("cannot write {}: {e}", file.display()))
+        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, self.to_json(facts))).map_err(|e| format!("cannot write {}: {e}", file.display()))
     }
 
     /// Checks that `self` (what is about to be sent) is what the record in `dir` says was built. `Err` says why not.
-    /// On success, returns whether the checked manifest needs a session key.
-    pub(crate) fn check(&self, dir: &Path) -> Result<bool, String> {
+    /// On success, returns what else the record says of the build.
+    fn check(&self, dir: &Path) -> Result<Facts, String> {
         let file = dir.join(FILE);
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
@@ -140,10 +158,24 @@ impl Record {
             }
             Err(e) => return Err(format!("cannot read the build record {FILE}: {e}")),
         };
-        let (built, sessions) = Record::from_json(&text).map_err(|e| format!("cannot use the build record {FILE}: {e}"))?;
+        let (built, facts) = Record::from_json(&text).map_err(|e| format!("cannot use the build record {FILE}: {e}"))?;
         match built.difference(self) {
             Some(d) => Err(format!("the artifacts in place do not match the build record ({FILE}): {d}")),
-            None => Ok(sessions),
+            None => Ok(facts),
+        }
+    }
+
+    /// [`Record::check`] for `hermet dev --no-build`, which also takes a development build.
+    pub(crate) fn check_for_dev(&self, dir: &Path) -> Result<Facts, String> {
+        self.check(dir)
+    }
+
+    /// [`Record::check`] for a deploy, which does not take a development build. Returns whether the checked manifest
+    /// needs a session key.
+    pub(crate) fn check_for_deploy(&self, dir: &Path) -> Result<bool, String> {
+        match self.check(dir)? {
+            Facts { development: true, .. } => Err("the artifacts in place are a development build of hermet dev (the Worker is not optimized), which is not deployed".to_string()),
+            Facts { sessions, .. } => Ok(sessions),
         }
     }
 }
@@ -212,17 +244,40 @@ mod tests {
         assert!(now_on.difference(&built_off).is_some());
     }
 
+    const BUILT: Facts = Facts { sessions: false, development: false };
+
+    /// A development build matches its record and is still not deployed. Its version is not 2, so a hermet from before
+    /// development builds, which takes version 2 alone, refuses it too; the record of hermet build stays version 2.
+    #[test]
+    fn a_development_build_is_for_hermet_dev_alone() {
+        let now = record("dev", "c", &[("index.js", "1")], None);
+        let dir = std::env::temp_dir().join(format!("hermet-record-development-{}", std::process::id()));
+        let development = Facts { sessions: true, development: true };
+        now.write(&dir, development).unwrap();
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains("\"version\":3,"), "{text}");
+        assert_eq!(now.check_for_dev(&dir), Ok(development));
+        let why = now.check_for_deploy(&dir).unwrap_err();
+        assert!(why.contains("a development build of hermet dev"), "{why}");
+        now.write(&dir, BUILT).unwrap();
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains("\"version\":2,") && !text.contains("development"), "{text}");
+        assert_eq!((now.check_for_dev(&dir), now.check_for_deploy(&dir)), (Ok(BUILT), Ok(false)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_record_reads_back_as_written() {
         for r in [record("dev", "c", &[("index.js", "1"), ("a\"b.wasm", "2")], Some(&[("/x.html", "h:3"), ("_headers", "4")])), record("default", "c", &[("index.js", "1")], None)] {
-            for sessions in [true, false] {
-                assert_eq!(Record::from_json(&r.to_json(sessions)).unwrap(), (r.clone(), sessions));
+            for (sessions, development) in [(true, false), (false, false), (true, true), (false, true)] {
+                let facts = Facts { sessions, development };
+                assert_eq!(Record::from_json(&r.to_json(facts)).unwrap(), (r.clone(), facts));
             }
-            let legacy = r.to_json(false).replace(",\"sessions\":false", "");
-            assert_eq!(Record::from_json(&legacy).unwrap(), (r.clone(), true));
-            assert!(Record::from_json(&r.to_json(false).replace("false", "0")).is_err());
+            let legacy = r.to_json(BUILT).replace(",\"sessions\":false", "");
+            assert_eq!(Record::from_json(&legacy).unwrap(), (r.clone(), Facts { sessions: true, development: false }));
+            assert!(Record::from_json(&r.to_json(BUILT).replace("false", "0")).is_err());
         }
-        for bad in ["", "[]", "{\"version\":3,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
+        for bad in ["", "[]", "{\"version\":4,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
             assert!(Record::from_json(bad).is_err(), "{bad}");
         }
     }
@@ -232,7 +287,7 @@ mod tests {
     #[test]
     fn a_record_from_before_the_check_of_the_manifest_is_refused() {
         let now = record("dev", "c", &[("index.js", "1")], None);
-        let old = now.to_json(true).replace("\"version\":2", "\"version\":1");
+        let old = now.to_json(BUILT).replace("\"version\":2", "\"version\":1");
         assert!(old.contains("\"version\":1"));
         let why = Record::from_json(&old).unwrap_err();
         assert!(why.contains("earlier hermet") && why.contains("manifest"), "{why}");

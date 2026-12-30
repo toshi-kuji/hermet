@@ -5,7 +5,8 @@
 //!
 //! Runs a site on this machine with `workerd` alone: no Node.js, no Wrangler, nothing sent to Cloudflare.
 //!
-//! 1. The build is `hermet build`'s (same checks, same output), or with `--no-build` the build in place.
+//! 1. The build is `hermet build`'s (same checks, same steps) without the optimization (`worker-build --dev`; a build
+//!    command the site names itself is run as it is), or with `--no-build` the build in place.
 //! 2. `workerd` is the pinned one ([`crate::workerd`]).
 //! 3. `.hermet/dev/<mode>/` gets the Worker's files, a workerd configuration (`config.capnp`) and small JavaScript
 //!    stand-ins (`src/dev/*.js`) for what Cloudflare provides around a Worker:
@@ -1145,7 +1146,7 @@ struct Live {
     child: Child,
     #[allow(dead_code)]
     admin_file: AdminFile,
-    record: (crate::record::Record, bool),
+    record: (crate::record::Record, crate::record::Facts),
     /// Local variables and migration files, which are outside the build record.
     signature: u64,
 }
@@ -1557,6 +1558,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Err(why) => return stop(&mut child, why),
     };
     println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
+    if record.1.development {
+        println!("  Development build: the Worker is not optimized, and it is not deployed. To run the one a deploy sends: hermet build{0}, then hermet dev --no-build{0}", env.as_deref().map(|m| format!(" --mode {m}")).unwrap_or_default());
+    }
     for binding in &d1_names {
         println!("  D1 {binding}: local ({})", lines[binding.as_str()]);
     }
