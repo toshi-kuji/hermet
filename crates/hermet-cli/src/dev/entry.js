@@ -13,6 +13,7 @@
 // What it does not have: Cloudflare's purge rate limit, the delay until a purge reaches every data center, and eviction.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import Gate from "__MAIN__";
+import { incomingEmail } from "./incoming_email.js";
 export * from "__MAIN__";
 
 const store = new Map(); // key -> { status, headers, body, tags, path, expires }
@@ -135,6 +136,32 @@ export class HermetDevCron extends WorkerEntrypoint {
       console.error("hermet dev cron: the scheduled job failed:", error);
       return Response.json({ cron, outcome: "exception" });
     }
+  }
+}
+
+// hermet dev email: hands one incoming email to the built Gate's email handler, with the ctx above, as Email Routing
+// would. Only the admin door is bound to this entrypoint (the public port reaches the default one), so a page cannot
+// start it. POST ?from=…&to=… with the message's bytes: answers { outcome, rejected, forwarded, reply }:
+// - outcome: "ok" (the handler returned, and so did what it handed to ctx.waitUntil), "exception" (it threw, which for
+//   Cloudflare is a temporary failure; the error is logged) or "no email handler"
+// - the rest is what the handler did with the message (incoming_email.js)
+export class HermetDevEmail extends WorkerEntrypoint {
+  async fetch(request) {
+    if (typeof Gate.prototype.email !== "function") return Response.json({ outcome: "no email handler" });
+    const { searchParams } = new URL(request.url);
+    const { message, done } = incomingEmail({ from: searchParams.get("from"), to: searchParams.get("to"), bytes: new Uint8Array(await request.arrayBuffer()) });
+    const waits = [];
+    const ctx = local(this.ctx);
+    const waiting = { ...ctx, exports: ctx.exports, props: ctx.props, waitUntil: (promise) => (waits.push(Promise.resolve(promise)), ctx.waitUntil(promise)) };
+    let outcome = "ok";
+    try {
+      await Gate.prototype.email.call({ env: this.env, ctx: waiting }, message);
+      for (let i = 0; i < waits.length; i++) await waits[i];
+    } catch (error) {
+      console.error("hermet dev email: the handler did not accept the message:", error);
+      outcome = "exception";
+    }
+    return Response.json({ outcome, ...done() });
   }
 }
 

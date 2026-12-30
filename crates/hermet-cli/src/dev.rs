@@ -32,7 +32,7 @@
 //! and the purge rate limit are not here; those stay checked in production.
 //!
 //! `hermet dev d1 <BINDING> <SQL> | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list`, `hermet dev r2 <BINDING>
-//! get|put|delete|list`, `hermet dev cron` and `hermet dev queue <CONSUMER> '<JSON>'` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, run its scheduled job, and put a message into a queue it receives from, from another terminal. The running one leaves where its admin port is
+//! get|put|delete|list`, `hermet dev cron`, `hermet dev queue <CONSUMER> '<JSON>'` and `hermet dev email <file> --from <address> --to <address>` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, run its scheduled job, put a message into a queue it receives from, and hand it an incoming email, from another terminal. The running one leaves where its admin port is
 //! (HTTPS on 127.0.0.1, with a per-run certificate and token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
 //! written once the site is ready (after the migrations), removed when the run ends.
 //!
@@ -77,7 +77,8 @@ const KV_JS: &str = include_str!("dev/kv.js");
 const R2_JS: &str = include_str!("dev/r2.js");
 const ADMIN_JS: &str = include_str!("dev/admin.js");
 const EMAIL_JS: &str = include_str!("dev/email.js");
-const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
+pub(crate) const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
+const INCOMING_EMAIL_JS: &str = include_str!("dev/incoming_email.js");
 const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
 const QUEUE_JS: &str = include_str!("dev/queue.js");
 
@@ -275,7 +276,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let mut site_bindings = String::new();
     let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
     let mut admin_bindings =
-        format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
+        format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n    (name = \"INCOMING\", service = (name = \"site\", entrypoint = \"HermetDevEmail\")),\n", q(&plan.token), q(&crons));
     let consumer_names = format!("[{}]", plan.consumers.iter().map(|(c, _)| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
     admin_bindings.push_str(&format!("    (name = \"CONSUMERS\", json = {}),\n", q(&consumer_names)));
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
@@ -321,10 +322,12 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("R2_{name}")), q(&service)));
     }
     // Email: the binding is the stand-in itself (a wrapped binding), which keeps each message as a file under mail/
-    let mut extension_modules = String::new();
+    // EmailMessage of cloudflare:email is always there: a site's code can name it without a binding that sends (the
+    // reply to an incoming email)
+    let mut extension_modules = "    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n".to_string();
     if !plan.email.is_empty() {
         services.push_str("    (name = \"mail\", disk = (path = \"mail\", writable = true)),\n");
-        extension_modules.push_str("    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n");
+        extension_modules.push_str("    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n");
     }
     // Rate Limiting: the binding is the stand-in itself too, which counts in memory
     if !plan.ratelimit.is_empty() {
@@ -361,7 +364,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     for (name, class) in &plan.objects {
         site_bindings.push_str(&format!("    (name = {}, durableObjectNamespace = {}),\n", q(name), q(class)));
     }
-    let extensions = if extension_modules.is_empty() { String::new() } else { format!("  extensions = [(modules = [\n{extension_modules}  ])],\n") };
+    let extensions = format!("  extensions = [(modules = [\n{extension_modules}  ])],\n");
     for (name, rules) in &plan.email {
         site_bindings.push_str(&format!(
             "    (name = {0}, wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = {0}), (name = \"RULES\", json = {1}), (name = \"STORE\", service = \"mail\")])),\n",
@@ -392,7 +395,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         site_outbound = "  globalOutbound = \"access\",\n";
     }
 
-    let mut modules = "    (name = \"entry.js\", esModule = embed \"entry.js\"),\n".to_string();
+    let mut modules = "    (name = \"entry.js\", esModule = embed \"entry.js\"),\n    (name = \"incoming_email.js\", esModule = embed \"incoming_email.js\"),\n".to_string();
     for name in &plan.modules {
         modules.push_str(&module_line(name)?);
     }
@@ -445,7 +448,7 @@ fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
 }
 
 /// The names `entry.js` exports itself, beside everything the site's Worker exports.
-const DEV_EXPORTS: [&str; 3] = ["HermetDevAccess", "HermetDevCron", "HermetDevQueue"];
+const DEV_EXPORTS: [&str; 4] = ["HermetDevAccess", "HermetDevCron", "HermetDevQueue", "HermetDevEmail"];
 
 /// What `hermet dev` says about the site's WebSocket routes, from the state the mode writes (`Worker::websockets`).
 /// `None` for a mode that says nothing of them.
@@ -487,7 +490,7 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
         return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding of mode {mode}; give the local value another name")));
     }
-    // The local Worker's entry module exports two entry points of its own beside the site's exports; a class of the
+    // The local Worker's entry module exports entry points of its own beside the site's exports; a class of the
     // same name would be hidden behind them
     if let Some(class) = me.durable_object_classes().into_iter().find(|c| DEV_EXPORTS.contains(&c.name.as_str())) {
         return Ok(Some(format!("mode {mode} declares the Durable Object class {}, a name hermet dev uses for an entry point of its own ({}); give the class another name", class.name, DEV_EXPORTS.join(", "))));
@@ -510,6 +513,24 @@ const SHORT_WAIT: Duration = Duration::from_secs(60);
 /// How long `hermet dev cron` waits: the answer comes when the scheduled handler and what it handed to `waitUntil` have
 /// ended, and a scheduled job may run for 15 minutes on Cloudflare.
 const CRON_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// The largest message Cloudflare's Email Routing takes.
+const INCOMING_EMAIL_MAX: usize = 25 * 1024 * 1024;
+
+/// The envelope of `hermet dev email <file> --from <address> --to <address>`: who sends the message and which address
+/// it came to. An empty sender is one that servers use, for a notice that a message could not be delivered.
+fn envelope<'a>(words: &[&str], from: Option<&'a str>, to: Option<&'a str>) -> Result<(&'a str, &'a str), String> {
+    let ([_], Some(from), Some(to)) = (words, from, to) else {
+        return Err("usage: hermet dev email <file> --from <address> --to <address> [--mode <name>] [--dir <site folder>]".to_string());
+    };
+    if !(from.is_empty() || one_address(from)) {
+        return Err(format!("dev email: --from {from}: give one email address (visitor@example.com)"));
+    }
+    if !one_address(to) {
+        return Err(format!("dev email: --to {to}: give one email address (inbox@example.com)"));
+    }
+    Ok((from, to))
+}
 
 /// The CLI's requests to the admin door.
 
@@ -770,13 +791,14 @@ pub(crate) fn path_segment(key: &str) -> String {
 }
 
 /// `hermet dev d1 <BINDING> "<SQL>" | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list …`, `hermet dev r2 <BINDING>
-/// get|put|delete|list …` and `hermet dev cron`: the local D1, KV and R2, and the scheduled job, of a
+/// get|put|delete|list …`, `hermet dev cron`, `hermet dev queue …` and `hermet dev email <file> --from <address> --to
+/// <address>`: the local D1, KV and R2, the scheduled job, the consumers and the handler of incoming email of a
 /// `hermet dev` that is running for the mode, through its admin door (`admin.json` says where it is). Nothing here
 /// reaches Cloudflare, and no Cloudflare token is read.
 fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
-    let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]\n       hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]";
+    let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]\n       hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]\n       hermet dev email <file> --from <address> --to <address> [--mode <name>] [--dir <site folder>]";
     // Options, then the words. After a lone `--` every argument is a word, so SQL or a value may start with `--`
-    let (mut ttl, mut prefix, mut cron, mut from_file, mut sql_file, mut content_type, mut options, mut words) = (None, None, None, None, None, None, Vec::new(), Vec::new());
+    let (mut ttl, mut prefix, mut cron, mut from_file, mut sql_file, mut content_type, mut sender, mut recipient, mut options, mut words) = (None, None, None, None, None, None, None, None, Vec::new(), Vec::new());
     let mut it = Args::new(args);
     while let Some(arg) = it.next() {
         match arg {
@@ -796,6 +818,8 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
             }
             "--path" if kind == "kv" || kind == "r2" => from_file = Some(PathBuf::from(it.value("--path")?)),
             "--file" if kind == "d1" => sql_file = Some(PathBuf::from(it.value("--file")?)),
+            "--from" if kind == "email" => sender = Some(it.value("--from")?.to_string()),
+            "--to" if kind == "email" => recipient = Some(it.value("--to")?.to_string()),
             "--content-type" if kind == "r2" => content_type = Some(it.value("--content-type")?.to_string()),
             "--env" | "--mode" | "--dir" => {
                 options.push(arg.to_string());
@@ -819,7 +843,10 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
             return Err(format!("dev queue: the message is not JSON: {message}\n{queue_usage}"));
         }
     }
-    let binding = if kind == "cron" { "" } else { *words.first().ok_or(usage)? };
+    // The message is a file, and both addresses of the envelope are given: neither is read from the message's headers,
+    // which can say something else
+    let envelope = if kind == "email" { Some(envelope(&words, sender.as_deref(), recipient.as_deref())?) } else { None };
+    let binding = if matches!(kind, "cron" | "email") { "" } else { *words.first().ok_or(usage)? };
     // An option that the words do not take is refused, not passed over
     if ttl.is_some() && !(kind == "kv" && words.get(1) == Some(&"put")) {
         return Err(format!("dev {kind}: --ttl goes with kv put only"));
@@ -841,12 +868,17 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
             }
         }
     }
-    if kind != "cron" && (binding.is_empty() || !binding.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+    if !matches!(kind, "cron" | "email") && (binding.is_empty() || !binding.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
         return Err(format!("dev {kind}: {binding:?} is not a binding name"));
     }
     // What to send
     let (method, path, body) = match (kind, words.get(1..).unwrap_or_default()) {
         ("cron", _) => ("POST", "/cron".to_string(), Some(cron.clone().unwrap_or_default())),
+        ("email", _) => {
+            let (from, to) = envelope.unwrap_or_default();
+            from_file = words.first().map(PathBuf::from);
+            ("POST", format!("/email?from={}&to={}", path_segment(from), path_segment(to)), Some(String::new()))
+        }
         // The message is JSON already (checked above): it goes in as it was typed
         ("queue", [message]) => ("POST", "/queue".to_string(), Some(format!("{{\"consumer\":{},\"body\":{message}}}", json_string(binding)))),
         // One statement as a word, or a file of statements (--file): one of the two
@@ -877,6 +909,10 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
         Some(path) => Some(fs::read(path).map_err(|e| format!("dev {kind}: cannot read {} ({e})", path.display()))?),
         None => None,
     };
+    // Cloudflare refuses such a message before the Worker sees it
+    if kind == "email" && file_value.as_ref().is_some_and(|bytes| bytes.len() > INCOMING_EMAIL_MAX) {
+        return Err("dev email: the message is larger than 25 MiB, the most Cloudflare's Email Routing takes".to_string());
+    }
     // Where the running hermet dev is
     let file = dir.join(".hermet").join("dev").join(&mode).join(ADMIN_FILE);
     let not_running = || format!("no hermet dev is running for mode {mode} in {} (start it with hermet dev{})", dir.display(), if mode == "default" { String::new() } else { format!(" --mode {mode}") });
@@ -888,7 +924,7 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     // Ten minutes for what carries a file (an SQL file, an object, a value from a file): it can be large. Fifteen for
     // the scheduled job, which answers when it has ended. One minute for the rest (a statement, a key, a list)
     let carries_file = sql_file.is_some() || from_file.is_some() || (kind == "r2" && matches!(words.get(1), Some(&"get")));
-    let wait = if kind == "cron" || kind == "queue" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT };
+    let wait = if matches!(kind, "cron" | "queue" | "email") { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT };
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut request = admin.request(method.clone(), &path, wait);
     if let Some(kind_of) = &content_type {
@@ -931,6 +967,32 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
             }
         }
         ("cron", 400) | ("queue", 400) => fail(text.trim().to_string()),
+        ("email", 200) => {
+            let json = Json::parse(&text).ok_or_else(|| format!("the local email answered: {}", text.trim()))?;
+            let (from, to) = envelope.unwrap_or_default();
+            for address in json.get("forwarded").map(Json::list).unwrap_or_default().iter().filter_map(Json::str) {
+                println!("Forwarded to {} (not sent)", hermet_syntax::display_text(address));
+            }
+            if let Some(reply) = json.get("reply").filter(|reply| **reply != Json::Null) {
+                let field = |name: &str| reply.get(name).and_then(Json::str).unwrap_or("?");
+                println!("Reply from {} to {} (not sent):", hermet_syntax::display_text(field("from")), hermet_syntax::display_text(field("to")));
+                for line in field("raw").lines() {
+                    println!("  {}", hermet_syntax::display_text(line));
+                }
+            }
+            match (json.get("outcome").and_then(Json::str), json.get("rejected").and_then(Json::str)) {
+                (Some("ok"), None) => {
+                    println!("Done: the site accepted the message (from {}, to {to})", if from.is_empty() { "nobody" } else { from });
+                    Ok(ExitCode::SUCCESS)
+                }
+                (Some("ok"), Some(why)) => fail(format!("the site rejected the message for good: {why}")),
+                (Some("exception"), _) => fail("the site did not accept the message for now (a temporary failure: the sender's server may send it again). The error is in the output of hermet dev".to_string()),
+                (Some("no email handler"), _) => fail("the site's Worker has no handler of incoming email (#[event(email)], which calls hermet::incoming_email)".to_string()),
+                (other, _) => fail(format!("the handler of incoming email ended with {}", other.unwrap_or("?"))),
+            }
+        }
+        // The handler stopped without an answer: a panic of the site's code
+        ("email", 500) => fail("the site's handler stopped without an answer, so the message was not accepted (Cloudflare counts that as a failure too). The error is in the output of hermet dev".to_string()),
         // The message was put in and is finished: handled, or given up on after the consumer's retries
         ("queue", 200) => {
             let json = Json::parse(&text);
@@ -985,7 +1047,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(("exec", rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return exec::run(rest);
     }
-    if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+    if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue" | "email"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return store(kind, rest);
     }
     let Asked { mut site, port, fresh, no_watch, watch } = options(args, "dev")?;
@@ -1148,11 +1210,16 @@ struct Site {
 
 /// The address given to `--access-email`: one address, as Cloudflare Access gives it to the site.
 fn email_address(value: &str) -> Result<String, String> {
-    let parts = value.split_once('@').filter(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'));
-    match parts {
-        Some(_) if !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',') => Ok(value.to_string()),
-        _ => Err(format!("dev: --access-email {value}: give one email address (clerk@example.com)")),
+    if !one_address(value) {
+        return Err(format!("dev: --access-email {value}: give one email address (clerk@example.com)"));
     }
+    Ok(value.to_string())
+}
+
+/// Whether `value` is one email address: something before one `@` and something after it, with no space and no comma.
+fn one_address(value: &str) -> bool {
+    let parts = value.split_once('@').filter(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'));
+    parts.is_some() && !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',')
 }
 
 /// What `hermet dev` says about Cloudflare Access: `apps` is what the site names (`[{ team, aud }]`, from the front).
@@ -1422,6 +1489,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
     let email = email_bound(&me);
+    let receives_email = deploy::receives_email(&modules)?;
     let ratelimit = ratelimit_bound(&me);
     let (queues, consumers) = (me.queue_producers(), me.queue_consumer_settings());
     let (classes, objects) = (me.durable_object_classes(), me.durable_object_bindings());
@@ -1517,8 +1585,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         None => None,
     };
-    let files: [(&str, String); 11] =
-        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 12] =
+        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("incoming_email.js", INCOMING_EMAIL_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
@@ -1641,6 +1709,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
             "  Consumer {}: receives from {} here, without waiting (a batch starts at once, a retry is delivered again at once). Put a message in by hand with: hermet dev queue {} '<JSON>'",
             consumer.consumer, consumer.queue, consumer.consumer
         );
+    }
+    if receives_email {
+        println!("  Incoming email: nothing arrives here by itself. Hand a message to the site by hand with: hermet dev email <file> --from <address> --to <address>");
     }
     // The site's own classes. Hermet's two for WebSocket routes are said as the mode's state, below
     for (binding, class) in objects.iter().filter(|(_, class)| !target::is_websocket_class(class)) {
@@ -1970,6 +2041,9 @@ mod tests {
         // The Worker's version, as a value of the run: the Gate names it in what each response is cached under
         assert!(text.contains("(name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\")"), "{text}");
         assert!(text.contains("(name = \"FRONT\", service = \"front\")"));
+        // hermet dev email: the admin door alone reaches the entrypoint that hands the site a message
+        assert!(text.contains("(name = \"INCOMING\", service = (name = \"site\", entrypoint = \"HermetDevEmail\"))"));
+        assert_eq!(text.matches("HermetDevEmail").count(), 1);
         // The host names answered besides this machine's own (--allow-host) reach the front as JSON
         assert!(text.contains("(name = \"HOSTS\", json = \"[\\\"dev.example.test\\\"]\")"), "{text}");
         // The admin door reaches the KV stand-ins too (hermet dev kv)
@@ -2019,8 +2093,9 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
-        assert!(!text.contains("extensions") && !text.contains("\"mail\""));
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(),  ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
+        // EmailMessage is there without a binding that sends: a Worker that replies to an incoming email imports it
+        assert!(text.contains("  extensions = [(modules = [\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n") && !text.contains("\"mail\""), "{text}");
         // No class: the site's Worker is written as it was before Durable Objects
         assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"HERMET_MANIFEST_CHECK\", text = \"hermet-dev\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
         // No queue: no Worker for them, and the admin door has no consumer to put a message for
@@ -2112,6 +2187,15 @@ mod tests {
         assert!(run("queue", &["NOTIFY", "{post_id: 7}"]).starts_with("dev queue: the message is not JSON: {post_id: 7}\nusage: hermet dev queue"));
         assert!(run("queue", &["NOTIFY", "{}", "--ttl", "600"]).contains("--ttl goes with kv put only"));
         assert!(run("queue", &["NOTIFY", "{}", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
+        // email takes one file and both addresses; the file is read last
+        for few in [&["m.eml"][..], &["m.eml", "--from", "a@example.com"], &["m.eml", "--to", "a@example.com"], &["--from", "a@example.com", "--to", "b@example.com"], &["m.eml", "n.eml", "--from", "a@example.com", "--to", "b@example.com"]] {
+            assert!(run("email", few).starts_with("usage: hermet dev email <file> --from <address> --to <address>"), "{few:?}");
+        }
+        assert!(run("email", &["no-such-file", "--from", "a", "--to", "b@example.com"]).contains("--from a: give one email address"));
+        assert!(run("email", &["no-such-file", "--from", "a@example.com", "--to", ""]).contains("--to : give one email address"));
+        assert!(run("email", &["no-such-file", "--from", "", "--to", "b@example.com"]).contains("dev email: cannot read no-such-file"));
+        assert!(run("email", &["no-such-file", "--from", "a@example.com", "--to", "b@example.com", "--ttl", "1"]).contains("--ttl goes with kv put only"));
+        assert!(run("queue", &["NOTIFY", "{}", "--to", "b@example.com"]).contains("unknown argument: --to"));
         assert!(run("kv", &["SESSIONS", "get", "k", "--path", "Cargo.toml"]).contains("--path goes with kv put only"));
         assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "Cargo.toml"]).starts_with("usage:"));
         assert!(run("kv", &["SESSIONS", "put", ".", "--path", "no-such-file"]).contains("cannot be a key"));

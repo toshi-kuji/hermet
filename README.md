@@ -13,7 +13,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
 - [Design philosophy](#design-philosophy) and the questions we keep in mind
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, forms with a file, queues, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, forms with a file, sending and receiving email, queues, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -369,7 +369,7 @@ Where it differs, and why:
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare does not keep it in `cloudflare.config.ts`: a Vite project sets it in its Vite configuration, and for a project that the Cloudflare CLI (`cf`) builds with Wrangler, `cf` generates a `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`), **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)), and **`Worker::websockets`** and **`Worker::revocation_record`** ([WebSocket routes](#websocket-routes-rooms)) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage, and it does not create queues. A Durable Object class is the exception: Cloudflare creates it from the declaration, at the deploy.
-- Only the settings above exist. Cloudflare's other bindings and triggers (receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries). Durable Objects are: see [Durable Objects](#durable-objects-state-in-one-place).
+- Only the settings above exist. Cloudflare's other bindings and triggers are not in Hermet. Sending and receiving email are: see [Sending email](#sending-email) and [Receiving email](#receiving-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries). Durable Objects are: see [Durable Objects](#durable-objects-state-in-one-place).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -429,7 +429,7 @@ There are three ways to develop: without a local Worker (A), with `hermet dev` (
 | Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
 | What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
 | Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
-| Sites it serves | Any | Sites with D1, KV, R2, queues, Durable Objects, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
+| Sites it serves | Any | Sites with D1, KV, R2, queues, Durable Objects, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`), and an incoming email is handed over by hand (`hermet dev email`) | Any |
 
 No CI build needs Wrangler either:
 
@@ -539,6 +539,11 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - Ctrl-C, SIGTERM or SIGHUP sent to `hermet dev exec` stops the command and the site; the exit status is then 128 and the signal's number (130, 143, 129). When its input is not a terminal (in CI), what the command started is stopped with it. When it is a terminal, Ctrl-C reaches those by itself, and a SIGTERM stops the command alone. `hermet dev exec` has not been run on Windows.
   - A test in Rust to copy: `examples/queue/tests/e2e.rs`. It sends the form, reads the table in D1, and waits for what the queue's consumers do after the answer. It is `#[ignore]`d, so that a plain `cargo test` says it was skipped and why. A site is a `cdylib` alone, so a file in `tests/` cannot `use` it: the test checks what the site shows over HTTP and through `hermet dev d1` and `hermet dev queue`. Its HTTP client, `ureq`, is a dev-dependency and is not in the Worker.
 - **Cron triggers are not fired on their schedule.** Run the scheduled job (`App::cron`) once, from another terminal in the site folder, with `hermet dev cron`: it runs as the mode's cron trigger would, and prints `Done` once the scheduled handler has returned, together with what it handed to `ctx.waitUntil`. The exit status is 1 when the handler threw (a panic included; the error is in the output of `hermet dev`) or the Worker has no scheduled handler. A job that reports its own failure and returns is `Done`: when `App::cron` returns `Err`, Hermet logs it and the handler returns, as on Cloudflare, so look at the output of `hermet dev`. A mode with several cron triggers needs `--cron "<expression>"`, which must be one of them. The way in is the same as for the two commands below (`admin.json`), so a page open in a browser cannot start the job.
+- **Email that arrives** is handed over by hand, from another terminal in the site folder: `hermet dev email <file> --from <address> --to <address>` gives one message to the site's handler ([Receiving email](#receiving-email)).
+  - The file is the whole message as servers send it: headers, an empty line, body. A message saved from a mail program (`.eml`) will do. It is handed over byte for byte. `--from` and `--to` are the addresses the servers use, and both are needed, because the headers can say something else. An empty `--from ""` is what a server uses for a notice that a message could not be delivered.
+  - `Done` (exit status 0) when the site accepted the message, `Failed` (1) when it rejected it, with the reason, or did not accept it for now, with the error in the output of `hermet dev`. What the handler forwards or replies is printed, and nothing is sent.
+  - A message that failed is not sent again by itself. Run the command twice to see what the site does with a message that arrives a second time.
+  - What only Cloudflare knows is not checked: whether a destination address is verified, and what `reply` asks of the sender's domain (DMARC). A message over 25 MiB is refused, as there.
 - **The local D1, KV and R2 of a running `hermet dev`** can be read and written from another terminal, in the site folder: `hermet dev d1 <BINDING> "<SQL>"` (prints the result as JSON), `hermet dev d1 <BINDING> --file <file>` (every statement of an SQL file, or none of them: for test data that is not a migration), `hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]`, and `hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | delete <key> | list [--prefix <p>]`, with `--mode <name>` for another mode. `kv put <key> --path <file>` takes the value from a file (for a value that is not text). `kv get` prints the value as stored, with no newline added; put `--` before SQL or a value that starts with `--`; an empty key is refused (in `kv`, also `.` and `..`; an R2 key travels in the query, so those are only characters there). They reach only that local storage, never Cloudflare, and say so when no `hermet dev` of that mode is running. `hermet dev` leaves the way in (an HTTPS port on 127.0.0.1, a certificate and a token) in `.hermet/dev/<mode>/admin.json`, readable by you alone (the folder is 0700 and the file 0600 on Linux and macOS): written once the site is ready (after the migrations), and removed when it stops. On Windows, a `hermet dev` ended outright (`kill` from Git Bash, Ctrl-C) may leave it: storage commands then fail, and the next `hermet dev` replaces the file once the old port is free. The CLI trusts only the certificate of that run. It does not use a proxy or follow redirects. The site itself still uses HTTP. After upgrading, restart the development server with the same CLI you use for storage commands. Only one server can run for the same site and mode, even during a rebuild. If the previous run cannot be identified, stop it and check that workerd has exited before removing a stale `admin.json`. The shop's tests use them (`examples/shop/tests/store.cjs`), and so does the shared KV test site (`examples/shared-kv-checks/tests/shared-kv.cjs`, with `hermet dev cron`); the law sample's README loads its statute and its audio with `d1 --file` and `r2 put`.
 
 **C. Develop with `wrangler dev`**
@@ -3250,7 +3255,7 @@ pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<R
 
 ### Sending email
 
-A site sends email through Cloudflare Email Service: a contact form that notifies the owner, a confirmation after a sign-up, a report from a scheduled job. Receiving email is not in Hermet.
+A site sends email through Cloudflare Email Service: a contact form that notifies the owner, a confirmation after a sign-up, a report from a scheduled job. To receive email, see [Receiving email](#receiving-email).
 
 ```rust
 // cloudflare.rs
@@ -3275,7 +3280,7 @@ pub async fn receive(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
 ```
 
 - **`ctx.email(MAIL)?` returns the workers-rs `SendEmail`.** The message is built and sent with the workers-rs types as they are (`SendEmailBuilder::builder(from, to, subject)`, then `.text(…)`, `.html(…)`, `.reply_to(…)`, `.cc(…)`, `.bcc(…)`, attachments and custom headers); Hermet adds no message type of its own. `send_with_builder` answers the message ID.
-- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs and a queue's consumers** (`ctx.email` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs, a queue's consumers and the handler of incoming email** (`ctx.email` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **Restrict the binding.** Cloudflare enforces the restrictions you set on the binding, whatever the site's code does. For a form that notifies one inbox, set `destination_address` to that address. For several recipients, use `allowed_destination_addresses`. Setting both a single recipient and a nonempty recipient list stops the build. Use `allowed_sender_addresses` to restrict senders. Each entry must be a single bare address (`name@example.com`). Empty strings and placeholders stop the build.
 - **An empty list adds no restriction.** Hermet omits `allowed_destination_addresses` or `allowed_sender_addresses` from the binding configuration when that list is empty. Other restrictions still apply. If your site requires a list, check that it has at least one address in `cloudflare.rs` before passing it to the binding.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
@@ -3283,6 +3288,62 @@ pub async fn receive(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
 - **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` holds 20 emails an hour with `ctx.limit_exact`, which counts in D1 and answers 429 with `Retry-After` at the limit. In front of it, a brake at the form's entrance cuts a flood before D1 is asked (see [Limiting requests](#limiting-requests)).
 - **What the owner sets up at Cloudflare** (dashboard, Email Service): verify the destination address the site sends to; onboard the sender's domain for Email Sending, which adds DNS records to the zone (MX and SPF on a `cf-bounce` name, a DKIM record, and a `_dmarc` record if the zone has none). On Workers Free a site sends to verified destination addresses only; Workers Paid sends to any recipient. `hermet deploy` uploads the binding and does not check any of this: a missing piece shows as one of the codes above at the first send.
 - **Locally nothing is sent**: `hermet dev` keeps each message as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)).
+
+### Receiving email
+
+Email to an address of a domain on Cloudflare can go to the site: an inbox that stores what arrives, a ticket opened by an email, a reply that becomes a comment. Cloudflare's Email Routing takes the message and hands it to the Worker, and one handler of the site decides what becomes of it.
+
+```rust
+// src/manifest.rs
+app.incoming_email(inbox::receive)
+```
+
+```rust
+// src/lib.rs, beside the Gate and the Shared Renderer: Cloudflare hands each message here
+#[event(email)]
+async fn email(message: ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    hermet::incoming_email(hermet::cached_app!(manifest::app), message, env, ctx).await
+}
+```
+
+```rust
+// src/inbox.rs
+use worker::{FixedLengthStream, ForwardableEmailMessage};
+
+pub async fn receive(ctx: context::IncomingEmail, message: ForwardableEmailMessage) -> Result<(), Retry> {
+    if !message.to().eq_ignore_ascii_case("inbox@example.com") {
+        message.set_reject("There is no such address here");   // for good: the sender is told
+        return Ok(());
+    }
+    let id = /* … the row of this message in D1, the same one when it arrives again (examples/inbox) … */;
+    // The message goes to R2 as it arrives: the Worker never holds the whole of it
+    let raw = FixedLengthStream::wrap(message.raw_byte_stream(), message.raw_size() as u64);
+    ctx.bindings().r2(bindings::MAIL)?.put(format!("messages/{id}.eml"), raw).execute().await?;
+    ctx.queue(bindings::ARRIVED)?.send(&Stored { id }).await?;   // the slow part runs in a consumer
+    Ok(())
+}
+```
+
+- **What the handler returns is the answer to the sender's server.**
+
+  | The handler | The sender's server gets |
+  |---|---|
+  | `Ok(())` | Accepted |
+  | `Err(Retry)`: a `?`, or `Retry::because("…")` | A temporary failure. That server decides whether and when it sends the message again. The reason goes to the log only |
+  | `message.set_reject("…")`, then `Ok(())` | Rejected for good, with your reason |
+
+  A panic is a failure too. The log names no address and no subject.
+- **The same message can arrive more than once**, also after it was accepted: Cloudflare runs the handler once for each recipient, and a failure for one can bring the message again for all. Write the handler so that a second run does no harm. `examples/inbox` makes a row in D1 first, unique by recipient, sender and `Message-ID`, and names the object in R2 after the row, so a second run writes the same things again or has nothing left to do. A message without a `Message-ID` cannot be told from another one, and is a new row each time. Do not compare the bytes: servers on the way add headers, so they differ from one delivery to the next.
+- **Anyone can write any sender on an email.** Take `from()`, the headers and the body as input, not as proof of who sent it. This is why `context::IncomingEmail` has no session and cannot end a user's sessions (`revoke_user`), which a webhook's handler can. It has `bindings()`, `shared()`, `limit()`, `limit_exact()`, `purge()`, `email()`, `queue()` and `room()`, and like every handler it cannot reach the session KV and the secrets Hermet keeps.
+- **One handler for every address.** Which addresses bring email to the Worker is set at Cloudflare; `message.to()` says which of them this message came to, with what follows a `+` in it. Compare it without regard to upper and lower case. A second `App::incoming_email` stops at startup.
+- **The message is the type of workers-rs as it is**: `from()` and `to()` (the addresses the servers used, which the headers do not have to match), `headers()` (`worker::Headers(message.headers()).get("subject")?`), `raw_size()`, and the whole message as `raw_byte_stream()` or `raw_bytes()`, once. Hermet does not read the text or the attachments out of it: use a MIME crate, best in a consumer.
+- **`forward` and `reply` are Cloudflare's**: `message.forward("owner@example.com").await?` goes to a verified destination address only. `message.reply(&answer).await?` takes a `worker::EmailMessage` that holds a whole message as text, once for each message that arrives, to its sender and from the domain it came to. An answer needs no binding.
+- **Size and time.** Cloudflare takes messages of up to 25 MiB, so Hermet has no limit of its own; to refuse a large one, look at `raw_size()` and call `set_reject`. Keep the handler short: store the message, and do the rest in a [queue](#queues-background-jobs-and-retries)'s consumer. A queue's message holds 128 KB, so send the number or the key of what was stored.
+- **An address anyone can write to needs a limit of its own.** `ctx.limit(BRAKE, &message.from()).await?` makes a message over the limit a temporary failure. The sender's address can be made up, so this slows down one careless sender, not a determined one.
+- **What the owner sets up at Cloudflare**: turn on Email Routing for the domain, and add a routing rule for the address with the action "Send to a Worker" (or the catch-all). `hermet deploy` does not read or change those rules; for a Worker with a handler, its result reminds you of them. A rule names the Worker, so look at it again after renaming the Worker.
+- **Not in Hermet yet**: an address on `workers.dev`, which is a beta at Cloudflare and has no setting in `cloudflare.rs`.
+- **Locally**, `hermet dev email message.eml --from visitor@example.org --to inbox@example.com` hands a message to the handler of a running `hermet dev` and says what became of it: see [`hermet dev`](#development-workflow-with-or-without-wrangler).
+- Not tried with real email yet. The handler, the second delivery and the failures were run with `hermet dev` only.
 
 ### Queues (background jobs and retries)
 
@@ -3350,7 +3411,7 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
   - **Messages already in the queue are not checked.** When a deploy changes the type, those sent before it are read as the new type, also when they are delivered again later. A field that is added needs `#[serde(default)]`, and one that is renamed `#[serde(alias = "…")]`, until the older messages are gone; a message that does not fit is retried and ends in the dead letter queue.
 - **`ctx.queue(JOBS)?` returns a `hermet::QueueSender<Notify>`.** `send(&message)` sends one message as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Both also take the workers-rs builders (`worker::MessageBuilder`, `worker::BatchMessageBuilder`), and the type is checked there too. The message is your own type: `serde::Serialize` to send it, `serde::Deserialize` to receive it. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
   - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. Leave a builder's `content_type` as it is. `ctx.queue(JOBS)?.untyped()` is the workers-rs `Queue`, with nothing checked: for its `metrics()`, and for `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
-- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs and consumers** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs, consumers and the handler of incoming email** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **A consumer is a function, called once per message**, with the message read as the queue's type, its second argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from its first argument, `context::Queue`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
 - **A message that cannot be read as the queue's type is retried too** (one sent before the type changed, or sent by another Worker), and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
 - **`context::Queue`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`, and `queue()`, to pass the next step on). Nobody is logged in where a message is handled: there is no `Session` and no session control.
@@ -3534,7 +3595,7 @@ socket.send(JSON.stringify({ text: "hello" }));
 
   A refusal that comes after the value was read (an empty post, a member who may not do this) is the site's, in its callback.
 - **A message from the room that is over the largest size is sent to no one**: `send_to_room` and `reply` answer `RoomSendError::TooLarge` with both sizes, and the connections stay open.
-- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::AccessForm`, `context::ApiPost`, `context::LoggedInApiPost`, `context::AccessApiPost`, `context::Webhook`, `context::ProgramApi`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
+- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::AccessForm`, `context::ApiPost`, `context::LoggedInApiPost`, `context::AccessApiPost`, `context::Webhook`, `context::ProgramApi`, `context::Queue`, `context::IncomingEmail`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
 
 **Members**
 
@@ -4006,7 +4067,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::LoggedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; what is sent to a queue and what its consumer reads are the type hermet::bindings! says (in a copy of examples/queue); durable_object() is not on Shared and takes a DurableObject constant only; what 0.13.0 had (.only_for(…) after an API, Download) does not compile and is told how it is written now (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::LoggedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue, context::IncomingEmail and context::Cron; purge() is on the first three and purge_later() on the last; a consumer cannot be a closure that captures; what is sent to a queue and what its consumer reads are the type hermet::bindings! says (in a copy of examples/queue); durable_object() is not on Shared and takes a DurableObject constant only; what 0.13.0 had (.only_for(…) after an API, Download) does not compile and is told how it is written now (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -4118,6 +4179,17 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `App::consumer`: one batch with a job that succeeds and one that fails; the first is done after 1 delivery, only the second is delivered again (3 deliveries with `max_retries(2)`), then it is moved to the dead letter queue, where the second consumer marks it as given up | `src/jobs.rs`, `src/manifest.rs`, `src/lib.rs` | `tests/e2e.rs` | CI, manual and PR (`hermet dev exec`) |
 | `hermet dev queue`: a message put in by hand is finished (exit status 0), or ends in the dead letter queue (1); a message that does not fit the consumer's type is retried and moved too; a name that is not a consumer and a message that is not JSON are refused | `crates/hermet-cli/src/dev/queue.js` | `tests/e2e.rs` | CI, manual and PR |
 | `hermet deploy` for this sample: the queues are read first, the Worker is attached to both, it is removed from a queue only where `triggers::queue_detached` names it, and a missing queue, another Worker's consumer or a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before anything is sent; a site without queues is checked the same way | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, manual and PR (a mock of the API). Run against Cloudflare by hand on 2026-12-09 |
+
+#### `examples/inbox`: a site that receives email
+
+[examples/inbox/README.md](examples/inbox/README.md). Not deployed, and not tried with real email.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| `App::incoming_email`: a message is in R2 byte for byte, and a consumer runs afterwards | `src/inbox.rs`, `src/manifest.rs`, `src/lib.rs` | `tests/e2e.rs` | CI, manual and PR (`hermet dev exec`) |
+| The same message again stores nothing a second time; one that failed half-way is finished by the next delivery; a message without a `Message-ID` is a new one each time | `src/inbox.rs`, `db/migrations/DB/` | `tests/e2e.rs` | CI, manual and PR |
+| Another address is rejected for good with a reason; a message over the brake is a temporary failure and leaves no row | `src/inbox.rs` | `tests/e2e.rs` | CI, manual and PR |
+| What the deploy says of the addresses, and that it asks Cloudflare nothing about them | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | A mock of the API |
 
 #### `examples/programs`: APIs for programs outside the browser
 
@@ -4254,6 +4326,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Cloudflare Access | No one is let in; `--access-email` names a person, whose token is signed locally (no policy, no login) | Not there: `cloudflare_access` answers 403 | The team's applications and policies |
 | D1, KV, R2 | Stand-ins on workerd's SQLite; limits and replication are not there, and R2 has no multipart uploads | Miniflare's simulators | The services |
 | Cron triggers | Not fired on their schedule; `hermet dev cron` runs the scheduled job once | Not fired on their schedule; a local URL runs the job once | Fired on their schedule |
+| Incoming email | None arrives; `hermet dev email` hands one message over, and nothing it forwards or replies is sent | Its own way (not run with a Hermet site) | Email Routing, by the domain's routing rules |
 | Queues | A stand-in in memory: a batch starts at once, a retry is delivered again at once (`retry_delay` is not waited for), a delay is not waited for, one batch at a time; `hermet dev queue` puts a message in | Miniflare's simulator (not run with a Hermet site) | The service: a batch waits up to `max_batch_timeout`, a retry waits `retry_delay`, batches run at once up to `max_concurrency`, and a message can be delivered again after it was finished |
 | Durable Objects | The site's classes, run by workerd in the local Worker; storage on the disk, kept until `--fresh`. A rename or a deletion is not carried out | The site's classes, run by Miniflare (the counter sample was run with Wrangler 4.172.1) | The service: a deploy creates, renames and deletes the classes |
 | Compression (gzip, br) | Not compressed | Streamed with gzip and br too (tested with Wrangler 4.177.0) | Streamed chunk by chunk |
@@ -4844,6 +4917,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
+| `examples/inbox` | A site that receives email (`App::incoming_email`): each message goes to R2 as it arrives, and a queue hands it to a consumer |
 | `examples/programs` | APIs for programs outside the browser (`ProgramApi`): a JSON API with a key per customer, a route with one token, and a small MCP server |
 | `examples/upload` | A photo wall: an HTML form with a file (`Form::upload`), stored in R2 as it arrives and shown again by the site |
 | `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |

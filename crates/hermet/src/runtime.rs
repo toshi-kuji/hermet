@@ -167,7 +167,7 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
     Error::RustError(format!("Shared: reading {kv} key {key} failed: {e}"))
 }
 
-/// The entry point to the site's bindings (D1, KV, secrets, variables). Used by `Deps`, `GetDeps`, the scheduled job and
+/// The entry point to the site's bindings (D1, KV, R2, secrets, variables). Used by `Deps`, `GetDeps`, the scheduled job and
 /// middleware (plan chapter 13, D27).
 ///
 /// Refused: the session KV (use `Deps::sessions`), Hermet session signing keys (`HERMET_SESSION_KEY_*`; Hermet owns
@@ -219,6 +219,19 @@ impl Bindings {
         self.env.kv(name)
     }
 
+    /// The bucket, for what the site does with R2 by itself (`put`, `get`, `list`, `delete`): an email it received, a file
+    /// it made. A file a visitor sends in a form goes to R2 through `Form::upload`, and a file the site hands out is a
+    /// `File::r2`: both take the binding's name, and need no bucket from here.
+    ///
+    /// R2 has to know the length of a stream it stores: `worker::FixedLengthStream::wrap(stream, length)` says it.
+    ///
+    /// `name`: a typed constant (`hermet::bindings!()`) or a plain name (any string). A constant of another kind does not compile.
+    pub fn r2(&self, name: impl crate::BindingName<crate::R2>) -> Result<worker::Bucket> {
+        let name = name.binding_name();
+        self.check(name)?;
+        self.env.bucket(name)
+    }
+
     /// The objects of a Durable Object class the Worker exports, by the binding's name: workers-rs's namespace, from
     /// which a handler picks one object (`get_by_name("home")`) and calls it (`fetch_with_str`, `fetch_with_request`).
     /// The class and the binding are declared in `cloudflare.rs` (`Worker::exports`, `bindings::durable_object()`).
@@ -243,14 +256,14 @@ impl Bindings {
         Ok(self.env.secret(name)?.to_string())
     }
 
-    /// Reached through `Deps::email`, `context::Webhook::email`, `context::Queue::email` and `context::Cron::email` only: `GetDeps` holds the same `Bindings`, and a page or a
+    /// Reached through `Deps::email`, `context::Webhook::email`, `context::Queue::email`, `context::IncomingEmail::email` and `context::Cron::email` only: `GetDeps` holds the same `Bindings`, and a page or a
     /// Server Island must not send.
     pub(crate) fn email(&self, name: &str) -> Result<SendEmail> {
         self.check(name)?;
         self.env.send_email(name)
     }
 
-    /// Reached through `Deps::queue`, `context::Webhook::queue`, `context::Cron::queue` and `context::Queue::queue` only, for the reason
+    /// Reached through `Deps::queue`, `context::Webhook::queue`, `context::Cron::queue`, `context::IncomingEmail::queue` and `context::Queue::queue` only, for the reason
     /// `email` is: a page or a Server Island must not send.
     pub(crate) fn queue<T>(&self, name: crate::Queue<T>) -> Result<crate::QueueSender<T>> {
         self.check(name.name())?;
@@ -1404,7 +1417,7 @@ impl Deps {
     /// named with its typed constant, so a message of another type than the route's `FromHandler` does not compile.
     /// The message arrives at the route's `from_handler` callback, in the room ([`crate::RoomCall::send`]).
     ///
-    /// Sending is a side effect, so it is here and on `context::Webhook`, `context::Queue` and `context::Cron`, and not on `GetDeps`.
+    /// Sending is a side effect, so it is here and on `context::Webhook`, `context::Queue`, `context::IncomingEmail` and `context::Cron`, and not on `GetDeps`.
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
@@ -1421,7 +1434,7 @@ impl Deps {
     /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
     /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
     ///
-    /// Here, on `context::Webhook`, on `context::Queue` and on `context::Cron` only. What pages, Server Islands and `Api::get` receive has no `email`: a cached page is rendered
+    /// Here, on `context::Webhook`, on `context::Queue`, on `context::IncomingEmail` and on `context::Cron` only. What pages, Server Islands and `Api::get` receive has no `email`: a cached page is rendered
     /// once and served many times, and a GET arrives when someone merely follows a link.
     pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
         self.bindings.email(name.binding_name())
@@ -1435,7 +1448,7 @@ impl Deps {
     ///
     /// What it returns sends that type and no other, as JSON ([`crate::QueueSender`]).
     ///
-    /// Here, on `context::Webhook`, on `context::Cron` and on `context::Queue` only. What pages, Server Islands and `Api::get` receive has
+    /// Here, on `context::Webhook`, on `context::Cron`, on `context::IncomingEmail` and on `context::Queue` only. What pages, Server Islands and `Api::get` receive has
     /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
     /// arrives when someone merely follows a link.
     pub fn queue<T>(&self, name: crate::Queue<T>) -> Result<crate::QueueSender<T>> {
@@ -1804,8 +1817,12 @@ async fn sweep_logins(env: &Env, db: crate::D1) -> Result<()> {
     Ok(())
 }
 
-/// A consumer's answer that a message is not done: Cloudflare delivers it again, up to the queue's `max_retries`, and
-/// then moves it to the dead letter queue when the consumer has one (without one, the message is dropped).
+/// A handler's answer that a message is not done and is to come again.
+///
+/// - From a queue's consumer (`App::consumer`): Cloudflare delivers it again, up to the queue's `max_retries`, and then
+///   moves it to the dead letter queue when the consumer has one (without one, the message is dropped).
+/// - From the handler of incoming email (`App::incoming_email`): Cloudflare answers the sender's server with a temporary
+///   failure, and that server decides whether and when it sends the message again.
 ///
 /// `?` makes one from an error of a binding (`worker::Error`) and from a `Reject`; `Retry::because(…)` makes one with
 /// the site's own reason. The reason goes to the log only.
@@ -1821,6 +1838,13 @@ impl Retry {
 impl From<Error> for Retry {
     fn from(e: Error) -> Self {
         Retry(e.to_string())
+    }
+}
+
+/// The error of `forward` and `reply` on an incoming email, which workers-rs gives as JavaScript's own.
+impl From<worker::js_sys::Error> for Retry {
+    fn from(e: worker::js_sys::Error) -> Self {
+        Error::from(e).into()
     }
 }
 
@@ -1926,6 +1950,49 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
     })
     .await;
     Ok(())
+}
+
+/// The handler of incoming email as the manifest holds it (`App::incoming_email`).
+type IncomingEmailFn = dyn Fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Boxed<std::result::Result<(), Retry>>;
+
+/// A handler of incoming email with what names it: its type as a function pointer, and its address, as [`Registered`]
+/// has them.
+type KnownIncomingEmail = ((std::any::TypeId, usize), &'static IncomingEmailFn);
+
+thread_local! {
+    /// Each handler of incoming email an `App` of this Worker was given, once. An `App` holds a reference to one of
+    /// them, which needs no code to be dropped: a site that receives no email carries nothing of this. A manifest that
+    /// is built on every request finds the handler it had, so the list does not grow with the requests.
+    static INCOMING_EMAIL: std::cell::RefCell<Vec<KnownIncomingEmail>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The entry point of incoming email. Called from the site's `#[event(email)]`, with the message Cloudflare delivers.
+///
+/// Calls the handler of the manifest (`App::incoming_email`) once. When it returns `Ok(())`, the message is accepted.
+/// When it returns `Err`, this returns an error, and Cloudflare answers the sender's server with a temporary failure:
+/// that server may send the message again. The reason goes to the log only. A manifest without a handler is such a
+/// failure too.
+///
+/// The same message can arrive more than once, also after it was accepted: a handler must be safe to run again.
+pub async fn incoming_email(app: impl std::borrow::Borrow<App>, message: worker::ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    incoming_email_inner(app.borrow(), message, env, ctx).await
+}
+
+async fn incoming_email_inner(app: &App, message: worker::ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    let done = match app.core.incoming_email {
+        Some(handle) => {
+            let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
+            let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
+            handle(context::IncomingEmail::new(deps), message).await
+        }
+        None => Err(Retry("the manifest has no App::incoming_email".into())),
+    };
+    done.map_err(|Retry(why)| {
+        // Neither the addresses nor the subject: they are the sender's and the recipient's
+        console_error!("incoming email: a message was not accepted, and its sender may send it again: {why}");
+        // What is thrown says nothing of the reason, whatever becomes of its text outside the Worker
+        Error::RustError("the message was not accepted for now (the reason is in the Worker's log)".into())
+    })
 }
 
 /// Why a form or API refuses a request. Maps to a status code.
@@ -5957,6 +6024,8 @@ pub(crate) struct AppCore {
     shared_r2: Vec<(&'static str, &'static str)>,
     purge_queue: Option<&'static str>,
     cron: Option<CronFn>,
+    /// The handler of incoming email (`App::incoming_email`), one of `INCOMING_EMAIL`
+    incoming_email: Option<&'static IncomingEmailFn>,
     island_timeout: std::time::Duration,
     own_sitemap: bool,
     /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
@@ -6024,7 +6093,7 @@ impl App {
             v.sort_unstable();
             v
         };
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), get_trie: crate::route::RouteTrie::new(), fixed_files, access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_trie: crate::route::RouteTrie::new(), websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), get_trie: crate::route::RouteTrie::new(), fixed_files, access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, incoming_email: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_trie: crate::route::RouteTrie::new(), websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -7252,6 +7321,65 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
+    /// Receives email: `app.incoming_email(inbox::receive)` with
+    /// `async fn receive(ctx: context::IncomingEmail, message: ForwardableEmailMessage) -> Result<(), Retry>`.
+    ///
+    /// The one handler gets every message that Cloudflare delivers to this Worker. Which addresses those are is set at
+    /// Cloudflare, in the routing rules of Email Routing, and `message.to()` says which of them a message was sent to.
+    ///
+    /// `message` is the type of workers-rs as it is: `from()` and `to()` of the envelope, `headers()`, `raw_size()`, and
+    /// the whole message as a stream (`raw_byte_stream()`), which can be read once. What the handler does with it:
+    ///
+    /// - `Ok(())` accepts it.
+    /// - `Err` ([`Retry`]) is a temporary failure: the sender's server may send the message again.
+    /// - `message.set_reject("why")` and then `Ok(())` rejects it for good. The sender is told the reason.
+    ///
+    /// The same message can arrive again, also after it was accepted, and anyone can send one with any sender's address
+    /// written on it: write the handler so that a second run does no harm, and take `from()` as input, not as proof.
+    ///
+    /// ```no_run
+    /// use hermet::{context, App, Retry, R2};
+    /// use worker::{FixedLengthStream, ForwardableEmailMessage};
+    ///
+    /// const INBOX: R2 = R2::binding("INBOX");
+    ///
+    /// async fn receive(ctx: context::IncomingEmail, message: ForwardableEmailMessage) -> Result<(), Retry> {
+    ///     if message.to() != "inbox@example.com" {
+    ///         message.set_reject("There is no such address here");
+    ///         return Ok(());
+    ///     }
+    ///     // The stream goes to R2 as it arrives: the Worker never holds the whole message
+    ///     let raw = FixedLengthStream::wrap(message.raw_byte_stream(), message.raw_size() as u64);
+    ///     ctx.bindings().r2(INBOX)?.put(format!("{}.eml", worker::Date::now().as_millis()), raw).execute().await?;
+    ///     Ok(())
+    /// }
+    ///
+    /// fn add(app: App) -> App {
+    ///     app.incoming_email(receive)
+    /// }
+    /// ```
+    ///
+    /// The handler is a function, or a closure that captures nothing, as a queue's consumer is. The site's
+    /// `#[event(email)]` hands each message to `hermet::incoming_email`. Stops at startup if a second handler is given.
+    pub fn incoming_email<Fut>(mut self, handle: fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut) -> Self
+    where
+        Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
+    {
+        assert!(self.core.incoming_email.is_none(), "App::incoming_email: one handler gets every message (message.to() is the address it was sent to), and a second one was given");
+        let handler = (std::any::TypeId::of::<fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut>(), handle as usize);
+        self.core.incoming_email = Some(INCOMING_EMAIL.with(|all| {
+            let mut all = all.borrow_mut();
+            if let Some((_, known)) = all.iter().find(|(known, _)| *known == handler) {
+                return *known;
+            }
+            // Kept for as long as the isolate lives, once per handler of the site
+            let call: &'static IncomingEmailFn = Box::leak(Box::new(move |ctx, message| Box::pin(handle(ctx, message)) as Boxed<std::result::Result<(), Retry>>));
+            all.push((handler, call));
+            call
+        }));
+        self
+    }
+
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
         let webhook_secrets = self.core.services.iter().flat_map(|s| s.secrets.iter().copied()).collect();
         Bindings { env: env.clone(), shared: self.core.shared.clone(), sessions_kv: self.core.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()), websockets: self.core.websockets }
@@ -7964,7 +8092,7 @@ fn take_find_get_calls() -> usize {
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` on every request.
 ///
-/// Keyed by `build` so that `gate`, `gate_with`, `shared_renderer`, `scheduled`, and `queue` all calling
+/// Keyed by `build` so that `gate`, `gate_with`, `shared_renderer`, `scheduled`, `queue` and `incoming_email` all calling
 /// `hermet::cached_app!(manifest::app)` (or `hermet::cached_app(manifest::app)`) share the same `Rc<App>`
 /// within a single isolate. Route validation panics in `build` run on the first cold-start call.
 ///
@@ -10786,6 +10914,43 @@ mod tests {
         let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer_concurrent(NOTIFY, 6, first_handler);
     }
 
+    async fn receive_first(_ctx: context::IncomingEmail, _message: worker::ForwardableEmailMessage) -> std::result::Result<(), Retry> {
+        Ok(())
+    }
+    async fn receive_second(_ctx: context::IncomingEmail, message: worker::ForwardableEmailMessage) -> std::result::Result<(), Retry> {
+        message.set_reject("no");
+        Ok(())
+    }
+
+    /// The handler of incoming email is the one its own `App` was given, and a manifest built on every request does not
+    /// add one per request
+    #[test]
+    fn an_app_has_the_incoming_email_handler_it_was_given() {
+        assert!(App::new(&GENERATED).core.incoming_email.is_none());
+        let first = || App::new(&GENERATED).incoming_email(receive_first).core.incoming_email.unwrap();
+        let second = || App::new(&GENERATED).incoming_email(receive_second).core.incoming_email.unwrap();
+        // (The handlers capture nothing, so their addresses say nothing: the entries of the list do)
+        let kinds = || INCOMING_EMAIL.with(|all| all.borrow().iter().map(|((kind, _), _)| *kind).collect::<Vec<_>>());
+        first();
+        let one = kinds();
+        second();
+        let both = kinds();
+        assert_eq!((one.len(), both.len()), (1, 2));
+        assert_eq!(both[0], one[0]);
+        assert_ne!(both[0], both[1]);
+        for _ in 0..100 {
+            first();
+            second();
+        }
+        assert_eq!(kinds(), both);
+    }
+
+    #[test]
+    #[should_panic(expected = "App::incoming_email: one handler gets every message")]
+    fn a_second_incoming_email_handler_stops_it() {
+        let _ = App::new(&GENERATED).incoming_email(receive_first).incoming_email(receive_second);
+    }
+
     #[test]
     #[should_panic(expected = "App::consumer_concurrent: concurrency must be at least 1")]
     fn consumer_concurrent_rejects_zero() {
@@ -11218,6 +11383,7 @@ mod tests {
             ctx: Context,
             sctx: ScheduleContext,
             batch: QueueBatch,
+            message: worker::ForwardableEmailMessage,
         ) {
             if false {
                 let _ = gate(app, req, env, ctx);
@@ -11275,7 +11441,19 @@ mod tests {
                 let _ = queue(app_ref, batch, env, ctx);
                 return;
             }
-            let _ = queue(app_rc, batch, env, ctx);
+            if false {
+                let _ = queue(app_rc, batch, env, ctx);
+                return;
+            }
+            if false {
+                let _ = incoming_email(app, message, env, ctx);
+                return;
+            }
+            if false {
+                let _ = incoming_email(app_ref, message, env, ctx);
+                return;
+            }
+            let _ = incoming_email(app_rc, message, env, ctx);
         }
         let _ = check_signatures;
     }
