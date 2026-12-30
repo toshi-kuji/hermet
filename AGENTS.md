@@ -24,6 +24,9 @@ guide's philosophy chapter
 - **Small sites stay small.** A feature is also judged by what it adds to a site
   that leaves it off, from extra setup to the size of the Worker.
 
+These have no fixed order. When they pull in different directions, it depends on
+the case: explain the conflict and the options to the maintainer, who decides.
+
 When you propose or review a change, ask:
 
 - Would the code make sense to someone new to Hermet?
