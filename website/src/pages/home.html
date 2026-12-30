@@ -207,7 +207,7 @@
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); }
 .stack > * { grid-area: 1 / 1; visibility: hidden; }
 .stack > [data-on] { visibility: visible; }
-/* 「共有はキャッシュ」 on one line of a phone: 8 characters between the page's margins */
+/* The first headline on two lines of a phone: about 8 characters each between the page's margins */
 @media (max-width: 400px) {
   .hero h1:lang(ja) { font-size: calc((100vw - 32px) / 8.2); }
 }
