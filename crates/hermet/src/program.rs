@@ -275,8 +275,9 @@ impl ProgramApi {
             Box::pin(async move {
                 let caller = match (&*kind, token) {
                     (Kind::Anyone(caller), _) => Some(caller()),
-                    (_, None) => None,
-                    (Kind::Bearer(caller), Some(token)) => is_one_of(&bindings.env, &names, &token)?.then(caller),
+                    // Without a token too: a secret that is not there is a 500 for every request
+                    (Kind::Bearer(caller), token) => is_one_of(&bindings.env, &names, token.as_ref())?.then(caller),
+                    (Kind::Checked(_), None) => None,
                     (Kind::Checked(check), Some(token)) => check(context::CallerCheck::new(bindings), token).await?,
                 };
                 Ok(caller.map(|caller| -> Admitted { Box::new(move |deps, headers, body| Box::pin(handle(context::ProgramApi::new(deps, headers, caller), body))) }))
@@ -296,7 +297,7 @@ impl ProgramApi {
 
     pub(crate) fn into_route(self) -> ServiceRoute {
         let (pattern, secrets, api) = (self.pattern.clone(), self.secrets.clone(), Rc::new(self));
-        ServiceRoute { pattern, secrets, run: Box::new(move |call| { let api = api.clone(); Box::pin(async move { run(&api, call).await }) }) }
+        ServiceRoute { pattern, secrets, bare: true, run: Box::new(move |call| { let api = api.clone(); Box::pin(async move { run(&api, call).await }) }) }
     }
 
     /// The request headers the handler reads, with `ctx.header("x-request-id")`. Headers that carry a credential
@@ -380,14 +381,17 @@ fn from_browser(sec_fetch_site: Option<&str>, origin: Option<&str>, self_origin:
 
 /// Whether the token is one of these secrets. The first is required, so a new one that was forgotten is not hidden by the
 /// old one that still works (as for a webhook).
-fn is_one_of(env: &Env, names: &[&'static str], token: &BearerToken) -> std::result::Result<bool, Reject> {
-    let read = |name: &str| env.secret(name).ok().map(|s| s.to_string()).filter(|s| !s.is_empty());
-    let first = read(names[0]).ok_or_else(|| Reject::Internal(worker::Error::RustError(format!("the secret {} of Callers::bearer is not configured", names[0]))))?;
-    let mut right = token.is(&first);
-    for name in &names[1..] {
-        right |= read(name).is_some_and(|secret| token.is(&secret));
-    }
-    Ok(right)
+fn is_one_of(env: &Env, names: &[&'static str], token: Option<&BearerToken>) -> std::result::Result<bool, Reject> {
+    let secrets = names.iter().map(|name| env.secret(name).ok().map(|s| s.to_string()));
+    matches_secret(secrets, token).ok_or_else(|| Reject::Internal(worker::Error::RustError(format!("the secret {} of Callers::bearer is not configured", names[0]))))
+}
+
+/// `None` when the first secret is not there or is empty, whatever the request sent.
+fn matches_secret(secrets: impl Iterator<Item = Option<String>>, token: Option<&BearerToken>) -> Option<bool> {
+    let mut secrets = secrets.map(|secret| secret.filter(|s| !s.is_empty()));
+    let first = secrets.next()??;
+    let Some(token) = token else { return Some(false) };
+    Some(secrets.flatten().fold(token.is(&first), |right, secret| right | token.is(&secret)))
 }
 
 /// A status code without a body, with the headers every answer of the Gate has.
@@ -484,6 +488,20 @@ async fn run(api: &ProgramApi, call: ServiceCall) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_secret_is_needed_whatever_was_sent() {
+        let sent = BearerToken("old".into());
+        let answer = |secrets: &[Option<&str>], token| matches_secret(secrets.iter().map(|s| s.map(String::from)), token);
+        for first in [None, Some("")] {
+            assert_eq!(answer(&[first, Some("old")], None), None);
+            assert_eq!(answer(&[first, Some("old")], Some(&sent)), None);
+        }
+        assert_eq!(answer(&[Some("new"), Some("old")], None), Some(false));
+        assert_eq!(answer(&[Some("new"), Some("old")], Some(&sent)), Some(true));
+        assert_eq!(answer(&[Some("new"), None], Some(&sent)), Some(false));
+        assert_eq!(answer(&[Some("new"), Some("")], Some(&sent)), Some(false));
+    }
 
     #[test]
     fn the_token_of_an_authorization_header() {

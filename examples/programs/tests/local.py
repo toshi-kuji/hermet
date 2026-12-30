@@ -58,8 +58,8 @@ check("a preflight is not answered", (status, headers.get("access-control-allow-
 
 # The method, the type, the size
 bare("PUT", call("/api/jobs", method="PUT", token=ANN), 405, allow="POST")
-status, headers, _ = call("/api/jobs", None or b"", "GET", token=ANN)
-check("GET", (status, headers.get("allow")), (405, "POST"))
+for method in ("GET", "HEAD"):
+    bare(method, call("/api/jobs", b"", method, token=ANN), 405, allow="POST")
 bare("a type that is not JSON", call("/api/jobs", token=ANN, content_type="text/plain"), 415)
 bare("no type", call("/api/jobs", token=ANN, content_type=None), 415)
 
