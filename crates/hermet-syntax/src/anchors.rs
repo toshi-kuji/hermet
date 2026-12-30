@@ -113,7 +113,7 @@ fn content_id(id: &str) -> String {
 }
 
 /// `%E7%AF%80` as the characters it stands for. `None` when what the bytes give is not text (UTF-8).
-pub(crate) fn percent_decoded(s: &str) -> Option<String> {
+fn percent_decoded(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

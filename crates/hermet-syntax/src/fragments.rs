@@ -4,6 +4,10 @@
 //! files (rendered on request), to another site, to a file that is not HTML, or to an address `_redirects` sends
 //! elsewhere, and the links of a page with a `<base href>`. An element that a script adds after the page loads is not in
 //! the finished HTML, so a link to it is reported: that is why this is a warning and does not stop the build.
+//!
+//! The contents of a `<template>` are not in the document: no `id` in it is found, and no link in it can be followed. In
+//! a declarative shadow root (`<template shadowrootmode>`) the links can be, and lead to the document's `id`s, not to
+//! those of the shadow root.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -11,8 +15,8 @@ use std::{
 };
 
 use crate::{
-    anchors::{page_named, percent_decoded},
-    prerender::{percent_decode, redirect_sources, resolve, scan_core},
+    anchors::page_named,
+    prerender::{has_unread_ref, percent_decode, redirect_sources, resolve, scan_tags, ScannedElement, Tag},
 };
 
 /// What the check needs of one finished page ([`page_anchors`]).
@@ -20,6 +24,8 @@ use crate::{
 pub struct PageAnchors {
     /// Each `id`, and each `name` of an `<a>`, which a browser looks for as well
     ids: HashSet<String>,
+    /// One of them has a character reference that is not decoded here: which `id` it is, is not known
+    unread_id: bool,
     links: Vec<Link>,
 }
 
@@ -29,6 +35,7 @@ struct Link {
     href: String,
     /// The path it leads to, from the root and percent-decoded (`/b/`). `None`: the page it is on
     path: Option<String>,
+    /// As in the URL ([`serialized`])
     fragment: String,
 }
 
@@ -66,43 +73,98 @@ impl MissingFragment {
     }
 }
 
+/// A fragment as a browser writes it into the URL: characters outside ASCII and a few others percent-encoded, and a
+/// percent escape that is there already kept.
+fn serialized(fragment: &str) -> String {
+    let mut out = String::with_capacity(fragment.len());
+    for byte in fragment.bytes() {
+        if matches!(byte, 0x21..=0x7e) && !b"\"<>`".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The text a serialized fragment stands for. Bytes that are not UTF-8 become U+FFFD, as in a browser.
+fn decoded(fragment: &str) -> String {
+    let b = fragment.as_bytes();
+    let hex = |at: usize| b.get(at).and_then(|c| (*c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The fragment of a link that needs an element to scroll to. `None` for the others: an empty one, `top`, and a text
 /// fragment (`:~:text=…`; in `x:~:text=…` it is `x`).
 fn needs_element(fragment: &str) -> Option<&str> {
     let name = fragment.split(":~:").next().unwrap_or("");
-    let top = percent_decoded(name).is_some_and(|name| name.eq_ignore_ascii_case("top"));
+    let top = decoded(name).eq_ignore_ascii_case("top");
     (!name.is_empty() && !top).then_some(name)
+}
+
+/// The value of an attribute as written, without its character references decoded.
+fn raw_attr<'a>(el: &ScannedElement<'a>, name: &str) -> Option<&'a str> {
+    el.raw_attrs().find(|(written, _)| written.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+}
+
+/// The link of an `<a>` or `<area>` on the page at `url`, when it has a fragment to check.
+fn link(url: &str, el: &ScannedElement<'_>) -> Option<Link> {
+    let href = el.attr("href").filter(|_| !raw_attr(el, "href").is_some_and(has_unread_ref))?;
+    // A browser drops the whitespace around a URL, and the tabs and line breaks in it
+    let clean: String = href.trim_matches(|c: char| c == ' ' || c.is_ascii_control()).chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let (before, fragment) = clean.split_once('#')?;
+    let fragment = serialized(needs_element(fragment)?);
+    // "#x" and "?q#x" are links to this page
+    let path = if before.is_empty() || before.starts_with('?') { None } else { Some(format!("/{}", resolve(url, before)?)) };
+    Some(Link { path, fragment, href: href.into_owned() })
 }
 
 /// Reads the finished HTML of the page served at `url`.
 pub fn page_anchors(url: &str, html: &str) -> PageAnchors {
     let mut page = PageAnchors::default();
     let mut base = false;
-    let _ = scan_core(html, None, |el| {
-        let is = |name: &str| el.name.eq_ignore_ascii_case(name);
-        page.ids.extend(el.attr("id").map(String::from));
-        if is("a") {
-            page.ids.extend(el.attr("name").map(String::from));
-        }
-        base |= is("base") && el.has_attr("href");
-        if !(is("a") || is("area")) {
-            return ControlFlow::<()>::Continue(());
-        }
-        let Some(href) = el.attr("href") else { return ControlFlow::Continue(()) };
-        // A browser drops the whitespace around a URL, and the tabs and line breaks in it
-        let clean: String = href.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()).chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-        let Some((before, fragment)) = clean.split_once('#') else { return ControlFlow::Continue(()) };
-        let Some(fragment) = needs_element(fragment) else { return ControlFlow::Continue(()) };
-        // "#x" and "?q#x" are links to this page
-        let path = if before.is_empty() || before.starts_with('?') {
-            None
-        } else {
-            match resolve(url, before) {
-                Some(rel) => Some(format!("/{rel}")),
-                None => return ControlFlow::Continue(()),
+    // The <template>s that are open: whether each is a declarative shadow root
+    let mut templates: Vec<bool> = Vec::new();
+    let _ = scan_tags(html, None, |tag| {
+        let el = match tag {
+            Tag::Start(el) => el,
+            Tag::End(name) => {
+                if name.eq_ignore_ascii_case("template") {
+                    templates.pop();
+                }
+                return ControlFlow::<()>::Continue(());
             }
         };
-        page.links.push(Link { fragment: fragment.to_string(), path, href: href.into_owned() });
+        let is = |name: &str| el.name.eq_ignore_ascii_case(name);
+        if templates.is_empty() {
+            for name in ["id", "name"].into_iter().filter(|name| *name == "id" || is("a")) {
+                if let Some(value) = el.attr(name) {
+                    page.ids.insert(value.into_owned());
+                    page.unread_id |= raw_attr(&el, name).is_some_and(has_unread_ref);
+                }
+            }
+            base |= is("base") && el.has_attr("href");
+        }
+        if (is("a") || is("area")) && templates.iter().all(|shadow| *shadow) {
+            page.links.extend(link(url, &el));
+        }
+        if is("template") {
+            templates.push(el.attr("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("open") || mode.eq_ignore_ascii_case("closed")));
+        }
         ControlFlow::Continue(())
     });
     if base {
@@ -124,18 +186,18 @@ pub fn missing_fragments(pages: &BTreeMap<String, PageAnchors>, is_file: &dyn Fn
     let mut index: HashMap<(&str, Option<String>), usize> = HashMap::new();
     for (url, page) in pages {
         for link in &page.links {
-            let (ids, target) = match &link.path {
-                None => (&page.ids, None),
+            let (linked, target) = match &link.path {
+                None => (page, None),
                 Some(path) => {
                     if is_file(&path[1..]) || is_redirected(path) {
                         continue;
                     }
                     let Some(target) = page_named(path, &|url| pages.contains_key(url)).filter(|target| !is_redirected(target)) else { continue };
-                    (&pages[&target].ids, Some(target))
+                    (&pages[&target], Some(target))
                 }
             };
-            // As a browser compares it: as written, then percent-decoded
-            if ids.contains(&link.fragment) || percent_decoded(&link.fragment).is_some_and(|name| ids.contains(&name)) {
+            // As a browser compares it: as it is in the URL, then percent-decoded
+            if linked.unread_id || linked.ids.contains(&link.fragment) || linked.ids.contains(&decoded(&link.fragment)) {
                 continue;
             }
             let at = *index.entry((&link.href, target.clone())).or_insert_with(|| {
@@ -201,6 +263,33 @@ mod tests {
         assert_eq!(reported(&there, &[("/b/", B)]), [""; 0]);
         // Case matters, except in top
         assert_eq!(reported(&["/b/#X", "/b/#%E7%AF%80"], &[("/b/", B)]), ["/b/#X", "/b/#%E7%AF%80"]);
+    }
+
+    #[test]
+    fn a_fragment_outside_ascii_reaches_an_id_that_is_percent_encoded() {
+        let list = [("/b/", "<p id=\"%E7%AF%80\"></p><p id=\"a%20b\"></p><p id=\"\u{fffd}\"></p>")];
+        assert_eq!(reported(&["/b/#節", "/b/#%E7%AF%80", "/b/#a b", "/b/#%FF"], &list), [""; 0]);
+        assert_eq!(reported(&["/b/#%e7%af%80", "/b/#項"], &list), ["/b/#%e7%af%80", "/b/#項"]);
+    }
+
+    #[test]
+    fn a_character_reference_that_is_not_decoded_here_is_not_guessed_at() {
+        // In the link. A query with & is read, and written with &amp; it is the same link
+        assert_eq!(reported(&["#caf&eacute;", "#caf&eacute", "/b&sol;#gone"], &[("/b/", B)]), [""; 0]);
+        assert_eq!(reported(&["/b/?a=1&b=2#gone", "/b/?a=1&amp;b=2#gone", "#&#103;one"], &[("/b/", B)]), ["/b/?a=1&b=2#gone", "#gone"]);
+        // In an id of the linked page
+        assert_eq!(reported(&["/c/#café", "/b/#gone"], &[("/b/", B), ("/c/", "<p id=\"caf&eacute;\"></p>")]), ["/b/#gone"]);
+    }
+
+    #[test]
+    fn the_contents_of_a_template_are_not_in_the_document() {
+        let of = |html: &str| missing_fragments(&site(&[("/a/", html)]), &|_| false, "").into_iter().map(|link| link.href).collect::<Vec<_>>();
+        assert_eq!(of("<a href=\"#t\">1</a><template><p id=\"t\">d</p><a name=\"t\"></a><a href=\"#q\">2</a></template>"), ["#t"]);
+        // Nested, after the end, the id of the template itself, and a <base> in it
+        assert_eq!(of("<a href=\"#t\">1</a><template id=\"own\"><template></template><base href=\"/c/\"><p id=\"t\"></p></TEMPLATE ><p id=\"after\"></p><a href=\"#own\">2</a><a href=\"#after\">3</a>"), ["#t"]);
+        // A shadow root: its links can be followed, its ids are not found, and a <template> in it is one as above
+        let shadow = "<x-a><template shadowrootmode=\"OPEN\"><p id=\"s\"></p><a href=\"#s\">1</a><a href=\"#p\">2</a><template><a href=\"#q\">3</a></template></template></x-a><p id=\"p\"></p>";
+        assert_eq!(of(shadow), ["#s"]);
     }
 
     #[test]

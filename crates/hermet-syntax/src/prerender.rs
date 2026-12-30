@@ -1855,10 +1855,29 @@ fn next_attr<'a>(html: &'a str, j: &mut usize) -> Option<(&'a str, &'a str)> {
     Some((aname, value))
 }
 
-pub(crate) fn scan_core<'a, B>(
+/// A tag [`scan_tags`] reads.
+pub(crate) enum Tag<'a> {
+    Start(ScannedElement<'a>),
+    /// The name of an end tag, as written. Not given for the end tag of an element whose content is text (`</script>`)
+    End(&'a str),
+}
+
+fn scan_core<'a, B>(
     html: &'a str,
     filter: Option<&[&str]>,
     mut visit: impl FnMut(ScannedElement<'a>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    scan_tags(html, filter, |tag| match tag {
+        Tag::Start(el) => visit(el),
+        Tag::End(_) => ControlFlow::Continue(()),
+    })
+}
+
+/// The start tags of `html` (with `filter`, those of the names in it) and every end tag, in the order they are written.
+pub(crate) fn scan_tags<'a, B>(
+    html: &'a str,
+    filter: Option<&[&str]>,
+    mut visit: impl FnMut(Tag<'a>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     let b = html.as_bytes();
     let mut i = 0;
@@ -1879,6 +1898,12 @@ pub(crate) fn scan_core<'a, B>(
         if rest.starts_with("<!") || rest.starts_with("<?") || rest.starts_with("</") {
             // Doctype, processing instruction (browsers read it as a comment), end tag: skip to >
             i = rest.find('>').map(|e| at + e + 1).unwrap_or(html.len());
+            if b.get(at + 1) == Some(&b'/') {
+                let name = html[at + 2..i].split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r' | '/' | '>')).next().unwrap_or("");
+                if let ControlFlow::Break(val) = visit(Tag::End(name)) {
+                    return ControlFlow::Break(val);
+                }
+            }
             continue;
         }
         if !b.get(at + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -1914,7 +1939,7 @@ pub(crate) fn scan_core<'a, B>(
                 raw_attrs: &html[attrs_start..attrs_end],
                 content,
             };
-            if let ControlFlow::Break(val) = visit(el) {
+            if let ControlFlow::Break(val) = visit(Tag::Start(el)) {
                 return ControlFlow::Break(val);
             }
         }
@@ -1959,6 +1984,17 @@ pub(crate) fn decode_refs_cow(v: &str) -> Cow<'_, str> {
         return Cow::Borrowed(v);
     }
     Cow::Owned(decode_refs_alloc(v))
+}
+
+/// Whether an attribute value may hold a character reference that [`decode_refs`] leaves as written and a browser
+/// decodes: a name it does not know (`&eacute;`), or one without its `;`. `&b=` in a query is not one.
+pub(crate) fn has_unread_ref(v: &str) -> bool {
+    v.match_indices('&').any(|(at, _)| {
+        let tail = &v[at + 1..];
+        let len = tail.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'#').count();
+        let next = tail.as_bytes().get(len);
+        len > 0 && next != Some(&b'=') && (next != Some(&b';') || decode_refs(&v[at..at + len + 2]).starts_with('&') && &tail[..len] != "amp")
+    })
 }
 
 /// Decodes character references in attribute values (numeric ones and commonly used named ones). Unknown names are left as is.
