@@ -337,8 +337,11 @@ impl Markup {
             return Markup::empty();
         };
         let cap = first.__hermet_size_hint().saturating_mul(iter.size_hint().0.saturating_add(1));
-        let mut out = String::with_capacity(cap);
+        // One large Markup followed by many small ones can overestimate the
+        // output by orders of magnitude. Bound only the speculative reservation.
+        let mut out = String::with_capacity(cap.min(64 * 1024));
         first.__hermet_render(&mut out);
+        drop(first);
         for item in iter {
             item.__hermet_render(&mut out);
         }
@@ -791,6 +794,12 @@ mod tests {
         let each = Markup::each(&items).into_html();
         assert_eq!(each, "abc");
         assert!(each.capacity() >= 64 * 3);
+
+        let large = Markup("x".repeat(8192));
+        let items = std::iter::once(large).chain((0..1023).map(|_| Markup::empty()));
+        let uneven = Markup::each(items).into_html();
+        assert_eq!(uneven.len(), 8192);
+        assert!(uneven.capacity() <= 64 * 1024);
     }
 
     #[test]
