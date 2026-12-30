@@ -136,6 +136,12 @@ pub(crate) fn config_from(manifest: &crate::SiteManifest) -> Result<Config, Stri
     Ok(Config { build: list("build")?.unwrap_or_else(|| vec!["worker-build".into(), "--release".into()]), assemble: list("assemble")?, native })
 }
 
+/// Whether the site names its own build command (`[package.metadata.hermet.prerender] build`). `hermet dev` starts that
+/// one as it is; a site that names none is built for development there ([`generate_development`]).
+pub fn names_build(root: &Path) -> Result<bool, String> {
+    Ok(matches!(crate::SiteManifest::load(root).setting("prerender")?, Some(toml::Value::Table(t)) if t.contains_key("build")))
+}
+
 /// What a site that chose static generation (`Build::prerender()`) and named no render package is told: where to write
 /// what. `hermet check` reports it as `site.prerender_native_missing`, and generation stops with it before anything runs.
 pub fn native_missing() -> String {
@@ -158,7 +164,14 @@ pub fn native_missing() -> String {
 /// `worker_build`: the executable the caller already checked with [`crate::verify_worker_build`], started in place of the
 /// first word of the build command when that is worker-build (so what was checked is what runs; used by `hermet deploy`).
 pub fn generate_resolved(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
-    generate_inner(root, opts, worker_build, resolved)
+    generate_inner(root, opts, worker_build, resolved, false)
+}
+
+/// [`generate_resolved`] for `hermet dev`: a site that names no build command is built with `worker-build --dev`, which
+/// leaves out the optimization (Issue #565). Everything else is the same. The Worker it makes is not one to deploy: the
+/// caller's build record says so.
+pub fn generate_development(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
+    generate_inner(root, opts, worker_build, resolved, true)
 }
 
 /// The mode a resolved environment is the configuration of.
@@ -166,13 +179,16 @@ fn mode_of(resolved: &crate::target::Resolved) -> &str {
     resolved.env.as_deref().unwrap_or("default")
 }
 
-fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
+fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved, development: bool) -> Result<Outcome, Vec<Failure>> {
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // Make the site path absolute first. Child processes (build, render, assemble) are started with the site as their working directory
     // and are also given paths such as the temporary directory, so a relative path would point to a doubled location from the child
     // (2026-11-22, fixed in review. Passing a path relative to the caller's working directory failed at the render step)
     let root = &std::path::absolute(root).map_err(|e| at(Step::Config)(format!("cannot make {} absolute: {e}", root.display())))?;
-    let cfg = config(root).map_err(at(Step::Config))?;
+    let mut cfg = config(root).map_err(at(Step::Config))?;
+    if development && !names_build(root).map_err(at(Step::Config))? {
+        cfg.build = vec!["worker-build".into(), "--dev".into()];
+    }
     let Some(native) = cfg.native.clone() else {
         return Err(at(Step::Config)(native_missing()));
     };
@@ -1512,6 +1528,35 @@ mod tests {
         write(&out.join("_headers"), &h);
         assert_eq!(reflect(&out, &public).unwrap().html, 3);
         assert!(public.join("notes.html").is_file());
+    }
+
+    /// For development, a site that names no build command gets worker-build --dev; one that names its own has it run as it is.
+    #[test]
+    #[cfg(unix)]
+    fn development_replaces_only_the_default_build() {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let progress = |line: &str| lines.borrow_mut().push(line.to_string());
+        let opts = Options { progress: &progress };
+        // Stands for the verified worker-build: says what it was given and stops
+        let bin = tmp("development-bin").join("worker-build");
+        write(&bin, "#!/bin/sh\nprintf %s \"$*\" > given\nexit 3\n");
+        fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        for (build, development, given) in [
+            (None, true, "--dev"),
+            (None, false, "--release"),
+            (Some(r#"["worker-build", "--release", "--features", "x"]"#), true, "--release --features x"),
+        ] {
+            let site = previous_site("development", build.unwrap_or(r#"["x"]"#));
+            if build.is_none() {
+                let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+                write(&site.join("Cargo.toml"), &toml.lines().filter(|l| !l.starts_with("build = ")).map(|l| format!("{l}\n")).collect::<String>());
+            }
+            assert_eq!(names_build(&site), Ok(build.is_some()));
+            let run = if development { generate_development } else { generate_resolved };
+            run(&site, &opts, Some(&bin), &resolved_dev()).unwrap_err();
+            assert_eq!(fs::read_to_string(site.join("given")).unwrap(), given);
+            assert!(lines.borrow().contains(&format!("1. worker-build {given}")), "{lines:?}");
+        }
     }
 
     #[test]

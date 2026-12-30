@@ -82,7 +82,8 @@ fn setup_site(tag: &str) -> (TempDir, PathBuf, PathBuf, std::ffi::OsString) {
         "#!/bin/sh
 if [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi
 ver=$(cat src/version.txt)
-mkdir -p build
+mkdir -p build .hermet
+echo \"$*\" >> .hermet/worker-build-args
 printf 'import \"./index_bg.wasm\";\\nexport default {}; // %s\\n' \"$ver\" > build/index.js
 printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' > build/index_bg.wasm
 ",
@@ -260,7 +261,7 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
             .unwrap(),
     ));
 
-    // 1. Clean initial startup: standalone check before the serving process, valid v2 build record
+    // 1. Clean initial startup: standalone check before the serving process, valid development build record (version 3)
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Watching ", Duration::from_secs(30));
     assert!(text.contains("Manifest: complete"), "{text}");
     assert!(text.contains("Ready:"), "{text}");
@@ -270,7 +271,7 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     assert_eq!(events, ["check", "ready"], "expected a standalone check before /ready: {events:?}");
     let record_file = site.join(".hermet/build-record.json");
     let record_text = fs::read_to_string(&record_file).unwrap();
-    assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
+    assert!(record_text.starts_with("{\"version\":3,"), "{record_text}");
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v1"), "{status} {body}");
 
@@ -288,12 +289,12 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     assert_eq!(fs::read_to_string(state).unwrap(), "keep");
 
     // 2. Unchanged watch rebuild (Launched::Same): edit src/lib.rs (does not change worker-build output)
-    //    -> 0 additional workerd spawns, valid v2 build record refreshed
+    //    -> 0 additional workerd spawns, valid development build record (version 3) refreshed
     fs::write(site.join("src/lib.rs"), "// comment edit only\n").unwrap();
     let text = wait_for_log(&dev_log, cli.0.as_mut().unwrap(), "Built: the same as what is served now", Duration::from_secs(30));
     assert_eq!(fs::read_to_string(&spawn_log).unwrap_or_default().lines().count(), 2, "unchanged rebuild must spawn 0 extra workerd:\n{text}");
     let record_text = fs::read_to_string(&record_file).unwrap();
-    assert!(record_text.starts_with("{\"version\":2,"), "build record must remain valid v2 after Launched::Same: {record_text}");
+    assert!(record_text.starts_with("{\"version\":3,"), "build record must remain valid after Launched::Same: {record_text}");
 
     // 3. Watch rebuild with panicking manifest: change src/version.txt to v2 and enable manifest-panics
     //    -> prints error [build.manifest], leaves NO build-record.json, keeps the original v1 server
@@ -310,6 +311,55 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v1"), "original server should serve v1, got {status} {body}");
     assert!(site.join(".hermet/dev/default/admin.json").is_file(), "admin.json should still exist");
+}
+
+/// hermet dev builds for development, and a deploy does not take that build (Issue #565): not while its record matches
+/// what is in place, and not until hermet build has made one to deploy. hermet dev --no-build takes both.
+#[test]
+fn a_development_build_is_served_and_not_deployed() {
+    let (root, site, fake_workerd, path_env) = setup_site("development");
+    let hermet = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        // A closed port in place of Cloudflare's API: a deploy that got that far would say it could not connect
+        command.args(args).current_dir(&site).env("PATH", &path_env).env("HERMET_WORKERD_BIN", &fake_workerd);
+        command.env("CLOUDFLARE_API_TOKEN", "test").env("CLOUDFLARE_ACCOUNT_ID", "0123456789abcdef0123456789abcdef").env("HERMET_TEST_API_BASE", "http://127.0.0.1:9");
+        command
+    };
+    let served = |name: &str, args: &[&str]| {
+        let log = root.0.join(name);
+        let out = fs::File::create(&log).unwrap();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+        let mut cli = ChildGuard(Some(hermet(&[&["dev", "--port", &port], args].concat()).stderr(out.try_clone().unwrap()).stdout(out).spawn().unwrap()));
+        let text = wait_for_log(&log, cli.0.as_mut().unwrap(), "  Storage:", Duration::from_secs(30));
+        let child = cli.0.as_mut().unwrap();
+        assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+        assert!(child.wait().unwrap().success());
+        text
+    };
+    let built_with = || fs::read_to_string(site.join(".hermet/worker-build-args")).unwrap().lines().last().unwrap().to_string();
+    let deploy = || {
+        let out = hermet(&["deploy", "--no-build"]).output().unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let text = served("dev.log", &["--no-watch"]);
+    assert_eq!(built_with(), "--dev");
+    assert!(text.contains("Development build: the Worker is not optimized"), "{text}");
+    let refused = deploy();
+    assert!(refused.contains("a development build of hermet dev") && refused.contains("No Cloudflare API was called") && refused.contains("hermet build --mode default"), "{refused}");
+    // Serving it again does not make it one to deploy
+    let text = served("dev-no-build.log", &["--no-build"]);
+    assert!(text.contains("Development build: the Worker is not optimized"), "{text}");
+    assert!(deploy().contains("a development build of hermet dev"));
+
+    let build = hermet(&["build"]).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stdout));
+    assert_eq!(built_with(), "--release");
+    let text = served("built.log", &["--no-build"]);
+    assert!(!text.contains("Development build"), "{text}");
+    let sent = deploy();
+    assert!(!sent.contains("a development build") && !sent.contains("No Cloudflare API was called"), "{sent}");
 }
 
 #[test]
@@ -400,7 +450,7 @@ fn dev_watch_failed_record_write_recovers_and_next_rebuild_succeeds() {
     let (status, body) = http_get(port, "/").unwrap();
     assert!(status.contains("200") && body.contains("// v3"), "next rebuild should serve v3: {status} {body}");
     let record_text = fs::read_to_string(&record_file).unwrap();
-    assert!(record_text.starts_with("{\"version\":2,"), "{record_text}");
+    assert!(record_text.starts_with("{\"version\":3,"), "{record_text}");
 }
 
 #[test]

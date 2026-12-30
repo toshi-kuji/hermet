@@ -197,8 +197,8 @@ Wrangler rebuilds with the hermet build --mode <name> written in that file."#;
 const DEV: &str = r#"Usage: hermet dev [options]
        hermet dev d1|kv|r2|cron|queue ...
 
-Build one mode as hermet build does and serve it on this machine with workerd
-alone, at http://127.0.0.1:8787: no Node.js, no Wrangler, nothing sent to
+Build one mode for development and serve it on this machine with workerd alone,
+at http://127.0.0.1:8787: no Node.js, no Wrangler, nothing sent to
 Cloudflare. While it runs, hermet dev d1, kv, r2, cron and queue work with its
 local data (hermet dev d1 --help).
 
@@ -214,6 +214,11 @@ Options:
   --access-email <address>  Let every request in as this person where
                             cloudflare_access is required
   --dir <folder>            Site folder (default: the current folder)
+
+Build: the checks and steps of hermet build, with a Worker that is not optimized
+(worker-build --dev), which hermet deploy --no-build does not take. To run the
+Worker a deploy sends: hermet build, then hermet dev --no-build. A build command
+the site names in Cargo.toml is run as it is.
 
 Changes: a change in the site folder (or under a --watch path) is built. The
 version from before answers meanwhile, a build that passes is served in its

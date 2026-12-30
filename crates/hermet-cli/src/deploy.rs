@@ -61,7 +61,7 @@ use crate::{
     manifest_check,
     json::Json,
     print_text,
-    record::{self, Record},
+    record::{self, Facts, Record},
     token::TokenInput,
     Args,
 };
@@ -236,15 +236,32 @@ fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
 /// Said when a command stops before it has called Cloudflare.
 pub(crate) const NO_API: &str = "No Cloudflare API was called";
 
+/// Whether `hermet dev` builds this site for development (`worker-build --dev`, not optimized; Issue #565): yes, except
+/// a site with static generation that names its own build command in Cargo.toml, which is run as it is.
+fn builds_for_development(dir: &Path, me: &Resolved) -> Result<bool, String> {
+    Ok(match target::build_command(&me.table)? {
+        Build::WorkerBuild(_) => true,
+        Build::Prerender => !prerender::names_build(dir)?,
+    })
+}
+
+/// The build command of `cloudflare.rs` for development: `--dev` in place of `--release`, with the same features.
+fn development_command(argv: Vec<String>) -> Vec<String> {
+    let mut argv: Vec<String> = argv.into_iter().filter(|a| a != "--release").collect();
+    argv.insert(1, "--dev".to_string());
+    argv
+}
+
 /// Runs the site's build: worker-build, or static generation. `false` if it failed (the reason is printed, ending with `stopped`).
 /// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
-fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, stopped: &str) -> Result<bool, String> {
+/// `development`: Hermet's own build command is run with `--dev` ([`builds_for_development`] says when; `hermet dev` only).
+fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, development: bool, stopped: &str) -> Result<bool, String> {
     match target::build_command(&me.table)? {
         // Build: run worker-build and its arguments without a shell
         Build::WorkerBuild(argv) => {
+            let mut argv = if development { development_command(argv) } else { argv };
             println!("Build: {}", argv.join(" "));
             // Run the same executable (absolute path) whose version and origin the checks (guard) looked at. Do not look it up again
-            let mut argv = argv.clone();
             match worker_build {
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
                 None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
@@ -263,7 +280,8 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
             // Pass on the worker-build (the one the site's generation settings point to) whose version and origin the checks (guard) looked at
             let opts = prerender::Options { progress: &progress };
             // Generation works from the resolved environment the checks ran on and starts the build and the rendering with its mode
-            let result = prerender::generate_resolved(dir, &opts, worker_build, me);
+            let generate = if development { prerender::generate_development } else { prerender::generate_resolved };
+            let result = generate(dir, &opts, worker_build, me);
             if let Err(failures) = result {
                 println!("Failed: static generation. The new HTML and _headers were not applied. {stopped}");
                 for f in &failures {
@@ -447,7 +465,7 @@ fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str)
 /// One mode's build, read from the site folder, for `hermet dev`.
 pub(crate) struct Built {
     /// Kept by the live server to recognize the exact build that passed the manifest check.
-    pub(crate) record: (Record, bool),
+    pub(crate) record: (Record, Facts),
     pub(crate) me: Resolved,
     pub(crate) mode: String,
     /// The Worker's files by module name, with their contents
@@ -458,14 +476,15 @@ pub(crate) struct Built {
     pub(crate) public: Option<(Vec<assets::Entry>, Option<String>, Option<String>)>,
 }
 
-/// What `hermet dev` runs: the output of `hermet build` for the mode. Without `no_build` it is built here exactly as
-/// `hermet build` does (same checks, same build, the record written); with it, the build in place is read and must be
-/// one build's output for this mode and configuration (the build record, as for `hermet deploy --no-build`).
+/// What `hermet dev` runs. Without `no_build` it is built here as `hermet build` does (same checks, same steps, the record
+/// written), but for development ([`builds_for_development`]): the Worker is not optimized, and the record says so, which
+/// keeps `hermet deploy --no-build` from sending it. With `no_build`, the build in place is read, of either kind, and must
+/// be one build's output for this mode and configuration (the build record, as for `hermet deploy --no-build`).
 /// `None` if something stopped it (the reason is printed).
 ///
 /// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
-pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&(Record, bool)>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
+pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&(Record, Facts)>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
     let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, true, STOPPED)? else {
         return Ok(None);
@@ -474,9 +493,10 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         println!("Failed: {why}. {STOPPED}");
         return Ok(None);
     }
+    let development = !no_build && builds_for_development(dir, &me)?;
     if !no_build {
         record::remove(dir)?;
-        if !run_build(dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+        if !run_build(dir, &me, worker_build.as_deref(), &mode, development, STOPPED)? {
             return Ok(None);
         }
     }
@@ -484,9 +504,9 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         return Ok(None);
     };
     let record = found.record(&mode, &me);
-    let sessions = if no_build {
-        match record.check(dir) {
-            Ok(sessions) => sessions,
+    let facts = if no_build {
+        match record.check_for_dev(dir) {
+            Ok(facts) => facts,
             Err(why) => {
                 println!("Failed: {why}. {STOPPED}");
                 println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
@@ -497,17 +517,18 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         // The server still serves its own snapshot. Check any changed build in a separate
         // workerd before replacing it, even when the previous on-disk record was removed.
         let sessions = match live {
-            Some((previous, sessions)) if previous == &record => *sessions,
+            Some((previous, facts)) if previous == &record => facts.sessions,
             _ => {
                 let Some(sessions) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
                 sessions
             }
         };
-        record.write(dir, sessions)?;
-        sessions
+        let facts = Facts { sessions, development };
+        record.write(dir, facts)?;
+        facts
     };
     let Artifacts { public, modules, main_module } = found;
-    Ok(Some(Built { me, mode, modules, main_module, public, record: (record, sessions) }))
+    Ok(Some(Built { me, mode, modules, main_module, public, record: (record, facts) }))
 }
 
 /// `hermet build [--mode <name>]`: builds a site configured in Rust for one mode, without a Cloudflare token and without
@@ -525,7 +546,7 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     };
     // From here until the record is written again, what is in the site folder is not one finished build's output
     record::remove(&dir)?;
-    if !run_build(&dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+    if !run_build(&dir, &me, worker_build.as_deref(), &mode, false, STOPPED)? {
         return Ok(ExitCode::from(1));
     }
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
@@ -534,7 +555,7 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(sessions) = manifest_checked(&dir, &me, &built, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
-    built.record(&mode, &me).write(&dir, sessions)?;
+    built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
     println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
     Ok(ExitCode::SUCCESS)
@@ -589,7 +610,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         let Some(found) = artifacts(&dir, &me, true, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
         };
-        let sessions = match found.record(&mode, &me).check(&dir) {
+        let sessions = match found.record(&mode, &me).check_for_deploy(&dir) {
             Ok(sessions) => sessions,
             Err(why) => {
                 println!("Failed: {why}. {NO_API}");
@@ -610,7 +631,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
                     eprintln!("{warning}");
                 }
             }
-            if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
+            if !run_build(&dir, &me, worker_build.as_deref(), &mode, false, NOTHING_WRITTEN)? {
                 return Ok(None);
             }
             let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
@@ -620,7 +641,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
                 return Ok(None);
             };
             // The build is complete, so it can also be sent later with --no-build.
-            built.record(&mode, &me).write(&dir, sessions)?;
+            built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
             Ok(Some((built, sessions)))
         })? else {
             return Ok(ExitCode::from(1));
@@ -1799,6 +1820,15 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// hermet dev's build keeps the features and gives one profile, whether or not the command names --release
+    #[test]
+    fn the_development_command_replaces_the_profile_alone() {
+        let of = |command: &str| development_command(command.split(' ').map(str::to_string).collect()).join(" ");
+        assert_eq!(of("worker-build --release"), "worker-build --dev");
+        assert_eq!(of("worker-build --release --features a,b"), "worker-build --dev --features a,b");
+        assert_eq!(of("worker-build --features a"), "worker-build --dev --features a");
+    }
 
     #[test]
     fn only_macos_and_windows_warn_about_building_with_a_deploy_token() {

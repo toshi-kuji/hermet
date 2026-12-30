@@ -41,7 +41,7 @@ Hermet is a Rust web framework for Cloudflare Workers.
 - Run `hermet check` first. It checks the site without compiling it.
 - Run `hermet check --full` before finishing. It also compiles the code.
 - `hermet build` checks the site, builds the Worker and runs it to check routes.
-- `hermet dev` builds and serves the site locally.
+- `hermet dev` builds for development, not for a deploy, and serves it locally.
 - Use `hermet update` to update Hermet dependencies in `Cargo.toml`.
   Do not edit Hermet dependency versions by hand.
 
