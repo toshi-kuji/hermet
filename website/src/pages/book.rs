@@ -31,10 +31,15 @@ pub struct Book {
     light: Url,
     theme: Markup,
     preload: Markup,
+    cover_preload: Markup,
     main: Markup,
     skip: &'static str,
 }
 hermet::template!(Book, "pages/book.html");
+struct CoverPreload {
+    illustration: Url,
+}
+hermet::template!(CoverPreload, "pages/cover_preload.html");
 struct Cover {
     illustration: Url,
     start: Url,
@@ -357,6 +362,13 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             label: tr("Switch theme", "テーマを切り替える"),
         }),
         preload: FontPreload::markup(),
+        cover_preload: if cover {
+            Markup::of(&CoverPreload {
+                illustration: hermet::static_url!("img/hidamari.svg"),
+            })
+        } else {
+            Markup::empty()
+        },
         main,
     }
 }

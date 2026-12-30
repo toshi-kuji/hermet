@@ -173,6 +173,26 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       assert.ok(landmark.label.trim() || landmark.labelledby.trim(), `${url} unnamed <${landmark.tag}>`);
     }
     if (index === 0) {
+      const preloadLinks = Array.from(head.matchAll(/<link\b[^>]*\brel="preload"[^>]*>/g), m => m[0]);
+      const coverPreloads = preloadLinks.filter(tag => tag.includes("hidamari"));
+      assert.equal(coverPreloads.length, 1, url + " cover preload link");
+      const coverPreload = coverPreloads[0];
+      assert.match(coverPreload, /\bas="image"/, url + " cover preload as=image");
+      assert.match(coverPreload, /\btype="image\/svg\+xml"/, url + " cover preload type");
+      assert.match(coverPreload, /\bfetchpriority="high"/, url + " cover preload fetchpriority");
+      assert.doesNotMatch(coverPreload, /\bcrossorigin\b/, url + " cover preload must omit crossorigin");
+      const preloadHref = coverPreload.match(/\bhref="([^"]+)"/)?.[1];
+      assert.match(preloadHref, /^\/static\/img\/hidamari\.[0-9a-f]{16}\.svg$/, url + " cover preload hashed URL");
+      const hero = html.match(/<section class="bk-hero">[\s\S]*?<\/section>/)?.[0];
+      assert.ok(hero, url + " cover hero section");
+      const heroImg = hero.match(/<img\b[^>]*>/)?.[0];
+      assert.ok(heroImg, url + " cover hero img");
+      assert.equal(heroImg.match(/\bsrc="([^"]+)"/)?.[1], preloadHref, url + " hero img src must match preload href");
+      assert.match(heroImg, /\bwidth="540"/, url + " hero img width");
+      assert.match(heroImg, /\bheight="360"/, url + " hero img height");
+      assert.match(heroImg, /\balt=""/, url + " hero img alt");
+      assert.match(heroImg, /\bfetchpriority="high"/, url + " hero img fetchpriority");
+
       const labels = landmarks.map(l => l.label || l.labelledby);
       assert.equal(new Set(labels).size, labels.length, url + " duplicate landmark labels");
       assert.ok(html.includes('id="contents"'));
@@ -197,6 +217,7 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       const links = Array.from(html.matchAll(/class="bk-section" href="([^"]+)"/g), m => m[1]);
       assert.deepEqual(links, urls.slice(1));
     } else {
+      assert.doesNotMatch(head, /<link\b[^>]*\brel="preload"[^>]*hidamari[^>]*>/, url + " non-cover page must not preload hidamari");
       const body = html.match(/<article>.*?<\/article>/s)?.[0];
       assert.ok(body, url);
       checkExamples(body, bookRef, url);

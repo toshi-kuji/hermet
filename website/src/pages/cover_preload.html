@@ -1,0 +1,3 @@
+<!-- In the <head> of the book cover only: starts fetching the hero illustration at High priority before the header
+     logos. An <img> fetches in no-cors mode, so the preload omits crossorigin to avoid fetching the file twice. -->
+<link rel="preload" href="{illustration}" as="image" type="image/svg+xml" fetchpriority="high">
