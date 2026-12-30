@@ -1,0 +1,7 @@
+{
+  "@cf/google/gemma-4-26b-a4b-it": [
+    { "when": "The model is busy today.", "error": { "code": 3040, "message": "Capacity temporarily exceeded, please try again." } },
+    { "when": "The model says nothing.", "answer": { "choices": [{ "message": { "role": "assistant", "content": null } }] } },
+    { "answer": { "choices": [{ "message": { "role": "assistant", "content": "A summary written in dev/ai.json, with <b>HTML</b> in it." } }] } }
+  ]
+}

@@ -64,6 +64,7 @@ use crate::{
 };
 
 mod admin;
+mod ai;
 mod exec;
 mod private;
 use admin::AdminFile;
@@ -81,6 +82,7 @@ pub(crate) const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
 const INCOMING_EMAIL_JS: &str = include_str!("dev/incoming_email.js");
 const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
 const QUEUE_JS: &str = include_str!("dev/queue.js");
+const AI_JS: &str = include_str!("dev/ai.js");
 
 /// The compatibility date of the stand-ins (the date their answers were compared with Wrangler's at; the pinned
 /// workerd's own date is later)
@@ -211,6 +213,9 @@ pub(crate) struct Plan {
     pub(crate) email: Vec<(String, String)>,
     /// The Rate Limiting bindings: the name, and the binding as the configuration writes it (JSON text: namespace, limit, period)
     pub(crate) ratelimit: Vec<(String, String)>,
+    /// The Workers AI binding: its name, the answers (the site's `dev/ai.json`, as JSON text), and the files they name, in
+    /// the order of the copies under `ai/`
+    pub(crate) ai: Option<(String, String, Vec<String>)>,
     /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
     pub(crate) public: Option<(String, String, String)>,
     /// The text of `_redirects` among the public files ("" without one)
@@ -354,6 +359,13 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         let props = format!("{{\"queue\":{}}}", json_string(queue));
         site_bindings.push_str(&format!("    (name = {}, queue = (name = \"queues\", props = (json = {}))),\n", q(name), q(&props)));
     }
+    // Workers AI: the binding is workerd's own, as on Cloudflare, and the requests it makes go to a Worker that answers
+    // from the site's dev/ai.json. That Worker calls nothing
+    if let Some((name, answers, files)) = &plan.ai {
+        let files: String = files.iter().enumerate().map(|(i, file)| format!(", (name = {}, data = embed {})", q(&format!("FILE {file}")), q(&format!("ai/{i}")))).collect();
+        services.push_str(&format!("    (name = \"ai\", worker = ({},\n      bindings = [(name = \"ANSWERS\", json = {}){files}])),\n", stand_in("ai.js"), q(answers)));
+        site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")])),\n", q(name)));
+    }
     // Durable Objects: the classes are the site's own, exported by its Worker (entry.js passes every export on), so
     // the Worker itself holds their namespaces. Each class keeps its objects on the state disk under its own name
     let mut site_classes = String::new();
@@ -485,10 +497,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }
     }
-    // A local secret named like a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).chain(me.durable_object_bindings().into_iter().map(|(name, _)| name)).collect();
+    // A local secret named like a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).chain(me.durable_object_bindings().into_iter().map(|(name, _)| name)).chain(me.ai_binding()).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
-        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding of mode {mode}; give the local value another name")));
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding of mode {mode}; give the local value another name")));
     }
     // The local Worker's entry module exports entry points of its own beside the site's exports; a class of the
     // same name would be hidden behind them
@@ -1454,12 +1466,19 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if stopping() {
         return Ok(Launched::No);
     }
+    // What a call to Workers AI is answered with. Read only where the mode has the binding; a file that cannot be used
+    // leaves the version served until now in place
+    let ai = match me.ai_binding() {
+        Some(binding) => Some((binding, ai::read(dir)?)),
+        None => None,
+    };
     // What this build is, for telling it from the one served now: the build record (configuration, Worker files,
-    // public files), the local secret values, and the migration files
+    // public files), the local secret values, the answers for Workers AI, and the migration files
     let signature = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         local.hash(&mut hasher);
+        ai.hash(&mut hasher);
         for (file, _) in snapshot(&[dir.join("db").join("migrations")]) {
             file.hash(&mut hasher);
             fs::read(&file).unwrap_or_default().hash(&mut hasher);
@@ -1585,10 +1604,19 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         None => None,
     };
-    let files: [(&str, String); 12] =
-        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("incoming_email.js", INCOMING_EMAIL_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 13] =
+        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ai.js", AI_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("incoming_email.js", INCOMING_EMAIL_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
+    }
+    // The files dev/ai.json names, copied under numbers
+    let ai_files = folder.join("ai");
+    if ai_files.exists() {
+        fs::remove_dir_all(&ai_files).map_err(io(format!("cannot remove {}", ai_files.display())))?;
+    }
+    for (i, (_, bytes)) in ai.iter().flat_map(|(_, answers)| answers).flat_map(|answers| &answers.files).enumerate() {
+        fs::create_dir_all(&ai_files).map_err(io(format!("cannot create {}", ai_files.display())))?;
+        fs::write(ai_files.join(i.to_string()), bytes).map_err(io(format!("cannot write a file under {}", ai_files.display())))?;
     }
     let token = token().map_err(io("cannot create the local admin token".to_string()))?;
     let plan = Plan {
@@ -1605,6 +1633,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         r2: r2_names.clone(),
         email: email.clone(),
         ratelimit: ratelimit.clone(),
+        ai: ai.as_ref().map(|(binding, answers)| match answers {
+            Some(answers) => (binding.clone(), answers.json.clone(), answers.files.iter().map(|(name, _)| name.clone()).collect()),
+            None => (binding.clone(), "{}".to_string(), Vec::new()),
+        }),
         public,
         redirects: redirects_text.clone().unwrap_or_default(),
         hosts: site.hosts.clone(),
@@ -1712,6 +1744,13 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     if receives_email {
         println!("  Incoming email: nothing arrives here by itself. Hand a message to the site by hand with: hermet dev email <file> --from <address> --to <address>");
+    }
+    if let Some((binding, answers)) = &ai {
+        match answers {
+            Some(answers) if !answers.models.is_empty() => println!("  Workers AI {binding}: no model is called; {} answers for {}", ai::FILE, answers.models.join(", ")),
+            Some(_) => println!("  Workers AI {binding}: no model is called, and {} has no answer yet, so every call fails", ai::FILE),
+            None => println!("  Workers AI {binding}: no model is called, and every call fails until {} says what to answer", ai::FILE),
+        }
     }
     // The site's own classes. Hermet's two for WebSocket routes are said as the mode's state, below
     for (binding, class) in objects.iter().filter(|(_, class)| !target::is_websocket_class(class)) {
@@ -1964,6 +2003,7 @@ mod tests {
             r2: vec!["AUDIO".to_string()],
             email: vec![("MAIL".to_string(), "{\"name\":\"MAIL\",\"destination_address\":\"owner@example.com\"}".to_string())],
             ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
+            ai: Some(("AI".to_string(), "{\"@cf/a\":[{\"file\":\"cat.png\"}]}".to_string(), vec!["cat.png".to_string()])),
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             redirects: "/old /new 301\n".to_string(),
             access_email: None,
@@ -2063,6 +2103,10 @@ mod tests {
         assert!(text.contains(
             "(name = \"MAIL\", wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = \"MAIL\"), (name = \"RULES\", json = \"{\\\"name\\\":\\\"MAIL\\\",\\\"destination_address\\\":\\\"owner@example.com\\\"}\"), (name = \"STORE\", service = \"mail\")]))"
         ));
+        // Workers AI: the binding is workerd's own, and its requests go to the stand-in alone, which has the answers and
+        // the files they name and no way out
+        assert!(text.contains("(name = \"AI\", wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")]))"), "{text}");
+        assert!(text.contains("bindings = [(name = \"ANSWERS\", json = \"{\\\"@cf/a\\\":[{\\\"file\\\":\\\"cat.png\\\"}]}\"), (name = \"FILE cat.png\", data = embed \"ai/0\")]"), "{text}");
         // hermet dev cron: the admin door alone reaches the entrypoint that runs the scheduled job, and knows the crons
         assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
         assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
@@ -2093,9 +2137,9 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(),  ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), ai: None, public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
         // EmailMessage is there without a binding that sends: a Worker that replies to an incoming email imports it
-        assert!(text.contains("  extensions = [(modules = [\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n") && !text.contains("\"mail\""), "{text}");
+        assert!(text.contains("  extensions = [(modules = [\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n") && !text.contains("\"mail\"") && !text.contains("ai.js"), "{text}");
         // No class: the site's Worker is written as it was before Durable Objects
         assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"HERMET_MANIFEST_CHECK\", text = \"hermet-dev\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
         // No queue: no Worker for them, and the admin door has no consumer to put a message for
@@ -2136,7 +2180,8 @@ mod tests {
         // A queue binding is served; a local secret named like it stops the start. A consumer's name is not a binding
         let queues = r#","queues":{"producers":[{"binding":"JOBS","queue":"q"}],"consumers":[{"consumer":"NOTIFY","queue":"q"}]}"#;
         assert_eq!(said(resolved(WORKER, queues, ""), &["NOTIFY"]), None);
-        assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding"));
+        assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding"));
+        assert!(said(resolved(WORKER, r#","ai":{"binding":"AI"}"#, ""), &["AI"]).unwrap().contains(".dev.vars sets AI"));
         // A Durable Object binding likewise; the class's name is not a binding. A class named like an entry point of
         // the local Worker's own stops the start
         let objects = |class: &str| format!(r#","durable_objects":{{"bindings":[{{"name":"COUNTER","class_name":"{class}"}}]}},"exports":{{"{class}":{{"type":"durable-object","storage":"sqlite"}}}}"#);

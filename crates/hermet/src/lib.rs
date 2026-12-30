@@ -81,7 +81,7 @@ mod runtime;
 pub use runtime::*;
 
 pub use queue::{MessageOf, QueueSender};
-pub use binding::{BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
+pub use binding::{Ai, BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {

@@ -20,12 +20,12 @@
 //! | [`SharedApiGet`] | the handler of a GET API that is the same for everyone (`Api::get` at [`shared(…)`](crate::shared)) | `params()`, `shared()` |
 //! | [`BundledApiGet`] | the same, from what is in the Worker alone (`Api::get` at [`bundled(…)`](crate::bundled)) | `params()` |
 //! | [`WebSocket`] | the function of a WebSocket route that chooses the room (`websocket_route!`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
-//! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `revoke_user(…)` |
+//! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `ai(…)`, `room(…)`, `revoke_user(…)` |
 //! | [`ProgramApi`] | the handler of an API for programs (`ProgramApi::at`), beside the body | the same as [`Webhook`], and `caller()`, `header(…)`, `limit(…)`, `limit_exact(…)` |
 //! | [`CallerCheck`] | the function that says who a token's sender is (`Callers::checked`), beside the token | `bindings()`, `shared()` |
 //! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
-//! | [`IncomingEmail`] | the handler of incoming email (`App::incoming_email`), beside the message | `bindings()`, `shared()`, `limit(…)`, `limit_exact(…)`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)` |
-//! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `room(…)` |
+//! | [`IncomingEmail`] | the handler of incoming email (`App::incoming_email`), beside the message | `bindings()`, `shared()`, `limit(…)`, `limit_exact(…)`, `purge(…)`, `email(…)`, `queue(…)`, `ai(…)`, `room(…)` |
+//! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `ai(…)`, `room(…)` |
 //! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room_name()`, `send_to_room(…)`, `storage()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
 //!
@@ -135,6 +135,12 @@
 //! ```
 //!
 //! ```compile_fail,E0599
+//! // Nor call a model of Workers AI
+//! const AI: hermet::Ai = hermet::Ai::binding("AI");
+//! fn call(ctx: hermet::context::ApiGet) { let _ = ctx.ai(AI); }
+//! ```
+//!
+//! ```compile_fail,E0599
 //! // Only a Server Island is on a page that a login can return to
 //! fn login_url(ctx: hermet::context::ApiGet) { let _ = ctx.login_url(); }
 //! ```
@@ -188,6 +194,12 @@
 //! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.queue(JOBS); }
 //! ```
 //!
+//! ```compile_fail,E0599
+//! // Nor call a model of Workers AI
+//! const AI: hermet::Ai = hermet::Ai::binding("AI");
+//! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.ai(AI); }
+//! ```
+//!
 //! ```compile_fail,E0614
 //! // There is no way from it to what a POST has
 //! fn deps(ctx: &hermet::context::LoggedInApiGet) { let _: &hermet::Deps = &**ctx; }
@@ -233,6 +245,12 @@
 //! // Nor send to a queue
 //! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.queue(JOBS); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor call a model of Workers AI
+//! const AI: hermet::Ai = hermet::Ai::binding("AI");
+//! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.ai(AI); }
 //! ```
 //!
 //! ```compile_fail,E0614
@@ -490,17 +508,18 @@
 //!
 //! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+//! const AI: hermet::Ai = hermet::Ai::binding("AI");
 //! const DB: hermet::D1 = hermet::D1::binding("DB");
 //! const NOTICES: hermet::Kv = hermet::Kv::binding("NOTICES");
 //! const CHAT: hermet::WebSocketRoute<String, String, String> = hermet::WebSocketRoute::new("chat");
 //! async fn webhook(ctx: context::Webhook, user: hermet::User) {
 //!     let _: &Shared = ctx.shared();
-//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"));
+//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.ai(AI), ctx.room(CHAT, "lobby"));
 //!     let _ = (ctx.purge(&[]).await, ctx.revoke_user(&user).await, ctx.revoke_user_with_disconnect(&user, None).await);
 //! }
 //! async fn queue(ctx: context::Queue, user: hermet::User) {
 //!     let _: &Shared = ctx.shared();
-//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"));
+//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.ai(AI), ctx.room(CHAT, "lobby"));
 //!     let _ = (ctx.purge(&[]).await, ctx.revoke_user(&user).await, ctx.revoke_user_with_disconnect(&user, None).await);
 //! }
 //! const BRAKE: hermet::RateLimit = hermet::RateLimit::binding("BRAKE");
@@ -511,7 +530,7 @@
 //! }
 //! async fn cron(ctx: context::Cron) {
 //!     let _ = (ctx.shared_d1(DB), ctx.shared_kv(NOTICES), ctx.bindings());
-//!     let _ = (ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"), ctx.purge_later(&[]).await);
+//!     let _ = (ctx.email(MAIL), ctx.queue(JOBS), ctx.ai(AI), ctx.room(CHAT, "lobby"), ctx.purge_later(&[]).await);
 //! }
 //! async fn room(ctx: context::Room<String>) {
 //!     let _: (&str, &str) = (ctx.route_id(), ctx.room_name());
@@ -1289,6 +1308,11 @@ impl Webhook {
         self.deps.queue(name)
     }
 
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.deps.ai(name)
+    }
+
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         self.deps.room(route, room)
@@ -1381,6 +1405,11 @@ impl<C> ProgramApi<C> {
         self.deps.queue(name)
     }
 
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.deps.ai(name)
+    }
+
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         self.deps.room(route, room)
@@ -1468,6 +1497,11 @@ impl Queue {
         self.deps.queue(name)
     }
 
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.deps.ai(name)
+    }
+
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         self.deps.room(route, room)
@@ -1547,6 +1581,11 @@ impl IncomingEmail {
         self.deps.queue(name)
     }
 
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.deps.ai(name)
+    }
+
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
         self.deps.room(route, room)
@@ -1614,6 +1653,11 @@ impl Cron {
     /// of its work to a consumer.
     pub fn queue<T>(&self, name: crate::Queue<T>) -> crate::Result<crate::QueueSender<T>> {
         self.bindings.queue(name)
+    }
+
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.bindings.ai(name.binding_name())
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).

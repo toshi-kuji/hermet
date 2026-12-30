@@ -249,6 +249,8 @@ printed. hermet dev queue puts one message in by hand.
 
 Incoming email: none arrives here. hermet dev email hands one message to the
 site's handler. What the handler forwards or replies is printed, not sent.
+Workers AI: no model is called and nothing is billed. A call is answered from
+the site's dev/ai.json, and fails when no answer there fits it.
 
 Durable Objects: the classes run in the same local Worker, and their objects are
 kept with the local storage. A class declared as renamed or deleted is not

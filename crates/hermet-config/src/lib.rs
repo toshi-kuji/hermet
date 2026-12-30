@@ -170,6 +170,9 @@ pub struct Email(&'static str);
 /// The name of a Rate Limiting binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit(&'static str);
+/// The name of the binding that calls a model (Cloudflare Workers AI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ai(&'static str);
 
 /// The name of a Queues binding: a queue the Worker sends to (Cloudflare Queues).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +242,15 @@ impl R2 {
 impl Email {
     pub const fn binding(name: &'static str) -> Self {
         Email(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl Ai {
+    pub const fn binding(name: &'static str) -> Self {
+        Ai(name)
     }
     pub const fn name(self) -> &'static str {
         self.0
@@ -353,6 +365,12 @@ pub mod bindings {
     pub struct DurableObjectBinding {
         pub(crate) export_name: Option<String>,
     }
+    /// The binding that calls a model (Cloudflare Workers AI; `[ai]` in Wrangler). It has no settings, and a Worker has
+    /// one. Cloudflare bills what a call uses.
+    /// `dev: { remote: true }` of Cloudflare's `bindings.ai()` is not here: `hermet dev` calls no model, and answers from
+    /// the site's `dev/ai.json`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AiBinding;
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -383,6 +401,9 @@ pub mod bindings {
     }
     pub fn durable_object() -> DurableObjectBinding {
         DurableObjectBinding::default()
+    }
+    pub fn ai() -> AiBinding {
+        AiBinding
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -707,10 +728,10 @@ pub fn hermet_classes(websockets: Option<WebSockets>, revocation_record: Option<
 }
 
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
-/// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`], [`Ai`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`, a `DurableObject` constant `bindings::durable_object()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`, a `DurableObject` constant `bindings::durable_object()`, an `Ai` constant `bindings::ai()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -766,6 +787,11 @@ impl BindingFor<DurableObject> for bindings::DurableObjectBinding {
             worker.not_given.push(format!("the class of {} is not given: add .export_name(…) to bindings::durable_object()", name.0));
         }
         worker.storage.push((name.0, Storage::DurableObject(ObjectClass { export_name: self.export_name.unwrap_or_default() })));
+    }
+}
+impl BindingFor<Ai> for bindings::AiBinding {
+    fn add(self, name: Ai, worker: &mut Worker) {
+        worker.storage.push((name.0, Storage::Ai));
     }
 }
 impl BindingFor<RateLimit> for bindings::RateLimitBinding {
@@ -988,6 +1014,7 @@ enum Storage {
     RateLimit(RateLimiter),
     Queue(QueueProducer),
     DurableObject(ObjectClass),
+    Ai,
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -1065,6 +1092,7 @@ impl Worker {
     /// - A queue to send to, under a typed constant: `.env(JOBS, bindings::queue().name("my-site-jobs"))`.
     /// - A Durable Object class of this Worker, under a typed constant:
     ///   `.env(COUNTER, bindings::durable_object().export_name("Counter"))`, with the class in [`Worker::exports`].
+    /// - Calling a model of Workers AI, under a typed constant: `.env(AI, bindings::ai())`. A Worker has one such binding.
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
@@ -1595,6 +1623,11 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             }
         }
     }
+    // Cloudflare takes one Workers AI binding per Worker (`ai` is one table in Wrangler's configuration, not a list)
+    let ai: Vec<&str> = worker.storage.iter().filter(|(_, storage)| matches!(storage, Storage::Ai)).map(|(binding, _)| *binding).collect();
+    if ai.len() > 1 {
+        return Err(ConfigError::Invalid(format!("the Workers AI binding is given twice ({}). A Worker has one, and it calls every model", ai.join(", "))));
+    }
     // The two ways to restrict where an email binding sends are a choice: one address, or a list
     for (binding, storage) in &worker.storage {
         if let Storage::Email(e) = storage {
@@ -1636,6 +1669,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
             Storage::Queue(q) => vec![("queue", q.queue.as_str())],
             Storage::DurableObject(o) => vec![("class", o.export_name.as_str())],
+            Storage::Ai => vec![],
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -2020,6 +2054,7 @@ fn kind_words(s: &Storage) -> &'static str {
         Storage::RateLimit(_) => "a Rate Limiting binding",
         Storage::Queue(_) => "a queue to send to",
         Storage::DurableObject(_) => "a Durable Object binding",
+        Storage::Ai => "a Workers AI binding",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -2197,6 +2232,8 @@ impl Resolved {
                 ])),
                 // Wrangler's `[[queues.producers]]`
                 Storage::Queue(q) => producers.push(obj(vec![("binding", text(binding)), ("queue", text(&q.queue))])),
+                // Wrangler's `[ai]`: one table, not a list (a second binding is refused at evaluation)
+                Storage::Ai => top.push(("ai", obj(vec![("binding", text(binding))]))),
                 // Wrangler's `[[durable_objects.bindings]]`
                 Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
             }
@@ -2955,6 +2992,30 @@ mod tests {
         }
         // A real date older than the minimum is a different message
         assert_eq!(why(check(Worker::new("w"), "2025-11-16")), "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later");
+    }
+
+    /// The Workers AI binding: one, with no settings, the same kind in every mode
+    #[test]
+    fn the_workers_ai_binding() {
+        const AI: Ai = Ai::binding("AI");
+        let eval = |f: ConfigFn| evaluate(&Ctx::with_env("default", []), &Site::new(f));
+        fn one(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(AI, bindings::ai())))
+        }
+        fn two(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(AI, bindings::ai()).env(Ai::binding("SECOND"), bindings::ai())))
+        }
+        fn none(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13")))
+        }
+        let json = eval(one).unwrap().wrangler_json();
+        assert!(json.contains(r#""ai":{"binding":"AI"}"#), "{json}");
+        assert!(!eval(none).unwrap().wrangler_json().contains("\"ai\""));
+        let why = eval(two).unwrap_err().to_string();
+        assert!(why.contains("the Workers AI binding is given twice (AI, SECOND)"), "{why}");
+        let all: Vec<Resolved> = ["default", "dev"].iter().map(|mode| evaluate(&Ctx::with_env(mode, []), &Site::new(one).mode("dev", none)).unwrap()).collect();
+        let why = check_same_bindings(&all).unwrap_err().to_string();
+        assert!(why.contains("the binding AI (a Workers AI binding) is in mode default and not in mode dev"), "{why}");
     }
 
     /// A queue to send to is a binding; a queue to receive from is a trigger, under a name of the site's
