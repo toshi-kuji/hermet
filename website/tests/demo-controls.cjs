@@ -323,13 +323,13 @@ const readBars = (page) =>
         await page.waitForFunction(() => document.querySelector("#rust x-terminal")?.dataset.ready === "1");
         const terminalPlay = page.locator("#rust x-stage [data-play]");
         await terminalPlay.click();
-        const playing = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
+        const whilePlaying = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
         await terminalPlay.click();
-        const paused = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
+        const whilePaused = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
         check(
           "reduced-motion /: the CLI workflow button names its own demo",
-          playing === "Pause CLI workflow demo" && paused === "Resume CLI workflow demo",
-          { playing, paused },
+          whilePlaying === "Pause CLI workflow demo" && whilePaused === "Resume CLI workflow demo",
+          { whilePlaying, whilePaused },
         );
 
         check("reduced-motion /: raised no error", errors.length === 0, errors);
