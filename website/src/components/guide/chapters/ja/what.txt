@@ -1,0 +1,140 @@
+What Hermet is
+Hermetとは
+
+What Hermet is
+Hermetとは
+
+What a Worker is, the four roles (Gate, Shared Renderer, Server Islands, Client Islands), and where each kind of data belongs: shared HTML, content per user, and state in the browser.
+Workerとは何か、4つの役割（Gate、Shared Renderer、Server Island、Client Island）、データの種類ごとの置き場所（共有HTML、ユーザーごとの内容、ブラウザの状態）。
+
+Cloudflare Workers is a service that runs programs on Cloudflare's servers. One program that you deploy there is called a **Worker**. In Hermet, you write the code that prepares a page's data in Rust, and you write how the page looks in an HTML template.
+Cloudflare Workersは、Cloudflareのサーバーでプログラムを動かすサービスです。そこにデプロイする1つのプログラムを**Worker**と呼びます。Hermetでは、ページのデータを用意するコードをRustで書き、ページの見た目をHTMLテンプレートで書きます。
+
+Take a product page in an online shop. It shows the product name and price, the number of items in your cart, and an "Add to cart" button. Hermet handles these three in different ways.
+オンラインショップの商品ページを例に考えます。商品名と価格、カートに入っている商品の数、「カートに入れる」ボタンが表示されています。Hermetは、この3つをそれぞれ別の方法で扱います。
+
+**The product name and price are the same for everyone.** The Worker reads them from a database and builds the HTML on the server. Building the HTML on the server when a page is requested is called **SSR (server-side rendering)**. Because this HTML is the same for every visitor, it can be saved for a while and reused when another person opens the same URL. The place that saves it is called the **cache**.
+**商品名と価格は、誰が見ても同じです。** Workerがデータベースから読み取り、サーバーでHTMLを組み立てます。ページがリクエストされたときにサーバーでHTMLを組み立てることを、**SSR（サーバーサイドレンダリング）**と呼びます。このHTMLはどの訪問者にも同じなので、しばらく保存しておき、別の人が同じURLを開いたときに再利用できます。保存しておく場所を**キャッシュ**と呼びます。
+
+**Your cart count is different for each person.** The server renders this part separately, for the person who asked, and adds it to the page. A part like this is called a **Server Island**.
+**カートの商品数は、人によって違います。** サーバーは、この部分をリクエストした人のために別に描画し、ページに加えます。このようなパーツを**Server Island**と呼びます。
+
+**The "Add to cart" button changes the screen when you click it.** JavaScript that runs in the browser sends the request and updates the count you see. A part like this is called a **Client Island**.
+**「カートに入れる」ボタンは、クリックすると画面が変わります。** ブラウザで動くJavaScriptがリクエストを送り、表示されている数を更新します。このようなパーツを**Client Island**と呼びます。
+
+Most of the page is plain HTML, and only the places that need more are handled as independent parts. This idea is called **Islands**.
+ページの大部分はふつうのHTMLで、それ以上のことが必要な場所だけを、独立したパーツとして扱います。この考え方を**Islands**と呼びます。
+
+The page function for the shared HTML does not receive the user's session (login state) or cookies (values that the browser sends). Pass per-user data to a Server Island, which can receive the session. This separation makes it easier to keep per-user HTML out of the shared cache. The data that your site chooses to share must also be the same for everyone who can view the same page.
+共有HTMLを描画するページの関数は、ユーザーのセッション（ログイン状態）やCookie（ブラウザが送ってくる値）を受け取りません。ユーザーごとのデータは、セッションを受け取れるServer Islandに渡します。このように分けておくと、ユーザーごとのHTMLが共有キャッシュに入りにくくなります。サイトが共有すると決めたデータも、同じページを見られるすべての人にとって同じものでなければなりません。
+
+The name Hermet comes from this design: **hermetic**, because what is made for one person is sealed off from the shared cache, and **hermit crab**, because one shell that everyone shares holds what is personal inside it.
+Hermetという名前は、この設計から来ています。一人のために作ったものを共有キャッシュから隔てて密閉するので**hermetic**（密閉された）、みんなで共有する1つの殻の中に個人のものが入るので**hermit crab**（ヤドカリ）です。
+
+The four roles
+4つの役割
+
+Four parts of a Hermet site share the work.
+Hermetのサイトでは、4つの部分が処理を分担します。
+
+Role
+役割
+
+What it does
+すること
+
+In code
+コードでの書き方
+
+Gate
+Gate
+
+Authenticate and authorize requests.
+リクエストを認証し、認可します。
+
+Shared Renderer
+Shared Renderer
+
+Render shared HTML and cache it at the edge.
+共有HTMLを描画し、エッジにキャッシュします。
+
+`hermet::shared_renderer()`. A page reads the data of shared HTML with `context::Page` and `Shared`
+`hermet::shared_renderer()`。ページは、共有HTMLのデータを`context::Page`と`Shared`で読み取ります
+
+Server Islands
+Server Island
+
+Render and stream personalized content.
+ユーザーごとの内容を描画し、ストリーミングします。
+
+Client Islands
+Client Island
+
+Add JavaScript with custom elements.
+カスタム要素でJavaScriptを加えます。
+
+Custom elements, `data-*`
+カスタム要素、`data-*`
+
+[How it works](/guide/how) follows one request through them.
+[Hermetの仕組み](/guide/how)では、1つのリクエストがこの4つをどう通るかを追います。
+
+Where does your data belong?
+データをどこに置くか
+
+**Shared HTML: data everyone can share.** Render public content once and share it across requests. Product descriptions, blog posts, navigation, public information.
+**共有HTML: 誰とでも共有できるデータ。** 公開する内容を一度描画し、複数のリクエストで共有します。商品の説明、ブログの記事、ナビゲーション、公開情報など。
+
+**Server Islands: personal data and authoritative state.** Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Logged-in user information, shopping cart contents, account balances, order status.
+**Server Island: ユーザーごとの情報と、サーバーで管理するデータ。** ユーザーごとの内容や、サーバーにある正しい値を反映する必要があるデータを描画します。共有HTMLには入れずに、ブラウザへストリーミングします。ログイン中のユーザーの情報、カートの中身、口座の残高、注文の状況など。
+
+**Client Islands: local and ephemeral UI state.** Keep temporary UI state in `data-*` attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.
+**Client Island: その場限りのUIの状態。** 一時的なUIの状態は、カスタム要素の`data-*`属性に置きます。JavaScriptは、操作に必要な場所にだけ加えます。選択中のタブ、開いたメニュー、保存前の数量の変更、一時的な絞り込み、読み込み中の表示など。
+
+The data
+データ
+
+Where it goes
+置き場所
+
+The same for everyone
+誰が見ても同じ
+
+Shared HTML
+共有HTML
+
+Different for each person
+人によって違う
+
+Decided by the server, and it matters on each request
+サーバーが決めるもので、リクエストのたびに正しい値が必要
+
+Secondary display state
+補助的な表示の状態
+
+Client Islands, in `data-*`
+Client Islandの`data-*`
+
+State of an interaction in progress (ephemeral)
+操作の途中の状態（一時的なもの）
+
+A page can also have one shared version per member type: that version is shared HTML too, for everyone of that type. See [Login and members-only pages](/guide/members).
+会員の種類ごとに、別々の共有HTMLを持つページも作れます。それぞれのHTMLは、同じ種類の会員全員に共通です。[ログインと会員限定ページ](/guide/members)をご覧ください。
+
+A `data-*` attribute of a Client Island can be changed in the browser. Always check a value that a decision rests on (a price, a permission, a balance) on the server.
+Client Islandの`data-*`属性は、ブラウザで書き換えられます。判断のもとになる値（価格、権限、残高）は、必ずサーバーで確認してください。
+
+[Where state lives](/guide/state) says more about the split between the server and the browser.
+サーバーとブラウザの分担は、[状態の置き場所](/guide/state)で詳しく説明します。
+
+Where this design helps
+この設計が役立つ場面
+
+On a page that is mostly the same for everyone and has a small per-user part, like the product page above, you can reuse the shared HTML and add only the per-user part with a Server Island.
+上の商品ページのように、大部分が誰にも同じで、ユーザーごとの部分が少しだけあるページでは、共有HTMLを再利用し、ユーザーごとの部分だけをServer Islandで加えられます。
+
+On a members-only page, you can check that the person may view the page, and then return the shared HTML that this person is allowed to see.
+会員限定ページでは、その人がページを見てよいかを確認してから、その人が見てよい共有HTMLを返せます。
+
+For pages whose content is fixed when you deploy, such as documentation, you can render the HTML as files at build time and serve them.
+ドキュメントのように、デプロイの時点で内容が決まるページは、ビルド時にHTMLをファイルとして描画しておき、それを配信できます。

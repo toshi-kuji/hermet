@@ -61,6 +61,7 @@ struct Cover {
     route3_title: &'static str,
     route3_k: &'static str,
     route3_guide: &'static str,
+    guide: Url,
     route3_chapters: &'static str,
     route3_setup: &'static str,
     appendix_k: Url,
@@ -273,7 +274,8 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             route3_k: tr("Appendix K", "付録K"),
             route3_chapters: tr("Chapters 10–13", "第10〜13章"),
             route3_setup: tr("Exercise setup (Chapter 2)", "実習の準備（第2章）"),
-            route3_guide: tr("Hermet Guide", "Hermet ガイド（英語）"),
+            route3_guide: tr("Hermet Guide", "Hermet ガイド"),
+            guide: p.locale().link("/guide"),
             appendix_k: url(&format!("{home}appendices/k/")),
             chapter_10: url(&format!("{home}chapter-10/10-01/")),
             chapter_2: url(&format!("{home}chapter-02/02-01/")),
@@ -360,9 +362,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         skip: tr("Skip to content", "本文へ"),
         dark: hermet::static_url!("img/hermet-logo-dark.webp"),
         light: hermet::static_url!("img/hermet-logo-light.webp"),
-        theme: Markup::of(&ThemeToggle {
-            label: tr("Switch theme", "テーマを切り替える"),
-        }),
+        theme: ThemeToggle::markup(p.locale()),
         preload: FontPreload::markup(),
         cover_preload: if cover {
             Markup::of(&CoverPreload {

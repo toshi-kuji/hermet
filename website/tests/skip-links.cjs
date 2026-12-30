@@ -150,7 +150,7 @@ const isVisibleSkipLink = (state, href, text) =>
           const afterAnswersTab = await page.evaluate(() => {
             const el = document.activeElement;
             const answers = document.getElementById("faq-answers");
-            const questions = document.querySelector("nav.questions");
+            const questions = document.querySelector("nav.faq-questions");
             const firstAnswerLink = answers ? answers.querySelector("a[href]") : null;
             return {
               tag: el ? el.localName : null,

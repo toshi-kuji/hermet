@@ -1,0 +1,119 @@
+What you need
+準備するもの
+
+What you need
+準備するもの
+
+The tools to install (Rust with the wasm32-unknown-unknown target, the hermet command), when each is needed, and how long the first run takes.
+インストールするもの（wasm32-unknown-unknownターゲットを加えたRust、hermetコマンド）、それぞれが必要になる場面、最初の実行にかかる時間。
+
+First, make sure you can use Rust, Cargo and `rustup`. The installation and the first `hermet check` and `hermet build` need a network connection to download dependencies. The first run takes a few minutes. The first command that builds takes 1–2 minutes to install worker-build (only once), and the first site build takes about a minute (57 seconds for a new site on Linux with 4 cores, excluding downloads).
+まず、Rust、Cargo、`rustup`を使えるようにしておきます。インストールと、最初の`hermet check`と`hermet build`では、依存するライブラリなどをダウンロードするので、ネットワーク接続が必要です。初回は数分かかります。ビルドを伴う最初のコマンドで、worker-buildのインストールに1〜2分かかり（一度だけ）、サイトの最初のビルドに約1分かかります（新しいサイトで57秒。4コアのLinuxで、ダウンロードの時間を除く）。
+
+Setup prerequisites
+準備するもの
+
+Item
+項目
+
+When you need it
+必要になるとき
+
+What it is for
+用途
+
+Rust (stable, 1.91 or later) with the `wasm32-unknown-unknown` target
+Rust（stable、1.91以降）と、ターゲット`wasm32-unknown-unknown`
+
+When you make a site
+サイトを作るとき
+
+Compiles Rust code to WebAssembly (Wasm), which runs in the Worker
+Rustのコードを、Workerで動くWebAssembly（Wasm）にコンパイルします
+
+`worker-build` (`hermet` installs it for you at the first build)
+`worker-build`（最初のビルドのときに`hermet`がインストールします）
+
+When you build a site
+サイトをビルドするとき
+
+Makes the Wasm and the JavaScript that starts the Worker
+Wasmと、Workerを起動するJavaScriptを作ります
+
+The `hermet` command
+`hermet`コマンド
+
+Creates, checks, builds, runs locally and deploys a site. Install it with Cargo, using the commands below
+サイトの作成、チェック、ビルド、ローカルでの実行、デプロイをします。下のコマンドで、Cargoを使ってインストールします
+
+A Cloudflare account and API token
+CloudflareのアカウントとAPIトークン
+
+When you deploy
+デプロイするとき
+
+Creates the Worker on Cloudflare
+CloudflareにWorkerを作ります
+
+Node.js 22.19 or later and Wrangler 4.177.0
+Node.js 22.19以降とWrangler 4.177.0
+
+Only when you want to use `wrangler dev` instead of `hermet dev` (usually not needed)
+`hermet dev`の代わりに`wrangler dev`を使いたいときだけ（ふつうは不要）
+
+Runs the Worker locally with `wrangler dev`. Not used to build or deploy
+`wrangler dev`で、Workerをローカルで動かします。ビルドやデプロイには使いません
+
+The standard steps, `hermet check`, `hermet build`, `hermet dev` and `hermet deploy`, do not use Node.js or Wrangler. To run the Worker locally and view it in a browser, use `hermet dev`. The first time only, it downloads Cloudflare's Workers runtime (workerd, about 45 MB) for you.
+標準の手順である`hermet check`、`hermet build`、`hermet dev`、`hermet deploy`は、Node.jsもWranglerも使いません。Workerをローカルで動かしてブラウザで見るには、`hermet dev`を使います。初回だけ、CloudflareのWorkersランタイム（workerd、約45MB）を自動でダウンロードします。
+
+Optional features
+オプションの機能
+
+Hermet builds into a site only what the site uses. A feature that you turn on in the site's `Cargo.toml` adds its code to that site's build. A site that does not turn it on has none of it in its Worker, so a small site stays small as Hermet gains features.
+Hermetは、サイトが使うものだけをサイトに組み込みます。サイトの`Cargo.toml`で機能を有効にすると、そのサイトのビルドにだけ、機能のコードが加わります。有効にしていないサイトのWorkerには、まったく入りません。そのため、Hermetの機能が増えても、小さなサイトは小さいままです。
+
+Feature
+機能
+
+Default
+既定
+
+Pages generated at build time from a folder of Markdown
+Markdownのフォルダから、ビルド時にページを生成する
+
+Off
+無効
+
+Serving a site in its languages: the routing per language and the pages in each language
+サイトを複数の言語で配信する（言語ごとのルーティングと、各言語のページ）
+
+Turn a feature on for the `hermet` dependency in the site's `Cargo.toml`: `hermet = { git = "…", tag = "…", features = ["markdown", "locales"] }`. What needs a feature does not compile without it, and the error message names the feature to add.
+機能を有効にするには、サイトの`Cargo.toml`の`hermet`の行に書きます: `hermet = { git = "…", tag = "…", features = ["markdown", "locales"] }`。有効にしていない機能を使うコードはコンパイルできず、エラーメッセージに、加えるべき機能の名前が出ます。
+
+How to install
+インストール方法
+
+To see which version is installed, run `hermet --version`. The first line is `hermet 0.14.4`.
+インストールされているバージョンを確認するには、`hermet --version`を実行します。1行目に`hermet 0.14.4`と表示されます。
+
+`hermet --help` lists the commands. For the options of one command, run `hermet <command> --help`.
+`hermet --help`で、コマンドの一覧が表示されます。各コマンドのオプションは、`hermet <command> --help`で確認できます。
+
+If you work in a clone of the repository, run `cargo install --path crates/hermet-cli` from its root.
+リポジトリのクローンで作業する場合は、そのルートで`cargo install --path crates/hermet-cli`を実行します。
+
+__`worker-build` is installed by `hermet`__
+__`worker-build`は`hermet`がインストールします__
+
+The `worker-build` that Hermet uses has a change that emits the Worker's entrypoints other than the Gate (in this guide, the Shared Renderer). The version from crates.io (`cargo install worker-build`) has the same version number, 0.9.0, but does not emit them.
+Hermetが使う`worker-build`には、Gate以外のWorkerのエントリーポイント（このガイドではShared Renderer）を出力するための変更が入っています。crates.ioにあるもの（`cargo install worker-build`）は、バージョン番号は同じ0.9.0ですが、これを出力しません。
+
+So `hermet` installs the version it needs at the first `hermet build`, `hermet dev` or `hermet deploy`. It installs it with Cargo into a cache folder (`~/.cache/hermet/worker-build/` or similar) and runs it from there. You do not need to install it yourself. If the same version of `worker-build` is on your `PATH`, it uses that one. It never uses the version from crates.io. If you run `hermet check --deploy` before it is installed, you get a warning that the build will install it.
+そのため、最初の`hermet build`、`hermet dev`、`hermet deploy`のときに、`hermet`が必要なバージョンをインストールします。Cargoでキャッシュフォルダ（`~/.cache/hermet/worker-build/`など）にインストールし、そこから実行するので、自分でインストールする必要はありません。同じバージョンの`worker-build`が`PATH`にあれば、それを使います。crates.ioのものを使うことはありません。インストールの前に`hermet check --deploy`を実行すると、ビルドのときにインストールされるという警告が出ます。
+
+# 1. Add the Wasm target to Rust
+# 1. RustにWasmのターゲットを加える
+
+# 2. Install the hermet command from crates.io (hermet installs worker-build at the first build)
+# 2. crates.ioからhermetコマンドをインストールする（worker-buildは、最初のビルドでhermetがインストールする）

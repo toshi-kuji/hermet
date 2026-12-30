@@ -1,4 +1,4 @@
-<x-copy-code class="hm-code-block start">
+<x-copy-code class="hm-code-block start" data-copied="{copied}" data-selected="{selected}" data-commands="{commands}">
   <pre tabindex="0" role="region" aria-label="{commands}"><code data-code>rustup target add wasm32-unknown-unknown
 cargo install hermet-cli --version 0.14.4 --locked
 hermet new my-site
@@ -14,9 +14,6 @@ hermet dev</code></pre>
 <script type="module" for="x-copy-code" load="visible">
 // <x-copy-code>: the button copies the commands and makes overflowing commands focusable by keyboard. Where the
 // clipboard is refused, the text is selected instead.
-const WORDS = document.documentElement.lang === "ja"
-  ? { copied: "コピーしました", selected: "選択しました", commands: "最初に実行するコマンド" }
-  : { copied: "Copied", selected: "Selected", commands: "Getting started commands" };
 customElements.define("x-copy-code", class extends HTMLElement {
   #observer = null;
   #clearBlur = null;
@@ -46,14 +43,14 @@ customElements.define("x-copy-code", class extends HTMLElement {
       this.querySelector("button").addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(code.textContent);
-          say(WORDS.copied);
+          say(this.dataset.copied);
         } catch {
           const range = document.createRange();
           range.selectNodeContents(code);
           const selection = getSelection();
           selection.removeAllRanges();
           selection.addRange(range);
-          say(WORDS.selected);
+          say(this.dataset.selected);
         }
       });
     }
@@ -75,7 +72,7 @@ customElements.define("x-copy-code", class extends HTMLElement {
         pre.removeEventListener("blur", onBlur);
         pre.setAttribute("tabindex", "0");
         pre.setAttribute("role", "region");
-        pre.setAttribute("aria-label", WORDS.commands);
+        pre.setAttribute("aria-label", this.dataset.commands);
         pre.setAttribute("data-scrollable", "");
       } else if (document.activeElement === pre) {
         pre.removeAttribute("data-scrollable");

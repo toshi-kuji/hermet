@@ -1,0 +1,875 @@
+Static files and static generation
+静的ファイルとプリレンダリング
+
+Static files and static generation
+静的ファイルとプリレンダリング
+
+Images and fonts in `static/`, files at a fixed URL in `public/`, rendering pages to HTML files at build time, and letting them open offline.
+`static/`に置く画像とフォント、`public/`に置く固定のURLのファイル、ビルド時にページをHTMLファイルにする方法、オフラインでも開けるようにする方法。
+
+Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.
+画像、フォント、あらかじめファイルとして作っておいたHTMLは、CloudflareのStatic Assetsから配信できます。これらのファイルへのリクエストには、Workerを通らずに応答します。
+
+Images and fonts (static/)
+画像とフォント（static/）
+
+Site folder
+サイトのフォルダ
+
+Put **only files that anyone may see** here. They are served without going through the Gate, so do not put members-only images here.
+ここに置くのは、**誰が見てもよいファイルだけ**です。Gateを通らずに配信されるので、会員限定の画像は置かないでください。
+
+Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed.
+置けるのは、画像（png、jpg、webp、avif、gif、ico、svg）とフォント（woff2、woff）だけです。
+
+In templates, use `hermet::static_url!("img/logo.png")`. A missing file is a compile error.
+テンプレートでは`hermet::static_url!("img/logo.png")`を使います。ファイルがなければコンパイルエラーになります。
+
+To offer an image in several sizes, put a file for each size here and give their URLs to `srcset`: see [Images in several sizes](#images-in-several-sizes-srcset) below.
+1つの画像を複数のサイズで用意するには、サイズごとのファイルをここに置き、そのURLを`srcset`に渡します。下の[複数のサイズの画像](#images-in-several-sizes-srcset)をご覧ください。
+
+Fonts are referenced in `global.css`, inside `@font-face`, for example `url("fonts/serif-0.woff2")`.
+フォントは、`global.css`の`@font-face`の中で、`url("fonts/serif-0.woff2")`のように指定します。
+
+An image can be used in CSS the same way, in a component, a page or `global.css`: `background: url("img/pattern.png")`. The build checks that the file is there and writes its served path. See [Styles (CSS)](/guide/styles#more).
+画像も、コンポーネント、ページ、`global.css`のCSSで同じように使えます: `background: url("img/pattern.png")`。ビルドは、ファイルがあることを確認し、配信用のパスに書き換えます。[スタイル（CSS）](/guide/styles#more)をご覧ください。
+
+Hermet adds the public directory to the configuration by itself. After you create or remove the `static/` or `public/` folder itself, build with `hermet build`, `hermet dev` or `hermet deploy`. If you use `cargo build` or a similar command directly, the build may not notice a new folder until the next change to the sources.
+公開ディレクトリは、Hermetが設定に加えます。`static/`や`public/`のフォルダ自体を作ったり消したりしたあとは、`hermet build`、`hermet dev`、`hermet deploy`のどれかでビルドしてください。`cargo build`などを直接使うと、次にソースを変えるまで、新しいフォルダに気づかないことがあります。
+
+Files that you want at a fixed URL, such as `/favicon.ico` or `/robots.txt`, go in `public/` (files in `static/` get a hash in their names, so their URLs change).
+`/favicon.ico`や`/robots.txt`のように、固定のURLで配信したいファイルは`public/`に置きます（`static/`のファイルは、名前にハッシュが付くので、URLが変わります）。
+
+Images in several sizes (`srcset`)
+複数のサイズの画像（`srcset`）
+
+A template can offer one image in several sizes, and the browser fetches the one that fits its screen. The URL of each file goes in a field of type `SrcsetUrl`.
+テンプレートで1つの画像を複数のサイズで用意すると、ブラウザが画面に合うものを取得します。それぞれのファイルのURLは、`SrcsetUrl`型のフィールドに入れます。
+
+The view (Rust)
+ビュー（Rust）
+
+The template (HTML)
+テンプレート（HTML）
+
+Hermet does not make the sizes. Put a file for each in `static/`.
+Hermetは、サイズ違いの画像を作りません。サイズごとのファイルを`static/`に置いてください。
+
+Write the descriptor as text in the template: a pixel density (`2x`) or a width (`640w`, together with the `sizes` attribute). A list that mixes the two, or has one twice, is a compile error.
+記述子は、テンプレートに直接書きます。ピクセル密度（`2x`）か、幅（`640w`。`sizes`属性と一緒に使います）です。2つを混ぜたリストや、同じものが2回あるリストは、コンパイルエラーになります。
+
+For several formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
+複数の形式を用意するには、`<picture>`と`<source type="image/avif" srcset="{avif}">`を使います。
+
+`SrcsetUrl::new` returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of `hermet::static_url!` never contain them.
+空白やコンマはリストの画像を区切る文字なので、これらを含むURLを渡すと`SrcsetUrl::new`はエラーを返します。`hermet::static_url!`のURLに含まれることはありません。
+
+Files at a fixed URL (`public/`)
+固定のURLで配信するファイル（`public/`）
+
+As with `static/`, these files are served without going through the Gate. Put only files that anyone may see here.
+`static/`と同じく、Gateを通らずに配信されます。誰が見てもよいファイルだけを置いてください。
+
+Only images, a Web App Manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`) are allowed. Write the extension in lowercase. HTML, JS, CSS and JSON are not allowed. Fonts go in `static/`. At most 30 files are allowed.
+置けるのは、画像、Webアプリマニフェスト（`.webmanifest`）、プレーンテキスト（`.txt`）、XML（`.xml`）だけです。拡張子は小文字で書きます。HTML、JS、CSS、JSONは置けません。フォントは`static/`に置きます。ファイルは30個までです。
+
+The names have no hash, so the browser asks again each time. Put an image that only your own pages reference in `static/`.
+名前にハッシュが付かないので、ブラウザは毎回サーバーに確認します。自分のページからだけ参照する画像は、`static/`に置いてください。
+
+If you register a page at the same URL as a file in `public/`, the Worker stops at startup.
+`public/`のファイルと同じURLにページを登録すると、Workerが起動時に止まります。
+
+The example is [`examples/min-form`](https://github.com/toshi-kuji/hermet/tree/main/examples/min-form).
+例は[`examples/min-form`](https://github.com/toshi-kuji/hermet/tree/main/examples/min-form)にあります。
+
+For audio and video, form submissions to other sites, and similar cases, declare them in `Cargo.toml`, under `[package.metadata.hermet]`, and they are added to the CSP (for example `media = ["self"]`). Without the declaration, the browser blocks them. In `public/`, images and a Web App Manifest (`.webmanifest`) need no declaration: Hermet adds them to the CSP.
+音声や動画、別のサイトへのフォームの送信などは、`Cargo.toml`の`[package.metadata.hermet]`の下に宣言すると、CSPに加わります（例: `media = ["self"]`）。宣言がなければ、ブラウザがブロックします。`public/`の画像とWebアプリマニフェスト（`.webmanifest`）には、宣言は要りません。HermetがCSPに加えます。
+
+When and where HTML is rendered
+HTMLをいつ、どこで描画するか
+
+For a page that shows the latest data in D1, the Worker renders the HTML on request and uses the cache as the route specifies. For a page whose content is fixed when you deploy, such as a written article, the build can make the HTML file. This is called **static generation (prerendering)**.
+D1の最新のデータを表示するページでは、リクエストされたときにWorkerがHTMLを描画し、ルートの指定どおりにキャッシュを使います。書き上げた記事のように、デプロイの時点で内容が決まるページなら、ビルドでHTMLファイルを作れます。これを**プリレンダリング（静的生成）**と呼びます。
+
+On request vs. at build time rendering
+リクエスト時の描画とビルド時の描画
+
+Aspect
+項目
+
+On request (the usual case)
+リクエスト時（ふつうの場合）
+
+At build time (static generation)
+ビルド時（プリレンダリング）
+
+Typical use
+主な用途
+
+Pages that show database content, pages with per-user parts
+データベースの内容を表示するページ、ユーザーごとの部分があるページ
+
+Guides and articles made from text in the repository
+リポジトリの文章から作るガイドや記事
+
+How to write it
+書き方
+
+`.cache(…)` or `.until_deploy()` on the route
+ルートに`.cache(…)`か`.until_deploy()`
+
+`cloudflare.rs`: `.build(Build::prerender())`; `Cargo.toml`: `native`; a render program; the route's `.prerender()` or `.prerender_each(paths)`
+`cloudflare.rs`に`.build(Build::prerender())`、`Cargo.toml`に`native`、描画プログラム、ルートに`.prerender()`か`.prerender_each(paths)`
+
+Served by
+配信元
+
+The Worker. Whether the cache is used depends on the route
+Worker。キャッシュを使うかどうかは、ルートによります
+
+Static Assets. It returns the HTML file directly
+Static Assets。HTMLファイルを直接返します
+
+Server Islands, members-only pages
+Server Island、会員限定ページ
+
+Supported
+使える
+
+Not supported
+使えない
+
+Client Islands
+Client Island
+
+Node.js and Wrangler
+Node.jsとWrangler
+
+Not needed
+不要
+
+Sample
+サンプル
+
+[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide), [`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker), [`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown) (pages from a folder of Markdown)
+[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)、[`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker)、[`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown)（Markdownのフォルダから作るページ）
+
+If the render program is in a package of its own ([`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)), that package can have Client Islands and modules in `src/modules/` too: the render program writes their JavaScript with the pages. Images and fonts in `static/` are not supported in the render package yet.
+描画プログラムが独立したパッケージにある場合も（[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)）、そのパッケージでClient Islandと`src/modules/`のモジュールを使えます。描画プログラムが、ページと一緒にJavaScriptを書き出します。`static/`の画像とフォントは、描画用のパッケージではまだ使えません。
+
+Render at build time (static generation)
+ビルド時に描画する（プリレンダリング）
+
+`hermet build` first builds the Worker. Then it makes the HTML files with a Rust program that the site provides. The word **native** means that this program runs directly on the build machine. Hermet checks the generated HTML and applies it to the public directory.
+`hermet build`は、まずWorkerをビルドします。次に、サイトが用意したRustのプログラムでHTMLファイルを作ります。**native**は、このプログラムが、ビルドするマシンで直接動くという意味です。Hermetは、生成されたHTMLを検査して、公開ディレクトリに反映します。
+
+Below is an example setup with the render program inside `my-site`. You write in the manifest which pages to generate. A site made by `hermet new` has this setup already (`Build::prerender()`, the lines in `Cargo.toml`, `src/bin/render.rs`, `pub mod manifest;`): there, skip to the `src/manifest.rs` example below, which registers the pages to generate. The steps for `cloudflare.rs` and `Cargo.toml` before it, and for `src/bin/render.rs` and `src/lib.rs` after it, are for a site that does not have the setup. For working examples, see [`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker) and [`examples/status`](https://github.com/toshi-kuji/hermet/tree/main/examples/status).
+次は、描画プログラムを`my-site`の中に置く設定の例です。どのページを生成するかは、マニフェストに書きます。`hermet new`で作ったサイトは、すでにこの設定になっています（`Build::prerender()`、`Cargo.toml`の行、`src/bin/render.rs`、`pub mod manifest;`）。その場合は、生成するページを登録する、下の`src/manifest.rs`の例まで進んでください。その前の`cloudflare.rs`と`Cargo.toml`、そのあとの`src/bin/render.rs`と`src/lib.rs`の手順は、設定がまだのサイト向けです。動く例は、[`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker)と[`examples/status`](https://github.com/toshi-kuji/hermet/tree/main/examples/status)をご覧ください。
+
+Choose static generation in the `cloudflare.rs` configuration.
+`cloudflare.rs`の設定で、プリレンダリングを選びます。
+
+In `Cargo.toml`, use `native` to name the package that holds the program that makes the HTML. If the program is in your site's own package, use the same value as the `[package]` section's `name`. The `[lib]` below updates your existing one. Do not write the same section heading twice.
+`Cargo.toml`の`native`で、HTMLを作るプログラムが入っているパッケージを指定します。プログラムがサイト自身のパッケージにあるなら、`[package]`の`name`と同じ値にします。下の`[lib]`は、すでにあるものを書き換えます。同じ見出しを2回書かないでください。
+
+In `src/manifest.rs`, say which routes are generated statically.
+`src/manifest.rs`に、プリレンダリングするルートを書きます。
+
+**A path without a `{…}` is one page:** add `.prerender()`. The page is written at that path (`/about` becomes `about.html`).
+**`{…}`のないパスは1ページです。** `.prerender()`を付けます。ページは、そのパスのファイルに書き出されます（`/about`は`about.html`）。
+
+**A path with a `{…}` is many pages:** add `.prerender_each(paths)`. `paths` is a function that returns the list of URLs to generate.
+**`{…}`のあるパスは複数のページです。** `.prerender_each(paths)`を付けます。`paths`は、生成するURLの一覧を返す関数です。
+
+**On a site in more than one language** (the feature `locales`), each page is written in the language of its URL: `.prerender()` writes it at its path in each of its languages, and the list of `.prerender_each(paths)` writes each URL in its language, with `Lang::url`. A page of the list need not be in every language: its URL in a language the list does not name is a 404. On a site with a prefix on every language, a path without a language is redirected to one of the languages the list wrote it in, or is a 404 when the list wrote it in none. See [A site in more than one language](/guide/languages).
+**複数の言語があるサイトでは**（feature`locales`）、ページは、それぞれのURLの言語で書き出されます。`.prerender()`は、ページのすべての言語について、それぞれのパスに書き出します。`.prerender_each(paths)`の一覧では、`Lang::url`を使って、URLごとにその言語で書き出します。一覧のページが、すべての言語になくてもかまいません。一覧にない言語のURLは404になります。すべての言語に接頭辞が付くサイトでは、言語のないパスは、一覧で書き出した言語のどれかにリダイレクトされます。どの言語でも書き出していなければ、404になります。[複数の言語でサイトを作る](/guide/languages)をご覧ください。
+
+src/manifest.rs and src/pages/note.rs
+src/manifest.rsとsrc/pages/note.rs
+
+`src/bin/render.rs` is the file below. The last line is the program: it walks the manifest. For each page with `.prerender()` or `.prerender_each(…)`, it calls that page's `load` for each URL and writes the HTML. The lines before it bring your site in: the program reads `src/lib.rs` as a module.
+`src/bin/render.rs`は、下のファイルです。最後の行がプログラムの本体で、マニフェストを順に見ていきます。`.prerender()`か`.prerender_each(…)`のあるページごとに、それぞれのURLで`load`を呼び出し、HTMLを書き出します。その前の行は、サイトを取り込むためのものです。プログラムは、`src/lib.rs`をモジュールとして読み込みます。
+
+**Why the program reads `src/lib.rs`:** if `[lib]` has `rlib` beside `cdylib`, Cargo builds the Worker without LTO (`lto = true` in `[profile.release]` has no effect), and the Wasm was about 10% larger on the two sites measured with Hermet 0.14.4. So the library is a `cdylib` alone, and the render program does not use it as a library.
+**プログラムが`src/lib.rs`を読み込む理由。** `[lib]`に`cdylib`と並べて`rlib`を書くと、CargoはWorkerをLTOなしでビルドします（`[profile.release]`の`lto = true`が効きません）。Hermet 0.14.4で測った2つのサイトでは、Wasmが約10%大きくなりました。そのため、ライブラリは`cdylib`だけにし、描画プログラムはライブラリとしては使いません。
+
+Your site's code is compiled twice: for the Worker and for your machine. Even so, you write the manifest, the pages' `load` and the Worker's entry point (`#[event(fetch)]`) only once, and you do not need to split them with `#[cfg(target_arch = "wasm32")]`. A `load` that calls something only your machine has, such as `hermet::built_html`, takes one attribute: see the example after this list. Keep the `worker` dependency in `[dependencies]` too.
+サイトのコードは、Worker用と、ビルドするマシン用の2回コンパイルされます。それでも、マニフェスト、ページの`load`、Workerのエントリーポイント（`#[event(fetch)]`）を書くのは1回だけで、`#[cfg(target_arch = "wasm32")]`で分ける必要はありません。`hermet::built_html`のように、ビルドするマシンにしかないものを呼び出す`load`には、属性を1つ付けます。この一覧のあとの例をご覧ください。`worker`の依存も、`[dependencies]`に残しておきます。
+
+In `src/lib.rs`, write `pub mod` (or `pub(crate) mod`) for the manifest and for every module that another file names with `crate::…`. `use site::*;` brings in nothing private, so with a plain `mod job;` the render program stops compiling with `unresolved import`.
+`src/lib.rs`では、マニフェストと、別のファイルが`crate::…`で参照するすべてのモジュールに、`pub mod`（または`pub(crate) mod`）と書きます。`use site::*;`は非公開のものを取り込まないので、ただの`mod job;`だと、描画プログラムのコンパイルが`unresolved import`で止まります。
+
+`test = false` on the `[[bin]]`: the render program holds your site's code, so without it `cargo test` runs your unit tests twice.
+`[[bin]]`に`test = false`を付けます。描画プログラムにはサイトのコードが入っているので、付けないと、`cargo test`で単体テストが2回動きます。
+
+In the render program your site is not a library. A `pub` function that nothing calls is reported there as never used. Remove it, or put `#[allow(dead_code)]` on it if only a test uses it.
+描画プログラムの中では、サイトはライブラリではありません。どこからも呼び出していない`pub`の関数は、使われていないと報告されます。消すか、テストだけで使うものなら`#[allow(dead_code)]`を付けてください。
+
+If something uses your site as a library (an integration test in `tests/`, or another crate that writes `use my_site::…`), keep `rlib`. The Worker is then built without LTO. To have both, move what the other crate uses into a package of its own.
+サイトをライブラリとして使うものがあるなら（`tests/`の結合テストや、`use my_site::…`と書く別のクレート）、`rlib`を残してください。その場合、WorkerはLTOなしでビルドされます。両方を満たすには、別のクレートが使うものを、独立したパッケージに移します。
+
+**A site made before this form** has `crate-type = ["cdylib", "rlib"]` and `hermet::render_main!(my_site::manifest::app);`. To change it, edit two files: `Cargo.toml` and `src/bin/render.rs`, as shown above. `hermet update` does not change them. Then run `hermet check --full` and `hermet build`.
+**この形になる前に作ったサイト**には、`crate-type = ["cdylib", "rlib"]`と`hermet::render_main!(my_site::manifest::app);`があります。変えるには、上の例のように、`Cargo.toml`と`src/bin/render.rs`の2つのファイルを編集します。`hermet update`は、これらを変えません。そのあとで`hermet check --full`と`hermet build`を実行してください。
+
+A URL in the list that ends with `/` is written as a folder (`/notes/hello/` as `notes/hello/index.html`), any other as a file (`/notes/hello` as `notes/hello.html`). A path without a `{…}` can use `.prerender_each(paths)` too, to be served as a folder: `Page::at("/about", …).prerender_each(|| vec!["/about/".into()])`. A path given to `Page::at` cannot end with `/`.
+一覧のURLのうち、`/`で終わるものはフォルダとして（`/notes/hello/`は`notes/hello/index.html`）、それ以外はファイルとして（`/notes/hello`は`notes/hello.html`）書き出されます。`{…}`のないパスでも、フォルダとして配信するために`.prerender_each(paths)`を使えます: `Page::at("/about", …).prerender_each(|| vec!["/about/".into()])`。`Page::at`に渡すパスは、`/`で終われません。
+
+`.prerender()` on a path with a `{…}` stops the manifest at startup, and the message names `.prerender_each(paths)`.
+`{…}`のあるパスに`.prerender()`を付けると、マニフェストが起動時に止まり、メッセージに`.prerender_each(paths)`を使うように出ます。
+
+**A page in the site's layout:** put `.layout(layout)` after `Page::at(…)`: `Page::at("/about", pages::about::load).layout(layout).prerender()`. The Worker never renders a generated page, and written this way it does not carry it: neither its `load` nor its template is in the Wasm. The same page written with a `PageBody` (`Page::at("/about", PageBody::bundled(load).layout(layout))`) is generated the same and stays in the Wasm; `hermet build` prints a warning that names the page.
+**サイトのレイアウトに入れるページ。** `Page::at(…)`のあとに`.layout(layout)`を付けます: `Page::at("/about", pages::about::load).layout(layout).prerender()`。Workerは、生成したページを描画しません。この書き方なら、ページをWorkerに入れることもありません。`load`もテンプレートも、Wasmに入りません。同じページを`PageBody`で書いても（`Page::at("/about", PageBody::bundled(load).layout(layout))`）、同じように生成されますが、Wasmには残ります。`hermet build`は、ページの名前を挙げて警告を出します。
+
+**A page of fixed text:** an HTML file alone can be the page, with no type and no `load`: `Page::at("/terms", hermet::html!("pages/terms.html")).prerender()`. See [Writing pages](/guide/pages#html-page).
+**文章が決まっているページ。** HTMLファイルだけでページにでき、型も`load`も要りません: `Page::at("/terms", hermet::html!("pages/terms.html")).prerender()`。[ページを作る](/guide/pages#html-page)をご覧ください。
+
+If you switch from a mode that generates pages to one that only builds the Worker, Hermet removes the generated files and their header rules before the build. If generation was interrupted, Hermet first restores the previous output and rebuilds the public files.
+ページを生成するモードから、Workerだけをビルドするモードに切り替えると、Hermetは、ビルドの前に、生成したファイルとそのヘッダーの規則を取り除きます。生成が途中で中断されていた場合は、まず前の出力に戻してから、公開ファイルを作り直します。
+
+The render program uses the manifest's list as it is, so the routes and the generated files cannot differ. If a request for a URL that was not generated reaches a prerendered route, the Gate returns 404.
+描画プログラムはマニフェストの一覧をそのまま使うので、ルートと生成したファイルが食い違うことはありません。プリレンダリングするルートに、生成していないURLへのリクエストが届くと、Gateは404を返します。
+
+The generation stops and names the URL when a URL in the list does not match the route's path, when another route answers that URL (for example a page at `/notes/search` beside `/notes/{slug}`), or when `load` returns `None` or an error. A URL whose last part is `index` (such as `/docs/index`) is refused too: Static Assets serves that file as its folder, so list `/docs/` instead.
+次の場合、生成は止まり、そのURLが表示されます。一覧のURLがルートのパスに合わないとき、別のルートがそのURLに応答するとき（たとえば、`/notes/{slug}`のほかに`/notes/search`のページがある場合）、`load`が`None`かエラーを返したときです。最後の部分が`index`のURL（`/docs/index`など）も使えません。Static Assetsはそのファイルをフォルダとして配信するので、代わりに`/docs/`を一覧に入れてください。
+
+A `load` called at build time cannot read `Shared`. It cannot use the time (`worker::Date::now()`), random numbers or `fetch` either. The build machine has no D1 or KV, so build the page from what is deployed with the code (constants, `include_str!` and the like).
+ビルド時に呼び出される`load`は、`Shared`を読めません。時刻（`worker::Date::now()`）、乱数、`fetch`も使えません。ビルドするマシンにはD1もKVもないので、コードと一緒にデプロイするもの（定数、`include_str!`など）からページを作ってください。
+
+`hermet build` needs no Node.js, no Wrangler and no Cloudflare token. If your templates include Client Islands, it also outputs their JavaScript and the CSP that allows the browser to run it.
+`hermet build`には、Node.jsも、Wranglerも、Cloudflareのトークンも要りません。テンプレートにClient Islandがあれば、そのJavaScriptと、ブラウザに実行を許可するCSPも出力します。
+
+HTML served this way is a public file. A page that needs a member check at request time or a Server Island must be a route that the Worker answers.
+この方法で配信するHTMLは、公開ファイルです。リクエストのときに会員かどうかの確認が必要なページや、Server Islandが必要なページは、Workerが応答するルートにしてください。
+
+The browser may keep a generated page. Before it uses its copy for a new visit, it asks the server whether the page has changed (`Cache-Control: public, max-age=0, must-revalidate`), so visitors see a deploy at their next visit. Back and Forward can restore a saved copy without a request, so they may show an earlier version after a deploy.
+生成したページを、ブラウザが保存していることがあります。新しく訪れたときは、保存したコピーを使う前に、ページが変わったかをサーバーに確認します（`Cache-Control: public, max-age=0, must-revalidate`）。そのため、デプロイの内容は、次に訪れたときに表示されます。「戻る」と「進む」では、リクエストを送らずに保存したコピーを表示することがあるので、デプロイ後に前のバージョンが出ることもあります。
+
+If the mode declares the site's public origin (`.public_origin("https://example.com")` in `cloudflare.rs`), every generated page names its canonical URL, and static generation writes `sitemap.xml` with the generated pages. See [Deploying](/guide/deploy).
+モードでサイトの公開オリジンを宣言すると（`cloudflare.rs`の`.public_origin("https://example.com")`）、生成したすべてのページに正規URLが入り、生成したページを並べた`sitemap.xml`も書き出されます。[デプロイする](/guide/deploy)をご覧ください。
+
+Hermet checks the HTML's CSP and the public files it references. If generation fails, Hermet restores the public directory to its previous state and aborts the deploy. No build record is written for this build either, so `deploy --no-build` refuses the output of the failed build.
+Hermetは、HTMLのCSPと、参照している公開ファイルを検査します。生成に失敗すると、公開ディレクトリを前の状態に戻し、デプロイを中止します。このビルドの記録も書かれないので、`deploy --no-build`は、失敗したビルドの出力を拒否します。
+
+When a link on a generated page names an `id` that the generated page it leads to does not have (`/guide/setup/#instal`), the build prints a warning, `public.fragment`, with the page the link is on, the link and the page it leads to. The build goes on. Links in templates and in converted content are both checked. Links to a page rendered on request or to another site are not. An element that a Client Island adds after the page loads is not in the HTML, so a link to its `id` gets the warning too.
+生成したページのリンクが、リンク先の生成したページにない`id`を指していると（`/guide/setup/#instal`）、ビルドは`public.fragment`という警告を出し、リンクのあるページ、リンク、リンク先のページを示します。ビルドは止まらずに続きます。テンプレートのリンクも、変換した内容のリンクも確認します。リクエスト時に描画するページや、別のサイトへのリンクは確認しません。ページの読み込み後にClient Islandが加える要素はHTMLにないので、その`id`へのリンクにも警告が出ます。
+
+Cloudflare [limits `_headers` to 100 rules](https://developers.cloudflare.com/workers/platform/limits/#static-assets) on both Workers Free and Workers Paid. A single rule can set response headers for many pages. If the total exceeds 100 rules, Hermet first tries to combine rules for pages with identical headers in the same folder. If needed, it then tries sibling folders. For example, `/docs/setup/start/` and `/docs/tools/install/` can share `/docs/:folder/:page/`. Each name matches one segment. A wildcard like `/docs/*` could also match redirects and files. Hermet keeps earlier rules if combining them would change the headers it checks. If more than 100 rules remain, the build stops. Check the error for the rule count and the reason Hermet kept rules separate. For example, it can identify a page with a different Content Security Policy (CSP).
+Cloudflareでは、Workers FreeでもWorkers Paidでも、[`_headers`の規則は100個まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)（英語）です。1つの規則で、多くのページのレスポンスヘッダーを設定できます。合計が100個を超えると、Hermetは、まず同じフォルダにある、ヘッダーが同じページの規則をまとめます。必要なら、次に隣り合うフォルダでまとめます。たとえば、`/docs/setup/start/`と`/docs/tools/install/`は、`/docs/:folder/:page/`を共有できます。それぞれの名前は、パスの1セグメントに一致します。`/docs/*`のようなワイルドカードは、リダイレクトやファイルにも一致するかもしれないので使いません。まとめると検査対象のヘッダーが変わる場合は、もとの規則を残します。それでも100個を超えると、ビルドが止まります。エラーで、規則の数と、まとめられなかった理由を確認してください。たとえば、Content Security Policy（CSP）がほかと違うページがわかります。
+
+You can also put the render program in a package of its own. For example, [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide) keeps the code that converts Markdown to HTML in a separate package.
+描画プログラムは、独立したパッケージに置くこともできます。たとえば[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)は、MarkdownをHTMLに変換するコードを別のパッケージに分けています。
+
+A render program can give a template HTML that it makes at build time, for example a page body converted from Markdown: `hermet::built_html(converted)`. Hermet checks the HTML against the same list as HTML read from D1 or KV. If it passes, you get a `TrustedHtml`, and a template's `{field}` takes it without escaping. If it does not pass, the error names the tag or attribute. Only a render program has this function; a Worker does not. Rewrite what your converter writes outside the list before the call. [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide) does this.
+描画プログラムは、Markdownから変換したページの本文のように、ビルド時に作ったHTMLをテンプレートに渡せます: `hermet::built_html(converted)`。Hermetは、D1やKVから読んだHTMLと同じ一覧で検査します。通れば`TrustedHtml`になり、テンプレートの`{field}`にエスケープなしで入ります。通らなければ、エラーにタグか属性の名前が出ます。この関数があるのは描画プログラムだけで、Workerにはありません。変換プログラムが一覧にないものを書く場合は、呼び出す前に書き換えてください。[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)がその例です。
+
+The check accepts `class` attributes. The page's [existing CSS](/guide/styles) can style the converted HTML. To avoid accidental matches, choose class names distinct from those in `src/global.css`.
+この検査は、`class`属性を受け付けます。変換したHTMLには、ページの[もとからあるCSS](/guide/styles)でスタイルを付けられます。意図せず一致するのを避けるには、`src/global.css`のクラスと重ならない名前を選んでください。
+
+A converter writes `id="setup"` on a heading, and trusted HTML takes an `id` that starts with `c-`. The prefix keeps the ids of the content apart from the ids your templates and Client Islands use: the page's JavaScript can reach an element by its `id`, so an `id` in the content could take the place of one it looks for. Hermet adds the prefix to each `id` and to each link to it, with two functions that only a render program has. First call `hermet::collect_content_ids(html)` for every page and keep the results in a map under each page's path. Then call `hermet::rewrite_content_anchors(html, page_path, &ids_by_page)` for each page, and give the result to `hermet::built_html`.
+変換プログラムは見出しに`id="setup"`と書きますが、信頼済みのHTMLに使えるのは`c-`で始まる`id`です。この接頭辞は、内容のidを、テンプレートやClient Islandが使うidと分けるためのものです。ページのJavaScriptは`id`で要素を探せるので、内容の`id`が、探している要素と入れ替わってしまうかもしれないからです。Hermetは、描画プログラムにだけある2つの関数で、それぞれの`id`と、それを指すリンクに接頭辞を付けます。まず、すべてのページで`hermet::collect_content_ids(html)`を呼び出し、結果をページのパスごとのマップに入れます。次に、それぞれのページで`hermet::rewrite_content_anchors(html, page_path, &ids_by_page)`を呼び出し、その結果を`hermet::built_html`に渡します。
+
+A link inside the page becomes `#c-setup`. A link to a heading of another page (`/guide/setup/#install`) becomes `/guide/setup/#c-install` when that page is in the map and has the `id`. Characters outside ASCII are percent-encoded there. A query before the `#` stays.
+ページ内のリンクは`#c-setup`になります。別のページの見出しへのリンク（`/guide/setup/#install`）は、そのページがマップにあり、その`id`があれば、`/guide/setup/#c-install`になります。ASCII以外の文字は、ここでパーセントエンコードされます。`#`の前のクエリは残ります。
+
+The page a path names is the one under that path in the map. When there is none, it is the page Static Assets sends that address to: for a page at `/guide/setup/`, also `/guide/setup`, `/guide/setup/index.html`, `/guide/setup/index` and `/guide/setup.html`; for a page at `/guide/setup`, also `/guide/setup/`, `/guide/setup.html`, `/guide/setup/index.html` and `/guide/setup/index`. So `/guide/setup#install` becomes `/guide/setup#c-install`: the path stays as written. The path is not percent-decoded.
+パスが指すページは、マップでそのパスに入っているものです。なければ、Static Assetsがそのアドレスで返すページになります。`/guide/setup/`のページなら、`/guide/setup`、`/guide/setup/index.html`、`/guide/setup/index`、`/guide/setup.html`も同じページです。`/guide/setup`のページなら、`/guide/setup/`、`/guide/setup.html`、`/guide/setup/index.html`、`/guide/setup/index`も同じページです。そのため、`/guide/setup#install`は`/guide/setup#c-install`になり、パスは書いたままです。パスはパーセントデコードされません。
+
+When the site also has a generated page that does not go through this function at another spelling of one that does (`/b` from a template, `/b/` from converted content), put that page in the map too, with an empty set. The path `/b` then names that page, and a link to it (`/b#x`) stays as written. Without the entry it is read as the page at `/b/` and becomes `/b#c-x`.
+この関数を通らない生成ページが、通るページの別の書き方のURLにもある場合（テンプレートから作った`/b`と、変換した内容の`/b/`）は、そのページも、空の集合と一緒にマップに入れてください。すると`/b`というパスはそのページを指し、そこへのリンク（`/b#x`）は書いたままになります。入れなければ、`/b/`のページとみなされて`/b#c-x`になります。
+
+Other links stay as written: a fragment the page does not have, a page that is not in the map, another site, a relative path. Make relative links start with `/` before the call.
+ほかのリンクは、書いたままです。ページにないフラグメント、マップにないページ、別のサイト、相対パスです。相対リンクは、呼び出す前に`/`で始まるように直してください。
+
+An `id` that already starts with `c-` is left as it is. If a page has both `x` and `c-x`, the function returns an error that names the page and the two ids.
+すでに`c-`で始まる`id`は、そのままです。1つのページに`x`と`c-x`の両方があると、関数は、ページと2つのidの名前を示すエラーを返します。
+
+A render program can hand over a module that it makes at build time, for example a search index made from the text of the pages: `hermet::built_modules(hermet::generated!(), &[("search-index", &index)])`. Call it once, before the first page, and write every page with the value it returns. Hermet serves the module as `/assets/search-index.<hash>.js` and adds it to the import map and to the CSP of every page. A Client Island loads it with `await import("search-index")`. You do not need an inline script, and you do not edit `_headers`. [`examples/search`](https://github.com/toshi-kuji/hermet/tree/main/examples/search) is a working example.
+描画プログラムは、ページの文章から作った検索用の索引のように、ビルド時に作ったモジュールも渡せます: `hermet::built_modules(hermet::generated!(), &[("search-index", &index)])`。最初のページの前に一度だけ呼び出し、返ってきた値を使ってすべてのページを書き出します。Hermetは、モジュールを`/assets/search-index.<hash>.js`として配信し、すべてのページのimport mapとCSPに加えます。Client Islandは、`await import("search-index")`で読み込みます。インラインスクリプトは要らず、`_headers`も編集しません。動く例は[`examples/search`](https://github.com/toshi-kuji/hermet/tree/main/examples/search)にあります。
+
+A `load` that calls `hermet::built_html`, or anything else that exists only on your machine, is also written once: put `#[hermet::build_time]` on it. The Worker never calls the `load` of a generated page, but the manifest names it, so the Worker's build compiles it. With the attribute, the body is compiled only on your machine, and the Worker's build gets a function of the same name and type.
+`hermet::built_html`のように、ビルドするマシンにしかないものを呼び出す`load`も、書くのは1回だけです。`#[hermet::build_time]`を付けてください。Workerは、生成したページの`load`を呼び出しませんが、マニフェストに名前があるので、Workerのビルドでもコンパイルされます。この属性を付けると、中身はビルドするマシンでだけコンパイルされ、Workerのビルドには、同じ名前と型の関数が入ります。
+
+The attribute does not make the page a generated one. You still declare that in the manifest, with `.prerender()` or `.prerender_each(paths)`.
+この属性を付けただけでは、プリレンダリングするページになりません。プリレンダリングは、これまでどおりマニフェストで、`.prerender()`か`.prerender_each(paths)`で宣言します。
+
+A page rendered on request (`.cache(…)`, `.until_deploy()`) cannot have such a `load`. The manifest stops at startup, before any request is answered, and the message names the page and what to write. This also holds for a page in a layout (`Page::at(…).layout(layout)`).
+リクエスト時に描画するページ（`.cache(…)`、`.until_deploy()`）には、このような`load`は使えません。リクエストに応答する前に、マニフェストが起動時に止まり、メッセージに、ページの名前と、何を書けばよいかが出ます。レイアウトに入れたページ（`Page::at(…).layout(layout)`）でも同じです。
+
+Inside the function, write what exists only on your machine with its path, as `hermet::built_html(…)` above. A `use hermet::built_html;` at the top of the file does not compile for the Worker.
+関数の中では、ビルドするマシンにしかないものを、上の`hermet::built_html(…)`のようにパスを付けて書きます。ファイルの先頭に`use hermet::built_html;`と書くと、Worker用にコンパイルできません。
+
+A `use` or a function that only this `load` needs is unused in the Worker's build, and the compiler warns. Write it inside the `load`, or put `#[cfg(not(target_arch = "wasm32"))]` on it.
+この`load`だけが必要とする`use`や関数は、Workerのビルドでは使われないので、コンパイラが警告を出します。`load`の中に書くか、`#[cfg(not(target_arch = "wasm32"))]`を付けてください。
+
+The attribute goes on an `async fn` without type parameters that says what it returns.
+この属性を付けられるのは、型引数がなく、戻り値の型を書いた`async fn`です。
+
+__The `native` setting__
+__`native`の設定__
+
+If you use `Build::prerender()`, `native` is required. Without it, `hermet check` and `hermet build` report `site.prerender_native_missing`. The `native` setting in `Cargo.toml` names the render program's package.
+`Build::prerender()`を使うなら、`native`は必須です。ないと、`hermet check`と`hermet build`が`site.prerender_native_missing`を報告します。`Cargo.toml`の`native`は、描画プログラムのパッケージの名前です。
+
+Pages from a folder of Markdown
+Markdownのフォルダから作るページ
+
+A documentation site or a blog can write its pages as Markdown files in a folder. Enable `features = ["markdown"]` on the `hermet` dependency in `Cargo.toml`, and name the folder in the manifest. The render program above reads the folder, converts each file, checks it, and writes its page. You do not write code that reads the files or converts them.
+ドキュメントサイトやブログでは、ページを、フォルダに入れたMarkdownファイルとして書けます。`Cargo.toml`の`hermet`の依存に`features = ["markdown"]`を付け、マニフェストにフォルダの名前を書きます。上の描画プログラムが、フォルダを読み、それぞれのファイルを変換して検査し、ページを書き出します。ファイルを読んだり変換したりするコードを書く必要はありません。
+
+To start a new site this way, `hermet new my-docs --template docs` makes one with all of this in place: the feature, the line in the manifest, and a folder `content/` with two pages, served at `/`. The second page says how to add a page and how to change the look and the HTML. For a site with pages of its own and a blog, `hermet new my-blog --template blog` makes one, and [Add a blog to a site](#add-a-blog-to-a-site) adds the same blog to a site you have already.
+新しいサイトをこの形で始めるには、`hermet new my-docs --template docs`を使います。featureの指定、マニフェストの行、2つのページが入った`content/`フォルダがそろったサイトができ、`/`で配信されます。ページを加える方法と、見た目やHTMLを変える方法は、2つ目のページに書いてあります。自分のページとブログの両方があるサイトなら、`hermet new my-blog --template blog`を使います。すでにあるサイトに同じブログを加えるには、[サイトにブログを加える](#add-a-blog-to-a-site)をご覧ください。
+
+You start from Markdown alone, and add one thing at each step:
+Markdownだけから始めて、段階ごとに1つずつ加えていきます。
+
+Steps from Markdown to Rust
+MarkdownからRustへの段階
+
+To change
+変えたいもの
+
+You add
+加えるもの
+
+You write
+書くもの
+
+Nothing: start
+なし: 最初の状態
+
+`.md` files
+`.md`ファイル
+
+Markdown
+Markdown
+
+How the pages look
+ページの見た目
+
+`style.css` in the folder
+フォルダの`style.css`
+
+CSS
+CSS
+
+The HTML around the content
+内容を囲むHTML
+
+`layout.html` in the folder
+フォルダの`layout.html`
+
+HTML
+HTML
+
+What the pages do in the browser
+ページがブラウザで行うこと
+
+a `<script>` in that `layout.html`
+その`layout.html`の`<script>`
+
+JavaScript
+JavaScript
+
+What a page is made of
+ページの作り方
+
+a page function of your own
+自分で書くページ関数
+
+Rust
+Rust
+
+The folder
+フォルダ
+
+The standard page
+標準のページ
+
+With `hermet::markdown::page`, you write no Rust and no template for the pages. Each page is put in the standard layout: a whole document with the title and the description in `<head>`, a skip link (`<a class="md-skip-link" href="#md-content" lang="en">Skip to main content</a>`, shown on keyboard focus), a navigation of the folder's pages, the content in `<main id="md-content" class="md-content" tabindex="-1">`, and links to the pages before and after. With no file but `.md` files in the folder, the pages are complete.
+`hermet::markdown::page`を使うと、ページのためにRustもテンプレートも書きません。それぞれのページは、標準のレイアウトに入ります。`<head>`にタイトルと説明が入った完全なHTML文書で、スキップリンク（`<a class="md-skip-link" href="#md-content" lang="en">Skip to main content</a>`。キーボードのフォーカスが来ると表示されます）、フォルダのページのナビゲーション、`<main id="md-content" class="md-content" tabindex="-1">`に入った内容、前後のページへのリンクがあります。フォルダに`.md`ファイルしかなくても、ページは完成します。
+
+**The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, and code blocks and tables that scroll. It has no JavaScript.
+**標準のCSS**は、標準のレイアウトに付いてきます。読みやすい文字の大きさと行の高さ、最大幅、広い画面では内容の横、狭い画面では上に置くナビゲーション、ブラウザの設定に合わせたライトとダーク、スクロールできるコードブロックと表があります。JavaScriptはありません。
+
+**The language:** the standard layout says `<html lang="en">`, and by default the words Hermet writes in the navigation and the links (`Pages`, `Previous and next`, `Previous`, `Next`) are English. For another language, set `lang` in a `layout.html` and give `.labels(hermet::markdown::Labels::new().nav("…").pagination("…").previous("…").next("…"))` on the folder. Without `.labels(…)`, Hermet marks the English labels with `lang="en"` on a non-English layout and restores the page's language on the links. On a site in more than one language, pass `.labels(|lang| …)` so each language gets its own labels: see [A folder of Markdown in languages](/guide/languages#markdown). The standard skip link (`Skip to main content`) and footnote labels (`Footnotes` and `Back to reference N`) are marked as English. The notes inherit the document language.
+**言語:** 標準のレイアウトは`<html lang="en">`で、Hermetがナビゲーションとリンクに書く言葉（`Pages`、`Previous and next`、`Previous`、`Next`）は、既定では英語です。別の言語にするには、`layout.html`で`lang`を設定し、フォルダに`.labels(hermet::markdown::Labels::new().nav("…").pagination("…").previous("…").next("…"))`を付けます。`.labels(…)`がなければ、Hermetは、英語以外のレイアウトでは英語のラベルに`lang="en"`を付け、リンクの部分をページの言語に戻します。複数の言語があるサイトでは、`.labels(|lang| …)`を渡して、言語ごとにラベルを決めます。[言語ごとのMarkdownのフォルダ](/guide/languages#markdown)をご覧ください。標準のスキップリンク（`Skip to main content`）と脚注のラベル（`Footnotes`と`Back to reference N`）には、英語であることを示す指定が付きます。脚注の本文は、文書の言語を引き継ぎます。
+
+The CSS of a folder: `style.css`
+フォルダのCSS: `style.css`
+
+A `style.css` at the folder's root is the CSS of the folder's pages, and of no other page of the site. Two folders can look different (`content/blog/style.css`, `content/docs/style.css`). It works alone, with the standard layout. Its class names keep their names, as those of `src/global.css` do.
+フォルダの直下に置いた`style.css`は、そのフォルダのページだけのCSSで、サイトのほかのページには効きません。2つのフォルダで見た目を変えられます（`content/blog/style.css`と`content/docs/style.css`）。標準のレイアウトのまま、これだけを加えてもかまいません。`src/global.css`と同じく、クラス名は変わりません。
+
+The CSS of a page is in layers, in this order, and a later layer wins:
+ページのCSSは次の順のレイヤーに入り、後ろのレイヤーが優先されます。
+
+The order
+順番
+
+Layers of a page of Markdown
+Markdownのページのレイヤー
+
+Layer
+レイヤー
+
+What is in it
+入っているもの
+
+Hermet's standard CSS
+Hermetの標準のCSS
+
+the `<style>` of your templates; the `<style>` of the folder's `layout.html` is in `layout`
+テンプレートの`<style>`。フォルダの`layout.html`の`<style>`は`layout`に入ります
+
+the folder's `style.css`
+フォルダの`style.css`
+
+A rule of `src/global.css` wins over the standard CSS, and a rule of the folder's `style.css` wins over both and over the `<style>` of the folder's `layout.html`, whatever the selectors. This holds for normal declarations: with `!important`, the order of layers is the other way round, as CSS has it.
+セレクターに関係なく、`src/global.css`の規則は標準のCSSより優先されます。フォルダの`style.css`の規則は、その両方と、フォルダの`layout.html`の`<style>`より優先されます。これはふつうの宣言の場合です。`!important`があると、CSSの仕様どおり、レイヤーの順番が逆になります。
+
+`style.css` cannot have `url(…)`, `@import`, `@charset` or `@namespace`. Each stops the build, with the file and the line. Name a font or an image in `src/global.css`, which reads it from `static/`.
+`style.css`には、`url(…)`、`@import`、`@charset`、`@namespace`を書けません。どれも、ファイルと行を示してビルドが止まります。フォントや画像は、`static/`から読み込む`src/global.css`で指定してください。
+
+A `@keyframes` of `style.css` cannot have the name of one in another file on the same pages: one with the name of a `@keyframes` in `src/global.css`, in one of your templates, or in the folder's own `layout.html` stops the build. The name is compared as the browser reads it: `appear`, `"appear"` and the one after `@KEYFRAMES` are one name, and `APPEAR` is another. Another folder of Markdown can have the same name. The check is between files: a second `@keyframes` of a name in `style.css` itself takes the place of the first, as CSS has it. A class of `global.css` written in `style.css` is allowed: it changes that class on the folder's pages.
+`style.css`の`@keyframes`に、同じページで使う別のファイルと同じ名前は付けられません。`src/global.css`、テンプレート、フォルダ自身の`layout.html`のどれかに同じ名前の`@keyframes`があると、ビルドが止まります。名前は、ブラウザと同じ読み方で比べます。`appear`、`"appear"`、`@KEYFRAMES`のあとに書いた名前は同じ名前で、`APPEAR`は別の名前です。別のMarkdownのフォルダには、同じ名前があってもかまいません。確認するのは、ファイルどうしの重なりです。`style.css`の中で同じ名前の`@keyframes`を2回書くと、CSSの仕様どおり、2つ目が使われます。`global.css`のクラスは`style.css`にも書けます。そのフォルダのページでだけ、クラスの見た目が変わります。
+
+The CSS reaches the pages the way your site's own CSS does. By default it is a `<style>` in the pages of the folder, and its hash is added to the policy of those pages. With `css = "external"` on a site with CSS of its own, it is a file, `/assets/markdown.<hash>.css`, linked with its `integrity`.
+このCSSは、サイト自身のCSSと同じ方法でページに届きます。既定では、フォルダのページに`<style>`として入り、そのハッシュがページのポリシーに加わります。自分のCSSがあるサイトで`css = "external"`にすると、`/assets/markdown.<hash>.css`というファイルになり、`integrity`付きでリンクされます。
+
+The pages of a folder have their own `<head>` and their own policy. Every other page keeps the site's: the policy of a page outside the folder does not change. `style-src` gains no `'self'` through a folder.
+フォルダのページには、専用の`<head>`とポリシーがあります。ほかのページはサイトのもののままで、フォルダの外のページのポリシーは変わりません。フォルダがあっても、`style-src`に`'self'`は加わりません。
+
+With a Service Worker, the CSS is stored with the pages. After a deploy that changes only `style.css`, the stored pages have the new look offline.
+Service Workerを使うと、CSSはページと一緒に保存されます。`style.css`だけを変えたデプロイのあとは、保存されたページも、オフラインで新しい見た目になります。
+
+The HTML around the content: `layout.html`
+内容を囲むHTML: `layout.html`
+
+A `layout.html` at the folder's root takes the place of the standard layout. It is a whole document with these values:
+フォルダの直下に`layout.html`を置くと、標準のレイアウトの代わりになります。完全なHTML文書を書き、次の値を使います。
+
+Values of layout.html
+layout.htmlの値
+
+Value
+値
+
+What it is
+内容
+
+the page's title
+ページのタイトル
+
+the page's description (empty for a page without one)
+ページの説明（ないページでは空）
+
+the converted content
+変換した内容
+
+the folder's pages, with the page being read marked
+フォルダのページの一覧。今読んでいるページがわかるようになっています
+
+links to the pages before and after
+前後のページへのリンク
+
+as in every template of a site
+サイトのほかのテンプレートと同じ
+
+`{body}` and `{hermet:head}` are required, once each. The others are optional. A value the list does not have stops the build. There are no loops and no conditions.
+`{body}`と`{hermet:head}`は必須で、1つずつ書きます。ほかは書かなくてもかまいません。この一覧にない値を書くと、ビルドが止まります。繰り返しや条件分岐はありません。
+
+The file is read with the parser of your templates, so the rules are the same. `{title}` and `{description}` are escaped where they stand. `{body}`, `{nav}` and `{pagination}` are HTML: they stand in the content of an element, not in an attribute and not in `<title>`. No value is the URL of an attribute.
+ファイルはテンプレートと同じパーサーで読むので、規則も同じです。`{title}`と`{description}`は、書いた場所に合わせてエスケープされます。`{body}`、`{nav}`、`{pagination}`はHTMLなので、要素の内容として書きます。属性や`<title>`には書けません。属性のURLに使える値はありません。
+
+**A value stands before `</body>`:** a page ends at its last `</body>`, so a value after it would be in no page. The build stops, with the line. `{body}`, `{nav}` and `{pagination}` stand between `<body>` and `</body>`.
+**値は`</body>`より前に書きます。** ページは最後の`</body>`で終わるので、そのあとに書いた値は、どのページにも入りません。ビルドが、行を示して止まります。`{body}`、`{nav}`、`{pagination}`は、`<body>`と`</body>`の間に書きます。
+
+**A `<style>` is the layout's own CSS,** read as the `<style>` of your templates is. A class it names is the file's own: it is renamed in the CSS and in the file's `class` attributes, so the layouts of two folders can each have a `.top`. The CSS is on the pages of the folder alone, in the layer `layout`.
+**`<style>`は、レイアウト自身のCSSです。** テンプレートの`<style>`と同じように読みます。ここに書いたクラスはファイル自身のもので、CSSとファイルの`class`属性の両方で、同じ名前に書き換えられます。そのため、2つのフォルダのレイアウトに、どちらも`.top`があってもかまいません。CSSが入るのはフォルダのページだけで、レイヤーは`layout`です。
+
+A class of the `<style>` must be in a `class` attribute of the file. The classes Hermet writes (`md-nav`, `md-pagination`, `md-table`, `footnotes`) are not of the file: a rule for one of them stops the build, and goes in `style.css`. From the layout, reach the content through an element of the layout: `.article h1 { … }`.
+`<style>`のクラスは、ファイルの`class`属性で使われていなければなりません。Hermetが書くクラス（`md-nav`、`md-pagination`、`md-table`、`footnotes`）はファイルのものではないので、その規則を書くとビルドが止まります。`style.css`に書いてください。レイアウトから内容にスタイルを付けるには、レイアウトの要素を通して選びます: `.article h1 { … }`。
+
+Like `style.css`, the `<style>` cannot have `url(…)` or `@import`. Its names are checked against your site's CSS, as those of a template are: a class with the name of a class of `src/global.css` stops the build, and so does a `@keyframes` name that `global.css` or one of your templates has.
+`style.css`と同じく、この`<style>`にも`url(…)`と`@import`は書けません。名前は、テンプレートと同じように、サイトのCSSと照らし合わせます。`src/global.css`のクラスと同じ名前のクラスや、`global.css`かテンプレートにある`@keyframes`と同じ名前があると、ビルドが止まります。
+
+**A `<script>` is the JavaScript of the folder's pages:** see [JavaScript in `layout.html`](#layout-script) below.
+**`<script>`は、フォルダのページのJavaScriptです。** 下の[`layout.html`のJavaScript](#layout-script)をご覧ください。
+
+With a `layout.html`, the standard layout and standard CSS are not used: the layout writes its own HTML (including any skip link), and the folder's `style.css` and the layout's `<style>` style the whole page.
+`layout.html`があると、標準のレイアウトと標準のCSSは使われません。HTMLは、スキップリンクも含めてレイアウトに書き、ページ全体の見た目は、フォルダの`style.css`とレイアウトの`<style>`で決めます。
+
+A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.
+問題があると、ファイルと行を示してビルドが止まります。Markdownファイルの問題と同じ一覧に出ます。
+
+JavaScript in `layout.html`
+`layout.html`のJavaScript
+
+A `<script>` in `layout.html` is the JavaScript of the folder's pages. Write it as the `<script>` of a [Client Island](/guide/client): the rules are the same. You write no Rust for it.
+`layout.html`の`<script>`は、フォルダのページのJavaScriptです。[Client Island](/guide/client)の`<script>`と同じように書き、規則も同じです。Rustは書きません。
+
+content/layout.html (after </html>)
+content/layout.html（</html>のあと）
+
+The layout holds the element where the text goes: `<x-reading-time></x-reading-time>`.
+レイアウトには、文字を入れる要素を置きます: `<x-reading-time></x-reading-time>`。
+
+**The rules of a Client Island's `<script>`:** one `<script>` in the file, not inside a `<template>`. Build elements without HTML from strings (`innerHTML` stops the build). `for` and `load` mean what they mean there. Load a module of your site (`src/modules/`) with `await import("name")`; a static `import` stops the build on a site that has modules.
+**Client Islandの`<script>`の規則:** `<script>`は1ファイルに1つで、`<template>`の中には書けません。要素は、文字列のHTMLを使わずに作ります（`innerHTML`があるとビルドが止まります）。`for`と`load`の意味も同じです。サイトのモジュール（`src/modules/`）は`await import("name")`で読み込みます。モジュールのあるサイトで静的な`import`を書くと、ビルドが止まります。
+
+**How it reaches the browser:** the `<script>` is not in the pages as you wrote it. Its JS is a file, `/assets/hermet/markdown.<hash>.js`, named by its contents and cached for a year. The pages of the folder load it, and their policy allows it by its hash.
+**ブラウザへの届き方:** `<script>`は、書いたままの形ではページに入りません。JSは`/assets/hermet/markdown.<hash>.js`というファイルになり、名前は内容から決まり、1年間キャッシュされます。フォルダのページがこれを読み込み、ページのポリシーがハッシュで許可します。
+
+**The other pages do not change:** the pages of your other folders, your other generated pages and the pages the Worker renders do not load the file, and their policy stays as it was. Nothing of it is in the Worker.
+**ほかのページは変わりません:** 別のフォルダのページ、生成したほかのページ、Workerが描画するページは、このファイルを読み込まず、ポリシーも変わりません。Workerには何も入りません。
+
+**When it is loaded:** without `for` and `load`, with every page of the folder. With `for="x-…"`, with the pages of the folder that have the element. With `load`, later, as for a Client Island: a small loader of the folder's pages loads the file, beside your site's own loader if it has one, and the page still has one import map.
+**読み込むタイミング:** `for`も`load`もなければ、フォルダのすべてのページで読み込みます。`for="x-…"`があれば、その要素があるページだけで読み込みます。`load`があれば、Client Islandと同じく、あとで読み込みます。フォルダのページにある小さなローダーが読み込みます。サイト自身のローダーがあれば、その隣に入り、ページのimport mapは1つのままです。
+
+**Element names:** the `<script>` of a layout cannot name, in `for`, an element that a Client Island of your site is for: both would be on the folder's pages, and the build stops. Two folders can name the same element, because no page has both.
+**要素の名前:** レイアウトの`<script>`の`for`に、サイトのClient Islandが`for`で使っている要素の名前は書けません。フォルダのページに両方が入ることになるので、ビルドが止まります。2つのフォルダで同じ要素の名前を使うのはかまいません。両方が入るページはないからです。
+
+`/assets/hermet/` holds the files Hermet names itself, so a Client Island or a module of your site can still be named `markdown`. Two folders with the same JavaScript share one file, and `for` and `load` stay each folder's own: one folder can load the file for an element while the other loads it on every page.
+`/assets/hermet/`にはHermetが名前を付けたファイルが入るので、サイトのClient Islandやモジュールに`markdown`という名前を付けてもかまいません。同じJavaScriptを持つ2つのフォルダは、1つのファイルを共有します。`for`と`load`はフォルダごとのままなので、一方では要素があるときだけ、もう一方ではすべてのページで読み込む、ということもできます。
+
+On a site with a Service Worker, the file is stored with the pages of the folder, also when it is loaded later.
+Service Workerのあるサイトでは、あとで読み込む場合も含めて、ファイルはフォルダのページと一緒に保存されます。
+
+A folder that you give to a page function of your own does not read `layout.html`, so its `<script>` is not read either. Put the JavaScript of those pages in a Client Island.
+自分で書いたページ関数を使うフォルダでは、`layout.html`を読まないので、その`<script>`も読みません。そのページのJavaScriptは、Client Islandに書いてください。
+
+**The layout can also hold the element of a Client Island of your site** (`<x-menu>` above): a file under `src/components/` with its `<script>`. Use this form for JavaScript that pages outside the folder need too. With `for="x-menu"` on that `<script>`, the JS is loaded on the pages that have the element.
+**レイアウトには、サイトのClient Islandの要素も置けます**（上の`<x-menu>`）。`<script>`のある`src/components/`のファイルです。フォルダの外のページでも使うJavaScriptは、この形にします。その`<script>`に`for="x-menu"`を付けると、要素があるページだけでJSを読み込みます。
+
+The HTML of `{nav}` and `{pagination}`
+`{nav}`と`{pagination}`のHTML
+
+The elements and the class names are fixed, so your CSS can rely on them:
+要素とクラス名は決まっているので、CSSはそれを前提に書けます。
+
+`{nav}` follows the subfolders, as nested lists. The folder's own page (`index.md` at its root) is the first entry. A subfolder's entry is its own page (`guide/index.md`), with the pages of the subfolder in a list under it.
+`{nav}`は、サブフォルダに沿った、入れ子のリストです。最初の項目は、フォルダ自身のページ（直下の`index.md`）です。サブフォルダの項目は、そのフォルダ自身のページ（`guide/index.md`）で、下のリストにサブフォルダのページが並びます。
+
+A subfolder without an `index.md` is allowed: its entry is the folder's name as text, without a link. When you add `reference/index.md`, the entry becomes a link with that file's title.
+サブフォルダに`index.md`がなくてもかまいません。その項目は、リンクのないテキストとして、フォルダの名前になります。`reference/index.md`を加えると、そのファイルのタイトルのリンクになります。
+
+The link to the page being read has `aria-current="page"`.
+今読んでいるページへのリンクには、`aria-current="page"`が付きます。
+
+**The order:** at each level, the entries with `order` come first, by it, then those without, each group by URL. `{pagination}` follows `{nav}`: the page before is the one above, and the page after is the next one down.
+**順番:** 各階層で、`order`のある項目がその順に並び、そのあとに`order`のない項目が続きます。どちらも、同じ順位の中ではURLの順です。`{pagination}`は`{nav}`の順に従い、前のページは1つ上、次のページは1つ下の項目です。
+
+**On a non-English page without `.labels(…)`:** Hermet adds `lang="en"` on `<nav>` and on `<span>Previous</span>` / `<span>Next</span>`, and restores `lang="…"` to the page's language on the top-level `<ul>` and each pagination `<a>`. On English pages and whenever custom `.labels(…)` are given, no `lang` attributes are added.
+**`.labels(…)`のない英語以外のページ:** Hermetは、`<nav>`と、`<span>Previous</span>`、`<span>Next</span>`に`lang="en"`を付けます。いちばん外側の`<ul>`と、`{pagination}`のそれぞれの`<a>`では、`lang="…"`でページの言語に戻します。英語のページと、`.labels(…)`でラベルを指定したページには、`lang`属性を付けません。
+
+**What stays the same from release to release:** this HTML (elements and class names; with the `lang` attributes above when default English labels appear on non-English pages), the values of `layout.html`, the class `md-content` of the standard layout, and the names of the layers. The colors, spacing and sizes of the standard CSS can be improved in a release. If you need a fixed look, write it in `style.css`.
+**リリースが変わっても同じもの:** このHTML（要素とクラス名。英語以外のページに既定の英語のラベルが出るときは、上の`lang`属性も含みます）、`layout.html`の値、標準のレイアウトの`md-content`クラス、レイヤーの名前です。標準のCSSの色、間隔、大きさは、リリースで改善することがあります。見た目を固定したい場合は、`style.css`に書いてください。
+
+A page function of your own
+自分で書くページ関数
+
+When a page needs more than the layout's values, such as a list of posts by date or a part of your own in the page, pass a function of your own in place of `hermet::markdown::page`. It puts a page in a template of your site.
+日付順の投稿の一覧や、自分のパーツをページに入れるなど、レイアウトの値では足りないときは、`hermet::markdown::page`の代わりに自分の関数を渡します。この関数が、ページをサイトのテンプレートに入れます。
+
+src/manifest.rs and src/pages/doc.rs
+src/manifest.rsとsrc/pages/doc.rs
+
+Files each form uses
+それぞれの形で使うファイル
+
+File
+ファイル
+
+hermet::markdown::page
+hermet::markdown::page
+
+used
+使う
+
+`layout.html` (with its `<style>` and its `<script>`)
+`layout.html`（`<style>`と`<script>`も）
+
+not used: the build warns that the file is there
+使わない。ファイルがあると、ビルドが警告します
+
+The standard CSS
+標準のCSS
+
+with the standard layout only
+標準のレイアウトのときだけ
+
+not used
+使わない
+
+**The values for your template:** `title()`, `description()`, `url()`, `body()`, and `pages()`, the folder's list of pages for a navigation. `previous()` and `next()` are the pages before and after. The list is in order of `order`, then by URL. It is not the order of `{nav}`.
+**テンプレートに渡す値:** `title()`、`description()`、`url()`、`body()`と、ナビゲーション用のフォルダのページ一覧`pages()`です。`previous()`と`next()`は、前後のページです。一覧は、`order`の順、次にURLの順に並びます。`{nav}`の順番とは違います。
+
+**Responsive images:** For a standalone image, `body_with_images(…)` returns `Result<Markup, String>`. Use a `Markup` field for the body. For example, `page.body_with_images(|src| (src == "/lake.jpg").then(|| hermet::markdown::Image::new(960, 480).small(420, "/crop.jpg", 300, 300))).expect("valid images")` selects the crop up to 420 CSS pixels wide. The build checks that both files exist. Other images keep their usual HTML.
+**レスポンシブ画像:** 単独で置いた画像には、`Result<Markup, String>`を返す`body_with_images(…)`を使えます。本文には`Markup`のフィールドを使ってください。たとえば、`page.body_with_images(|src| (src == "/lake.jpg").then(|| hermet::markdown::Image::new(960, 480).small(420, "/crop.jpg", 300, 300))).expect("valid images")`とすると、幅420 CSSピクセルまでは切り抜いた画像を使います。ビルドは、両方のファイルがあることを確認します。ほかの画像は、ふつうのHTMLのままです。
+
+**The CSS:** style the converted HTML from an element of your template that holds it (`<main class="doc">{body}</main>` with `.doc h2 { … }`). The classes the conversion writes, such as `md-table` around a table, `align-right` on a table cell and `footnotes`, go in `src/global.css` or in the folder's `style.css`.
+**CSS:** 変換したHTMLには、それを入れるテンプレートの要素からスタイルを付けます（`<main class="doc">{body}</main>`と`.doc h2 { … }`）。表を囲む`md-table`、表のセルの`align-right`、`footnotes`など、変換が書くクラスの規則は、`src/global.css`かフォルダの`style.css`に書きます。
+
+Add a blog to a site
+サイトにブログを加える
+
+The steps in this section and the blog template assume a site without language declarations. If your site declares languages, see [A folder of Markdown in languages](/guide/languages#markdown) for the differences in Cargo features, folder structure, page functions and HTML.
+この節の手順とブログのテンプレートは、言語を宣言していないサイトを前提にしています。言語を宣言しているサイトでは、Cargoのfeature、フォルダの構成、ページ関数、HTMLが違います。[言語ごとのMarkdownのフォルダ](/guide/languages#markdown)をご覧ください。
+
+`hermet new my-blog --template blog` makes a new site with a blog in place: the home page of the site without a template, and a folder `content/blog/` with a first page and two posts, in a page of the site's own.
+`hermet new my-blog --template blog`は、ブログのある新しいサイトを作ります。テンプレートを使わないサイトのトップページと、最初のページと2つの投稿が入った`content/blog/`フォルダがあり、投稿は、サイト側で書いたページで表示します。
+
+The files and URLs of the blog template
+ブログのテンプレートのファイルとURL
+
+URL
+URL
+
+A first change: in `src/pages/post.rs`, change `"Next"` to `"Next article"`, and every page of the blog follows. Or add a file to `content/blog/`, with a `title` and an `order`, and add it to the list in `index.md`.
+最初の変更として、`src/pages/post.rs`の`"Next"`を`"Next article"`に変えてみてください。ブログのすべてのページに反映されます。または、`title`と`order`を付けたファイルを`content/blog/`に加え、`index.md`の一覧に書き足します。
+
+To add the same blog to a site you have already, take the five steps below. The site here is the one `hermet new` makes without a template.
+すでにあるサイトに同じブログを加えるには、次の5つの手順で進めます。ここでは、`hermet new`がテンプレートなしで作るサイトを使います。
+
+__1. Check that the site uses static generation.__ The pages of a folder are made at build time, so the site needs what [Render at build time](#render-at-build-time-static-generation) sets up: `Build::prerender()` in `cloudflare.rs`, the render program (`src/bin/render.rs`), and its package name under `[package.metadata.hermet.prerender]` in `Cargo.toml`. A site made by `hermet new` has all three.
+__1. サイトがプリレンダリングを使っているか確認します。__ フォルダのページはビルド時に作るので、[ビルド時に描画する](#render-at-build-time-static-generation)の設定が必要です。`cloudflare.rs`の`Build::prerender()`、描画プログラム（`src/bin/render.rs`）、`Cargo.toml`の`[package.metadata.hermet.prerender]`の下にあるパッケージ名です。`hermet new`で作ったサイトには、3つともあります。
+
+__2. Turn on the feature.__ Add `features = ["markdown"]` to the `hermet` dependency, and keep the rest of the line as it is.
+__2. 機能を有効にします。__ `hermet`の依存に`features = ["markdown"]`を加えます。行のほかの部分はそのままにします。
+
+__3. Add the folder__ with a first file. `order = 0` puts this page before the posts.
+__3. フォルダを加え__、最初のファイルを入れます。`order = 0`で、このページが投稿より前になります。
+
+__4. Name the folder in the manifest__, at a path no other page has. Run `hermet dev` and open `/blog/`: the page is there, in Hermet's standard layout.
+__4. マニフェストにフォルダの名前を書きます。__ ほかのページが使っていないパスにします。`hermet dev`を実行して`/blog/`を開くと、Hermetの標準のレイアウトでページが表示されます。
+
+src/manifest.rs (one more line of the chain)
+src/manifest.rs（1行を書き足す）
+
+__5. Replace the standard page with a page of your own__, when you want your own HTML around a post. The standard page puts each file into Hermet's layout. A page function of your own puts it into a template of your site: the render program calls the function once for each file when the site is built, and writes what it returns as the page. Nothing of it is in the Worker.
+__5. 標準のページを、自分のページに置き換えます。__ 投稿を囲むHTMLを自分で書きたいときの手順です。標準のページは、それぞれのファイルをHermetのレイアウトに入れます。自分で書いたページ関数は、サイトのテンプレートに入れます。サイトのビルド時に、描画プログラムがファイルごとに1回ずつ関数を呼び出し、返ってきたものをページとして書き出します。Workerには何も入りません。
+
+src/pages/post.rs (in outline)
+src/pages/post.rs（概要）
+
+The function reads the page it is given, and fills the fields of the template. The links to the pages before and after show how a value becomes HTML:
+この関数は、渡されたページを読み、テンプレートのフィールドに値を入れます。前後のページへのリンクを見ると、値がどうHTMLになるかがわかります。
+
+`page.previous()` and `page.next()` give the page before and the page after in the folder's order. Each is a page, or nothing: the first page of the folder has no page before it, and the last has none after it.
+`page.previous()`と`page.next()`は、フォルダの順番で、前のページと次のページを返します。どちらも、該当するページがないことがあります。フォルダの最初のページには前がなく、最後のページには次がありません。
+
+For each page there is, the function makes a `PostLink`: the words of the link, the page's URL and its title. `post_link.html` is the HTML of that one link.
+ページがあれば、関数は`PostLink`を作ります。リンクの言葉、ページのURL、タイトルです。`post_link.html`が、その1つのリンクのHTMLです。
+
+`Markup::each` renders the links there are, and the result goes where `post.html` has `{turn}`.
+`Markup::each`が、あるだけのリンクを描画し、結果は`post.html`の`{turn}`の場所に入ります。
+
+Where there is no page, the function above writes nothing. That is the site's choice too: your function can give other HTML in that place, such as a line that says this is the newest post.
+ページがなければ、上の関数は何も書きません。これもサイトが決めることです。「これがいちばん新しい投稿です」という1行など、別のHTMLをその場所に入れることもできます。
+
+The page is three files:
+ページは、3つのファイルでできています。
+
+The files of the blog's page
+ブログのページのファイル
+
+Change it to
+変更する目的
+
+The page function, and the words of the links to the pages before and after
+ページ関数と、前後のページへのリンクの言葉
+
+Change those words, or give the template another value: the file's description (`page.description()`), or a list of the folder's pages (`page.pages()`)
+リンクの言葉を変えるときや、テンプレートに別の値を渡すとき。ファイルの説明（`page.description()`）や、フォルダのページの一覧（`page.pages()`）などです
+
+The HTML of a page of the blog: a whole document, with a skip link, `<header>` navigation, `<main>` with `{title}`, `{body}` and `{turn}` where the values go, and a `<style>` for these pages alone
+ブログのページのHTML。スキップリンク、`<header>`のナビゲーション、`<main>`のある完全なHTML文書で、値が入る`{title}`、`{body}`、`{turn}`と、ブログのページだけに効く`<style>`があります
+
+Change the HTML around a post, and the look of the blog's pages
+投稿を囲むHTMLと、ブログのページの見た目を変えるとき
+
+The HTML of one link to the page before or after, with `{href}`, `{label}` and `{title}`
+前後のページへのリンク1つ分のHTML。`{href}`、`{label}`、`{title}`があります
+
+Change how such a link is written
+リンクの書き方を変えるとき
+
+Write the three files in `src/pages/`, add `pub mod post;` to `src/pages/mod.rs`, and name the function in the manifest:
+3つのファイルを`src/pages/`に書き、`src/pages/mod.rs`に`pub mod post;`を加え、マニフェストに関数の名前を書きます。
+
+A shortcut, if you like: the blog template has these three files written already. `hermet new my-blog --template blog`, run in another folder, makes a site with them in its `src/pages/`, and you can copy them to yours in place of writing them. Adding a blog to your site does not need a second project.
+近道もあります。ブログのテンプレートには、この3つのファイルがすでに入っています。別のフォルダで`hermet new my-blog --template blog`を実行すると、`src/pages/`に3つのファイルがあるサイトができるので、自分で書く代わりにコピーできます。サイトにブログを加えるために、2つ目のプロジェクトが必要なわけではありません。
+
+The CSS of the blog's pages is the `<style>` of `post.html`. `src/global.css` applies to them as to every page of the site.
+ブログのページのCSSは、`post.html`の`<style>`です。`src/global.css`は、サイトのほかのページと同じように、ブログのページにも効きます。
+
+A post is one more file in `content/blog/`. `order` at the top of each file places it, and the links to the pages before and after follow.
+投稿を増やすには、`content/blog/`にファイルを1つ加えます。それぞれのファイルの先頭の`order`で位置が決まり、前後のページへのリンクもそれに従います。
+
+Link to the blog from a page of the site as to any page: `<a href="/blog/">`.
+サイトのページからブログへは、ほかのページと同じようにリンクします: `<a href="/blog/">`。
+
+What a page function gets and what it can return, with the rules for its CSS, is in [A page function of your own](#a-page-function-of-your-own).
+ページ関数が受け取るものと返せるもの、CSSの規則は、[自分で書くページ関数](#a-page-function-of-your-own)にあります。
+
+What a folder holds
+フォルダに入れるもの
+
+**The folder:** each `.md` file is a page at the URL of its path. `setup.md` is `/docs/setup/`, and `index.md` is the page of its folder (`/docs/`, `/docs/guide/`). Use ASCII letters, digits and `-._~` in file and folder names. Any other character (a space, a backslash, a letter outside ASCII) stops the build. For `guide/setup.md`, put `setup.md` in a folder named `guide`. From that page, `../index.md` links to the home page of the Markdown folder in the same language. `layout.html` and `style.css` are read at the folder's root only. Put images in `public/` and link to them with their path (`/images/a.png`): any other file in the folder stops the build. The folder needs `Build::prerender()` in `cloudflare.rs`: in a mode without it, `hermet::markdown!` does not compile.
+**フォルダ:** それぞれの`.md`ファイルが、パスどおりのURLのページになります。`setup.md`は`/docs/setup/`、`index.md`はそのフォルダのページ（`/docs/`、`/docs/guide/`）です。ファイル名とフォルダ名には、ASCIIの英数字と`-._~`を使います。ほかの文字（空白、バックスラッシュ、ASCII以外の文字）があると、ビルドが止まります。`guide/setup.md`なら、`guide`という名前のフォルダに`setup.md`を入れます。そのページから`../index.md`にリンクすると、同じ言語の、Markdownのフォルダのトップページにつながります。`layout.html`と`style.css`を読むのは、フォルダの直下だけです。画像は`public/`に置き、パスでリンクします（`/images/a.png`）。フォルダにほかの種類のファイルがあると、ビルドが止まります。このフォルダには、`cloudflare.rs`の`Build::prerender()`が必要です。これがないモードでは、`hermet::markdown!`がコンパイルできません。
+
+**What a file says about its page:** a block of TOML at the top, between two lines of `+++`, with `title`, `description`, `order` and `draft`. Without `title`, the title is the text of the first `#` heading. A file with `draft = true` gets no page, and a link to it stops the build, by its name or by the path its page would have.
+**ファイルに書くページの情報:** 先頭の、2つの`+++`の行の間に、TOMLで`title`、`description`、`order`、`draft`を書きます。`title`がなければ、最初の`#`の見出しの文字がタイトルになります。`draft = true`のファイルは、ページになりません。ファイル名でも、ページになった場合のパスでも、そこへのリンクがあるとビルドが止まります。
+
+**What is read:** CommonMark, tables (each wrapped in `<div class="md-table" role="region" aria-label="…" tabindex="0">`), footnotes, and the language of a code block (```` ```rust ```` becomes `<pre tabindex="0"><code class="language-rust">`). This list does not change with a new release of the parser. **HTML in a file stops the build**, with the file and the line. So does a control character. A space or a letter outside ASCII in a link's URL is percent-encoded.
+**読み取るもの:** CommonMark、表（それぞれ`<div class="md-table" role="region" aria-label="…" tabindex="0">`で囲みます）、脚注、コードブロックの言語（```` ```rust ````は`<pre tabindex="0"><code class="language-rust">`になります）です。パーサーの新しいリリースで、この一覧が変わることはありません。**ファイルにHTMLがあると、ビルドが止まり**、ファイルと行が表示されます。制御文字がある場合も同じです。リンクのURLにある空白とASCII以外の文字は、パーセントエンコードされます。
+
+**Headings and links:** each heading gets an `id` made from its text, with the `c-` prefix (`## Step 2: Build` is `c-step-2-build`, `## 見出し 一` is `c-見出し-一`). Link to another file as the file, with a heading if you like: `[Install](setup.md#install)` becomes `/docs/setup/#c-install`. Use relative Markdown file names to catch renames at build time. A missing Markdown file or a missing heading on a known page stops the build. An unmatched site path such as `/docs/setup/#install` passes through unchanged because it may point to a Worker route or public file.
+**見出しとリンク:** それぞれの見出しには、文字から作った、接頭辞`c-`の付いた`id`が付きます（`## Step 2: Build`は`c-step-2-build`、`## 見出し 一`は`c-見出し-一`）。別のファイルへは、ファイル名でリンクします。見出しも付けられます。`[Install](setup.md#install)`は`/docs/setup/#c-install`になります。Markdownファイルは相対パスで指定すると、名前を変えたことにビルドで気づけます。Markdownファイルがないときや、わかっているページにその見出しがないときは、ビルドが止まります。`/docs/setup/#install`のようなサイトのパスで、当てはまるものがないものは、Workerのルートや公開ファイルを指しているかもしれないので、そのまま残ります。
+
+**All the problems at once:** the build reads every file before it writes a page, and the message lists every problem with its file and line, for example `content/setup.md:12: the link names #instal, and guide/links.md has no heading of that id (its headings are #links, #install)`. The pages of the build before stay as they were.
+**問題はまとめて表示します:** ビルドは、ページを書き出す前にすべてのファイルを読み、すべての問題を、ファイルと行を付けてメッセージに並べます。たとえば、`content/setup.md:12: the link names #instal, and guide/links.md has no heading of that id (its headings are #links, #install)`です。前のビルドのページは、そのまま残ります。
+
+**`hermet dev`** builds again when a file of the folder changes: a Markdown file, `layout.html` or `style.css`.
+**`hermet dev`**は、フォルダのファイル（Markdownファイル、`layout.html`、`style.css`）が変わると、ビルドし直します。
+
+The Worker carries nothing of the folder. After a rename the next build removes the old generated file. Its old URL can then return 404. If the mode declares its public origin, the pages are in `sitemap.xml`. [`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown) is a working example, with three folders on one site: Markdown alone, a `layout.html` with a `style.css`, and a page function of the site's own.
+Workerには、フォルダのものは何も入りません。名前を変えると、次のビルドが、生成した古いファイルを取り除きます。古いURLは404になることがあります。モードで公開オリジンを宣言していれば、ページは`sitemap.xml`に入ります。[`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown)は動く例で、1つのサイトに3つのフォルダがあります。Markdownだけのもの、`layout.html`と`style.css`のあるもの、サイトのページ関数を使うものです。
+
+Coloring code blocks
+コードブロックに色を付ける
+
+Hermet does not color code. Your site does it in the post-processing step of static generation: `assemble` names a command that runs after the pages are written and before the checks.
+Hermetは、コードに色を付けません。色付けは、プリレンダリングの後処理で、サイトが行います。`assemble`に、ページを書き出したあと、検査の前に動かすコマンドを指定します。
+
+The command finds each `<pre tabindex="0"><code class="language-…">` (or `<code class="language-…">` inside `<pre>`) in the HTML files under the folder in `HERMET_PRERENDER_OUT`. It wraps the parts of the code in elements with classes, such as `<span class="hl-keyword">fn</span>`.
+コマンドは、`HERMET_PRERENDER_OUT`のフォルダの下にあるHTMLファイルから、`<pre tabindex="0"><code class="language-…">`（または`<pre>`の中の`<code class="language-…">`）を探します。そして、コードの各部分を、`<span class="hl-keyword">fn</span>`のようにクラスの付いた要素で囲みます。
+
+Put the colors in `src/global.css`, or in the folder's `style.css`, by those classes: `.hl-keyword { color: #a626a4; }`. The class names in those files are not renamed, so they match what the command writes.
+色は、`src/global.css`かフォルダの`style.css`に、そのクラスで書きます: `.hl-keyword { color: #a626a4; }`。これらのファイルのクラス名は変わらないので、コマンドが書いた名前と一致します。
+
+__Use classes, not `style="…"`__
+__`style="…"`ではなく、クラスを使う__
+
+The page's CSP allows styles by hash only, so the browser ignores a `style` attribute. The checks after `assemble` do not look for one: the build passes, and the code shows no color.
+ページのCSPは、ハッシュが一致するスタイルだけを許可するので、ブラウザは`style`属性を無視します。`assemble`のあとの検査では、`style`属性を探しません。ビルドは通り、コードに色が付かないままになります。
+
+Let generated pages open offline (a Service Worker)
+生成したページをオフラインで開けるようにする（Service Worker）
+
+A site with static generation can let its generated pages open without a network connection. Add `.service_worker(ServiceWorker::scope("/"))` to the mode's configuration.
+プリレンダリングを使うサイトでは、生成したページを、ネットワーク接続なしで開けるようにできます。モードの設定に`.service_worker(ServiceWorker::scope("/"))`を加えます。
+
+After a visitor's first visit, every generated page under the scope opens offline, including the pages the visitor has not opened: the text, the styles, the fonts, the images and the Client Islands. Forms and API calls still need the network.
+訪問者が一度訪れると、スコープの下の生成したページは、まだ開いていないものも含めて、すべてオフラインで開けます。文章、スタイル、フォント、画像、Client Islandが使えます。フォームとAPIの呼び出しには、これまでどおりネットワークが必要です。
+
+Only store pages that visitors may keep reading after they sign out or lose access. If the network request fails, anyone using the same browser profile can read the saved pages. This also applies to the Service Worker in `examples/guide`.
+保存するのは、訪問者がログアウトしたり、見る権限を失ったりしたあとも読めてよいページだけにしてください。ネットワークのリクエストが失敗すると、同じブラウザのプロファイルを使う人は誰でも、保存されたページを読めます。`examples/guide`のService Workerでも同じです。
+
+Hermet writes the Service Worker (`/sw.js`) during static generation and registers it from every page. You do not write one, and you do not change the CSP: Hermet adds what the registration needs.
+Service Worker（`/sw.js`）は、Hermetがプリレンダリングのときに書き出し、すべてのページから登録します。自分で書く必要も、CSPを変える必要もありません。登録に必要なものは、Hermetが加えます。
+
+It stores the generated pages and the files of your site that they use. Pages rendered on request, audio and video are not stored.
+保存するのは、生成したページと、そこで使うサイトのファイルです。リクエスト時に描画するページ、音声、動画は保存しません。
+
+Use files from the generated output or `.hermet/public`. The root files `_headers` and `_redirects` are deployment settings. Separate folders with `/` in URLs. For example, use `/images/logo.png` to reference `logo.png` in the `images` folder. Hermet does not treat `%2F` or `%5C` as folder separators.
+生成した出力か`.hermet/public`のファイルを使ってください。直下の`_headers`と`_redirects`は、デプロイの設定です。URLでは、フォルダを`/`で区切ります。たとえば、`images`フォルダの`logo.png`は`/images/logo.png`で参照します。Hermetは、`%2F`や`%5C`をフォルダの区切りとして扱いません。
+
+Online, a page always comes from the server, so visitors see a deploy at their next visit. The stored copy is used only when the network cannot be reached.
+オンラインのとき、ページは必ずサーバーから届くので、デプロイの内容は、次に訪れたときに表示されます。保存したコピーを使うのは、ネットワークに接続できないときだけです。
+
+After a deploy, the new version takes over once the visitor has closed the pages opened before it. Until then those pages keep working with the files they were opened with.
+デプロイのあとは、前に開いたページを訪問者がすべて閉じると、新しいバージョンに切り替わります。それまでは、開いているページは、開いたときのファイルで動き続けます。
+
+The scope is `"/"` for the whole site, or a folder such as `"/guide/"`. The first visit downloads every stored page and file, so on a large site choose a folder; on later deploys, unchanged pages and files are copied from the previous version's cache instead of downloaded again. What it downloads, it downloads in full, even a file the page has just loaded, so that the stored copy has the headers your site sends now. After you update Hermet to a version that does this, each visitor downloads every stored page and file once more, at the first update they get. (If combining rules within folders and across sibling folders still leaves more than 100 `_headers` rules, Hermet retries with one version for all stored pages. The build tells you when this happens. A change to one stored page then downloads all of them again.) `hermet build` shows the total size of what is stored, before compression. If the site has many pages, `css = "external"` (see [Pages](/guide/pages)) keeps the site's CSS out of every stored page. If no generated page is under the scope, the build stops and says so.
+スコープは、サイト全体なら`"/"`、または`"/guide/"`のようなフォルダです。最初に訪れたとき、保存するすべてのページとファイルをダウンロードするので、大きなサイトではフォルダを選んでください。そのあとのデプロイでは、変わっていないページとファイルは、ダウンロードし直さず、前のバージョンのキャッシュからコピーします。ダウンロードするときは、ページが今読み込んだばかりのファイルでも、全体をダウンロードします。保存したコピーに、サイトが今送っているヘッダーを付けるためです。この動作をするバージョンにHermetを更新すると、訪問者は、次の更新のときに一度だけ、保存するすべてのページとファイルをダウンロードし直します（フォルダの中と、隣り合うフォルダで規則をまとめても、`_headers`の規則が100個を超えるときは、保存するすべてのページを1つのバージョンにしてやり直します。このときはビルドが知らせます。その場合、保存するページを1つ変えると、すべてがダウンロードし直されます）。`hermet build`は、保存するものの合計サイズを、圧縮前の値で表示します。ページが多いサイトでは、`css = "external"`（[ページを作る](/guide/pages)をご覧ください）にすると、保存するページごとにサイトのCSSが入るのを避けられます。スコープの下に生成したページがなければ、ビルドはそのことを表示して止まります。
+
+To stop using it, write `ServiceWorker::removed()` in place of `ServiceWorker::scope("/")` and keep it for a while: it removes the Service Worker from your visitors' browsers. If you only delete the line, the earlier Service Worker stays in their browsers.
+使うのをやめるには、`ServiceWorker::scope("/")`の代わりに`ServiceWorker::removed()`と書き、しばらくそのままにします。訪問者のブラウザからService Workerが取り除かれます。行を消すだけでは、前のService Workerがブラウザに残ります。
+
+`hermet dev` serves it too, so you can try it at `http://127.0.0.1:8787`: open a page, stop `hermet dev`, and open another generated page.
+`hermet dev`でも配信されるので、`http://127.0.0.1:8787`で試せます。ページを開き、`hermet dev`を止めてから、生成した別のページを開いてください。
+
+__What is checked__
+__確認していること__
+
+The Service Worker is checked in Chromium, Firefox and WebKit on `hermet dev`, on Cloudflare with a workers.dev address, and by hand in Safari on a Mac and an iPhone. It is not checked yet on a domain with Web Analytics on. In Safari on a Mac, the first page opened after the network is turned off can take a few seconds, once.
+Service Workerは、`hermet dev`と、workers.devのアドレスのCloudflareで、Chromium、Firefox、WebKitを使って確認しています。MacとiPhoneのSafariは、手作業で確認しています。Web Analyticsを有効にしたドメインでは、まだ確認していません。MacのSafariでは、ネットワークを切ったあとに最初に開くページで、一度だけ数秒かかることがあります。
+
+# no rlib: with one, the Worker is built without LTO
+# rlibは書かない。あるとWorkerがLTOなしでビルドされる
+
+# the site's tests run once, in the library
+# サイトのテストはライブラリで1回だけ実行する
+
+# the site's own package name
+# サイト自身のパッケージ名
+
+// src/manifest.rs
+// src/manifest.rs
+
+// one page, at /about
+// 1つのページ（/about）
+
+// one page for each URL of the list
+// 一覧のURLごとに1ページ
+
+// src/pages/note.rs
+// src/pages/note.rs
+
+// called at build time, once per URL of paths()
+// ビルド時に、paths()のURLごとに1回呼び出される
+
+// The site, read from src/lib.rs as a module (the library is a cdylib alone: see Cargo.toml)
+// サイト。src/lib.rsをモジュールとして読む（ライブラリはcdylibだけ。Cargo.tomlを参照）
+
+// The site's modules at the root of this program too, so that crate::pages and crate::components
+// このプログラムのルートにもサイトのモジュールを置く。これで、サイトのファイルにあるcrate::pagesや
+
+// in the site's files mean the same here as in the Worker
+// crate::componentsが、Workerと同じものを指す
+
+// content/index.md is /docs/, content/setup.md is /docs/setup/
+// content/index.mdは/docs/、content/setup.mdは/docs/setup/
+
+// src/pages/doc.rs
+// src/pages/doc.rs
+
+// a whole document, with {title}, {description}, {nav} and {body}
+// 完全なHTML文書。{title}、{description}、{nav}、{body}がある
+
+// called at build time, once for each file
+// ビルド時に、ファイルごとに1回呼び出される
+
+# Blog
+# Blog
+
+// one field for each {…} of post.html
+// post.htmlの{…}ごとに1つのフィールド
+
+// one link to another page
+// 別のページへのリンク1つ
+
+// The page before and the page after: each is a page, or None at an end of the folder
+// 前のページと次のページ。それぞれページか、フォルダの端ならNone
+
+// a PostLink for each page there is
+// 前後のページがあれば、それぞれにPostLinkを1つ
+
+// the Markdown of the file, converted to HTML
+// ファイルのMarkdownをHTMLにしたもの
+
+// the links there are, each rendered with post_link.html
+// 前後のページへのリンク。それぞれpost_link.htmlで描画する
+
+// before: Hermet's standard page
+// 変更前: Hermetの標準のページ
+
+// after: the page of your site
+// 変更後: サイトのページ
+
+# a program of your choice
+# 自分で選んだプログラム
+
+optional
+任意

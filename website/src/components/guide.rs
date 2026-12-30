@@ -1,5 +1,9 @@
 //! The parts of the getting-started guide (`/guide`, `/guide/{chapter}`): its contents, the links between chapters, and
-//! one template per chapter. A chapter's text is the HTML file itself; none of them takes a value.
+//! one template per chapter. A chapter's text in English is the HTML file itself; none of them takes a value. Its Japanese
+//! is made from that file (`translation.rs`).
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod translation;
 
 use hermet::{Markup, Url};
 
@@ -9,12 +13,21 @@ use crate::manifest::Lang;
 pub struct Search {
     search: &'static str,
     close: &'static str,
+    none: &'static str,
+    found_one: &'static str,
+    found: &'static str,
 }
 hermet::template!(Search, "components/guide/search.html");
 
 impl Search {
     pub fn new(lang: Lang) -> Self {
-        Self { search: lang.pick("Search the guide", "ガイドを検索"), close: lang.pick("Close", "閉じる") }
+        Self {
+            search: lang.pick("Search the guide", "章のタイトルを検索"),
+            close: lang.pick("Close", "閉じる"),
+            none: lang.pick("No pages match \"{query}\".", "「{query}」に一致する章はありません。"),
+            found_one: lang.pick("1 result for \"{query}\".", "「{query}」の検索結果: 1件"),
+            found: lang.pick("{n} results for \"{query}\".", "「{query}」の検索結果: {n}件"),
+        }
     }
 }
 

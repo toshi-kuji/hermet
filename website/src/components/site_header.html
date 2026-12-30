@@ -17,7 +17,7 @@
     <a class="nav-link" href="{guide_url}">{guide}</a>
     <a class="nav-link" href="{book_url}" target="_blank" rel="noopener">{book} <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
     <a class="nav-link" href="{faq_url}">Q&amp;A</a>
-    <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
+    <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">{docs}</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
   </nav>
 </div>
@@ -36,6 +36,11 @@
 .nav-link:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
 .nav-link:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .out { width: 14px; height: 14px; }
+/* Japanese can break between any two letters: keep each link on one line, and move the links under the logo where they do
+   not fit beside it */
+.top-row:lang(ja) { flex-wrap: wrap; justify-content: flex-end; }
+.brand:lang(ja) { margin-right: auto; }
+.nav:lang(ja) { white-space: nowrap; }
 @media (max-width: 720px) {
   .nav-link { padding: 0 var(--space-8); }
 }
