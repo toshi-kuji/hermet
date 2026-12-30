@@ -114,7 +114,13 @@ except OSError:
 refused("a field after a file over twice the limit", (status, ""), 422)
 refused("a file in another field", send(field("caption", "c") + file(PNG, field="other") + END), 400)
 refused("no closing line", send(field("caption", "c") + file(PNG + b"x" * MIB)), 400)
-refused("fields over 64 KiB", send(field("caption", "c" * 65536) + file(PNG) + END), 413)
+# The limit of the fields, one byte under and over it, with a file and without one
+frame = len(field("caption", ""))
+for name, rest, counted in [("a file", file(PNG) + END, len(file(b"")) - 2), ("no file field", END, len(END) - 2)]:
+    room = 64 * 1024 - frame - counted
+    refused(f"fields of 64 KiB, and {name}", send(field("caption", "c" * room) + rest), 422, "Write a caption")
+    for more in (1, 60_000):
+        refused(f"fields {more} over 64 KiB, and {name}", send(field("caption", "c" * (room + more)) + rest), 413)
 # Refused before the body is read
 photo = field("caption", "c") + file(PNG) + END
 refused("from another site", send(photo, sec_fetch_site="cross-site"), 403)

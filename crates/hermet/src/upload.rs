@@ -19,6 +19,7 @@ use crate::{BodyLimit, FileKind, FormData, Reject, BODY_LIMIT, R2};
 /// How many bytes from its start a file is read to before the handler is called ([`IncomingFile::first_bytes`])
 const FIRST_BYTES: usize = 512;
 const FIELD_AFTER: &str = "a field comes after the file: write the file field last in the form, and give no name to a button after it";
+const TOO_MANY: &str = "the fields beside the file are over 64 KiB";
 const BROKEN: &str = "the body is not a whole multipart form";
 
 /// Which field of a form has the file, where the file goes, and how large it may be: the second argument of [`crate::Form::upload`].
@@ -242,14 +243,18 @@ pub(crate) async fn run(upload: Upload, req: Request, bucket: worker::Bucket, ca
         match read_head(&buf, boundary, upload.field) {
             Step::Ready(head) => break head,
             Step::Bad(why) => return refused(400, "Bad Request", why),
-            Step::More if buf.len() > BODY_LIMIT => return refused(413, "Payload Too Large", "the fields before the file are over 64 KiB"),
+            Step::More if buf.len() > BODY_LIMIT => return refused(413, "Payload Too Large", TOO_MANY),
             Step::More => {}
         }
         match body.next().await {
-            Some(chunk) => buf.extend_from_slice(&chunk?),
-            None => return refused(400, "Bad Request", BROKEN),
+            Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
+            Some(Err(_)) | None => return refused(400, "Bad Request", BROKEN),
         }
     };
+    // The last piece that was read can go past it
+    if head.end > BODY_LIMIT {
+        return refused(413, "Payload Too Large", TOO_MANY);
+    }
     let source: Source = Rc::default();
     let mut left = 0;
     let stored = Stored::default();
@@ -257,20 +262,17 @@ pub(crate) async fn run(upload: Upload, req: Request, bucket: worker::Bucket, ca
         None => SentFile::Nothing,
         Some(file) => {
             let end = FileEnd::new(boundary);
-            let Some(size) = length.checked_sub((file.start + end.closing.len()) as u64) else {
+            let Some(size) = length.checked_sub((head.end + end.closing.len()) as u64) else {
                 return refused(400, "Bad Request", BROKEN);
             };
-            if file.start > BODY_LIMIT {
-                return refused(413, "Payload Too Large", "the fields before the file are over 64 KiB");
-            }
             let end = FileEnd { size, ..end };
             left = size;
-            buf.drain(..file.start);
+            buf.drain(..head.end);
             let wanted = (size + end.closing.len() as u64).min((FIRST_BYTES + end.closing.len()) as u64) as usize;
             while buf.len() < wanted {
                 match body.next().await {
-                    Some(chunk) => buf.extend_from_slice(&chunk?),
-                    None => return refused(400, "Bad Request", BROKEN),
+                    Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
+                    Some(Err(_)) | None => return refused(400, "Bad Request", BROKEN),
                 }
             }
             // A short file with a field after it is seen here, before the handler runs. One further on is seen by store(),
@@ -336,14 +338,14 @@ struct Head {
     fields: FormData,
     /// `None` when the form ended without a file field
     file: Option<FileHead>,
+    /// Where the fields end in the body, and the file begins if there is one
+    end: usize,
 }
 
 #[derive(Debug, PartialEq)]
 struct FileHead {
     name: String,
     content_type: String,
-    /// Where the file begins in the body
-    start: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -370,7 +372,7 @@ fn read_head(body: &[u8], boundary: &str, file_field: &str) -> Step {
     loop {
         match body.get(at..at + 2) {
             None => return Step::More,
-            Some(b"--") => return Step::Ready(Head { fields: FormData::from_pairs(fields), file: None }),
+            Some(b"--") => return Step::Ready(Head { fields: FormData::from_pairs(fields), file: None, end: at + 2 }),
             Some(b"\r\n") => at += 2,
             Some(_) => return Step::Bad(BROKEN),
         }
@@ -381,8 +383,8 @@ fn read_head(body: &[u8], boundary: &str, file_field: &str) -> Step {
         at += headers + 4;
         match part.filename {
             Some(name) if part.name == file_field => {
-                let file = FileHead { name, content_type: part.content_type, start: at };
-                return Step::Ready(Head { fields: FormData::from_pairs(fields), file: Some(file) });
+                let file = FileHead { name, content_type: part.content_type };
+                return Step::Ready(Head { fields: FormData::from_pairs(fields), file: Some(file), end: at });
             }
             Some(_) => return Step::Bad("a file came in a field that Upload::to does not name"),
             None if part.name == file_field => return Step::Bad("the field that Upload::to names is not a file"),
@@ -534,7 +536,7 @@ mod tests {
 
     /// The file as it goes to R2, with the body cut in chunks of `n` bytes
     fn file(body: &[u8], n: usize) -> std::result::Result<Vec<u8>, &'static str> {
-        let start = ready(body).file.unwrap().start;
+        let start = ready(body).end;
         let end = FileEnd::new(B);
         let mut end = FileEnd { size: (body.len() - start - end.closing.len()) as u64, ..end };
         let mut out = Vec::new();
@@ -569,9 +571,9 @@ mod tests {
         assert_eq!((head.fields.get("caption"), head.fields.get("tag")), (Some("Tokyo\r\n--夜"), Some("")));
         let f = head.file.unwrap();
         assert_eq!((f.name.as_str(), f.content_type.as_str()), ("a\"b.png", "image/png"));
-        assert!(sent[f.start..].starts_with("PNG…".as_bytes()));
+        assert!(sent[head.end..].starts_with("PNG…".as_bytes()));
         // However much of the body has arrived: more is asked for, and never something else
-        for cut in 0..f.start {
+        for cut in 0..head.end {
             assert_eq!(read_head(&sent[..cut], B, "photo"), Step::More, "{cut}");
         }
         assert_eq!(ready(&body(&[("caption", None, "x")])).file, None);
