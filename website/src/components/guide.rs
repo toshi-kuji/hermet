@@ -3,9 +3,20 @@
 
 use hermet::{Markup, Url};
 
+use crate::manifest::Lang;
+
 /// The guide header searches the same chapter links as the contents.
-pub struct Search;
+pub struct Search {
+    search: &'static str,
+    close: &'static str,
+}
 hermet::template!(Search, "components/guide/search.html");
+
+impl Search {
+    pub fn new(lang: Lang) -> Self {
+        Self { search: lang.pick("Search the guide", "ガイドを検索"), close: lang.pick("Close", "閉じる") }
+    }
+}
 
 /// One group of the contents ("The big picture", …) and its chapters.
 pub struct TocGroup {
@@ -33,6 +44,7 @@ hermet::template!(PagerLink, "components/guide/pager_link.html");
 
 /// The right-hand list of headings on longer chapters.
 pub struct Outline {
+    pub title: &'static str,
     pub links: Markup,
 }
 hermet::template!(Outline, "components/guide/outline.html");

@@ -179,6 +179,9 @@ jobs:
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
+      - name: Languages of the pages outside the book, and the links between them (tests/languages.cjs)
+        working-directory: website
+        run: node tests/languages.cjs
       - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:

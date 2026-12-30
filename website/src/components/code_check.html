@@ -19,13 +19,13 @@
         <div class="hm-window__bar"><span>hermet check --full</span></div>
         <div class="hm-code-switch__output">
           <div class="hm-code-switch__result" data-result="error" data-on data-old>
-            <span class="hm-status hm-status--error" role="img" aria-label="Error"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5v4M8 11.2v.1"/></svg></span>
+            <span class="hm-status hm-status--error" role="img" aria-label="{error}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5v4M8 11.2v.1"/></svg></span>
             <pre><code>error[E0277]: `fn(Option&lt;Session&gt;) -&gt; impl Future&lt;Output = Result&lt;_, Error&gt;&gt; &#123;load&#125;` cannot be registered as a page with `Page::at`
 <span class="hm-code-switch__skip">…</span>
 = note: <span class="hm-code-switch__note">a page's `load` cannot take the request, the session or `Deps`: its HTML is shared. Render what is per user in a Server Island</span></code></pre>
           </div>
           <div class="hm-code-switch__result" data-result="success" data-on>
-            <span class="hm-status" role="img" aria-label="Success"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.5 3.5L13 5"/></svg></span>
+            <span class="hm-status" role="img" aria-label="{success}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.5 3.5L13 5"/></svg></span>
             <pre><code>No problems. Warnings: 0</code></pre>
           </div>
         </div>

@@ -1,8 +1,9 @@
-<!-- The header outside the book: the logo (to the landing page), the theme switch, and the links. -->
-<a class="hm-skip-link" href="#main-content">Skip to main content</a>
+<!-- The header outside the book: the logo (to the landing page), the theme switch, the same page in the other language where there is
+     one, and the links. -->
+<a class="hm-skip-link" href="#main-content">{skip}</a>
 <header>
 <div class="wrap top-row">
-  <a class="brand" href="/">
+  <a class="brand" href="{home_url}">
     <img class="logo logo-dark" src="{logo_dark}" width="479" height="136" alt="Hermet">
     <img class="logo logo-light" src="{logo_light}" width="479" height="136" alt="Hermet">
     <span class="tagline">SSR. Islands. Rust.</span>
@@ -10,11 +11,12 @@
   <div class="tools">
     {search}
     {theme_toggle}
+    {language}
   </div>
-  <nav class="nav" aria-label="Site">
-    <a class="nav-link" href="/guide">Guide</a>
-    <a class="nav-link" href="/book/" target="_blank" rel="noopener">Book <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
-    <a class="nav-link" href="/faq">Q&amp;A</a>
+  <nav class="nav" aria-label="{nav_label}">
+    <a class="nav-link" href="{guide_url}">{guide}</a>
+    <a class="nav-link" href="{book_url}" target="_blank" rel="noopener">{book} <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
+    <a class="nav-link" href="{faq_url}">Q&amp;A</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
   </nav>
