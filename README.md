@@ -3346,7 +3346,7 @@ pub async fn receive(ctx: context::IncomingEmail, message: ForwardableEmailMessa
 - **What the owner sets up at Cloudflare**: turn on Email Routing for the domain, and add a routing rule for the address with the action "Send to a Worker" (or the catch-all). `hermet deploy` does not read or change those rules; for a Worker with a handler, its result reminds you of them. A rule names the Worker, so look at it again after renaming the Worker.
 - **Not in Hermet yet**: an address on `workers.dev`, which is a beta at Cloudflare and has no setting in `cloudflare.rs`.
 - **Locally**, `hermet dev email message.eml --from visitor@example.org --to inbox@example.com` hands a message to the handler of a running `hermet dev` and says what became of it: see [`hermet dev`](#development-workflow-with-or-without-wrangler).
-- Not tried with real email yet. The handler, the second delivery and the failures were run with `hermet dev` only.
+- Checked with real email once, on 2026-12-30: a small message to an address of a domain, on a deployed site that keeps the text in D1. A second delivery, the failures, a rejection, `forward`, `reply` and storing the message in R2 were run with `hermet dev` only.
 
 ### Queues (background jobs and retries)
 
