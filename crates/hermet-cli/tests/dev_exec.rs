@@ -10,7 +10,9 @@ use std::{
 };
 
 mod dev_site;
+mod free_port;
 use dev_site::{setup_site, wait_for_log, ChildGuard, TempDir};
+use free_port::free_port;
 
 struct Site {
     root: TempDir,
@@ -76,7 +78,7 @@ print("the command got", answer.strip().splitlines()[-1], "in mode", os.environ[
     site.assert_stopped(1);
 
     // The build in place, on a port that is named; what follows the first -- is the command's
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = free_port().to_string();
     let (code, out) = site.exec(&["--no-build", "--port", &port, "--", "sh", "-c", "echo \"$HERMET_DEV_URL $*\"", "sh", "--", "--fresh"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains(&format!("\nhttp://127.0.0.1:{port} -- --fresh\n")), "{out}");
