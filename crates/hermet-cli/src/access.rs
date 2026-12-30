@@ -6,11 +6,14 @@
 //! said and does not stop the deploy.
 //!
 //! Which permission a call takes is from Cloudflare's documentation (the API's description and "Workers roles and
-//! permissions"; read on 2026-12-30, not tried on a real account):
+//! permissions"; read on 2026-12-30):
 //! - `GET …/scripts/<name>/subdomain` is open to every permission that may upload the Worker, set its cron triggers and
 //!   change its workers.dev setting, so a token refused here cannot do any of them.
 //! - A binding to D1, KV, R2 or a queue takes no permission on the storage: it is not looked at.
 //! - Adding a custom domain takes Workers Routes (Edit) on the domain's zone; leaving the domains as they are does not.
+//!
+//! Seen on Cloudflare the same day: the read of a Worker that does not exist answers 404 with 10007, and one in an
+//! account the token cannot use 403 with 10000. Tokens of limited permissions were not tried.
 
 use std::collections::BTreeMap;
 
@@ -96,7 +99,16 @@ fn verify(api: &Api) -> Token {
         }
     }
     let turned_away = |answer: &Result<Reply, String>| answer.as_ref().is_ok_and(|reply| [400, 401, 403].contains(&reply.status));
-    if answers.iter().all(turned_away) { Token::NotAccepted } else { Token::Unknown }
+    if !answers.iter().all(turned_away) {
+        return Token::Unknown;
+    }
+    // A token of another account is turned away at both, as an invalid one is (seen on Cloudflare 2026-12-30). It can
+    // still list its own account
+    match api.call_root("/accounts") {
+        Ok(reply) if reply.ok() => Token::Active,
+        answer if turned_away(&answer) => Token::NotAccepted,
+        _ => Token::Unknown,
+    }
 }
 
 /// What to say about the token and the zones of the domains a deploy adds, one line per zone or per domain whose zone

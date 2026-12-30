@@ -2426,20 +2426,24 @@ mod tests {
         const MALFORMED: Answer = (400, r#"{"success":false,"errors":[{"code":6003,"message":"Invalid request headers"}],"result":null}"#);
         const BUSY: Answer = (500, r#"{"success":false,"errors":[{"code":10000,"message":"internal"}],"result":null}"#);
         const CHALLENGE: Answer = (403, "<html>");
-        // The Worker's setting, the user's token, the account's token -> what is concluded
-        let check = |worker: Answer, user: Answer, account: Answer| {
+        // The Worker's setting, the user's token, the account's token, the list of accounts -> what is concluded
+        let check_with = |worker: Answer, user: Answer, account: Answer, accounts: Answer| {
             let server = MockServer::start(move |method, path| {
                 assert_eq!(method, "GET", "the check only reads");
                 let (status, body) = match path.as_str() {
                     "/accounts/acc/workers/scripts/app/subdomain" => worker,
                     "/user/tokens/verify" => user,
                     "/accounts/acc/tokens/verify" => account,
+                    "/accounts" => accounts,
                     other => panic!("{other}"),
                 };
                 (status, body.to_string())
             });
             access::worker(&Api::for_test(server.base.clone(), "acc", "tok"), "app")
         };
+        let check = |worker, user, account| check_with(worker, user, account, INVALID);
+        // A token of another account than the one the deploy goes to: it is valid, and the account is what to look at
+        assert!(check_with(REFUSED, INVALID, INVALID, OK).unwrap_err().starts_with("it cannot use the Worker app in the account acc ("));
         assert_eq!(check(OK, INVALID, INVALID), Ok(access::Worker::Exists));
         assert_eq!(check(NONE, INVALID, INVALID), Ok(access::Worker::New));
         // Not the token's failure, or not known to be: the deploy goes on as before
