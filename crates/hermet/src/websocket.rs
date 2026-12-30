@@ -1265,9 +1265,9 @@ pub(crate) struct WebSocketHooks {
     pub(crate) rooms: bool,
     /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
     pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
-    /// Stops the manifest (a panic, as the other checks of its routes) when a route of it (`own`) has the shape of
+    /// Stops the manifest (a panic, as the other checks of its routes) when a route of it has the shape of
     /// `pattern`, the path of something that answers GET and is registered after the route.
-    pub(crate) refuse_same_shape: fn(u64, &str, &Pattern),
+    pub(crate) refuse_same_shape: fn(&crate::route::RouteTrie<usize>, &str, &Pattern),
     /// The end of a session (its tag, its ID, its expiry, whether the session store did not show it, and whether the
     /// expiry is the one its cookie carried under the site's MAC): told to
     /// the user's record, which closes the session's connections and gives no later permission for it. Answers the
@@ -1317,9 +1317,10 @@ fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url
     Some(Box::pin(connect(app, entry, params, req, env, url, path)))
 }
 
-fn refuse_same_shape(own: u64, kind: &str, pattern: &Pattern) {
-    if let Some(route) = routes_of(own).iter().find(|route| route.pattern.same_shape(pattern)) {
-        panic!("{kind} path {} has the same shape as the WebSocket route {}, declared earlier (one of the two would never be selected)", pattern.source(), route.pattern.source());
+fn refuse_same_shape(trie: &crate::route::RouteTrie<usize>, kind: &str, pattern: &Pattern) {
+    if let Some(&entry) = trie.find_same_shape(pattern) {
+        let source = ROUTES.with(|all| all.borrow()[entry].pattern.source());
+        panic!("{kind} path {} has the same shape as the WebSocket route {source}, declared earlier (one of the two would never be selected)", pattern.source());
     }
 }
 
@@ -1333,9 +1334,9 @@ thread_local! {
     static ROUTES: RefCell<Vec<Rc<WebSocketEntry>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Adds a route to a manifest whose routes so far are `own`. Returns the manifest's routes with the new one, and the
-/// Gate's entries. Stops at startup if the manifest has a route with the same ID already.
-pub(crate) fn register<B, H, S>(own: u64, at: WebSocketAt<B, H, S>) -> (u64, &'static WebSocketHooks)
+/// Adds a route to a manifest whose routes so far are `own`. Returns the manifest's routes with the new one, the
+/// entry index in `ROUTES`, and the Gate's entries. Stops at startup if the manifest has a route with the same ID already.
+pub(crate) fn register<B, H, S>(own: u64, at: WebSocketAt<B, H, S>) -> (u64, usize, &'static WebSocketHooks)
 where
     B: DeserializeOwned + 'static,
     H: DeserializeOwned + 'static,
@@ -1358,7 +1359,7 @@ where
                 all.len() - 1
             }
         };
-        (own | (1 << entry), &HOOKS)
+        (own | (1 << entry), entry, &HOOKS)
     })
 }
 
@@ -1370,12 +1371,12 @@ fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
 /// wins, and a GET API, a page or a file that would win over it by the same rule keeps the path.
 fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
-    let routes = routes_of(app.core.websockets);
-    let (entry, params) = crate::best_match(routes.iter().map(|e| (&e.pattern, e)), path)?;
+    let (&entry_idx, params) = app.core.websocket_trie.lookup(path)?;
+    let entry = ROUTES.with(|all| all.borrow()[entry_idx].clone());
     if app.get_pattern_for(path).is_some_and(|other| other.beats(&entry.pattern)) {
         return None;
     }
-    Some((entry.clone(), params))
+    Some((entry, params))
 }
 
 /// The namespace of one of Hermet's two classes, or `None` in a Worker that has no binding to it. `hermet-config`
