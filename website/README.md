@@ -48,7 +48,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest (`app.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
 | `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
 
 The Client Islands:
@@ -141,6 +141,14 @@ Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 
 Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
 the pages outside the book, and that the links of Japanese pages go to Japanese pages.
+
+## Installing the site as an app
+
+`public/app.webmanifest` lets a visitor install the whole site, in both languages, as one app. It opens on the English
+homepage. The site has no Service Worker: the app shows pages from the network, as a browser tab does, and does not
+work offline. A new page template needs `<link rel="manifest" href="/app.webmanifest">` in its head.
+
+Run `node tests/web-app.cjs` after `hermet build`: it checks that link on every page, and the sizes of the icons.
 
 ## The guide
 
