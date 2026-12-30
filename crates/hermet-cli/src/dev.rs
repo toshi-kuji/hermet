@@ -36,6 +36,9 @@
 //! (HTTPS on 127.0.0.1, with a per-run certificate and token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
 //! written once the site is ready (after the migrations), removed when the run ends.
 //!
+//! `hermet dev exec [options] -- <command>` ([`exec`]) starts the site the same way, without watching files, runs the command
+//! once the site answers, stops the site, and ends with the command's exit status.
+//!
 //! Not in this version (the command stops and says so, before anything is built): public-file
 //! options beyond the folder (the assets binding, `html_handling`, `not_found_handling`). A `.dev.vars` name that is
 //! also a D1, KV or R2 binding stops it there too. Cron triggers are not fired on their schedule: `hermet dev cron`
@@ -61,6 +64,7 @@ use crate::{
 };
 
 mod admin;
+mod exec;
 mod private;
 use admin::AdminFile;
 use private::write_private;
@@ -573,9 +577,19 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
 
 /// Starts workerd in `folder`. On Linux it is told to stop when this process ends (so that stopping `hermet dev` in any
 /// way does not leave a server holding the port).
-fn start(bin: &Path, folder: &Path) -> Result<Child, String> {
+/// Its output goes to `log`, when there is one.
+fn start(bin: &Path, folder: &Path, log: Option<&Path>) -> Result<Child, String> {
     let mut command = credentials::command(bin);
     command.args(["serve", "config.capnp"]).current_dir(folder);
+    if let Some(log) = log {
+        let open = || -> std::io::Result<_> {
+            write_private(log, "")?;
+            let file = fs::OpenOptions::new().append(true).open(log)?;
+            Ok((file.try_clone()?, file))
+        };
+        let (out, err) = open().map_err(|e| format!("cannot write {} ({e})", log.display()))?;
+        command.stdout(out).stderr(err);
+    }
     stop_with_parent(&mut command);
     let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
     #[cfg(unix)]
@@ -611,6 +625,13 @@ pub(crate) fn stop_with_parent(command: &mut std::process::Command) {
 #[cfg(unix)]
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The signal that told this process to stop (0: none).
+static STOP_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The number of the signal that told this process to stop (0: none).
+fn stop_signal() -> i32 {
+    STOP_SIGNAL.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// The workerd whose id was kept for the stop signal has ended or is about to be waited for: its id is not used again.
 /// Returns `true` on Unix if a child id was still registered (meaning the signal handler has not already sent it SIGTERM).
@@ -644,7 +665,8 @@ fn stop_with_this_process(child: u32) {
     const SIGHUP: std::os::raw::c_int = 1;
     const SIGINT: std::os::raw::c_int = 2;
     const SIGTERM: std::os::raw::c_int = 15;
-    extern "C" fn forward(_: std::os::raw::c_int) {
+    extern "C" fn forward(signum: std::os::raw::c_int) {
+        STOP_SIGNAL.store(signum, Ordering::SeqCst);
         STOPPING.store(true, Ordering::SeqCst);
         let pid = CHILD.swap(0, Ordering::SeqCst);
         if pid > 0 {
@@ -960,48 +982,20 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    if let Some(("exec", rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return exec::run(rest);
+    }
     if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return store(kind, rest);
     }
-    // Take out this command's own flags before deploy::common rejects them as unknown
-    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut access_email, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new(), None, Vec::new());
-    let mut it = Args::new(args);
-    while let Some(arg) = it.next() {
-        match arg {
-            "--port" => {
-                let value = it.value("--port")?;
-                port = value.parse().ok().filter(|p| *p != 0).ok_or_else(|| format!("--port: {value} is not a port number"))?;
-            }
-            "--fresh" => fresh = true,
-            "--no-build" => no_build = true,
-            "--no-watch" => no_watch = true,
-            "--watch" => watch.push(PathBuf::from(it.value("--watch")?)),
-            "--allow-host" => hosts.push(allowed_host(it.value("--allow-host")?)?),
-            "--access-email" => access_email = Some(email_address(it.value("--access-email")?)?),
-            "--env" | "--mode" | "--dir" => {
-                rest.push(arg.to_string());
-                rest.push(it.value(arg)?.to_string());
-            }
-            other => rest.push(other.to_string()),
-        }
-    }
-    let (env, dir, extra) = deploy::common(&rest, "dev")?;
-    if let Some(extra) = extra.first() {
-        return Err(format!("dev: unexpected argument: {extra}"));
-    }
-    let site = Site { env, dir, port, no_build, hosts, access_email };
-    let watching = !(no_build || no_watch);
+    let Asked { mut site, port, fresh, no_watch, watch } = options(args, "dev")?;
+    site.port = port.unwrap_or(8787);
+    let watching = !(site.no_build || no_watch);
     // A --watch path that is not there is a mistake in the command, said before anything is built
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
         return Err(format!("dev: --watch {}: no such file or folder", missing.display()));
     }
-    let _lock = match admin::lock_mode(&site.dir, site.env.as_deref().unwrap_or("default")) {
-        Ok(lock) => lock,
-        Err(why) => {
-            println!("Failed: {}. Nothing was started", hermet_syntax::display_text(&why));
-            return Ok(ExitCode::from(1));
-        }
-    };
+    let Some(_lock) = lock(&site) else { return Ok(ExitCode::from(1)) };
     let mut roots = vec![site.dir.clone()];
     roots.extend(watch);
     // Looked at before the first build: a file saved while it runs is a change to build
@@ -1092,11 +1086,59 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+/// The arguments of `hermet dev` and of `hermet dev exec`, before the command's own defaults.
+struct Asked {
+    site: Site,
+    port: Option<u16>,
+    fresh: bool,
+    no_watch: bool,
+    watch: Vec<PathBuf>,
+}
+
+/// Reads the options of `command` (`dev`, `dev exec`). The site's port is left at 0: the command sets it.
+fn options(args: &[String], command: &str) -> Result<Asked, String> {
+    // Take out this command's own flags before deploy::common rejects them as unknown
+    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut access_email, mut rest) = (None, false, false, false, Vec::new(), Vec::new(), None, Vec::new());
+    let mut it = Args::new(args);
+    while let Some(arg) = it.next() {
+        match arg {
+            "--port" => {
+                let value = it.value("--port")?;
+                port = Some(value.parse().ok().filter(|p| *p != 0).ok_or_else(|| format!("--port: {value} is not a port number"))?);
+            }
+            "--fresh" => fresh = true,
+            "--no-build" => no_build = true,
+            "--no-watch" => no_watch = true,
+            "--watch" => watch.push(PathBuf::from(it.value("--watch")?)),
+            "--allow-host" => hosts.push(allowed_host(it.value("--allow-host")?)?),
+            "--access-email" => access_email = Some(email_address(it.value("--access-email")?)?),
+            "--env" | "--mode" | "--dir" => {
+                rest.push(arg.to_string());
+                rest.push(it.value(arg)?.to_string());
+            }
+            other => rest.push(other.to_string()),
+        }
+    }
+    let (env, dir, extra) = deploy::common(&rest, command)?;
+    if let Some(extra) = extra.first() {
+        return Err(format!("{command}: unexpected argument: {extra}"));
+    }
+    Ok(Asked { site: Site { env, dir, port: 0, to_log: false, no_build, hosts, access_email }, port, fresh, no_watch, watch })
+}
+
+/// Holds the site's mode for this run. `None` when another one has it (the reason is printed).
+fn lock(site: &Site) -> Option<fs::File> {
+    admin::lock_mode(&site.dir, site.env.as_deref().unwrap_or("default")).map_err(|why| println!("Failed: {}. Nothing was started", hermet_syntax::display_text(&why))).ok()
+}
+
 /// What `hermet dev` was asked to serve.
 struct Site {
     env: Option<String>,
     dir: PathBuf,
+    /// 0: one the operating system gives as workerd starts to listen (`hermet dev exec`; read from the log, so with `to_log`)
     port: u16,
+    /// workerd's output goes to [`exec::LOG_FILE`] in the mode's folder, not to this process's output
+    to_log: bool,
     no_build: bool,
     /// `--allow-host`: names answered besides this machine's own
     hosts: Vec<String>,
@@ -1144,6 +1186,7 @@ fn allowed_host(value: &str) -> Result<String, String> {
 /// A running workerd and the `admin.json` that points to it (removed when this is dropped).
 struct Live {
     child: Child,
+    port: u16,
     #[allow(dead_code)]
     admin_file: AdminFile,
     record: (crate::record::Record, crate::record::Facts),
@@ -1436,7 +1479,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         old.stop();
     }
     // The port must be free now: a server already on it would answer in this one's place
-    if TcpListener::bind(("127.0.0.1", port)).is_err() {
+    if port != 0 && TcpListener::bind(("127.0.0.1", port)).is_err() {
         println!("Failed: port {port} on 127.0.0.1 is in use (another hermet dev?). Stop what holds it or pass --port. {STOPPED}");
         return Ok(Launched::No);
     }
@@ -1506,7 +1549,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     let (startup_files, admin, admin_text) = admin::StartupFiles::prepare(&folder, admin_port, &plan.token)?;
-    let mut child = start(&bin, &folder)?;
+    let log = site.to_log.then(|| folder.join(exec::LOG_FILE));
+    let mut child = start(&bin, &folder, log.as_deref())?;
     let stop = |child: &mut Child, why: String| {
         // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
         forget_child();
@@ -1521,7 +1565,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     while !matches!(admin.post_within("/whoami", String::new(), Duration::from_secs(2)), Ok((200, body)) if body.trim() == "hermet dev") {
         if let Some(status) = child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
             forget_child();
-            println!("Failed: workerd stopped while starting ({status}); its message is above");
+            println!("Failed: workerd stopped while starting ({status}); its message is {}", if log.is_some() { "below" } else { "above" });
             return Ok(Launched::No);
         }
         if began.elapsed() > Duration::from_secs(30) {
@@ -1529,6 +1573,19 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The port workerd was given when it began to listen. It answers on its other socket already
+    let port = match &log {
+        Some(log) if port == 0 => loop {
+            if let Some(port) = fs::read_to_string(log).ok().and_then(|text| exec::port_in(&text)) {
+                break port;
+            }
+            if began.elapsed() > Duration::from_secs(30) {
+                return stop(&mut child, "workerd did not say which port it listens on".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        },
+        _ => port,
+    };
     if let Err(e) = startup_files.finish() {
         return stop(&mut child, format!("cannot remove the local TLS files ({e})"));
     }
@@ -1630,7 +1687,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, admin_file, record, signature });
+    *live = Some(Live { child, port, admin_file, record, signature });
     Ok(Launched::New)
 }
 

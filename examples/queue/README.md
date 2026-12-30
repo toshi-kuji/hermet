@@ -15,7 +15,7 @@ fails every time.
 | `src/lib.rs` | The entries of the Worker. `#[event(queue)]` hands each batch to `hermet::queue` |
 | `src/pages/` | The page: the form and the latest jobs. It is not cached (`Cache::None`), because the jobs move on after the form's answer |
 | `db/migrations/LOG/` | The table of the jobs |
-| `tests/local.py` | The whole flow on `hermet dev` |
+| `tests/e2e.rs` | The whole flow on `hermet dev`, as a Rust test that `hermet dev exec` runs |
 
 ## What happens
 
@@ -43,8 +43,13 @@ that. A site whose jobs must not be lost there would send the rows that are stil
 HERMET_MODE=local cargo test --locked -p hermet-queue   # the form's choices and the labels (3 tests)
 hermet build --mode local
 hermet dev --no-build --mode local                      # http://127.0.0.1:8787
-sh ../../scripts/with-hermet-dev.sh 8796 / local python3 tests/local.py   # 15 checks, on fresh local storage
+hermet dev exec --mode local --fresh -- cargo test --test e2e -- --ignored   # the whole flow, on fresh local storage
 ```
+
+`hermet dev exec` builds and starts the site, runs the command after `--` once the site answers, stops the site, and
+ends with the command's exit status. The test reads the site's address from `HERMET_DEV_URL`, sends the form with a small
+HTTP client (`ureq`, a dev-dependency), reads the table with `hermet dev d1` and puts messages in with `hermet dev queue`.
+Without a running site it is skipped: it is `#[ignore]`d, and a plain `cargo test` prints the command that runs it.
 
 `hermet dev` keeps the queues in memory and delivers by itself, without waiting: a retry comes again at once. It
 prints every delivery:
@@ -90,7 +95,7 @@ or already has another Worker as its consumer, it stops before it writes anythin
 only where `cloudflare.rs` names the queue with `triggers::queue_detached(…)`, and it stops in the same way when the
 Worker is the consumer of a queue the file does not name.
 
-Not deployed as a demo. The deploy and the flow of `tests/local.py` (a job that is done after one delivery, one that
+Not deployed as a demo. The deploy and the flow that `tests/e2e.rs` checks (a job that is done after one delivery, one that
 is delivered 3 times and then given up through the dead letter queue) were run against Cloudflare by hand on
 2026-12-09; CI checks the steps of `hermet deploy` for queues against a mock of the API
 (`crates/hermet-cli/tests/deploy_mock.rs`).
