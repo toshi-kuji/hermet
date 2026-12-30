@@ -984,7 +984,36 @@ pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
     problems
 }
 
-/// Entry point of the `hermet-check-public [folder]` command (default `.hermet/public`). 0 if there are no problems, 1 if there are, 2 for argument errors.
+/// The links on the finished pages of the public directory (`dir`, usually `.hermet/public`) that name an `id` the linked page does not have
+/// (`public.fragment`; Issue #258). Warnings, one for each such link: the page opens, only without scrolling, and an element a Client Island
+/// adds after the page loads cannot be seen here. What is looked at and what is not: [`hermet_syntax::fragments`].
+///
+/// A diagnostic's `file` is the path of the page the link is on, relative to `dir`; the same link on other pages is counted in the message.
+/// Files that cannot be read are left out here: [`diagnose_public`] reports them.
+pub fn diagnose_fragments(dir: &Path) -> Vec<Diagnostic> {
+    use hermet_syntax::fragments::{missing_fragments, page_anchors};
+    let mut files = Vec::new();
+    if walk(dir, dir, &mut files).is_err() {
+        return Vec::new();
+    }
+    let mut pages = std::collections::BTreeMap::new();
+    let mut file_of = std::collections::HashMap::new();
+    for rel in &files {
+        // A file named .html alone is not the page of its folder, which served_url would give for it
+        let Some(url) = served_url(rel).filter(|_| rel.rsplit('/').next() != Some(".html")) else { continue };
+        let Ok(html) = fs::read_to_string(dir.join(rel)) else { continue };
+        pages.insert(url.clone(), page_anchors(&url, &html));
+        file_of.insert(url, rel.as_str());
+    }
+    let others: HashSet<&str> = files.iter().map(String::as_str).filter(|rel| !rel.ends_with(".html")).collect();
+    let redirects = fs::read_to_string(dir.join("_redirects")).unwrap_or_default();
+    missing_fragments(&pages, &|rel| others.contains(rel), &redirects)
+        .into_iter()
+        .map(|link| Diagnostic::new("public.fragment", file_of[link.pages[0].as_str()], link.message()).warning())
+        .collect()
+}
+
+/// Entry point of the `hermet-check-public [folder]` command (default `.hermet/public`). 0 if there are no problems (warnings do not count), 1 if there are, 2 for argument errors.
 pub fn check_public_main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     check_public(&args, "hermet-check-public")
@@ -1009,8 +1038,13 @@ pub fn check_public(args: &[String], name: &str) -> std::process::ExitCode {
         let at = if d.file.is_empty() { dir.display().to_string() } else { dir.join(&d.file).display().to_string() };
         println!("error [{}] {at}: {}", d.code, d.message);
     }
+    let warnings = diagnose_fragments(&dir);
+    for d in &warnings {
+        println!("warning [{}] {}: {}", d.code, dir.join(&d.file).display(), d.message);
+    }
     if problems.is_empty() {
-        println!("{name}: no problems in {}", dir.display());
+        let count = if warnings.is_empty() { String::new() } else { format!(". Warnings: {}", warnings.len()) };
+        println!("{name}: no problems in {}{count}", dir.display());
         std::process::ExitCode::SUCCESS
     } else {
         println!("{name}: {} problems", problems.len());
@@ -1378,6 +1412,28 @@ mod tests {
             std::os::unix::fs::symlink(d.join("assets/x.js"), e.join("y.js")).unwrap();
             assert_eq!(codes(&e), [("public.symlink", String::new())]);
         }
+    }
+
+    /// A link to an id the linked page does not have (Issue #258): a warning on the published folder, and no problem of [`diagnose_public`]
+    #[test]
+    fn a_link_to_a_missing_id_is_a_warning() {
+        let (out, public, _) = setup("public-fragment", "<h2 id=\"b\">b</h2><a href=\"/guide/a#gone\">a</a>");
+        reflect(&out, &public).unwrap();
+        // Pages from another step than the generated ones, a file that is only .html, and a redirect
+        write(&public.join("guide/c.html"), "<a href=\"b/#b\">b</a><a href=\"b/#gone\">b</a><a href=\"/old/#gone\">old</a>");
+        write(&public.join("guide/b/.html"), "<p id=\"gone\"></p>");
+        write(&public.join("old/index.html"), "");
+        write(&public.join("_redirects"), "/old/ /guide/a/ 301\n");
+        let found = diagnose_fragments(&public);
+        assert!(found.iter().all(|d| d.code == "public.fragment" && d.severity == crate::Severity::Warning), "{found:?}");
+        assert_eq!(
+            found.iter().map(|d| (d.file.as_str(), d.message.split(". ").next().unwrap())).collect::<Vec<_>>(),
+            [
+                ("guide/b/index.html", "the link \"/guide/a#gone\" names an id that /guide/a/ does not have"),
+                ("guide/c.html", "the link \"b/#gone\" names an id that /guide/b/ does not have"),
+            ]
+        );
+        assert!(!diagnose_public(&public).iter().any(|d| d.message.contains("gone")));
     }
 
     /// XML placed by the site gets the XML rule when published (only once), and a page at the URL of a file from public/ stops

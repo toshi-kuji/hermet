@@ -113,7 +113,7 @@ fn content_id(id: &str) -> String {
 }
 
 /// `%E7%AF%80` as the characters it stands for. `None` when what the bytes give is not text (UTF-8).
-fn percent_decoded(s: &str) -> Option<String> {
+pub(crate) fn percent_decoded(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -172,6 +172,16 @@ fn other_spellings(path: &str) -> Vec<String> {
     }
     pages.retain(|page| !page.is_empty());
     pages
+}
+
+/// The page a path names, as Static Assets finds it: the one at the path itself, or else the one it sends the path to
+/// ([`other_spellings`]). `known` says whether there is a page at a path. The rewriting of links below and the check of
+/// the finished pages ([`crate::fragments`]) both read a path here, so they cannot disagree.
+pub(crate) fn page_named(path: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
+    if known(path) {
+        return Some(path.to_string());
+    }
+    other_spellings(path).into_iter().find(|page| known(page))
 }
 
 /// The `id`s of a page's content, as the converter wrote them (the values of `id="…"`, without the `c-` prefix
@@ -245,7 +255,7 @@ pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeM
                 let path = written[..hash].split('?').next().unwrap_or("");
                 // The page the path names: the one at the path itself, or else the one Static Assets sends it to
                 let known = |page: &str| page == page_path || ids_by_page.contains_key(page);
-                let page = if known(path) { path.to_string() } else { other_spellings(path).into_iter().find(|page| known(page))? };
+                let page = page_named(path, &known)?;
                 // This page under its own path: its ids are the ones of `html`, as for a link without a path
                 let id = if page == page_path {
                     target(&|name| own_ids.contains(name), &written[hash + 1..])

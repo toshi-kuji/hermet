@@ -939,7 +939,7 @@ pub const FOLDABLE_HEADERS: [&str; 5] = ["content-security-policy", "x-content-t
 /// (2026-11-23, fixed after review. Before, they were compared as written and `/g/extra/../old/` redirecting `/g/old/` was missed).
 /// `Err` with the source as written if any source is a wildcard (`*`), `:name`, or absolute URL (it cannot be determined which URLs redirect,
 /// so rules are not folded).
-fn redirect_sources(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn redirect_sources(text: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -1700,7 +1700,7 @@ pub fn resolve(page: &str, value: &str) -> Option<String> {
     Some(percent_decode(&segs.join("/")))
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -1855,7 +1855,7 @@ fn next_attr<'a>(html: &'a str, j: &mut usize) -> Option<(&'a str, &'a str)> {
     Some((aname, value))
 }
 
-fn scan_core<'a, B>(
+pub(crate) fn scan_core<'a, B>(
     html: &'a str,
     filter: Option<&[&str]>,
     mut visit: impl FnMut(ScannedElement<'a>) -> ControlFlow<B>,
