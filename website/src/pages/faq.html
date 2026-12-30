@@ -50,6 +50,7 @@
         <li><a href="#astro">How is this different from Astro's server islands?</a></li>
         <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
         <li><a href="#template-bind">Why do I write <code>hermet::template!(HomeView, "pages/home.html")</code>? Could Hermet not find the file by its name?</a></li>
+        <li><a href="#form-and-api">Why are a form and a POST API declared separately?</a></li>
         <li><a href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></li>
         <li><a href="#no-if-for">Why can a template not use <code>if</code> or <code>for</code>?</a></li>
         <li><a href="#no-orm">Why is there no ORM?</a></li>
@@ -160,6 +161,14 @@
         <p>A page with a Server Island wires it on the same line: <code>islands &#123; "cart": cart::render }</code>.</p>
         <p>A page with no template fields and no Server Island placeholder can use <code>hermet::html!</code>: it needs neither the line nor a type, and the manifest names the file (<code>hermet::html!("pages/about.html")</code>). A page with no <code>&#123;field}</code> that has a <code>data-island</code> placeholder still needs <code>hermet::template!</code>, to wire the Island. See <a href="#html-file">the question on a page that is only an HTML file</a>.</p>
         <p class="more">More: <a href="/guide/components">Writing a component</a>, <a href="/guide/pages">Writing pages</a>, <a href="/guide/parts#why">Why a part that only fills values has no <code>.rs</code> of its own</a>.</p>
+      </section>
+      <section class="qa" id="form-and-api">
+        <h3><a class="anchor" href="#form-and-api">Why are a form and a POST API declared separately?</a></h3>
+        <p>Both receive a POST, but the answer goes to a different place. The browser shows the answer to an HTML form, so the handler of a <code>Form::at</code> returns a redirect to the next page or, when it does not accept the input, the page again with the input and the reasons. JavaScript on the page reads the answer of an <code>Api::post</code>, so its handler returns JSON.</p>
+        <p>With two declarations, the manifest says which one a route is, and the compiler checks the handler against it: a form's handler that returns JSON does not compile. When a form accepts the input, the answer is a redirect, so a reload does not send the form again. An HTML form also works without JavaScript.</p>
+        <p>The Gate checks the origin of the request in the same way for both, and <code>.limit(…)</code> works the same on both.</p>
+        <p>An API for programs outside the browser has a declaration of its own, <code>ProgramApi::at</code>, for another reason: how the caller is known. A form and an <code>Api::post</code> are for the pages of the site, where the browser sends the origin and the session cookie. A program has no session, so the route says who may call it, usually by a token, and a request from a browser is refused.</p>
+        <p class="more">More: <a href="/guide/forms">Forms and APIs</a>, <a href="/guide/forms#program-api">An API for programs outside the browser</a>.</p>
       </section>
       <section class="qa" id="cloudflare-rs">
         <h3><a class="anchor" href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></h3>
