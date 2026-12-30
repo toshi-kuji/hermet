@@ -13,7 +13,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
 - [Design philosophy](#design-philosophy) and the questions we keep in mind
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -36,7 +36,7 @@ Gate (the Worker's default entrypoint; runs on every request handled by the Work
 
 | Role | What it does | Where it runs | In code |
 |---|---|---|---|
-| **Gate** | Authenticate and authorize requests. It also handles forms, APIs and webhooks | The Worker's default entrypoint, on every request handled by the Worker, in front of the cache | `hermet::gate()` |
+| **Gate** | Authenticate and authorize requests. It also handles forms, APIs, webhooks and APIs for programs | The Worker's default entrypoint, on every request handled by the Worker, in front of the cache | `hermet::gate()` |
 | **Shared Renderer** | Render shared HTML and cache it at the edge. The HTML is the same for everyone (or for everyone allowed in), layout and body together. It never receives the Request, cookies, or the user | The Worker's entrypoint named `SharedRenderer`, behind Workers Cache; it does not run on a cache hit | `hermet::shared_renderer()`. A page's Load reads the data of shared HTML: `context::Page`, `Shared` |
 | **Server Islands** | Render and stream personalized content (cart contents, login state, and so on), as a continuation of the same response | The Gate, on each request | `context::ServerIsland` |
 | **Client Islands** | Add JavaScript with custom elements (Declarative Shadow DOM or light DOM) | The browser | Custom elements, `data-*` |
@@ -560,7 +560,7 @@ npx wrangler@4.177.0 dev --config .hermet/wrangler/default.json    # run in the 
 | Role | Where and when it runs | What it does |
 |---|---|---|
 | **Builder** (`hermet build`) | At build time, locally or in CI | Checks the HTML, CSS, JS and configuration; collects the CSS; extracts Client Island JS; computes the CSP hashes; static generation |
-| **Gate** (`exports.default`) | In the Worker, on every request handled by the Worker (cache off) | Authentication, members-only checks (`only_for`), checks for Cloudflare Access (`cloudflare_access`) and redirects; forms, APIs and webhooks; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
+| **Gate** (`exports.default`) | In the Worker, on every request handled by the Worker (cache off) | Authentication, members-only checks (`only_for`), checks for Cloudflare Access (`cloudflare_access`) and redirects; forms, APIs, webhooks and APIs for programs; requests the page from the Shared Renderer; renders Server Islands and streams them in the same response |
 | **Shared Renderer** (`exports.SharedRenderer`) | In the Worker, behind Workers Cache (cache on; does not run on a HIT) | Renders the shared HTML (SSR) and checks its `data-island` placeholders and `{hermet:head}` (a mismatch returns 500 and is not stored); serves shared public files and public text; purges the cache when the Gate asks (`POST /__hermet/purge`) |
 | **Patcher** (`hermet-patch`) | In the visitor's browser | Moves each `<hermet-patch>` that arrives later in the stream into its `data-island` element |
 
@@ -1244,7 +1244,7 @@ pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
   db.batch(vec![/* INSERT INTO articles …, UPDATE posts SET status = 'published' … */]).await?;   // one transaction
   ctx.purge(&[Purge::Tag("articles".into())]).await?;
   ```
-  `bindings()` refuses five things only: the session KV (use `ctx.sessions()`), Hermet's session signing keys (`HERMET_SESSION_KEY_*`), webhook signing secrets, the secret of a login flow (`EmailLogin::secret`), and Hermet's own Durable Object bindings of the WebSocket routes.
+  `bindings()` refuses six things only: the session KV (use `ctx.sessions()`), Hermet's session signing keys (`HERMET_SESSION_KEY_*`), webhook signing secrets, the tokens of program APIs (`Callers::bearer`), the secret of a login flow (`EmailLogin::secret`), and Hermet's own Durable Object bindings of the WebSocket routes.
 - **Access to shared data.** A page's Load has no access to the visitor's session and can only run `SELECT` queries. The queries determine which data appears in the shared HTML. For example, a shop can read product descriptions from a database that also holds customers' orders.
 
 A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
@@ -2613,7 +2613,7 @@ pub fn app() -> App<Lang> {
 
 What each page does in the languages:
 
-- **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs and webhooks have one path and no language; a form can take the language of the page it was sent from (below).
+- **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs, webhooks and APIs for programs have one path and no language; a form can take the language of the page it was sent from (below).
 - **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`; `zh-Hant-TW` is looked up as `zh-Hant`, then `zh`, so it matches `zh-Hant` before `zh-Hans`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect. For a page generated from a list (`.prerender_each`, below), the choice is among the languages the list wrote that URL in.
 - **`.only_in([Lang::Ja])`**, written after the cache (`.cache(…)`, `.until_deploy()`): the page is served only at the paths of those languages. With `.only_in([Lang::Ja])` on a site with a prefix on every language, `/ja/campaign` is the page, `/en/campaign` is a 404, and `/campaign` redirects to `/ja/campaign` for every visitor. On a site whose default language has no prefix, `/campaign` is the default language's path, so it is a 404 when the page is not in that language. `.only_in([])` does not compile (when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
 - **`.unlocalized()`**: one page at its path only (`/legal`), in the site's default language. It is at no language's path: `/ja/legal` is a 404, and on a site with a prefix on every language `/en/legal` is a 404 too. It is cached once, at its path, and no other language's URL is made for it. Its `load` may read the language (`context::Page<Lang>`): `ctx.locale()` is the default language and `ctx.url()` the path itself (`/legal`); its Server Islands get the default language too. Its template keeps what it writes; `{hermet:lang}` in it is the default language. A page whose `load` reads another language type than the site's does not compile, unlocalized or not, and an unlocalized page cannot also be `.only_in(…)`, in either order.
@@ -3159,7 +3159,7 @@ pub async fn article(ctx: context::LoggedInApiGet) -> Result<Option<File>, Rejec
 
 **Cache purge (`ctx.purge`)**
 
-Forms, `Api::post`, webhooks and queue consumers purge with `ctx.purge`. A scheduled job uses `ctx.purge_later` ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). GET entry points (Server Islands, `Api::get`, a WebSocket route's function) have no purge.
+Forms, `Api::post`, webhooks, program APIs and queue consumers purge with `ctx.purge`. A scheduled job uses `ctx.purge_later` ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). GET entry points (Server Islands, `Api::get`, a WebSocket route's function) have no purge.
 
 - `ctx.purge` accepts `Purge::Page` (the page at that URL, including equivalent URL spellings), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. Each target is sent once: targets that name the same page or tag (`/products/1` and `/products/1/`, a path written with its characters and with their `%xx`), or the same prefix, are taken once before they are split into calls, so a URL named twice is never sent twice. If more than 100 remain, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
 - Cloudflare and `hermet dev` compare Cache-Tag values without regard to ASCII case. Path and prefix matching remain case-sensitive. Hermet hashes site tags beginning with `h:`, `path:` or `hermet-` in any ASCII case. Use the original spelling to purge a hashed tag. Each call to `ctx.purge_later` queues a repeated target once. Separate calls may record later changes to the same target.
@@ -3192,7 +3192,7 @@ pub async fn receive(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
 ```
 
 - **`ctx.email(MAIL)?` returns the workers-rs `SendEmail`.** The message is built and sent with the workers-rs types as they are (`SendEmailBuilder::builder(from, to, subject)`, then `.text(…)`, `.html(…)`, `.reply_to(…)`, `.cc(…)`, `.bcc(…)`, attachments and custom headers); Hermet adds no message type of its own. `send_with_builder` answers the message ID.
-- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and a queue's consumers** (`ctx.email` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs and a queue's consumers** (`ctx.email` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **Restrict the binding.** Cloudflare enforces the restrictions you set on the binding, whatever the site's code does. For a form that notifies one inbox, set `destination_address` to that address. For several recipients, use `allowed_destination_addresses`. Setting both a single recipient and a nonempty recipient list stops the build. Use `allowed_sender_addresses` to restrict senders. Each entry must be a single bare address (`name@example.com`). Empty strings and placeholders stop the build.
 - **An empty list adds no restriction.** Hermet omits `allowed_destination_addresses` or `allowed_sender_addresses` from the binding configuration when that list is empty. Other restrictions still apply. If your site requires a list, check that it has at least one address in `cloudflare.rs` before passing it to the binding.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
@@ -3254,7 +3254,7 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 - **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!()`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
 - **`ctx.queue(JOBS)?` returns the workers-rs `Queue`.** `send(&message)` sends a value that is `serde::Serialize` as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Hermet adds no message type of its own. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
   - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. The `Queue` also has `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
-- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs and consumers** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
 - **A consumer is a function, called once per message**, with the message read as the type of its second argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from its first argument, `context::Queue`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
 - **A message that cannot be read as the consumer's type is retried too**, and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
 - **`context::Queue`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`, and `queue()`, to pass the next step on). Nobody is logged in where a message is handled: there is no `Session` and no session control.
@@ -3316,7 +3316,7 @@ let count: u32 = reply.text().await?.parse().unwrap_or(0);
 - **The class is workers-rs's, as it is.** `#[durable_object]` on a struct and `impl DurableObject` for it (`new`, `fetch`, and `alarm` for a class that wakes itself). Hermet wraps nothing and adds no type of its own. The built Worker exports the class under the struct's name, beside the Gate and the Shared Renderer; `src/lib.rs` needs the module and no entry for it, and the `worker` crate needs no feature. Where the site's crate is also compiled natively (its tests, a render program), put the class under `#[cfg(target_arch = "wasm32")]`, as `examples/counter` does.
 - **One name in three places**: the struct (`Counter`), the declaration (`exports::durable_object("Counter")`) and the binding (`.export_name("Counter")`). The build compares them: see the mistakes it catches below.
 - **`ctx.bindings().durable_object(COUNTER)?` returns the workers-rs `ObjectNamespace`.** `get_by_name("home")?` is the object of that name (made when first called), and `fetch_with_str` or `fetch_with_request` sends it a request, which arrives at the class's `fetch`. The request goes to the object and not to the network: of the URL, only what the class reads matters (its path, its query). What the request and the answer carry is the site's to choose (a path and text, JSON). The constant comes from `hermet::bindings!()`, and one of another kind does not compile (`ctx.bindings().durable_object(bindings::DB)`).
-- **Where a site can call a class: wherever it reaches D1 and KV by `bindings()`**: forms, `Api::post`, `Api::get`, Server Islands, webhooks, scheduled jobs and consumers. A call can read and can change the object's state. That a GET changes nothing is the site's to keep, as it is with D1.
+- **Where a site can call a class: wherever it reaches D1 and KV by `bindings()`**: forms, `Api::post`, `Api::get`, Server Islands, webhooks, program APIs, scheduled jobs and consumers. A call can read and can change the object's state. That a GET changes nothing is the site's to keep, as it is with D1.
 - **Not from the `load` of a shared page.** What such a `load` receives (`Shared`) has no Durable Object, so the call does not compile (`scripts/check-get-deps.cjs`): the page's HTML is cached and served to everyone. To show an object's state on such a page, read it in a Server Island, which runs for each request (`examples/counter` shows its number that way).
 - **Storage is named as Cloudflare names it.** `"sqlite"` for a new class. `"legacy-kv"` is for a class that already exists at Cloudflare with that storage; the Workers Free plan has SQLite only. Another value is refused by the build.
 - **Every mode declares the same classes**, because the site's code is one (`config.bindings_differ`). The objects belong to the Worker: two modes that deploy Workers of different names (`my-site`, `my-site-dev`) share none. The entries for a rename or a deletion may differ per mode, since one mode can be deployed before another.
@@ -3438,7 +3438,7 @@ socket.send(JSON.stringify({ text: "hello" }));
 
   A refusal that comes after the value was read (an empty post, a member who may not do this) is the site's, in its callback.
 - **A message from the room that is over the largest size is sent to no one**: `send_to_room` and `reply` answer `RoomSendError::TooLarge` with both sizes, and the connections stay open.
-- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::AccessForm`, `context::ApiPost`, `context::LoggedInApiPost`, `context::AccessApiPost`, `context::Webhook`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
+- **A handler's send** is on what a handler that may change something receives (`context::Form`, `context::AccessForm`, `context::ApiPost`, `context::LoggedInApiPost`, `context::AccessApiPost`, `context::Webhook`, `context::ProgramApi`, `context::Queue`, `context::Cron`), and not on the context of a GET entry point. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
 
 **Members**
 
@@ -3680,6 +3680,63 @@ SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = ?1 AND status IN ('ac
 - **Keep state per subscription and decide entitlements at read time.** When one user has several subscription IDs (after re-subscribing, for example), a single status row per user lets a late cancellation of the old subscription wipe out the entitlement of the new one (both events are recorded, so a retry does not fix it). A per-user lock does not help either if the old subscription's notification simply arrives later. `src/api/billing.rs` and `tests/webhook.cjs` in the law sample test interleaving, lock expiry, and re-subscription (and reproduce the stale state both without one-at-a-time processing and with a single row per user).
 - **Different events can arrive out of order.** The reliable approach is to treat an event as a signal that something changed and **fetch the current state from the sender** before writing (as in the example above; recommended for Stripe). Comparing event timestamps and writing only the newer one works only when timestamps never collide (a sequence number or sufficiently fine-grained time). Stripe's `created` is in whole seconds, so for two events in the same second you cannot tell which is later, and the one that arrives second is lost (its ID is recorded, so a retry does not fix it).
 
+### APIs for programs (`ProgramApi`)
+
+`Api::post` is for JavaScript on the site's own pages. A `ProgramApi` is a POST API for programs outside the browser: a command line tool, another server, an agent. The manifest says who may call it, which request headers the handler reads, which status codes it answers with, and how large the body may be.
+
+```rust
+// Manifest
+.program_api(
+    ProgramApi::at("/api/jobs", Callers::checked(jobs::customer), jobs::add)
+        .reads_headers(["idempotency-key"])
+        .answers([202, 400])
+        .body_limit(BodyLimit::kib(256))
+        .limit(Limit::brake(BRAKE).per_client()),
+)
+
+pub struct Customer { id: String }
+
+// Who sent this token? None is a 401
+pub async fn customer(ctx: context::CallerCheck, key: BearerToken) -> Result<Option<Customer>, Reject> {
+    // The table holds the SHA-256 of each key, and not the key
+    let find = ctx.bindings().d1(DB)?.prepare("SELECT customer FROM api_keys WHERE hash = ?1").bind(&[key.sha256().into()])?;
+    Ok(find.first::<String>(Some("customer")).await?.map(|id| Customer { id }))
+}
+
+pub async fn add(ctx: context::ProgramApi<Customer>, body: ApiBody) -> Result<Answer, Reject> {
+    let Ok(job) = body.json::<Job>() else {
+        return Ok(Answer::json(400, &Problem { error: "the body is not a job" }));   // an error with a body of your own
+    };
+    let key = ctx.header("idempotency-key")?;      // Option<&str>
+    // … store the job for ctx.caller() …
+    Ok(Answer::empty(202))                         // a status code alone
+}
+```
+
+- **Who may call it is the second argument**, and there is no form without one:
+
+  | Written | Who may call it | `ctx.caller()` |
+  |---|---|---|
+  | `Callers::bearer("JOBS_TOKEN")` | Who sends the token in this Workers secret (`hermet secret put JOBS_TOKEN`: a long random value) | `&()` |
+  | `Callers::checked(jobs::customer)` | Whom your function finds for the token | What the function returned |
+  | `Callers::anyone()` | Any program. Give such a route a limit | `&()` |
+
+  The token is sent as `Authorization: Bearer <token>`. Without one, or with a wrong one, the answer is 401 with `WWW-Authenticate: Bearer …`, before anything about the body is looked at.
+- **`Callers::bearer`**: Hermet compares the token, in a time that does not depend on it, and your code cannot read the secret (`bindings().secret("JOBS_TOKEN")` is refused, as for a webhook's signing secret). `.or("OLD_TOKEN")` also accepts an old token while you change it. The first secret is required: while it is missing or empty, every request gets 500. The second may be absent.
+- **`Callers::checked`**: which tokens are right is your code's to say, so a function that returns `Some` for every token opens the route to everyone. It receives `context::CallerCheck` (`bindings()` and `shared()`) and a `BearerToken`. Keep `token.sha256()` of a long random key, not the key. `{:?}` does not print the token. For a token another service issued (a JWT), check its signature, issuer, audience and times.
+- **A browser is refused with 403**, with a right token too: a request with `Sec-Fetch-Site`, or with an `Origin` that is not the site's. There are no CORS headers. A page of the site calls `Api::post`.
+- **Request headers**: `ctx.header(name)` reads a header that `.reads_headers([…])` names. Another name is an error (500, with the reason in the log). `Authorization`, `Proxy-Authorization`, `Cookie` and the `Cf-Access-…` headers cannot be named.
+- **Status codes**: `.answers([…])` lists every status code the handler answers with. Without it, that is 200 alone. The codes are 200, 201, 202, 204 and those from 400 to 599. The handler returns `Answer::json(status, &value)` or `Answer::empty(status)`. An answer with a status code that is not listed is a 500, with the reason in the log. The handler has run by then.
+- **What Hermet refuses, and `Err(Reject::…)` from the handler, is a status code without a body**: 401, 403, 405, 413, 415, 429 (with `Retry-After` from an exact limit), 500, 503. These need not be listed.
+- **The body** is `application/json` (415 for another type) of at most 64 KiB. `.body_limit(BodyLimit::kib(256))` or `BodyLimit::mib(1)` sets another limit, up to 4 MiB, since the whole body is held in memory. A larger one gets 413, and the rest is not read.
+- **`.limit(…)`** is applied after the caller is let in and before the body is read. A client is one token; at `Callers::anyone()` it is the connecting IP. For a quota per customer who has several tokens, call `ctx.limit_exact(…, &customer.id)`.
+- Answers carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The handler does not set headers or cookies.
+- The handler receives `context::ProgramApi`: `caller()`, `header(…)`, `limit(…)`, `limit_exact(…)`, and what a webhook's has (`bindings()`, `shared()`, `purge`, `email`, `queue`, `room` and `revoke_user`). There is no session and no cookie.
+- POST only, at a fixed path (send IDs in the body).
+- **Not supported**: a service token of Cloudflare Access as the caller, and a streamed answer.
+
+[`examples/programs`](examples/programs/README.md) has a JSON API with a key per customer, a route with one token, and a small server for the Model Context Protocol.
+
 ### Middleware
 
 Middleware runs first in the Gate, before the App. A site works without any. It has no way to produce a body (HTML), so that no content can be served without going through the manifest.
@@ -3819,8 +3876,9 @@ The following mistakes are in the manifest, which the Worker builds when it star
 - The same route shape declared twice (`/products/{id}` and `/products/{slug}` have the same shape; forms and APIs are both POST, so they are checked together)
 - A page, form, or API under `/assets/` or `/__hermet/` (paths reserved by Hermet)
 - An unreachable route or a broken `{param}`: a trailing `/` (other than `/` itself) or `//`, `?` or `#`, non-normalized spellings such as `%41` (the Gate redirects to the normalized path with 308, so the route is never reached), an unclosed `{` or `}`, an empty or duplicate `{param}` name
-- `{param}` in the path of a form, an `Api::post` or a webhook, or of an `Api::get` with a path alone
+- `{param}` in the path of a form, an `Api::post`, a webhook or a `ProgramApi`, or of an `Api::get` with a path alone
 - A route at the URL of a file in `public/`
+- In a `ProgramApi`: a status code that cannot be declared, a request header that carries a credential, or a body limit over 4 MiB
 - `.prerender()`, `.prerender_each(…)` or `.prerender_each_dated(…)` on a page with a Server Island, `only_for`, `cloudflare_access`, or `redirect_with`
 - `.prerender()` on a path with a `{param}` (it needs the list of `.prerender_each(paths)`)
 - A consumer registered twice in one manifest (`App::consumer`)
@@ -3956,6 +4014,16 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `App::consumer`: one batch with a job that succeeds and one that fails; the first is done after 1 delivery, only the second is delivered again (3 deliveries with `max_retries(2)`), then it is moved to the dead letter queue, where the second consumer marks it as given up | `src/jobs.rs`, `src/manifest.rs`, `src/lib.rs` | `tests/e2e.rs` | CI, manual and PR (`hermet dev exec`) |
 | `hermet dev queue`: a message put in by hand is finished (exit status 0), or ends in the dead letter queue (1); a message that does not fit the consumer's type is retried and moved too; a name that is not a consumer and a message that is not JSON are refused | `crates/hermet-cli/src/dev/queue.js` | `tests/e2e.rs` | CI, manual and PR |
 | `hermet deploy` for this sample: the queues are read first, the Worker is attached to both, it is removed from a queue only where `triggers::queue_detached` names it, and a missing queue, another Worker's consumer or a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before anything is sent; a site without queues is checked the same way | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, manual and PR (a mock of the API). Run against Cloudflare by hand on 2026-12-09 |
+
+#### `examples/programs`: APIs for programs outside the browser
+
+[examples/programs/README.md](examples/programs/README.md). Not deployed. The MCP server was not tried with a client of the protocol.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| `ProgramApi`: who is let in (`Callers::checked`, `bearer` with `.or`, `anyone`), 403 for a browser, 405, 413 and 415, a limit per token | `src/manifest.rs`, `src/jobs.rs`, `src/status.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
+| 202 without a body, errors as JSON, a request header, a body limit of 256 KiB | `src/jobs.rs` | `tests/local.py` | CI, manual and PR |
+| A small MCP server: headers compared with the body, errors with 400 or 404 and a JSON-RPC body | `src/mcp.rs` | `tests/local.py` | CI, manual and PR |
 
 #### `examples/counter`: a Durable Object that counts
 
@@ -4650,6 +4718,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
+| `examples/programs` | APIs for programs outside the browser (`ProgramApi`): a JSON API with a key per customer, a route with one token, and a small MCP server |
 | `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |
 | `examples/rooms` | Rooms on a WebSocket route: the visitors of a room see each other's words, a form's handler sends to a room, and a Client Island opens the connection |
 | `examples/languages` | A site in two languages: pages generated at build time in the languages each was written in, the redirect of a path without a language, a Server Island in the page's language |

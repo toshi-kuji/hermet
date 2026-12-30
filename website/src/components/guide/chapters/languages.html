@@ -22,7 +22,7 @@ pub enum Lang {
 <li><strong>A page</strong> is in every language of the site, at the path of each.</li>
 <li><strong><code>.only_in([Lang::Ja])</code></strong>, written after the cache, puts the page in those languages only. Its path in another language is a 404.</li>
 <li><strong><code>.unlocalized()</code></strong> is one page at its path only, in the default language: <code>/legal</code>, and no <code>/ja/legal</code>.</li>
-<li><strong>Forms, APIs, webhooks and WebSocket routes</strong> have one path and no language. They stay at the path they are declared at.</li>
+<li><strong>Forms, APIs, webhooks, APIs for programs and WebSocket routes</strong> have one path and no language. They stay at the path they are declared at.</li>
 </ul><h3 id="closures-in-languages">A page written as a closure</h3><p>A page <a href="/guide/pages#closure-pages">written as a closure</a> gets the language type from the site. Take <code>site.routes()</code> once, after <code>.locales::&lt;Lang&gt;()</code>, and use it for the path of each page. Then <code>ctx.locale()</code> is a <code>Lang</code>, and no page writes the type.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>pub fn app() -&gt; App&lt;Lang&gt; {
     let site = App::new(hermet::generated!()).locales::&lt;Lang&gt;();
     let routes = site.routes();

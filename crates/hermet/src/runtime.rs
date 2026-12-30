@@ -171,7 +171,7 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
 /// middleware (plan chapter 13, D27).
 ///
 /// Refused: the session KV (use `Deps::sessions`), Hermet session signing keys (`HERMET_SESSION_KEY_*`; Hermet owns
-/// session keys), webhook signing secrets (Hermet verifies the signature) and the secret of a login flow
+/// session keys), webhook signing secrets and the tokens of program APIs (Hermet checks both) and the secret of a login flow
 /// (`EmailLogin::secret`; Hermet reads it for the codes). Everything
 /// else is the site's, including a D1 or KV the Shared Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
 /// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
@@ -182,7 +182,8 @@ pub struct Bindings {
     pub(crate) shared: std::rc::Rc<SharedNames>,
     /// The session KV. Only Hermet reads and writes it (so the site cannot forge sessions)
     sessions_kv: Option<&'static str>,
-    /// Names of webhook signing secrets. Only Hermet reads them, to verify signatures (2026-11-21)
+    /// Names of webhook signing secrets, and of the tokens of program APIs (`Callers::bearer`). Only Hermet reads them,
+    /// to check who sends (2026-11-21)
     webhook_secrets: std::rc::Rc<Vec<&'static str>>,
     /// Names of the secrets of login flows (`EmailLogin::secret`). Only Hermet reads them, in the flow's two forms
     login_secrets: std::rc::Rc<Vec<&'static str>>,
@@ -193,7 +194,7 @@ pub struct Bindings {
 
 impl Bindings {
     /// The read-only entry point the Shared Renderer's loads use, for the same declared D1s and KVs (the one place a `Shared` is made from them)
-    fn shared(&self) -> Shared {
+    pub(crate) fn shared(&self) -> Shared {
         Shared::of(&self.env, &self.shared)
     }
 
@@ -2175,6 +2176,10 @@ impl<T: serde::Serialize> Json<T> {
 pub struct ApiBody(String);
 
 impl ApiBody {
+    pub(crate) fn of(body: String) -> Self {
+        ApiBody(body)
+    }
+
     /// Parses it as JSON. 400 if it cannot be parsed.
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> std::result::Result<T, Reject> {
         serde_json::from_str(&self.0).map_err(|_| Reject::BadRequest)
@@ -3484,7 +3489,7 @@ fn json_reply(private: bool, text: serde_json::Result<String>, cookies: &[Cookie
 
 /// Reads the body. Stops reading and returns `None` as soon as it exceeds `limit` bytes (it does not load everything into memory before measuring).
 /// Bytes that cannot be read as text are replaced, as in `Request::text`.
-async fn read_limited(req: &mut Request, limit: usize) -> Result<Option<String>> {
+pub(crate) async fn read_limited(req: &mut Request, limit: usize) -> Result<Option<String>> {
     Ok(read_limited_bytes(req, limit).await?.map(|buf| String::from_utf8_lossy(&buf).into_owned()))
 }
 
@@ -3522,13 +3527,13 @@ fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item =
 
 /// Paths for forms and APIs. Fixed paths only (`{param}` is not allowed). Handlers do not receive path values, so
 /// if it were allowed, the values would be silently discarded (decided 2026-11-18 after a review comment; send values in the body).
-fn fixed_write_path(pattern: &str) -> Pattern {
+pub(crate) fn fixed_write_path(pattern: &str) -> Pattern {
     let parsed = Pattern::parse(pattern);
     assert!(!parsed.has_params(), "{{param}} is not allowed in form and API paths (handlers do not receive path parameters; send the value in the body): {pattern}");
     parsed
 }
 
-fn write_headers() -> Result<Headers> {
+pub(crate) fn write_headers() -> Result<Headers> {
     let headers = Headers::new();
     headers.set("cache-control", "no-store")?;
     headers.set("x-content-type-options", "nosniff")?;
@@ -5723,6 +5728,32 @@ impl Webhook {
     }
 }
 
+impl Webhook {
+    fn into_route(self) -> ServiceRoute {
+        let (pattern, secrets, hook) = (self.pattern.clone(), self.verify.secrets.clone(), std::rc::Rc::new(self));
+        ServiceRoute { pattern, secrets, run: Box::new(move |call| { let hook = hook.clone(); Box::pin(async move { webhook(&hook, call).await }) }) }
+    }
+}
+
+/// A POST route that another service or a program calls (a [`Webhook`], a [`crate::ProgramApi`]). What checks the request
+/// is behind `run`, made where a site adds such a route: a site without one has none of it in its Worker.
+pub(crate) struct ServiceRoute {
+    pub(crate) pattern: Pattern,
+    /// The Workers secrets its callers are checked with, which `Bindings` refuses to the site's code
+    pub(crate) secrets: Vec<&'static str>,
+    pub(crate) run: Box<dyn Fn(ServiceCall) -> Boxed<Result<Response>>>,
+}
+
+/// A request on its way to a [`ServiceRoute`].
+pub(crate) struct ServiceCall {
+    pub(crate) req: Request,
+    pub(crate) env: Env,
+    pub(crate) deps: Deps,
+    pub(crate) self_origin: String,
+    /// `Allow` for a method that is not POST
+    pub(crate) allow: &'static str,
+}
+
 /// GET entry points that are chosen by path shape.
 #[derive(Clone, Copy)]
 pub(crate) enum GetRoute<'a> {
@@ -5778,7 +5809,8 @@ pub(crate) struct AppCore {
     /// (`<team>/<AUD tag>, …`, with repeats): the answer to the check of the manifest says them, for the stand-in of
     /// `hermet dev`. Neither part is a secret
     access_apps: String,
-    webhooks: Vec<Webhook>,
+    /// The routes another service or a program calls: webhooks and program APIs
+    services: Vec<ServiceRoute>,
     pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
     /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
@@ -5847,7 +5879,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -7072,7 +7104,7 @@ impl<L: SiteLocale> App<L> {
     }
 
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
-        let webhook_secrets = self.core.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
+        let webhook_secrets = self.core.services.iter().flat_map(|s| s.secrets.iter().copied()).collect();
         Bindings { env: env.clone(), shared: self.core.shared.clone(), sessions_kv: self.core.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()), websockets: self.core.websockets }
     }
 
@@ -7433,13 +7465,27 @@ impl<L: SiteLocale> App<L> {
     }
 
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
-    pub fn webhook(mut self, webhook: Webhook) -> Self {
+    pub fn webhook(self, webhook: Webhook) -> Self {
         check_route("Webhook", &webhook.pattern, self.post_routes(), self.core.generated.fixed_files);
         #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "Webhook", &webhook.pattern);
         }
-        self.core.webhooks.push(webhook);
+        self.add_service(webhook.into_route())
+    }
+
+    /// Adds a POST API for programs ([`crate::ProgramApi`]). Stops at startup if a POST entry point has the same path.
+    pub fn program_api(self, api: crate::ProgramApi) -> Self {
+        check_route("Program API", &api.pattern, self.post_routes(), self.core.generated.fixed_files);
+        #[cfg(feature = "locales")]
+        if let Some(hooks) = L::hooks() {
+            refuse_language_path(hooks, "Program API", &api.pattern);
+        }
+        self.add_service(api.into_route())
+    }
+
+    fn add_service(mut self, route: ServiceRoute) -> Self {
+        self.core.services.push(route);
         self
     }
 
@@ -7453,13 +7499,13 @@ impl<L: SiteLocale> App<L> {
         })
     }
 
-    /// Paths of entry points that answer POST (forms, POST APIs, webhooks). Only one per shape.
+    /// Paths of entry points that answer POST (forms, POST APIs, webhooks, program APIs). Only one per shape.
     fn post_routes(&self) -> impl Iterator<Item = &Pattern> {
         self.core.forms
             .iter()
             .map(|f| &f.pattern)
             .chain(self.core.apis.iter().filter(|a| !a.is_get()).map(|a| &a.pattern))
-            .chain(self.core.webhooks.iter().map(|w| &w.pattern))
+            .chain(self.core.services.iter().map(|s| &s.pattern))
     }
 
     /// Paths of entry points that answer GET (pages, GET APIs). Only one per shape.
@@ -7477,7 +7523,7 @@ impl<L: SiteLocale> App<L> {
         let get = self.find_get(path).is_some() || self.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
         let post = self.core.forms.iter().any(|f| f.pattern.matches(path).is_some())
             || self.core.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
-            || self.core.webhooks.iter().any(|w| w.pattern.matches(path).is_some());
+            || self.core.services.iter().any(|s| s.pattern.matches(path).is_some());
         crate::allow_header(get, post)
     }
 }
@@ -8361,7 +8407,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
             if app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
                 || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-                || app.core.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
+                || app.core.services.iter().any(|s| s.pattern.matches(&path).is_some())
             {
                 let res = plain(405, "Method Not Allowed")?;
                 res.headers().set("allow", "POST")?;
@@ -8663,9 +8709,11 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
 /// Forms and APIs (plan chapter 12). State-changing requests go only through here.
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
 async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str, ctx: &Context) -> Result<Response> {
-    // Webhooks are accepted under a different protection (signatures) from forms and APIs. They are not subject to the Origin check
-    if let Some(hook) = app.core.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
-        return webhook(app, req, env, shared_renderer, path, hook).await;
+    // Webhooks and program APIs are accepted under a protection of their own (a signature, a token), not the Origin check
+    if let Some(route) = app.core.services.iter().find(|s| s.pattern.matches(path).is_some()) {
+        // What the handler works with: nobody is logged in, and no cookie is read
+        let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
+        return (route.run)(ServiceCall { req, env, deps, self_origin: url.origin().ascii_serialization(), allow: app.allow_for(path) }).await;
     }
     enum Kind<'a> {
         Form(&'a FormRoute),
@@ -9201,10 +9249,13 @@ fn fixed_length(stream: impl futures_util::Stream<Item = Result<Vec<u8>>> + 'sta
 }
 
 /// Webhooks (plan 12.1, D33). Verifies the signature before calling the handler. The response is only a status code.
-async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, path: &str, hook: &Webhook) -> Result<Response> {
+async fn webhook(hook: &Webhook, call: ServiceCall) -> Result<Response> {
+    let ServiceCall { mut req, env, deps, allow, .. } = call;
+    let path = hook.pattern.source();
+    let path = path.as_str();
     if req.method() != Method::Post {
         let res = plain(405, "Method Not Allowed")?;
-        res.headers().set("allow", app.allow_for(path))?;
+        res.headers().set("allow", allow)?;
         return Ok(res);
     }
     let headers = req.headers().clone();
@@ -9241,8 +9292,7 @@ async fn webhook(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher
         console_warn!("webhook {path}: signature refused ({reason:?}), {} bytes", body.len());
         return plain(400, "Bad Request");
     }
-    let sessions = app.session_ctl(&env, None, None);
-    let ctx = context::Webhook::new(Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions, queue: app.core.purge_queue, ip: None, access: None });
+    let ctx = context::Webhook::new(deps);
     match (hook.handle)(ctx, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),

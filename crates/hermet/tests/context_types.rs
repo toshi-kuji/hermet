@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{bundled, context, only_for, per_member, per_member_bundled, shared, logged_in, Api, ApiBody, App, Cache, ClosedConnection, Connection, Consumer, Deps, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, PageMarkup, Result, RouteParams, Session, Shared, Template, Limit, Text};
+use hermet::{bundled, context, only_for, per_member, per_member_bundled, shared, logged_in, Answer, Api, ApiBody, App, BodyLimit, Cache, Callers, ClosedConnection, Connection, Consumer, Deps, File, FileKind, Form, FormData, Json, LocalUrl, Redirect, Reject, Retry, Room, Verify, WebSocketRoute, Webhook, WebhookBody, Generated, Member, Page, PageMain, PageBody, ProgramApi, PageMarkup, Result, RouteParams, Session, Shared, Template, Limit, Text};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
 
@@ -190,6 +190,13 @@ async fn webhook(ctx: context::Webhook, body: WebhookBody) -> std::result::Resul
     body.json::<u32>().map(|_| ())
 }
 
+async fn program(ctx: context::ProgramApi, body: ApiBody) -> std::result::Result<Answer, Reject> {
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.purge(&[]).await?);
+    ctx.limit("BRAKE", "key").await?;
+    body.json::<u32>().map(|n| Answer::json(200, &n))
+}
+
 const NOTIFY: Consumer = Consumer::of("NOTIFY", "context-types-jobs");
 const RESIZE: Consumer = Consumer::of("RESIZE", "context-types-images");
 const SHORT: Consumer = Consumer::of("SHORT", "context-types-short");
@@ -307,6 +314,19 @@ fn manifest() -> App {
         )
         .webhook(Webhook::at("/webhooks/one", Verify::stripe("SECRET"), webhook))
         .webhook(Webhook::at("/webhooks/closure", Verify::stripe("SECRET"), |ctx, body| async move { let _ = ctx.purge(&[]).await?; body.json::<u32>().map(|_| ()) }))
+        .program_api(ProgramApi::at("/programs/one", Callers::bearer("TOKEN").or("OLD_TOKEN"), program))
+        // The closure's context has the caller its `Callers` finds
+        .program_api(
+            ProgramApi::at("/programs/closure", Callers::checked(|ctx, token| async move { let _ = (ctx.bindings(), ctx.shared()); Ok(Some(token.sha256())) }), |ctx, body| async move {
+                let _: &String = ctx.caller();
+                Ok(Answer::json(201, &(ctx.header("x-request-id")?, body.json::<u32>()?)))
+            })
+            .reads_headers(["x-request-id"])
+            .answers([201])
+            .body_limit(BodyLimit::mib(1))
+            .limit(Limit::brake("BRAKE").per_client()),
+        )
+        .program_api(ProgramApi::at("/programs/open", Callers::anyone(), program))
         .consumer(NOTIFY, consumer)
         .consumer_concurrent(RESIZE, 6, consumer)
         // The type of the message is the site's: a closure names it
