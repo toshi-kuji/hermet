@@ -90,6 +90,8 @@ struct Mock {
     fail_cron: Arc<std::sync::atomic::AtomicBool>,
     /// While set, the list of a Worker's secrets gets a 403
     fail_secret_names: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, the token may read nothing of a Worker (403, code 10000), and is itself valid
+    refuse_worker: Arc<std::sync::atomic::AtomicBool>,
     /// While not 0, a Worker upload gets this status, with a message that repeats the upload's `secret_text` values.
     /// 1: a refusal of the Durable Object classes (400, code 100402) that repeats them in its message and in the
     /// class and scenario of its details
@@ -132,6 +134,8 @@ impl Mock {
         let cron_fails = fail_cron.clone();
         let fail_secret_names = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let names_fail = fail_secret_names.clone();
+        let refuse_worker = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_refused = refuse_worker.clone();
         let upload_status = Arc::new(std::sync::atomic::AtomicU16::new(0));
         let upload_answers = upload_status.clone();
         let refusal_code = Arc::new(std::sync::atomic::AtomicI64::new(0));
@@ -172,6 +176,20 @@ impl Mock {
                         code => code,
                     };
                     (upload_refusal, format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"mock: the upload was not taken ({})\"}}],\"result\":null}}", secret_bindings(&metadata(&req)).iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ")))
+                } else if req.method == "GET" && route.starts_with("GET /workers/scripts/") && route.ends_with("/subdomain") {
+                    // The read the check of the token starts with. A Worker that does not exist: as for its secrets
+                    if worker_refused.load(std::sync::atomic::Ordering::SeqCst) {
+                        (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string())
+                    } else if kept.lock().unwrap().contains_key(&worker) || !classes.is_empty() {
+                        (200, "{\"success\":true,\"errors\":[],\"result\":{\"enabled\":true,\"previews_enabled\":true}}".to_string())
+                    } else {
+                        (404, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"This Worker does not exist on your account.\"}],\"result\":null}".to_string())
+                    }
+                } else if req.path == "/user/tokens/verify" {
+                    (200, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"t\",\"status\":\"active\"}}".to_string())
+                } else if req.path.starts_with("/zones?") {
+                    // The token sees no zone
+                    (200, "{\"success\":true,\"errors\":[],\"result\":[]}".to_string())
                 } else if req.method == "GET" && route.ends_with("/secrets") && names_fail.load(std::sync::atomic::Ordering::SeqCst) {
                     (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock: the token cannot read this\"}],\"result\":null}".to_string())
                 } else if req.method == "GET" && route.ends_with("/secrets") && stale.lock().unwrap().is_some() {
@@ -366,7 +384,7 @@ impl Mock {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        Mock { base, log, fail_cron, fail_secret_names, upload_status, refusal_code, stale_secret_names, secrets }
+        Mock { base, log, fail_cron, fail_secret_names, refuse_worker, upload_status, refusal_code, stale_secret_names, secrets }
     }
     /// From now on, the list of a Worker's secrets answers these names (`None`: what the Worker has)
     fn stale_secret_names(&self, names: Option<&[&str]>) {
@@ -396,8 +414,11 @@ impl Mock {
     fn fail_cron(&self, fail: bool) {
         self.fail_cron.store(fail, std::sync::atomic::Ordering::SeqCst);
     }
+    /// The calls in order, without the reads of the check of the token: they run beside the read of the queues, so
+    /// their place is not fixed. `find` has them
     fn routes(&self) -> Vec<String> {
-        self.log.lock().unwrap().iter().map(Req::route).collect()
+        let token_check = |r: &String| r.starts_with("GET /zones?") || (r.starts_with("GET /workers/scripts/") && r.ends_with("/subdomain"));
+        self.log.lock().unwrap().iter().map(Req::route).filter(|r| !token_check(r)).collect()
     }
     fn find(&self, prefix: &str) -> Vec<Req> {
         self.log.lock().unwrap().iter().filter(|r| r.route().starts_with(prefix)).cloned().collect()
@@ -701,6 +722,16 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&plain, None, &mock);
     assert!(ok && !compiled(&out), "nothing changed, so the site crate is not compiled again: {out}");
+
+    // 1a. A token that may not use the Worker: named with the permission, before anything is written, and every call is a read
+    for args in [&[][..], &["--no-build"][..]] {
+        let mock = Mock::start(false);
+        mock.refuse_worker.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (ok, out) = deploy_with(&plain, None, args, &mock);
+        assert!(!ok && out.contains("Failed: token (it cannot use the Worker plain in the account acct123") && out.contains("Workers Scripts: Edit") && out.contains("Nothing was written to Cloudflare"), "{out}");
+        assert!(mock.log.lock().unwrap().iter().all(|r| r.method == "GET"), "{:?}", mock.routes());
+        assert!(!out.contains(TOKEN), "the token is never printed");
+    }
 
     // 1b. Zero public files (an empty public directory, no _headers or _redirects): sends an empty list, uses the JWT from the session response
     //     as the completion token, and sends the Worker (Wrangler also sends the empty list as is). The site has one image, and the public
@@ -1041,6 +1072,13 @@ fn custom_domains_against_a_mock_api() {
     let routes = mock.routes();
     assert!(routes.contains(&"GET /workers/domains/records/rec-taken".to_string()) && !routes.iter().any(|r| r.ends_with("/domains/records")), "{routes:?}");
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "a domain that is refused leaves workers.dev as it was: {routes:?}");
+
+    // On a Worker that exists the same name stops the deploy before anything is written
+    let mock = Mock::start(false);
+    mock.set_secrets("with-domains", &[]);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok && out.contains("Failed: custom domains (taken.example.com is a custom domain of the Worker other-worker") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert!(mock.log.lock().unwrap().iter().all(|r| r.method == "GET" || r.path.contains("/domains/changeset")), "{:?}", mock.routes());
 
     // 3b. Cloudflare refuses the list (a name another Worker took after the plan was read): the deploy stops the same
     // way, with Cloudflare's words alone. The hint for the Worker's own domain is not added to another cause

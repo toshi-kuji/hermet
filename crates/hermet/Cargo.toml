@@ -3,6 +3,7 @@ name = "hermet"
 version = "0.14.4"
 license = "MIT"
 edition = "2021"
+rust-version = "1.91"
 publish = false
 
 [dependencies]

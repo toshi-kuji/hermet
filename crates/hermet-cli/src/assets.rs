@@ -26,6 +26,7 @@ use std::{
 };
 
 use crate::{
+    access,
     api::{Api, Body},
     json::Json,
 };
@@ -315,7 +316,7 @@ impl Mode {
 pub(crate) fn upload(api: &Api, name: &str, dir: &Path, entries: &[Entry]) -> Result<Uploaded, String> {
     let reply = api.call("POST", &format!("/workers/scripts/{name}/assets-upload-session"), &[], Body::Json(&manifest_json(entries)))?;
     if !reply.ok() {
-        return Err(format!("cannot start the upload: {}", reply.describe()));
+        return Err(format!("cannot start the upload: {}", access::described(&reply, access::WORKERS_EDIT)));
     }
     let result = reply.result().ok_or("the upload session response has no result")?;
     let jwt = result.get("jwt").and_then(Json::str).filter(|j| !j.is_empty()).ok_or("the upload session response has no jwt")?.to_string();
