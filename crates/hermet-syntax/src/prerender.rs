@@ -3,7 +3,11 @@
 //! - Mapping between generated URLs and the files placed in Static Assets (`output_file`, `served_url`)
 //! - Checks on the final HTML actually served and on `_headers` (`check_page`, `headers_problems`)
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+};
 
 /// Limits on Static Assets `_headers` (a Cloudflare Workers limit. Checked against the docs on 2026-11-21)
 pub const HEADERS_MAX_RULES: usize = 100;
@@ -1552,14 +1556,25 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
         .iter()
         .map(|ps| ps.iter().map(|p| (directive(p, ["script-src-elem", "script-src", "default-src"]), directive(p, ["style-src-elem", "style-src", "default-src"]))).collect())
         .collect();
-    for el in scan(html) {
-        let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-        let inline = match el.name.as_str() {
-            "script" if attr("src").is_none() && executable_script(attr("type")) => Some(("script-src", true)),
+    let _ = scan_filtered(html, &["script", "style", "img", "source", "link"], |el| {
+        let tag = if el.name.eq_ignore_ascii_case("script") {
+            "script"
+        } else if el.name.eq_ignore_ascii_case("style") {
+            "style"
+        } else if el.name.eq_ignore_ascii_case("img") {
+            "img"
+        } else if el.name.eq_ignore_ascii_case("source") {
+            "source"
+        } else {
+            "link"
+        };
+        let src = if matches!(tag, "script" | "img" | "source") { el.attr("src") } else { None };
+        let inline = match tag {
+            "script" if src.is_none() && executable_script(el.attr("type").as_deref()) => Some(("script-src", true)),
             "style" => Some(("style-src", false)),
             _ => None,
         };
-        if let (Some((dir, script)), Some(content)) = (inline, &el.content) {
+        if let (Some((dir, script)), Some(content)) = (inline, el.content) {
             let hash = format!("'sha256-{}'", crate::base64(&crate::sha256(content.as_bytes())));
             // For every response: at least one policy restricts it, and every such policy allows the hash
             // (inline content that no policy restricts is also rejected. Hermet's CSP allows by hash)
@@ -1569,32 +1584,38 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
             });
             if refused {
                 let head: String = content.chars().take(40).collect();
-                out.push(format!("{url}: the content of <{}> is not covered by a hash in the CSP {dir} ({head:?}…)", el.name));
+                out.push(format!("{url}: the content of <{tag}> is not covered by a hash in the CSP {dir} ({head:?}…)"));
             }
         }
-        let reference = match el.name.as_str() {
-            "script" | "img" | "source" => attr("src").map(|v| ("src", v)),
-            "link" => attr("href").map(|v| ("href", v)),
-            _ => None,
-        };
         let mut check = |name: &str, value: &str| {
             if let Some(rel) = resolve(url, value) {
                 if !servable(&rel, exists) {
-                    out.push(format!("{url}: <{} {name}=\"{value}\"> refers to a file that does not exist (/{rel})", el.name));
+                    out.push(format!("{url}: <{tag} {name}=\"{value}\"> refers to a file that does not exist (/{rel})"));
                 }
             }
         };
-        if let Some((name, value)) = reference {
-            check(name, value);
+        match tag {
+            "script" | "img" | "source" => {
+                if let Some(value) = src.as_deref() {
+                    check("src", value);
+                }
+            }
+            "link" => {
+                if let Some(value) = el.attr("href") {
+                    check("href", &value);
+                }
+            }
+            _ => {}
         }
-        if matches!(el.name.as_str(), "img" | "source") {
-            if let Some(list) = attr("srcset") {
-                for candidate in srcset_urls(list) {
+        if matches!(tag, "img" | "source") {
+            if let Some(list) = el.attr("srcset") {
+                for candidate in srcset_urls(&list) {
                     check("srcset", candidate);
                 }
             }
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
     out
 }
 
@@ -1713,14 +1734,133 @@ pub struct Element {
     pub content: Option<String>,
 }
 
+/// A borrowed HTML start tag yielded by [`scan_filtered`].
+///
+/// `name` is the raw tag name slice from the input (preserving original ASCII case).
+/// Attributes are parsed lazily from the input slice; [`ScannedElement::attr`] performs
+/// ASCII case-insensitive lookup with first-attribute-wins deduplication and lazy
+/// character-reference decoding into [`Cow`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScannedElement<'a> {
+    pub name: &'a str,
+    raw_attrs: &'a str,
+    /// The borrowed content of `<script>`, `<style>`, `<textarea>`, `<title>`, etc. (the part not read as tags)
+    pub content: Option<&'a str>,
+}
+
+/// Iterator over raw `(name, value)` attribute slices of a [`ScannedElement`] in source order,
+/// before deduplication or character-reference decoding.
+#[derive(Debug, Clone)]
+pub struct RawAttrs<'a> {
+    raw: &'a str,
+    pos: usize,
+}
+
+impl<'a> Iterator for RawAttrs<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        next_attr(self.raw, &mut self.pos)
+    }
+}
+
+impl<'a> ScannedElement<'a> {
+    /// Iterates raw `(name, value)` attribute slices in source order.
+    pub fn raw_attrs(&self) -> RawAttrs<'a> {
+        RawAttrs { raw: self.raw_attrs, pos: 0 }
+    }
+
+    /// Returns the decoded value of the first attribute whose name matches `name` ASCII
+    /// case-insensitively. Borrows directly from the input when the value contains no `&`.
+    pub fn attr(&self, name: &str) -> Option<Cow<'a, str>> {
+        self.raw_attrs()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| decode_refs_cow(v))
+    }
+
+    /// Returns whether an attribute matching `name` ASCII case-insensitively is present.
+    pub fn has_attr(&self, name: &str) -> bool {
+        self.raw_attrs().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Elements whose content is not read as tags. Content runs up to the end tag.
 const RAW_TEXT: [&str; 8] = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"];
 
-/// Collects HTML start tags. Supported forms are as described for `check_page` (not the same as full HTML parsing).
-pub fn scan(html: &str) -> Vec<Element> {
+fn raw_text_name(raw_name: &str) -> Option<&'static [u8]> {
+    RAW_TEXT.iter().find(|&&t| raw_name.eq_ignore_ascii_case(t)).map(|t| t.as_bytes())
+}
+
+/// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `i` where the name ends
+/// with whitespace, `/`, `>`, or EOF.
+fn find_end_tag_ci_or_eof(html: &str, lower_name: &[u8], mut i: usize) -> Option<usize> {
     let b = html.as_bytes();
-    let lower = html.to_ascii_lowercase();
-    let mut out = Vec::new();
+    let pat_len = 2 + lower_name.len();
+    while i + pat_len <= b.len() {
+        let rel = html[i..].find('<')?;
+        let pos = i + rel;
+        if pos + pat_len > b.len() {
+            return None;
+        }
+        if b[pos + 1] == b'/'
+            && b[pos + 2..pos + pat_len].eq_ignore_ascii_case(lower_name)
+            && b.get(pos + pat_len).is_none_or(|x| matches!(x, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>'))
+        {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
+}
+
+/// Advances `j` past one attribute in `html`, returning `Some((name, raw_value))` or `None` at `>` / EOF.
+fn next_attr<'a>(html: &'a str, j: &mut usize) -> Option<(&'a str, &'a str)> {
+    let b = html.as_bytes();
+    while *j < b.len() && matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/') {
+        *j += 1;
+    }
+    if *j >= b.len() || b[*j] == b'>' {
+        return None;
+    }
+    let ns = *j;
+    *j += 1; // the first character of an attribute name may be =
+    while *j < b.len() && !matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>' | b'=') {
+        *j += 1;
+    }
+    let aname = &html[ns..*j];
+    while *j < b.len() && matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
+        *j += 1;
+    }
+    let value = if *j < b.len() && b[*j] == b'=' {
+        *j += 1;
+        while *j < b.len() && matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
+            *j += 1;
+        }
+        if *j < b.len() && (b[*j] == b'"' || b[*j] == b'\'') {
+            let q = b[*j];
+            let vs = *j + 1;
+            let ve = html[vs..].find(q as char).map(|e| vs + e).unwrap_or(html.len());
+            *j = (ve + 1).min(html.len());
+            &html[vs..ve]
+        } else {
+            let vs = *j;
+            while *j < b.len() && !matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'>') {
+                *j += 1;
+            }
+            &html[vs..*j]
+        }
+    } else {
+        ""
+    };
+    Some((aname, value))
+}
+
+fn scan_core<'a, B>(
+    html: &'a str,
+    filter: Option<&[&str]>,
+    mut visit: impl FnMut(ScannedElement<'a>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let b = html.as_bytes();
     let mut i = 0;
     while let Some(off) = html[i..].find('<') {
         let at = i + off;
@@ -1750,74 +1890,75 @@ pub fn scan(html: &str) -> Vec<Element> {
         while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>') {
             j += 1;
         }
-        let name = html[at + 1..j].to_ascii_lowercase();
-        // Attributes
-        let mut attrs: Vec<(String, String)> = Vec::new();
-        loop {
-            while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/') {
-                j += 1;
-            }
-            if j >= b.len() || b[j] == b'>' {
-                break;
-            }
-            let ns = j;
-            j += 1; // the first character of an attribute name may be =
-            while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>' | b'=') {
-                j += 1;
-            }
-            let aname = html[ns..j].to_ascii_lowercase();
-            while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
-                j += 1;
-            }
-            let mut value = String::new();
-            if j < b.len() && b[j] == b'=' {
-                j += 1;
-                while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
-                    j += 1;
-                }
-                if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
-                    let q = b[j];
-                    let vs = j + 1;
-                    let ve = html[vs..].find(q as char).map(|e| vs + e).unwrap_or(html.len());
-                    value = html[vs..ve].to_string();
-                    j = (ve + 1).min(html.len());
-                } else {
-                    let vs = j;
-                    while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'>') {
-                        j += 1;
-                    }
-                    value = html[vs..j].to_string();
-                }
-            }
-            if !attrs.iter().any(|(k, _)| *k == aname) {
-                attrs.push((aname, decode_refs(&value)));
-            }
-        }
+        let raw_name = &html[at + 1..j];
+        let matched = match filter {
+            None => true,
+            Some(tags) => tags.iter().any(|t| raw_name.eq_ignore_ascii_case(t)),
+        };
+        // Advance past attributes using the exact tokenization rules
+        let attrs_start = j;
+        while next_attr(html, &mut j).is_some() {}
+        let attrs_end = j;
         let tag_end = (j + 1).min(html.len());
         let mut content = None;
         i = tag_end;
-        if RAW_TEXT.contains(&name.as_str()) {
+        if let Some(raw_tag) = raw_text_name(raw_name) {
             // Content runs until the end tag </name followed by whitespace, /, or > (case-insensitive)
-            let close = format!("</{name}");
-            let mut k = tag_end;
-            let end = loop {
-                match lower[k..].find(&close) {
-                    None => break html.len(),
-                    Some(e) => {
-                        let c = k + e;
-                        if b.get(c + close.len()).is_none_or(|x| matches!(x, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>')) {
-                            break c;
-                        }
-                        k = c + 1;
-                    }
-                }
-            };
-            content = Some(html[tag_end..end].to_string());
+            let end = find_end_tag_ci_or_eof(html, raw_tag, tag_end).unwrap_or(html.len());
+            content = Some(&html[tag_end..end]);
             i = end;
         }
-        out.push(Element { name, attrs, content });
+        if matched {
+            let el = ScannedElement {
+                name: raw_name,
+                raw_attrs: &html[attrs_start..attrs_end],
+                content,
+            };
+            if let ControlFlow::Break(val) = visit(el) {
+                return ControlFlow::Break(val);
+            }
+        }
     }
+    ControlFlow::Continue(())
+}
+
+/// Streams borrowed HTML start tags matching any lowercase ASCII tag name in `tags`,
+/// invoking `visit` for each match with early-stop support via [`ControlFlow`].
+///
+/// Non-matching tags (including their attributes and any `RAW_TEXT` bodies) are skipped
+/// using the exact tokenization rules of [`scan`] without heap allocation.
+pub fn scan_filtered<'a, B>(
+    html: &'a str,
+    tags: &[&str],
+    visit: impl FnMut(ScannedElement<'a>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    scan_core(html, Some(tags), visit)
+}
+
+/// Collects HTML start tags. Supported forms are as described for `check_page` (not the same as full HTML parsing).
+pub fn scan(html: &str) -> Vec<Element> {
+    let mut out = Vec::new();
+    let _ = scan_core(html, None, |el| {
+        let name = el.name.to_ascii_lowercase();
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        for (aname, raw_value) in el.raw_attrs() {
+            if !attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(aname)) {
+                attrs.push((aname.to_ascii_lowercase(), decode_refs(raw_value)));
+            }
+        }
+        let content = el.content.map(str::to_string);
+        out.push(Element { name, attrs, content });
+        ControlFlow::<()>::Continue(())
+    });
     out
+}
+
+/// Decodes character references in attribute values into a `Cow`, borrowing directly when no `&` appears.
+pub(crate) fn decode_refs_cow(v: &str) -> Cow<'_, str> {
+    if !v.contains('&') {
+        return Cow::Borrowed(v);
+    }
+    Cow::Owned(decode_refs_alloc(v))
 }
 
 /// Decodes character references in attribute values (numeric ones and commonly used named ones). Unknown names are left as is.
@@ -1825,6 +1966,10 @@ pub(crate) fn decode_refs(v: &str) -> String {
     if !v.contains('&') {
         return v.to_string();
     }
+    decode_refs_alloc(v)
+}
+
+fn decode_refs_alloc(v: &str) -> String {
     let mut out = String::new();
     let mut rest = v;
     while let Some(at) = rest.find('&') {
@@ -3270,5 +3415,131 @@ https://two.example/docs/v:ver/:file.html
                 }
             }
         }
+    }
+
+    #[test]
+    fn scan_filtered_matches_scan_on_edge_cases() {
+        let cases: &[(&str, &[&str])] = &[
+            // Mixed-case tags, duplicate attributes (first wins), quoted/unquoted/boolean/`=`-leading attrs, entities
+            (
+                concat!(
+                    "<!DOCTYPE html><?xml version=\"1.0\"?>",
+                    "<!-- <script>ignored()</script> -->",
+                    "<!--><IMG SRC='/a.png' src='/b.png' ALT=\"x>y\" =weird data-q='a&amp;b&#47;c&#x2f;d&#X2F;&unknown;'>",
+                    "<!---><LiNk ReL=\"canonical\" REL=\"alternate\" Href=/page?x=1&amp;y=2>",
+                    "<div class=\"skip\" title=\"<img src='/nope.png'>\">a < b <123> < img></div>",
+                    "<SCRIPT DEFER type=\"text/javascript\">var x = 1; // </scripty> still inside</SCRIPT>",
+                    "<StYlE>body{background:url(/bg.png)}</StYlE>",
+                    "<img src=>",
+                    "<source srcset='/a.png 1x, /b.png 2x'>",
+                    "<!-- unclosed comment <img src='/never.png'>"
+                ),
+                &["script", "style", "img", "source", "link"],
+            ),
+            // Unclosed quoted attribute at EOF
+            ("<div title=\"skip\"><IMG src=\"/eof", &["img"]),
+            // Empty filter list matches nothing
+            ("<script>1</script><img src='/a.png'><link rel='canonical'>", &[]),
+        ];
+
+        for (html, tags) in cases {
+            let expected: Vec<Element> = scan(html).into_iter().filter(|e| tags.contains(&e.name.as_str())).collect();
+            let mut actual = Vec::new();
+            let flow = scan_filtered(html, tags, |el| {
+                let mut attrs: Vec<(String, String)> = Vec::new();
+                for (k, _) in el.raw_attrs() {
+                    if !attrs.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(k)) {
+                        let val = el.attr(k).expect("present attribute");
+                        attrs.push((k.to_ascii_lowercase(), val.into_owned()));
+                    }
+                }
+                actual.push(Element {
+                    name: el.name.to_ascii_lowercase(),
+                    attrs,
+                    content: el.content.map(str::to_string),
+                });
+                ControlFlow::<()>::Continue(())
+            });
+            assert!(flow.is_continue());
+            assert_eq!(actual, expected, "mismatch for tags={tags:?} html={html:?}");
+        }
+
+        // Verify lazy Cow borrowing vs owned decoding
+        let html = "<img src=\"/plain.png\" alt=\"a&amp;b\" SRC=\"/dup.png\">";
+        let _ = scan_filtered(html, &["img"], |el| {
+            assert!(matches!(el.attr("src"), Some(Cow::Borrowed("/plain.png"))));
+            assert!(matches!(el.attr("alt"), Some(Cow::Owned(ref s)) if s == "a&b"));
+            assert!(el.has_attr("SRC"));
+            assert!(!el.has_attr("srcset"));
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
+    #[test]
+    fn scan_filtered_handles_all_raw_text_elements_and_eof_edge_cases() {
+        for raw in RAW_TEXT {
+            let upper = raw.to_ascii_uppercase();
+            // 1. Partial end-tag match (e.g. `</scripty>`) does not close; mixed-case closing tag does.
+            let html = format!(
+                "<{upper} data-k=\"v\">before</{raw}y><img src=\"/inside.png\">after</{upper} \t><img src=\"/after.png\">"
+            );
+            // When the RAW_TEXT tag itself is matched:
+            let expected_self: Vec<Element> = scan(&html).into_iter().filter(|e| e.name == raw).collect();
+            let mut actual_self = Vec::new();
+            let _ = scan_filtered(&html, &[raw], |el| {
+                actual_self.push((el.name.to_ascii_lowercase(), el.content.map(str::to_string)));
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(actual_self.len(), 1, "{raw}");
+            assert_eq!(actual_self[0].0, expected_self[0].name, "{raw}");
+            assert_eq!(actual_self[0].1, expected_self[0].content, "{raw}");
+            assert_eq!(actual_self[0].1.as_deref(), Some(&*format!("before</{raw}y><img src=\"/inside.png\">after")), "{raw}");
+
+            // When the RAW_TEXT tag is SKIPPED, tags inside its body must still be skipped while downstream tags match:
+            let mut imgs = Vec::new();
+            let _ = scan_filtered(&html, &["img"], |el| {
+                imgs.push(el.attr("src").unwrap().into_owned());
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(imgs, vec!["/after.png"], "skipped RAW_TEXT <{raw}> leaked inner tag or shifted boundary");
+
+            // 2. Closing tag at EOF without `>`
+            let eof_close = format!("<{raw}>body</{upper}");
+            let expected_eof = scan(&eof_close);
+            let mut actual_eof = None;
+            let _ = scan_filtered(&eof_close, &[raw], |el| {
+                actual_eof = el.content.map(str::to_string);
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(actual_eof, expected_eof[0].content, "EOF close for <{raw}>");
+            assert_eq!(actual_eof.as_deref(), Some("body"), "EOF close for <{raw}>");
+
+            // 3. Truncated / missing closing tag at EOF
+            let truncated = format!("<{raw}>body</{}", &raw[..raw.len() - 1]);
+            let expected_trunc = scan(&truncated);
+            let mut actual_trunc = None;
+            let _ = scan_filtered(&truncated, &[raw], |el| {
+                actual_trunc = el.content.map(str::to_string);
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(actual_trunc, expected_trunc[0].content, "truncated EOF for <{raw}>");
+            assert_eq!(actual_trunc.as_deref(), Some(&*format!("body</{}", &raw[..raw.len() - 1])), "truncated EOF for <{raw}>");
+        }
+    }
+
+    #[test]
+    fn scan_filtered_supports_early_stop() {
+        let html = "<link rel=\"stylesheet\" href=\"/a.css\"><link rel=\"canonical\" href=\"/p\"><link rel=\"alternate\" href=\"/fr\">";
+        let mut visited = 0usize;
+        let result = scan_filtered(html, &["link"], |el| {
+            visited += 1;
+            if el.attr("rel").as_deref() == Some("canonical") {
+                ControlFlow::Break(el.attr("href").unwrap().into_owned())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(visited, 2);
+        assert_eq!(result, ControlFlow::Break("/p".to_string()));
     }
 }

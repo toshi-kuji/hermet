@@ -882,7 +882,7 @@ fn scan_head(html: &str, check: HeadLinkCheck) -> Option<HeadScan> {
     let mut link_has_rel = false;
     let mut link_has_hreflang = false;
 
-    scan_html(html, |ev| {
+    scan_html_inner(html, true, |ev| {
         match ev {
             HtmlEvent::EndTag { pos, name, ended: true } => {
                 if name.eq_ignore_ascii_case("head") {
@@ -1071,7 +1071,11 @@ enum HtmlEvent<'a> {
 /// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`find_end_tag_ci`]).
 /// Start tags inside `<template>` are visited normally; callers that ignore `<template>` track nesting depth via
 /// `StartTagEnd` and `EndTag`.
-fn scan_html<'a>(html: &'a str, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
+fn scan_html<'a>(html: &'a str, on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
+    scan_html_inner(html, false, on_event);
+}
+
+fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
     let b = html.as_bytes();
     let n = b.len();
     let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
@@ -1177,6 +1181,14 @@ fn scan_html<'a>(html: &'a str, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::
             }
             i = end.max(j);
             continue;
+        }
+        // A literal </head> or <template> in a title is text. Skip it before dispatching
+        // structural events. Leave unclosed elements to scan_head's existing EOF handling.
+        if skip_head_text {
+            if let Some(end) = head_raw_text_name(tag_name).and_then(|name| find_end_tag_ci_or_eof(b, name, j)) {
+                i = end;
+                continue;
+            }
         }
         if on_event(HtmlEvent::StartTagEnd { pos: tag_start, name: tag_name, end: j }).is_break() {
             return;
@@ -5916,6 +5928,19 @@ mod page_language_tests {
         }
         out.push_str(&html[close..]);
         Ok(Some(out))
+    }
+
+    #[test]
+    fn title_text_does_not_close_the_head_or_open_a_template() {
+        for text in ["literal </head>", "literal <template>", "literal <script>"] {
+            let start = format!("<head><title>{text}</title>");
+            let html = format!("{start}</head><body></body>");
+            let canonical = insert_canonical(&html, "/").unwrap();
+            let alternate = insert_alternates(&html, &[("en", "/")]).unwrap().unwrap();
+            for output in [canonical, alternate] {
+                assert!(output.starts_with(&format!("{start}<link ")), "{output}");
+            }
+        }
     }
 
     #[test]
