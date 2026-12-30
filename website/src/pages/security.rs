@@ -1,5 +1,5 @@
 //! How Hermet handles caching, authentication and browser security (static generation): `/security`. `security.html` is the
-//! document around the text, and the text is an HTML file for each language (`security/en.html`).
+//! document around the text, and the text is an HTML file for each language (`security/en.html`, `security/ja.html`).
 
 use hermet::{context, Markup, Result};
 
@@ -23,12 +23,14 @@ hermet::template!(Security, "pages/security.html");
 struct TextEn;
 hermet::template!(TextEn, "pages/security/en.html");
 
+struct TextJa;
+hermet::template!(TextJa, "pages/security/ja.html");
+
 pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Security>> {
     let lang = ctx.locale();
     let (title, description, text) = match lang {
         Lang::En => ("Security · Hermet", "How Hermet handles caching, authentication, and browser security.", Markup::of(&TextEn)),
-        // Not translated yet. The manifest gives the page no URL in Japanese, and None stops the build if it does
-        Lang::Ja => return Ok(None),
+        Lang::Ja => ("セキュリティ · Hermet", "Hermetが、キャッシュ、認証、ブラウザのセキュリティをどう扱うかを説明します。", Markup::of(&TextJa)),
     };
     Ok(Some(Security {
         font_preload: FontPreload::markup(),

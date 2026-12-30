@@ -154,8 +154,18 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
             server_text: "A part that the server renders and adds on every request. Use it for things like the logged-in user's name or the number of items in the cart.",
             client_text: "A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.",
         },
-        // Not translated yet. The manifest gives the page no URL in Japanese, and None stops the build if it does
-        Lang::Ja => return Ok(None),
+        Lang::Ja => IndexText {
+            description: "Hermetの入門ガイドです。小さなサイトを作ってブラウザで表示し、内容を変えてみます。デプロイ、ログインなどの機能は、必要になったときに読めます。",
+            title: "Hermetをはじめる",
+            lead: "Hermetは、Cloudflare Workersで動くWebサイトをRustで作るためのフレームワークです。このガイドでは、まず小さなサイトを作ってブラウザで表示し、文章を1か所変えてみます。デプロイの手順や、ログインなどの機能は、必要になったときに読めます。",
+            book_before: "RustやCloudflareが初めてなら、手順を追って進められる",
+            book_link: "入門書",
+            book_after: "から始めてください。",
+            parts_lead: "ページを作るときは、次のパーツを組み合わせられます。",
+            shared_text: "同じページを見る全員に同じHTMLです。法令のページなら、見出し、メニュー、法令の本文などが入ります。",
+            server_text: "サーバーがリクエストのたびに描画して加えるパーツです。ログイン中のユーザーの名前や、カートの中の点数などに使います。",
+            client_text: "ブラウザでJavaScriptを動かすパーツです。数量を変えるボタンなどに使います。",
+        },
     };
     let other = lang.pick(Lang::Ja, Lang::En);
     Ok(Some(Index {

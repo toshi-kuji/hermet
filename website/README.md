@@ -110,9 +110,9 @@ It needs no Cloudflare account and does not run the later exercises.
 ## Languages
 
 The site is in English (the default, with no prefix) and Japanese (`/ja/…`), declared as `Lang` in `src/manifest.rs`.
-The book is in both. The text of the other pages is in English only so far, and they have no URL in Japanese. The parts
-around the text (the header, the guide's contents, search and page links, the Copy button, the controls of the demos)
-have their words in both languages.
+The landing page, the front page of the guide, the Q&A, the security page and the book are in both. The chapters of the
+guide are in English only so far, and they have no URL in Japanese. The parts around the text (the header, the guide's
+contents, search and page links, the Copy button, the controls of the demos) have their words in both languages.
 
 - **Words in Rust** are written with `lang.pick("English", "日本語")`, where `lang` is `ctx.locale()`. A Client Island
   that writes words itself chooses them by `<html lang>`, which `{hermet:lang}` writes.
@@ -121,10 +121,10 @@ have their words in both languages.
   one.
 - **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
   URL, the contents, the previous and next links and the link in the header follow from that.
-- **To publish another page in Japanese**, write its words in the `Lang::Ja` arm of the page's `match` on the language,
-  which returns `None` until then. For the Q&A and the security page the text is a file, `ja.html` beside `en.html`. Then
-  take `.unlocalized()` away in `src/manifest.rs` and add the path to `TRANSLATED` there. If the words are missing, the
-  build stops.
+- **The words of a page** are in the arms of its `match` on the language, `Lang::En` and `Lang::Ja`. For the Q&A and the
+  security page the text is a file for each language, `en.html` and `ja.html`. Change both languages together.
+- **A new page in both languages** also has its path in `TRANSLATED` in `src/manifest.rs`. One in English only takes
+  `.unlocalized()` there instead.
 - Keep the `id` of each heading and the code samples as they are in English. Hermet writes the `hreflang` links and the
   sitemap entries.
 

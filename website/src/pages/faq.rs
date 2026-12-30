@@ -1,6 +1,6 @@
 //! Questions and answers (static generation): `/faq`. `faq.html` is the document around the text. The questions and their
-//! answers are an HTML file for each language (`faq/en.html`): one heading per question with an `id`, and a list of links
-//! to them at the top.
+//! answers are an HTML file for each language (`faq/en.html`, `faq/ja.html`): one heading per question with an `id`, and
+//! a list of links to them at the top.
 
 use hermet::{context, Markup, Result};
 
@@ -24,12 +24,14 @@ hermet::template!(Faq, "pages/faq.html");
 struct TextEn;
 hermet::template!(TextEn, "pages/faq/en.html");
 
+struct TextJa;
+hermet::template!(TextJa, "pages/faq/ja.html");
+
 pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Faq>> {
     let lang = ctx.locale();
     let (title, description, text) = match lang {
         Lang::En => ("Questions and answers · Hermet", "Short answers about Hermet: what it is for, how the cache and the Islands work, and the tools it needs.", Markup::of(&TextEn)),
-        // Not translated yet. The manifest gives the page no URL in Japanese, and None stops the build if it does
-        Lang::Ja => return Ok(None),
+        Lang::Ja => ("Q&A · Hermet", "Hermetについての質問に短く答えます。向いているサイト、キャッシュとIslandの仕組み、必要なツールについてです。", Markup::of(&TextJa)),
     };
     Ok(Some(Faq {
         font_preload: FontPreload::markup(),

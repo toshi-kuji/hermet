@@ -57,21 +57,20 @@ impl Lang {
 
 /// The pages that are in Japanese too. The chapters of the guide have a list of their own (`pages::guide::JAPANESE`).
 /// `tests/languages.cjs` compares the links of the built pages with the files that were written.
-const TRANSLATED: &[&str] = &["/book/"];
+const TRANSLATED: &[&str] = &["/", "/guide", "/faq", "/security", "/book/"];
 
 pub fn app() -> App<Lang> {
     App::new(hermet::generated!())
         .locales()
         // Every page becomes HTML at build time: the render program (src/bin/render.rs) walks this manifest and calls
         // each page's load for the URLs its `prerender` function lists
-        // .unlocalized(): in English only, at its one path. To publish a page in Japanese, take it away and add the path
-        // to TRANSLATED
-        .page(Page::at("/", pages::home::load).prerender().unlocalized())
-        .page(Page::at("/guide", pages::guide::index).prerender().unlocalized())
+        // Each page is in both languages. A new page that is in English only takes .unlocalized(), and is not in TRANSLATED
+        .page(Page::at("/", pages::home::load).prerender())
+        .page(Page::at("/guide", pages::guide::index).prerender())
         // The list has each chapter in the languages it is written in
         .page(Page::at("/guide/{chapter}", pages::guide::chapter).prerender_each(pages::guide::chapter_paths))
-        .page(Page::at("/faq", pages::faq::load).prerender().unlocalized())
-        .page(Page::at("/security", pages::security::load).prerender().unlocalized())
+        .page(Page::at("/faq", pages::faq::load).prerender())
+        .page(Page::at("/security", pages::security::load).prerender())
         .markdown(
             hermet::markdown!(".hermet/book").at("/book/").require_all_languages(),
             pages::book::page,

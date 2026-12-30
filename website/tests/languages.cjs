@@ -4,8 +4,6 @@
 //    and the same code samples in both
 //  - a page in English only has no hreflang and no link to the other language
 //  - a link on a Japanese page goes to the Japanese page where there is one
-// The Japanese pages of today are the book's. The checks of a page in both languages start with the first one that
-// src/manifest.rs or src/pages/guide.rs gives a Japanese version.
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
