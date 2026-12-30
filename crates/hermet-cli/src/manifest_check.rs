@@ -45,7 +45,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// The Worker answered with this check's value: its manifest was completed
-    Passed { sessions: bool },
+    Passed { sessions: bool, pages: Vec<String> },
     /// The Worker's Wasm has no answer to the check, or to an older version of it: it was built with an older Hermet
     Unsupported,
     /// The site's manifest stopped (a panic while it was being built): the message, as the Worker printed it
@@ -185,15 +185,15 @@ fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome 
     };
     let log = fs::read_to_string(&log).unwrap_or_default();
     match answer {
-        Ok((200, body, sessions)) if body == value => return Outcome::Passed { sessions },
+        Ok((200, body, sessions, pages)) if body == value => return Outcome::Passed { sessions, pages },
         _ => {}
     }
     if let Some(message) = panic_message(&log) {
         return Outcome::Stopped(message);
     }
     let why = match answer {
-        Ok((200, _, _)) => "the Worker answered the check with a value that is not the one this check gave it".to_string(),
-        Ok((status, _, _)) => format!("the Worker answered the check with status {status}, not 200"),
+        Ok((200, ..)) => "the Worker answered the check with a value that is not the one this check gave it".to_string(),
+        Ok((status, ..)) => format!("the Worker answered the check with status {status}, not 200"),
         Err(Asked::Timeout) => format!("the Worker did not answer within {} seconds", timeout.as_secs()),
         Err(Asked::Other(e)) => match ended {
             // Ended before the check stopped it
@@ -280,8 +280,8 @@ enum Asked {
     Other(String),
 }
 
-/// One GET of the check's path: the status, the body and whether to provision a session key.
-fn ask(port: u16, timeout: Duration) -> Result<(u16, String, bool), Asked> {
+/// One GET of the check's path: the status, the body, whether to provision a session key, and the pages the Worker renders.
+fn ask(port: u16, timeout: Duration) -> Result<(u16, String, bool, Vec<String>), Asked> {
     // The first response is the answer: a redirect would make the client ask another address, which is not the Worker
     let client = reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(timeout).build().map_err(|e| Asked::Other(format!("cannot set up the HTTP client: {e}")))?;
     let url = format!("http://127.0.0.1:{port}{}", hermet_syntax::MANIFEST_CHECK_PATH);
@@ -292,7 +292,8 @@ fn ask(port: u16, timeout: Duration) -> Result<(u16, String, bool), Asked> {
             let status = r.status().as_u16();
             // Older Workers omit this header. Keep making their first key, as before.
             let sessions = !r.headers().get(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER).is_some_and(|v| v == "0");
-            r.text().map(|body| (status, body, sessions))
+            let pages = r.headers().get(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER).and_then(|v| v.to_str().ok()).map(|v| v.split(' ').map(str::to_string).collect()).unwrap_or_default();
+            r.text().map(|body| (status, body, sessions, pages))
         }) {
             Ok(answer) => return Ok(answer),
             Err(e) if e.is_timeout() => return Err(Asked::Timeout),
@@ -385,7 +386,7 @@ mod tests {
             }
         "#.to_vec();
         for _ in 0..2 {
-            assert_eq!(run(&bin, &base, &site(&modules), Duration::from_secs(10)), Outcome::Passed { sessions: true });
+            assert_eq!(run(&bin, &base, &site(&modules), Duration::from_secs(10)), Outcome::Passed { sessions: true, pages: Vec::new() });
             assert!(!base.exists(), "the check left files in {}", base.display());
         }
     }
@@ -548,8 +549,8 @@ time.sleep(600)
         #[test]
         fn the_value_it_was_given_passes() {
             let fake = Fake::new("pass");
-            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true });
-            assert_eq!(fake.run("no-sessions", LONG), Outcome::Passed { sessions: false });
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, pages: Vec::new() });
+            assert_eq!(fake.run("no-sessions", LONG), Outcome::Passed { sessions: false, pages: Vec::new() });
             fake.assert_cleaned_up();
             // The value is in the configuration, never in the request
             let value = value_in(&fake.seen("config.capnp"));
@@ -558,7 +559,7 @@ time.sleep(600)
             assert!(!request.contains(&value), "{request}");
             // Each check makes its own value
             let first = value;
-            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true });
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, pages: Vec::new() });
             assert_ne!(value_in(&fake.seen("config.capnp")), first);
         }
 
@@ -601,11 +602,11 @@ time.sleep(600)
             });
             std::thread::sleep(Duration::from_millis(400));
             assert_eq!(fs::read_dir(&base).unwrap().count(), 1, "the slow check has its folder");
-            assert_eq!(quick.run_in("pass", LONG, &base), Outcome::Passed { sessions: true });
+            assert_eq!(quick.run_in("pass", LONG, &base), Outcome::Passed { sessions: true, pages: Vec::new() });
             // The quick one is done and its folder gone; the slow one's is still there
             assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
             let (slow, outcome) = running.join().unwrap();
-            assert_eq!(outcome, Outcome::Passed { sessions: true }, "the slow check lost its files to the other one");
+            assert_eq!(outcome, Outcome::Passed { sessions: true, pages: Vec::new() }, "the slow check lost its files to the other one");
             slow.assert_cleaned_up();
             assert!(!base.exists());
         }

@@ -34,6 +34,7 @@ mod new;
 #[cfg(test)]
 mod overlap;
 mod record;
+mod routes;
 mod site_version;
 mod token;
 mod update;
@@ -370,6 +371,10 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
     found.extend(problems);
     if let (true, Some(me)) = (deploy, &resolved) {
         found.extend(target::diagnose_resolved(me));
+        // Only for the commands that look at the site's code
+        if hermet_version && routes::sessions_in_source(dir) {
+            found.extend(routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts));
+        }
         if with_build_tools {
             found.extend(worker_build_tool_of(dir, me, false).0);
         }

@@ -308,6 +308,11 @@ impl Api {
         send(&self.client, &self.base, &self.token, "GET", path, &[], Body::None)
     }
 
+    /// A write outside the account, on a zone: `path` is what follows the API base (`/zones/<id>/…`).
+    pub(crate) fn call_zone(&self, method: &str, path: &str, body: Body) -> Result<Reply, String> {
+        send(&self.client, &self.base, &self.token, method, path, &[], body)
+    }
+
     /// Same as [`Api::call`], but authenticates with `bearer` (instead of the account token). Public file uploads are
     /// sent with the JWT received when the upload session starts (same as Wrangler).
     pub(crate) fn call_as(&self, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {

@@ -15,7 +15,7 @@
 //! file upload -> the Worker is removed from the queues the mode declares as detached (concurrently) -> Worker upload
 //! (with it, Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> in
 //! parallel: cron settings, declared queue consumers attached or updated, and custom domains (only when the mode lists
-//! any) -> workers.dev settings.
+//! any) -> the routes that are missing are added and the ones declared as detached removed (only when the mode names any; [`routes`]) -> workers.dev settings.
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -62,6 +62,7 @@ use crate::{
     json::Json,
     print_text,
     record::{self, Facts, Record},
+    routes,
     token::TokenInput,
     Args,
 };
@@ -449,15 +450,15 @@ pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool,
 }
 
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
-/// On success, whether the Worker uses sessions. Otherwise why is printed, ending with `stopped`. Every build that writes
+/// On success, whether the Worker uses sessions, and the pages it renders. Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<bool>, String> {
+fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Vec<String>)>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
-        manifest_check::Outcome::Passed { sessions } => {
+        manifest_check::Outcome::Passed { sessions, pages } => {
             println!("Manifest: complete (the built Worker was started once in workerd and built it)");
-            Ok(Some(sessions))
+            Ok(Some((sessions, pages)))
         }
         manifest_check::Outcome::Unsupported => {
             println!("Failed: the built Worker cannot be asked whether it completes its manifest: the site builds with a version of the hermet crate older than this check. {stopped}");
@@ -474,6 +475,40 @@ fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str)
             Ok(None)
         }
     }
+}
+
+/// Whether a site whose Worker has sessions names the hosts of its routes ([`routes::sessions_not_agreed`]). If not, the
+/// problem is printed, ending with `stopped`.
+fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
+    let Some(problem) = routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts).filter(|_| sessions) else { return true };
+    print_text(&[problem]);
+    println!("Problems: 1. {stopped}");
+    false
+}
+
+/// Whether the pages under the mode's routes have their files under a route too ([`routes::missing_files`]). If not, the
+/// problems are printed, ending with `stopped`. Run by every build whose record a deploy takes, after the check of the
+/// manifest, which says which pages the Worker renders: `hermet deploy --no-build` sends only what passed it.
+fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: &[String], stopped: &str) -> Result<bool, String> {
+    let declared = me.routes();
+    if declared.is_empty() {
+        return Ok(true);
+    }
+    let files: Vec<String> = built.public.iter().flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone())).collect();
+    let mut generated = Vec::new();
+    for file in files.iter().filter(|file| file.ends_with(".html")) {
+        let path = dir.join(PUBLIC_DIR).join(&file[1..]);
+        let html = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // /docs/index.html is served at /docs/, and /about.html at /about
+        let url = file.strip_suffix("index.html").filter(|url| url.ends_with('/')).unwrap_or_else(|| file.trim_end_matches(".html"));
+        generated.push((url.to_string(), html));
+    }
+    let problems = routes::missing_files(&me.domains(), &declared, &routes::Pages { rendered, generated: &generated, files: &files });
+    print_text(&problems);
+    if !problems.is_empty() {
+        println!("Problems: {}. {stopped}", problems.len());
+    }
+    Ok(problems.is_empty())
 }
 
 /// One mode's build, read from the site folder, for `hermet dev`.
@@ -533,7 +568,7 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         let sessions = match live {
             Some((previous, facts)) if previous == &record => facts.sessions,
             _ => {
-                let Some(sessions) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
+                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
                 sessions
             }
         };
@@ -566,9 +601,12 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
-    let Some(sessions) = manifest_checked(&dir, &me, &built, STOPPED)? else {
+    let Some((sessions, pages)) = manifest_checked(&dir, &me, &built, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
+    if !sessions_agreed(&me, sessions, STOPPED) || !routes_checked(&dir, &me, &built, &pages, STOPPED)? {
+        return Ok(ExitCode::from(1));
+    }
     built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
     println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
@@ -651,9 +689,12 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
                 return Ok(None);
             };
-            let Some(sessions) = manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? else {
+            let Some((sessions, pages)) = manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? else {
                 return Ok(None);
             };
+            if !routes_checked(&dir, &me, &built, &pages, NOTHING_WRITTEN)? {
+                return Ok(None);
+            }
             // The build is complete, so it can also be sent later with --no-build.
             built.record(&mode, &me).write(&dir, Facts { sessions, development: false })?;
             Ok(Some((built, sessions)))
@@ -666,13 +707,20 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let receives_email = receives_email(&modules)?;
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
+    // Also with --no-build: the checks before this read the site's text, and the built Worker is what knows
+    if !sessions_agreed(&me, sessions, NOTHING_WRITTEN) {
+        return Ok(ExitCode::from(1));
+    }
+
     // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
     let domains_json = (!me.domains().is_empty()).then(|| me.domains_json());
-    let (access_res, (queue_res, keys_res)) = std::thread::scope(|s| {
+    let declared_routes = me.routes();
+    let (access_res, (queue_res, keys_res), routes_res) = std::thread::scope(|s| {
+        let routes = s.spawn(|| routes::plan(&api, &name, &declared_routes, &me.routes_detached));
         let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref()));
         let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
-        (token.join().expect("token check thread panicked"), reads)
+        (token.join().expect("token check thread panicked"), reads, routes.join().expect("routes plan thread panicked"))
     });
     match access_res {
         Ok(notes) => {
@@ -692,6 +740,17 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
+
+    let route_plan = match routes_res {
+        Ok(plan) => plan,
+        Err(why) => {
+            println!("Failed: routes ({why}). {NOTHING_WRITTEN}");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    for note in &route_plan.notes {
+        println!("Route: {note}");
+    }
 
     // A site with sessions and no key gets its first one with the code that reads it. Never make a key
     // on a guess: that could replace the one the Worker's sessions were signed with.
@@ -859,12 +918,21 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done);
     }
 
+    // Then the routes, added before any is removed, and before workers.dev is set: a site that answers there keeps that
+    // address when its first route cannot be added
+    if !declared_routes.is_empty() || !me.routes_detached.is_empty() {
+        if let Err(why) = routes::apply(&api, &name, &route_plan) {
+            return fail_with_removed("routes (workers.dev and the preview URLs were not changed)", why, &done);
+        }
+        done.push("routes");
+    }
+
     // Step 4: workers.dev and preview URLs
     if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
         return fail_with_removed("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
+    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan, &route_plan);
     // Which addresses bring email to this Worker is set at Cloudflare, and a deploy neither reads nor changes it
     if receives_email {
         println!("  incoming email: this Worker has a handler. The addresses that go to it are set in the Cloudflare dashboard (Email Routing, a routing rule with the action \"Send to a Worker\"); hermet deploy does not read or change them");
@@ -1547,7 +1615,8 @@ fn fetch_report_info(api: &Api, script: &str, workers_dev: bool) -> (Option<Stri
 }
 
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan) {
+#[allow(clippy::too_many_arguments)]
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan, routes: &routes::Plan) {
     let crons = me.crons().unwrap_or_default();
     let (subdomain, names) = fetch_report_info(api, script, me.workers_dev());
     println!("Deployed: {name}");
@@ -1568,6 +1637,20 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     }
     if !removed.is_empty() {
         println!("  domains removed (not in Worker::domains): {}", removed.join(", "));
+    }
+    // The same for routes
+    if !me.routes().is_empty() {
+        println!("  routes: {}", me.routes().join(", "));
+    }
+    let removed = routes.removed();
+    if !removed.is_empty() {
+        println!("  routes removed (triggers::fetch_detached): {}", removed.join(", "));
+    }
+    if !routes.gone.is_empty() {
+        println!("  triggers::fetch_detached: nothing to remove at {} (there is no such route); the line can go", routes.gone.join(", "));
+    }
+    if !routes.undeclared.is_empty() {
+        println!("  routes left as they are (this Worker's, not in {}): {}. To remove one, write triggers::fetch_detached(\"…\") with its pattern", hermet_build::CONFIG_RS, routes.undeclared.join(", "));
     }
     println!("  cron: {}", if crons.is_empty() { "none".to_string() } else { crons.join(", ") });
     // Shown only when there is something to say: a mode without queues, on a Worker that had no consumer, says nothing
@@ -2538,6 +2621,101 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("the token cannot read the Workers routes of the zone closed.example") && lines[0].contains("Workers Routes: Edit"), "{lines:?}");
         assert!(lines[1].starts_with("the token does not show the zone of hidden.example"), "{lines:?}");
+    }
+
+    /// The routes of a mode: read before the deploy writes, added when they are missing, removed when they are given up, and never taken.
+    #[test]
+    fn routes_are_added_and_removed_and_never_taken() {
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let shared = std::sync::Arc::clone(&log);
+        let server = MockServer::start(move |method, path| {
+            shared.lock().unwrap().push(format!("{method} {path}"));
+            let ok = |result: &str| (200, format!(r#"{{"success":true,"errors":[],"result":{result}}}"#));
+            let refused = (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#.to_string());
+            match (method.as_str(), path.as_str()) {
+                (_, "/zones?name=example.com&account.id=acc") => ok(r#"[{"name":"example.com","id":"z1"}]"#),
+                (_, "/zones?name=closed.example&account.id=acc") => ok(r#"[{"name":"closed.example","id":"z2"}]"#),
+                (_, "/zones?name=read.example&account.id=acc") => ok(r#"[{"name":"read.example","id":"z3"}]"#),
+                (_, "/zones?name=late.example&account.id=acc") => ok(r#"[{"name":"late.example","id":"z5"}]"#),
+                (_, "/zones?name=odd.example&account.id=acc") => ok(r#"[{"name":"odd.example","id":"z4"}]"#),
+                (_, p) if p.starts_with("/zones?name=") => ok("[]"),
+                ("GET", "/zones/z1/workers/routes") => ok(
+                    r#"[{"id":"1","pattern":"example.com/api/*","script":"app"},{"id":"2","pattern":"example.com/old/*","script":"app"},
+                        {"id":"3","pattern":"example.com/taken/*","script":"other"},{"id":"4","pattern":"example.com/off/*"},
+                        {"id":"5","pattern":"*example.com/*","script":"front"},{"id":"6","pattern":"https://example.com/new/special*","script":"other"}]"#,
+                ),
+                ("GET", "/zones/z1/workers/routes/2") => ok(r#"{"id":"2","pattern":"example.com/old/*","script":"app"}"#),
+                ("GET", "/zones/z1/workers/routes/1") => ok(r#"{"id":"1","pattern":"example.com/api/*","script":"other"}"#),
+                ("DELETE", "/zones/z1/workers/routes/2") => ok(r#"{"id":"2"}"#),
+                ("GET", "/zones/z3/workers/routes") => ok("[]"),
+                ("GET", "/zones/z4/workers/routes") => ok("{}"),
+                ("POST", "/zones/z1/workers/routes") => ok(r#"{"id":"7"}"#),
+                // A list that is behind: it has the routes once an addition was refused
+                ("GET", "/zones/z5/workers/routes") if shared.lock().unwrap().iter().any(|call| call.starts_with("POST /zones/z5/")) => {
+                    ok(r#"[{"id":"8","pattern":"late.example/a","script":"app"},{"id":"9","pattern":"late.example/b","script":"other"}]"#)
+                }
+                ("GET", "/zones/z5/workers/routes") => ok("[]"),
+                ("POST", "/zones/z5/workers/routes") => (409, r#"{"success":false,"errors":[{"code":10020,"message":"A route with the same pattern already exists"}],"result":null}"#.to_string()),
+                _ => refused,
+            }
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let plan = |names: &[&str]| routes::plan(&api, "app", &list(names), &[]);
+        let written = || log.lock().unwrap().iter().filter(|call| !call.starts_with("GET ")).cloned().collect::<Vec<_>>();
+
+        // No route declared: nothing is asked
+        plan(&[]).unwrap();
+        assert!(log.lock().unwrap().is_empty());
+
+        // The same routes again: nothing is written. The one that is not declared stays, and is named
+        let same = plan(&["example.com/api/*"]).unwrap();
+        assert_eq!((same.undeclared.clone(), same.notes.len()), (list(&["example.com/old/*"]), 0));
+        routes::apply(&api, "app", &same).unwrap();
+        assert!(written().is_empty(), "{:?}", written());
+
+        // A missing one is added alone, and what it shares paths with is said: the broader pattern and the narrower one
+        let new = plan(&["example.com/api/*", "example.com/new/*"]).unwrap();
+        assert_eq!(new.notes.len(), 2, "{:?}", new.notes);
+        assert!(new.notes[0].contains("shares paths with *example.com/* (the Worker front)") && new.notes[1].contains("https://example.com/new/special* (the Worker other)"), "{:?}", new.notes);
+        routes::apply(&api, "app", &new).unwrap();
+        assert_eq!(written(), ["POST /zones/z1/workers/routes"]);
+        assert_eq!(log.lock().unwrap().iter().filter(|call| call.starts_with("GET /zones?name=example.com")).count(), 2, "a zone is looked up once for each plan");
+
+        // Not free: another Worker's, and one with no Worker. All are named, and nothing is written
+        let why = plan(&["example.com/taken/*", "example.com/off/*", "example.com/new/*"]).unwrap_err();
+        assert!(why.starts_with("example.com/taken/* is a route of the Worker other; example.com/off/* is a route with no Worker"), "{why}");
+        // A zone the token does not show, one whose routes it cannot read, and an answer in another form
+        assert!(plan(&["hidden.example/api/*"]).unwrap_err().starts_with("the token does not show the zone of hidden.example"));
+        let why = plan(&["closed.example/api/*"]).unwrap_err();
+        assert!(why.contains("the zone closed.example could not be read") && why.contains("Workers Routes: Edit"), "{why}");
+        assert!(plan(&["odd.example/api/*"]).unwrap_err().contains("not in the expected form"));
+        assert_eq!(written().len(), 1);
+
+        // A token that may only read passes the plan and is refused at the write: what was added before it is said
+        let part = plan(&["example.com/new/*", "read.example/a", "read.example/b"]).unwrap();
+        let why = routes::apply(&api, "app", &part).unwrap_err();
+        assert!(why.starts_with("read.example/a: HTTP 403") && why.contains("Workers Routes: Edit"), "{why}");
+        assert!(why.ends_with("Done before it, and it stays: example.com/new/* added. Not done: read.example/a (to add), read.example/b (to add)"), "{why}");
+
+        // Made since the list was read: this Worker's is as declared, and another Worker's is not taken
+        let why = routes::apply(&api, "app", &plan(&["late.example/a", "late.example/b"]).unwrap()).unwrap_err();
+        assert!(why.starts_with("late.example/b: HTTP 409") && why.contains("late.example/a added"), "{why}");
+
+        // Given up: this Worker's is removed, after what is added. One that is not there is no failure, and one that is
+        // another Worker's stops before anything is written
+        log.lock().unwrap().clear();
+        let detach = |names: &[&str], gone: &[&str]| routes::plan(&api, "app", &list(names), &list(gone));
+        let last = detach(&["example.com/new/*"], &["example.com/old/*", "example.com/never/*"]).unwrap();
+        assert_eq!((last.removed(), last.gone.clone(), last.undeclared.clone()), (list(&["example.com/old/*"]), list(&["example.com/never/*"]), list(&["example.com/api/*"])));
+        routes::apply(&api, "app", &last).unwrap();
+        assert_eq!(written(), ["POST /zones/z1/workers/routes", "DELETE /zones/z1/workers/routes/2"]);
+        assert!(detach(&[], &["example.com/taken/*"]).unwrap_err().starts_with("example.com/taken/* is a route of the Worker other. No route was changed"));
+        // Given to another Worker, or removed, since the plan was read
+        log.lock().unwrap().clear();
+        let why = routes::apply(&api, "app", &detach(&[], &["example.com/api/*"]).unwrap()).unwrap_err();
+        assert!(why.starts_with("example.com/api/*: it is not this Worker's any more") && why.ends_with("Not done: example.com/api/* (to remove)"), "{why}");
+        assert!(written().is_empty(), "{:?}", written());
     }
 
     #[test]

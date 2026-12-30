@@ -115,17 +115,11 @@ fn verify(api: &Api) -> Token {
 /// the token does not see. Empty when it may read the Workers routes of every zone. Never a reason to stop.
 pub(crate) fn zones(api: &Api, hosts: &[String]) -> Vec<String> {
     const NEEDED: &str = "Adding a custom domain takes the permission Workers Routes: Edit on its zone";
-    let mut asked: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut zones = Zones::default();
     let mut checked: Vec<String> = Vec::new();
     let mut lines = Vec::new();
     for host in hosts {
-        // The zone of a.b.example.com is that name or one of its parents, the longest first; a last label is no zone
-        let labels: Vec<&str> = host.split('.').collect();
-        let found = (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).find_map(|name| {
-            let id = asked.entry(name.clone()).or_insert_with(|| zone_id(api, &name)).clone()?;
-            Some((name, id))
-        });
-        let Some((zone, id)) = found else {
+        let Some((zone, id)) = zones.of(api, host) else {
             lines.push(format!("the token does not show the zone of {host}, so whether it may add this domain is not known. {NEEDED}"));
             continue;
         };
@@ -140,6 +134,22 @@ pub(crate) fn zones(api: &Api, hosts: &[String]) -> Vec<String> {
         checked.push(zone);
     }
     lines
+}
+
+/// The zones asked for by name, each once.
+#[derive(Default)]
+pub(crate) struct Zones(BTreeMap<String, Option<String>>);
+
+impl Zones {
+    /// The name and the ID of the zone `host` is in, if the token shows it: the zone of a.b.example.com is that name or
+    /// one of its parents, the longest first; a last label is no zone.
+    pub(crate) fn of(&mut self, api: &Api, host: &str) -> Option<(String, String)> {
+        let labels: Vec<&str> = host.split('.').collect();
+        (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).find_map(|name| {
+            let id = self.0.entry(name.clone()).or_insert_with(|| zone_id(api, &name)).clone()?;
+            Some((name, id))
+        })
+    }
 }
 
 /// The ID of the zone of exactly this name, if the token shows it.

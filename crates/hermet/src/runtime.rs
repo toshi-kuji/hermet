@@ -7146,6 +7146,31 @@ impl<L: SiteLocale> App<L> {
         self.listed(page) && self.prefix_on_every_language()
     }
 
+    /// The pages rendered in the Worker, for [`hermet_syntax::MANIFEST_CHECK_PAGES_HEADER`]. A path that is not ASCII is
+    /// left out: no request has one, and a header cannot hold it.
+    fn rendered_pages(&self) -> String {
+        let mut list = String::new();
+        for page in self.core.pages.iter().filter(|page| page.prerender.is_none()) {
+            let path = page.pattern.source();
+            if !path.is_ascii() || path.contains(' ') {
+                continue;
+            }
+            list.push_str(&path);
+            list.push(' ');
+            #[cfg(feature = "locales")]
+            if let Some(hooks) = self.core.locales {
+                for prefix in (0..(hooks.count)()).filter_map(|index| (hooks.prefix_at)(index)) {
+                    list.push('/');
+                    list.push_str(prefix);
+                    list.push_str(path.trim_end_matches('/'));
+                    list.push(' ');
+                }
+            }
+        }
+        list.truncate(list.trim_end().len());
+        list
+    }
+
     /// Whether the site has languages and a prefix on every one of them (on the default one too)
     #[cfg(feature = "locales")]
     fn prefix_on_every_language(&self) -> bool {
@@ -10385,6 +10410,10 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
             let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
             response.headers().set(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER, if app.core.sessions.is_some() { "1" } else { "0" })?;
+            let pages = app.rendered_pages();
+            if !pages.is_empty() {
+                response.headers().set(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER, &pages)?;
+            }
             if !app.core.access_apps.is_empty() {
                 response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
             }

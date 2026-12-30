@@ -3420,6 +3420,11 @@ pub const MANIFEST_CHECK_ACCESS_HEADER: &str = "x-hermet-access-app";
 /// key: earlier Workers answer the same check without this header.
 pub const MANIFEST_CHECK_SESSIONS_HEADER: &str = "x-hermet-sessions";
 
+/// The header of the answer to [`MANIFEST_CHECK_PATH`] that lists the pages the Worker renders, as they are written in the
+/// manifest (`/docs/{slug}`), separated by spaces: what `hermet deploy` compares the Worker's routes with. On a site with
+/// languages, each is there without a language and under each prefix. A page generated at build time is not in it: its file is.
+pub const MANIFEST_CHECK_PAGES_HEADER: &str = "x-hermet-pages";
+
 /// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the
 /// version of the check. The runtime writes it beside the Shared Renderer, and `hermet build` reads it before it starts
 /// `workerd`, so that a Worker built with a Hermet older than the check is told apart from one whose check failed.
