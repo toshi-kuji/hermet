@@ -36,9 +36,9 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | Path | Contents |
 |---|---|
 | `cloudflare.rs` | The configuration: a static generation site, no storage. `.public_origin("https://hermet.build")` puts a canonical URL on every page and makes static generation write `sitemap.xml` |
-| `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
-| `src/pages/faq.rs`, `faq.html` | Questions and answers: the questions, their answers and the list of links at the top are the page's HTML |
-| `src/pages/security.rs`, `security.html` | The security page: its text is the page's HTML |
+| `src/pages/home.rs`, `home.html` | The landing page: its words by language, its HTML and the CSS of its layout |
+| `src/pages/faq.rs`, `faq.html`, `faq/en.html` | Questions and answers: the questions, their answers and the list of links at the top are in `faq/en.html` |
+| `src/pages/security.rs`, `security.html`, `security/en.html` | The security page: its text is in `security/en.html` |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/manifest.rs` | The pages, and the languages of the site (`Lang`) with the links between them |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
@@ -121,9 +121,10 @@ have their words in both languages.
   one.
 - **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
   URL, the contents, the previous and next links and the link in the header follow from that.
-- **To publish another page in Japanese**, choose its text, title, description and sharing metadata by language, then
-  take `.unlocalized()` away in the manifest and add its path to `TRANSLATED` there. The landing page also has English
-  sentences in `island_demo.html` and `code_check.html`.
+- **To publish another page in Japanese**, write its words in the `Lang::Ja` arm of the page's `match` on the language,
+  which returns `None` until then. For the Q&A and the security page the text is a file, `ja.html` beside `en.html`. Then
+  take `.unlocalized()` away in `src/manifest.rs` and add the path to `TRANSLATED` there. If the words are missing, the
+  build stops.
 - Keep the `id` of each heading and the code samples as they are in English. Hermet writes the `hreflang` links and the
   sitemap entries.
 

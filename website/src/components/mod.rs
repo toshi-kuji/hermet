@@ -109,15 +109,32 @@ pub struct IslandDemo {
     hello: &'static str,
     cart: &'static str,
     cart_items: &'static str,
+    product: &'static str,
+    product_text: &'static str,
+    note_before: &'static str,
+    note_link: &'static str,
+    note_after: &'static str,
     timeline: &'static str,
     row_header: &'static str,
     row_cart: &'static str,
 }
 hermet::template!(IslandDemo, "components/island_demo.html");
 
+/// The sentence under the demo, around its link to the shop sample. The page gives it, in its language.
+pub struct IslandNote {
+    pub before: &'static str,
+    pub link: &'static str,
+    pub after: &'static str,
+}
+
 impl IslandDemo {
-    pub fn new(lang: Lang, play: Markup) -> Self {
+    pub fn new(lang: Lang, play: Markup, note: IslandNote) -> Self {
         Self {
+            note_before: note.before,
+            note_link: note.link,
+            note_after: note.after,
+            product: lang.pick("Ethiopia, light roast", "エチオピア 浅煎り"),
+            product_text: lang.pick("This month's roast. The same HTML for everyone.", "今月のコーヒー豆です。このHTMLは全員に共通です。"),
             play,
             view_as: lang.pick("View as", "表示を切り替え"),
             guest: lang.pick("Guest", "ゲスト"),
@@ -152,6 +169,11 @@ impl Terminal {
 /// 03: code that is written, checked, and written again.
 pub struct CodeCheck {
     play: Markup,
+    human: &'static str,
+    designs: &'static str,
+    implements: &'static str,
+    compiler: &'static str,
+    checks: &'static str,
     error: &'static str,
     success: &'static str,
 }
@@ -161,6 +183,11 @@ impl CodeCheck {
     pub fn new(lang: Lang, play: Markup) -> Self {
         Self {
             play,
+            human: lang.pick("Human", "人間"),
+            designs: lang.pick("designs.", "設計する"),
+            implements: lang.pick("implements.", "実装する"),
+            compiler: lang.pick("Compiler & CI", "コンパイラとCI"),
+            checks: lang.pick("check.", "チェックする"),
             error: lang.pick("Error", "エラー"),
             success: lang.pick("Success", "成功"),
         }

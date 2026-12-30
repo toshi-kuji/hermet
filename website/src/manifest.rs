@@ -25,6 +25,19 @@ impl Lang {
         self.url(&Lang::path(path).expect("a path without a language"))
     }
 
+    /// `og:locale`
+    pub fn og_locale(self) -> &'static str {
+        self.pick("en_US", "ja_JP")
+    }
+
+    /// `og:image:alt` of og.png, the sharing image of the pages outside the book.
+    pub fn og_alt(self) -> &'static str {
+        self.pick(
+            "Hermet: Shared HTML. Personal islands. A Rust web framework for Cloudflare Workers.",
+            "Hermet: Shared HTML. Personal islands. Cloudflare Workers向けのRust製Webフレームワーク",
+        )
+    }
+
     /// The URL a page in this language links to for `path` (written without a language): the page in this language where
     /// there is one, else the English page.
     pub fn link(self, path: &str) -> Url {

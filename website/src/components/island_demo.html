@@ -25,8 +25,8 @@
           </div>
           <div class="shop-main">
             <span class="tag">{shared}</span>
-            <h3 class="shop-title">Ethiopia, light roast</h3>
-            <p class="shop-text">This month's roast. The same HTML for everyone.</p>
+            <h3 class="shop-title">{product}</h3>
+            <p class="shop-text">{product_text}</p>
           </div>
           <div class="slot" data-slot="cart" data-state="filled"><span class="tag">Server Island</span><div class="slot-body" data-body><strong>{cart}</strong><span>{cart_items}</span></div></div>
         </div>
@@ -40,7 +40,7 @@
     </div>
     <span class="sr" data-status role="status" aria-live="polite" aria-atomic="true"></span>
   </x-island-demo>
-  <p class="muted">A reproduction in your browser, delayed on purpose so you can watch the islands arrive. The <a class="hm-link" href="https://github.com/toshi-kuji/hermet/tree/main/examples/shop">shop sample</a> streams real ones.</p>
+  <p class="muted">{note_before}<a class="hm-link" href="https://github.com/toshi-kuji/hermet/tree/main/examples/shop">{note_link}</a>{note_after}</p>
 </x-stage>
 <style>
 .demo { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-24); }

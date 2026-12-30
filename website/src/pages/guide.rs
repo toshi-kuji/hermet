@@ -96,14 +96,103 @@ fn toc(lang: Lang, current: Option<&str>) -> Markup {
 pub struct Index {
     font_preload: Markup,
     header: Markup,
+    path: String,
     start: Url,
+    book_url: Url,
+    other_book: Url,
     toc: Markup,
+    description: &'static str,
+    guide: &'static str,
+    eyebrow: &'static str,
+    title: &'static str,
+    lead: &'static str,
+    begin: &'static str,
+    book_before: &'static str,
+    book_link: &'static str,
+    book_after: &'static str,
+    other_code: &'static str,
+    other_name: &'static str,
+    parts_lead: &'static str,
+    shared: &'static str,
+    shared_text: &'static str,
+    server_text: &'static str,
+    client_text: &'static str,
+    chapters: &'static str,
+    foot: &'static str,
+    foot_end: &'static str,
+    og_locale: &'static str,
+    og_alt: &'static str,
 }
 hermet::template!(Index, "pages/guide/index.html");
 
+/// The words of the front page that are its text, by language.
+struct IndexText {
+    description: &'static str,
+    title: &'static str,
+    lead: &'static str,
+    book_before: &'static str,
+    book_link: &'static str,
+    book_after: &'static str,
+    parts_lead: &'static str,
+    shared_text: &'static str,
+    server_text: &'static str,
+    client_text: &'static str,
+}
+
 pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
     let lang = ctx.locale();
-    Ok(Some(Index { font_preload: FontPreload::markup(), header: SiteHeader::with_search(lang, lang.other("/guide"), Markup::of(&guide::Search::new(lang))), start: CHAPTERS[0].link(lang).0, toc: toc(lang, None) }))
+    let text = match lang {
+        Lang::En => IndexText {
+            description: "Getting started with Hermet: create a small site, view it in a browser, change it, and read about deploying, login and the other features when you need them.",
+            title: "Getting started",
+            lead: "Hermet is a framework for building websites in Rust that run on Cloudflare Workers. In this guide, you first create a small site, view it in a browser, and change one piece of text. You can read the steps for deploying, and features such as login, when you need them.",
+            book_before: "New to Rust or Cloudflare? Start with the ",
+            book_link: "Beginner’s Book",
+            book_after: " for a step-by-step walkthrough.",
+            parts_lead: "When you build a page, you can combine the following parts.",
+            shared_text: "The HTML that is the same for everyone who views the same page. On a statute page, it holds the headings, the menu, the text of the statute and so on.",
+            server_text: "A part that the server renders and adds on every request. Use it for things like the logged-in user's name or the number of items in the cart.",
+            client_text: "A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.",
+        },
+        // Not translated yet. The manifest gives the page no URL in Japanese, and None stops the build if it does
+        Lang::Ja => return Ok(None),
+    };
+    let other = lang.pick(Lang::Ja, Lang::En);
+    Ok(Some(Index {
+        font_preload: FontPreload::markup(),
+        header: SiteHeader::with_search(lang, lang.other("/guide"), Markup::of(&guide::Search::new(lang))),
+        path: ctx.url().as_str().to_string(),
+        start: CHAPTERS[0].link(lang).0,
+        book_url: lang.at("/book/"),
+        other_book: other.at("/book/"),
+        other_code: other.pick("en", "ja"),
+        other_name: other.pick("English", "日本語"),
+        toc: toc(lang, None),
+        og_locale: lang.og_locale(),
+        og_alt: lang.og_alt(),
+        guide: lang.pick("Hermet guide", "Hermetガイド"),
+        eyebrow: lang.pick("Guide", "ガイド"),
+        begin: lang.pick("Start reading", "最初から読む"),
+        shared: lang.pick("Shared HTML", "共有HTML"),
+        chapters: lang.pick("Chapters", "章の一覧"),
+        foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
+        description: text.description,
+        title: text.title,
+        lead: text.lead,
+        book_before: text.book_before,
+        book_link: text.book_link,
+        book_after: text.book_after,
+        parts_lead: text.parts_lead,
+        shared_text: text.shared_text,
+        server_text: text.server_text,
+        client_text: text.client_text,
+    }))
+}
+
+/// The URL a page in `lang` links to for the chapter `slug`.
+pub fn chapter_url(lang: Lang, slug: &str) -> Url {
+    CHAPTERS.iter().find(|c| c.slug == slug).expect("a chapter of the guide").link(lang).0
 }
 
 /// `/guide/{chapter}`: one chapter, with the contents beside it.
@@ -113,6 +202,8 @@ pub struct ChapterPage {
     title: &'static str,
     /// The path of the page in its language, for `og:url`
     path: String,
+    og_locale: &'static str,
+    og_alt: &'static str,
     guide: &'static str,
     guide_url: Url,
     chapters: &'static str,
@@ -172,6 +263,8 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         font_preload: FontPreload::markup(),
         header: SiteHeader::with_search(lang, here.text(other).map(|_| other.at(&here.path())), Markup::of(&guide::Search::new(lang))),
         title: text.title,
+        og_locale: lang.og_locale(),
+        og_alt: lang.og_alt(),
         path: ctx.url().as_str().to_string(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),
         start: lang.pick("Getting started", "ガイドの目次"),
