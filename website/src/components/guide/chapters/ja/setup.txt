@@ -94,8 +94,8 @@ Turn a feature on for the `hermet` dependency in the site's `Cargo.toml`: `herme
 How to install
 インストール方法
 
-To see which version is installed, run `hermet --version`. The first line is `hermet 0.14.4`.
-インストールされているバージョンを確認するには、`hermet --version`を実行します。1行目に`hermet 0.14.4`と表示されます。
+To see which version is installed, run `hermet --version`. The first line is `hermet 0.15.0`.
+インストールされているバージョンを確認するには、`hermet --version`を実行します。1行目に`hermet 0.15.0`と表示されます。
 
 `hermet --help` lists the commands. For the options of one command, run `hermet <command> --help`.
 `hermet --help`で、コマンドの一覧が表示されます。各コマンドのオプションは、`hermet <command> --help`で確認できます。

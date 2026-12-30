@@ -110,7 +110,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.14.4 --locked   # installs hermet
+cargo install hermet-cli --version 0.15.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -4672,7 +4672,7 @@ Deploys the Worker through the Cloudflare REST API, as configured in `cloudflare
 
 Neither building nor uploading uses Node.js or Wrangler (static generation renders with a program of the site's, natively).
 
-Sites with public files (static files, Client Island JS, generated pages) can be deployed too. `hermet deploy` builds with worker-build (with the features in `cloudflare.rs`) or runs static generation; a site that builds any other way builds itself and deploys with `--no-build` (below). The samples (shop, law, guide) are deployed from GitHub Actions with a `hermet build` job and a separate `hermet deploy --no-build` job. Routes are not supported yet. The record of verifying that the result matches a pinned Wrangler is in [docs/verification.md](docs/verification.md#hermet-deploy).
+Sites with public files (static files, Client Island JS, generated pages) can be deployed too. `hermet deploy` builds with worker-build (with the features in `cloudflare.rs`) or runs static generation; a site that builds any other way builds itself and deploys with `--no-build` (below). The samples (shop, law, guide) are deployed from GitHub Actions with a `hermet build` job and a separate `hermet deploy --no-build` job. Routes with a path are deployed too ([a path of an existing host](#a-path-of-an-existing-host)). The record of verifying that the result matches a pinned Wrangler is in [docs/verification.md](docs/verification.md#hermet-deploy).
 
 ```sh
 export CLOUDFLARE_API_TOKEN=…  CLOUDFLARE_ACCOUNT_ID=…   # the token is required; for the account ID, see below

@@ -1,6 +1,6 @@
 {
-  "hermet": "0.14.4",
-  "captured_at": "2026-12-29T15:43:37Z",
+  "hermet": "0.15.0",
+  "captured_at": "2026-12-30T16:41:41Z",
   "wrangler": {
     "version": "4.177.0",
     "source": "https://registry.npmjs.org/wrangler/4.177.0"
@@ -17,7 +17,7 @@
   "comparison": {
     "wrangler": "4.177.0",
     "workerd": "1.20261217.1",
-    "results": "https://github.com/toshi-kuji/hermet/actions/runs/52555062487",
+    "results": "https://github.com/toshi-kuji/hermet/actions/runs/52793821131",
     "answers": {
       "front": {
         "lines": 291,
