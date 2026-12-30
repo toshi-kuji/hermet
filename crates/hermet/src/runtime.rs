@@ -7172,7 +7172,7 @@ impl<L: SiteLocale> App<L> {
 
     /// What else the manifest has at a path, for [`hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER`]. None of it is in a
     /// language: such a path is as it is written.
-    fn endpoints(&self) -> String {
+    pub(crate) fn endpoints(&self) -> String {
         let core = &self.core;
         let mut list = String::new();
         let mut add = |method: &str, path: &str| {

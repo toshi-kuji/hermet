@@ -2892,7 +2892,7 @@ mod tests {
             App::new(&GENERATED)
         }
         // What `hermet build` compares the site's routes with (#88): the GETs that are not pages
-        assert_eq!(app().websocket(route("/live/{room}/ws")).api(crate::Api::get(crate::shared("/feed.txt"), text).until_deploy()).endpoints(), "GET:/feed.txt GET:/live/{room}/ws");
+        assert_eq!(app().websocket(route("/live/{room}/ws")).api(crate::Api::get(crate::shared("/feed.txt"), text).cache(crate::Cache::Ttl(60))).endpoints(), "GET:/feed.txt GET:/live/{room}/ws");
         let stopped = |build: fn() -> App| {
             let why = std::panic::catch_unwind(build).err().expect("the manifest was built");
             why.downcast_ref::<String>().cloned().unwrap()

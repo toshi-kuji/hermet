@@ -1182,6 +1182,8 @@ fn hermet_dev_checks_a_build_that_a_deploy_may_send() {
         let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{command:?}: {text}");
         assert!(text.contains("error [deploy.route_files]") && text.contains("(/live)"), "{command:?}: {text}");
+        // The generated pages are not under the route, and the Worker has no other public address
+        assert!(text.contains("error [deploy.unreachable_route]") && text.contains("the generated page") && !text.contains("GET /live is"), "{command:?}: {text}");
         assert!(!dir.join(".hermet/build-record.json").exists(), "{command:?}: {text}");
     }
     let _ = fs::remove_dir_all(&dir);
