@@ -145,7 +145,7 @@ if local and os.path.isfile(admin_file):
 post_id = found.group(1) if found else "0"
 check("the review fragment renders the confirmation checkbox and post-specific button labels",
       f'id="reject-confirm-{post_id}"' in fragment and 'name="confirm"' in fragment and 'value="yes"' in fragment and
-      "required" in fragment and f'for="reject-confirm-{post_id}"' in fragment and
+      "required" in fragment and 'autocomplete="off"' in fragment and f'for="reject-confirm-{post_id}"' in fragment and
       f'aria-label="Approve {html.escape(title)}"' in fragment and
       f'aria-label="Reject and delete {html.escape(title)}"' in fragment,
       "")
