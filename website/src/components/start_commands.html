@@ -1,5 +1,5 @@
 <x-copy-code class="hm-code-block start">
-  <pre><code data-code>rustup target add wasm32-unknown-unknown
+  <pre tabindex="0" role="region" aria-label="Getting started commands"><code data-code>rustup target add wasm32-unknown-unknown
 cargo install hermet-cli --version 0.14.4 --locked
 hermet new my-site
 cd my-site
@@ -16,6 +16,7 @@ hermet dev</code></pre>
 // clipboard is refused, the text is selected instead.
 customElements.define("x-copy-code", class extends HTMLElement {
   #observer = null;
+  #clearBlur = null;
 
   connectedCallback() {
     if (!this.dataset.ready) {
@@ -55,17 +56,30 @@ customElements.define("x-copy-code", class extends HTMLElement {
     }
     const pre = this.querySelector("pre");
     if (!pre) return;
+    const clearAttrs = () => {
+      pre.removeAttribute("tabindex");
+      pre.removeAttribute("role");
+      pre.removeAttribute("aria-label");
+      pre.removeAttribute("data-scrollable");
+    };
+    const onBlur = () => {
+      if (pre.scrollWidth <= pre.clientWidth) clearAttrs();
+    };
+    this.#clearBlur?.();
+    this.#clearBlur = () => pre.removeEventListener("blur", onBlur);
     const sync = () => {
       if (pre.scrollWidth > pre.clientWidth) {
+        pre.removeEventListener("blur", onBlur);
         pre.setAttribute("tabindex", "0");
         pre.setAttribute("role", "region");
         pre.setAttribute("aria-label", "Getting started commands");
         pre.setAttribute("data-scrollable", "");
-      } else {
-        pre.removeAttribute("tabindex");
-        pre.removeAttribute("role");
-        pre.removeAttribute("aria-label");
+      } else if (document.activeElement === pre) {
         pre.removeAttribute("data-scrollable");
+        pre.addEventListener("blur", onBlur, { once: true });
+      } else {
+        pre.removeEventListener("blur", onBlur);
+        clearAttrs();
       }
     };
     sync();
@@ -80,6 +94,8 @@ customElements.define("x-copy-code", class extends HTMLElement {
   disconnectedCallback() {
     this.#observer?.disconnect();
     this.#observer = null;
+    this.#clearBlur?.();
+    this.#clearBlur = null;
   }
 });
 </script>
