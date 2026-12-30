@@ -45,7 +45,9 @@
 //! modes) stops before any API call.
 
 use std::{
+    collections::HashMap,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -296,23 +298,28 @@ fn leading_name(rest: &str) -> (String, &str) {
     }
 }
 
-/// A `CREATE TABLE` or `CREATE [UNIQUE] INDEX` statement in a form two spellings of one definition share: (the object's
-/// name, the definition). Whitespace is made alike outside quotes ([`normalized`]); `IF NOT EXISTS` is dropped; quotes
-/// around the object's name are dropped (SQLite quotes the name of a table it renamed). `None` for any other statement.
-/// Nothing else is made alike: a different letter case or a reordered column is a different definition.
-pub(crate) fn definition(statement: &str) -> Option<(String, String)> {
-    let text = normalized(statement);
-    let upper = text.to_ascii_uppercase();
+fn definition_from_normalized(text: &str, upper: &str) -> Option<(String, String)> {
     let head = ["CREATE TABLE ", "CREATE UNIQUE INDEX ", "CREATE INDEX "].into_iter().find(|h| upper.starts_with(h))?;
     let mut rest = &text[head.len()..];
-    if rest.to_ascii_uppercase().starts_with("IF NOT EXISTS ") {
+    if upper[head.len()..].starts_with("IF NOT EXISTS ") {
         rest = &rest["IF NOT EXISTS ".len()..];
     }
     let (name, tail) = leading_name(rest);
     if name.is_empty() {
         return None;
     }
-    Some((name.clone(), format!("{}{name}{tail}", head.to_ascii_uppercase())))
+    Some((name.clone(), format!("{head}{name}{tail}")))
+}
+
+/// A `CREATE TABLE` or `CREATE [UNIQUE] INDEX` statement in a form two spellings of one definition share: (the object's
+/// name, the definition). Whitespace is made alike outside quotes ([`normalized`]); `IF NOT EXISTS` is dropped; quotes
+/// around the object's name are dropped (SQLite quotes the name of a table it renamed). `None` for any other statement.
+/// Nothing else is made alike: a different letter case or a reordered column is a different definition.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn definition(statement: &str) -> Option<(String, String)> {
+    let text = normalized(statement);
+    let upper = text.to_ascii_uppercase();
+    definition_from_normalized(&text, &upper)
 }
 
 /// Whether a byte can be part of an unquoted SQLite name: a letter, a digit, `_`, `$`, or any byte of a character
@@ -384,16 +391,10 @@ impl Kind {
     }
 }
 
-/// A `CREATE VIEW`, `CREATE TRIGGER` or `CREATE VIRTUAL TABLE` statement: (what it makes, its name, and for a trigger
-/// the table it is on). `None` for any other statement, and for a temporary one (it is not in `sqlite_master`).
-/// A trigger's statement here is its text up to the first `;` of its body ([`statements`] splits there): the name and
-/// the table come before that.
-pub(crate) fn other_object(statement: &str) -> Option<(Kind, String, Option<String>)> {
-    let text = normalized(statement);
-    let upper = text.to_ascii_uppercase();
+fn other_object_from_normalized(text: &str, upper: &str) -> Option<(Kind, String, Option<String>)> {
     let (kind, head) = [(Kind::View, "CREATE VIEW "), (Kind::Trigger, "CREATE TRIGGER "), (Kind::VirtualTable, "CREATE VIRTUAL TABLE ")].into_iter().find(|(_, h)| upper.starts_with(h))?;
     let mut rest = &text[head.len()..];
-    if rest.to_ascii_uppercase().starts_with("IF NOT EXISTS ") {
+    if upper[head.len()..].starts_with("IF NOT EXISTS ") {
         rest = &rest["IF NOT EXISTS ".len()..];
     }
     let (name, tail) = leading_name(rest);
@@ -403,6 +404,17 @@ pub(crate) fn other_object(statement: &str) -> Option<(Kind, String, Option<Stri
     // BEFORE | AFTER | INSTEAD OF, the event, then ON and the table: the first ON after the name, outside quotes
     let on = (kind == Kind::Trigger).then(|| after_on(tail).map(|at| leading_name(tail[at..].trim_start()).0).filter(|n| !n.is_empty())).flatten();
     Some((kind, name, on))
+}
+
+/// A `CREATE VIEW`, `CREATE TRIGGER` or `CREATE VIRTUAL TABLE` statement: (what it makes, its name, and for a trigger
+/// the table it is on). `None` for any other statement, and for a temporary one (it is not in `sqlite_master`).
+/// A trigger's statement here is its text up to the first `;` of its body ([`statements`] splits there): the name and
+/// the table come before that.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn other_object(statement: &str) -> Option<(Kind, String, Option<String>)> {
+    let text = normalized(statement);
+    let upper = text.to_ascii_uppercase();
+    other_object_from_normalized(&text, &upper)
 }
 
 /// One foreign-key target in a table definition: `REFERENCES table` or `REFERENCES table(columns)`, the names without
@@ -502,7 +514,7 @@ pub(crate) fn references(definition: &str) -> Vec<Reference> {
 
 /// A table definition with every foreign-key target written one way, `"table"("column",…)`, after `renamed` has given
 /// each its names: two definitions that differ only in how a target's names are quoted are then the same text.
-fn with_references(definition: &str, renamed: impl Fn(&Reference) -> (String, Vec<String>)) -> String {
+fn with_references(definition: &str, mut renamed: impl FnMut(&Reference) -> (String, Vec<String>)) -> String {
     let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let (mut out, mut from) = (String::new(), 0);
     for reference in references(definition) {
@@ -522,6 +534,7 @@ fn with_references(definition: &str, renamed: impl Fn(&Reference) -> (String, Ve
 /// it by name, at every rename of a table called what the target names, and at every rename of a column of that table
 /// that the target lists. A rename away and back leaves the names it had, but SQLite has written them again (the
 /// table's in quotes), so "rewritten" is not "the names differ".
+#[cfg(test)]
 fn reference_after(reference: &Reference, later: &[&String]) -> (String, Vec<String>, bool) {
     let (mut table, mut columns, mut rewritten) = (reference.table.clone(), reference.columns.clone(), false);
     for statement in later {
@@ -533,6 +546,44 @@ fn reference_after(reference: &Reference, later: &[&String]) -> (String, Vec<Str
                 }
             }
             _ => {}
+        }
+    }
+    (table, columns, rewritten)
+}
+
+/// Indexed equivalent of `reference_after`, advancing through `index.table_changes` from global index `start`.
+fn reference_after_indexed(reference: &Reference, start: usize, all: &[ParsedStatement], index: &StatementIndex) -> (String, Vec<String>, bool) {
+    let (mut table, mut columns, mut rewritten) = (reference.table.clone(), reference.columns.clone(), false);
+    let mut cursor = start;
+    let mut current_key = table.to_ascii_lowercase();
+    loop {
+        let Some(indices) = index.table_changes.get(&current_key) else { break };
+        let pos = indices.partition_point(|&g| g < cursor);
+        if pos >= indices.len() {
+            break;
+        }
+        let mut switched = false;
+        for &g in &indices[pos..] {
+            let ParsedStatement::Change(ref change) = all[g] else { continue };
+            match change {
+                Change::RenameTable { to, .. } => {
+                    table = to.clone();
+                    rewritten = true;
+                    current_key = to.to_ascii_lowercase();
+                    cursor = g + 1;
+                    switched = true;
+                    break;
+                }
+                Change::RenameColumn { from, to, .. } => {
+                    for column in columns.iter_mut().filter(|c| c.eq_ignore_ascii_case(from)) {
+                        (*column, rewritten) = (to.clone(), true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !switched {
+            break;
         }
     }
     (table, columns, rewritten)
@@ -555,13 +606,10 @@ pub(crate) enum Change {
     RenameColumn { table: String, from: String, to: String },
 }
 
-/// What a statement changes, if it is a `DROP TABLE`, `DROP INDEX`, `DROP VIEW`, `DROP TRIGGER` or `ALTER TABLE`.
-pub(crate) fn changes(statement: &str) -> Option<Change> {
-    let text = normalized(statement);
-    let upper = text.to_ascii_uppercase();
+fn changes_from_normalized(text: &str, upper: &str) -> Option<Change> {
     let head = ["DROP TABLE ", "DROP INDEX ", "DROP VIEW ", "DROP TRIGGER ", "ALTER TABLE "].into_iter().find(|h| upper.starts_with(h))?;
     let mut rest = &text[head.len()..];
-    if rest.to_ascii_uppercase().starts_with("IF EXISTS ") {
+    if upper[head.len()..].starts_with("IF EXISTS ") {
         rest = &rest["IF EXISTS ".len()..];
     }
     let (name, after) = leading_name(rest);
@@ -604,6 +652,266 @@ pub(crate) fn changes(statement: &str) -> Option<Change> {
     })
 }
 
+/// What a statement changes, if it is a `DROP TABLE`, `DROP INDEX`, `DROP VIEW`, `DROP TRIGGER` or `ALTER TABLE`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn changes(statement: &str) -> Option<Change> {
+    let text = normalized(statement);
+    let upper = text.to_ascii_uppercase();
+    changes_from_normalized(&text, &upper)
+}
+
+/// A migration statement parsed once via [`normalized`] and classified into its verifier role.
+enum ParsedStatement {
+    Definition {
+        name: String,
+        wanted: String,
+        is_table: bool,
+        index_table: Option<String>,
+    },
+    Other {
+        kind: Kind,
+        name: String,
+        on: Option<String>,
+    },
+    Change(Change),
+    OtherSql {
+        is_end: bool,
+    },
+}
+
+impl ParsedStatement {
+    fn parse(statement: &str) -> Self {
+        let text = normalized(statement);
+        let upper = text.to_ascii_uppercase();
+        if let Some((name, wanted)) = definition_from_normalized(&text, &upper) {
+            let is_table = wanted.starts_with("CREATE TABLE ");
+            let index_table = (!is_table).then(|| index_table(&wanted, &name)).flatten();
+            return Self::Definition { name, wanted, is_table, index_table };
+        }
+        if let Some((kind, name, on)) = other_object_from_normalized(&text, &upper) {
+            return Self::Other { kind, name, on };
+        }
+        if let Some(change) = changes_from_normalized(&text, &upper) {
+            return Self::Change(change);
+        }
+        Self::OtherSql { is_end: statement.eq_ignore_ascii_case("END") }
+    }
+}
+
+/// One parsed `sqlite_master` row stored in [`LiveSchema`], preserving original row order per name.
+enum LiveEntry {
+    Definition { wanted: String, is_table: bool },
+    Other(Kind),
+}
+
+/// Indexed view of `sqlite_master` rows keyed by ASCII-lowercased object name.
+struct LiveSchema {
+    by_name: HashMap<String, Vec<LiveEntry>>,
+}
+
+impl LiveSchema {
+    fn build(live: &[(String, String)]) -> Self {
+        let mut by_name: HashMap<String, Vec<LiveEntry>> = HashMap::with_capacity(live.len());
+        for (name, sql) in live {
+            let Some(first) = statements(sql).into_iter().next() else { continue };
+            let entry = match ParsedStatement::parse(&first) {
+                ParsedStatement::Definition { wanted, is_table, .. } => LiveEntry::Definition { wanted, is_table },
+                ParsedStatement::Other { kind, .. } => LiveEntry::Other(kind),
+                ParsedStatement::Change(_) | ParsedStatement::OtherSql { .. } => continue,
+            };
+            by_name.entry(name.to_ascii_lowercase()).or_default().push(entry);
+        }
+        Self { by_name }
+    }
+
+    /// The first table or index definition stored under `name` (triggers sharing the name are skipped).
+    fn in_database(&self, name: &str) -> Option<&str> {
+        self.by_name.get(&name.to_ascii_lowercase())?.iter().find_map(|entry| match entry {
+            LiveEntry::Definition { wanted, .. } => Some(wanted.as_str()),
+            LiveEntry::Other(_) => None,
+        })
+    }
+
+    /// Whether a view, trigger or virtual table of `kind` is stored under `name`.
+    fn there(&self, kind: Kind, name: &str) -> bool {
+        self.by_name
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|entries| entries.iter().any(|entry| matches!(entry, LiveEntry::Other(k) if *k == kind)))
+    }
+
+    /// What still holds `name` in the database for an orphan `DROP` check in `compare_all`.
+    fn orphan_drop_kind(&self, name: &str, is_trigger: bool) -> Option<&'static str> {
+        self.by_name.get(&name.to_ascii_lowercase())?.iter().find_map(|entry| match entry {
+            LiveEntry::Other(Kind::Trigger) => is_trigger.then_some("trigger"),
+            _ if is_trigger => None,
+            LiveEntry::Other(kind) => Some(kind.word()),
+            LiveEntry::Definition { is_table, .. } => Some(if *is_table { "table" } else { "index" }),
+        })
+    }
+}
+
+/// Summary of `makes` / `unmakes` lifecycle events for one object name across all migration statements.
+#[derive(Default, Clone, Copy)]
+struct LifecycleSummary {
+    /// Global index of the first statement that makes this name.
+    first_make: Option<usize>,
+    /// Global index and kind (`true` = makes, `false` = unmakes) of the last lifecycle event for this name.
+    last_event: Option<(usize, bool)>,
+}
+
+impl LifecycleSummary {
+    fn record(&mut self, at: usize, is_make: bool) {
+        if is_make && self.first_make.is_none() {
+            self.first_make = Some(at);
+        }
+        self.last_event = Some((at, is_make));
+    }
+}
+
+/// Sorted global-index maps built once over all pre-parsed migration statements.
+struct StatementIndex {
+    table_changes: HashMap<String, Vec<usize>>,
+    drop_index: HashMap<String, Vec<usize>>,
+    drop_view: HashMap<String, Vec<usize>>,
+    drop_trigger: HashMap<String, Vec<usize>>,
+    made_definition_or_rename: HashMap<String, Vec<usize>>,
+    made_view: HashMap<String, Vec<usize>>,
+    made_trigger: HashMap<String, Vec<usize>>,
+    made_vtable_or_rename: HashMap<String, Vec<usize>>,
+    trigger_lifecycle: HashMap<String, LifecycleSummary>,
+    non_trigger_lifecycle: HashMap<String, LifecycleSummary>,
+}
+
+impl StatementIndex {
+    fn build(all: &[ParsedStatement]) -> Self {
+        let mut index = Self {
+            table_changes: HashMap::new(),
+            drop_index: HashMap::new(),
+            drop_view: HashMap::new(),
+            drop_trigger: HashMap::new(),
+            made_definition_or_rename: HashMap::new(),
+            made_view: HashMap::new(),
+            made_trigger: HashMap::new(),
+            made_vtable_or_rename: HashMap::new(),
+            trigger_lifecycle: HashMap::new(),
+            non_trigger_lifecycle: HashMap::new(),
+        };
+        let push = |map: &mut HashMap<String, Vec<usize>>, name: &str, at: usize| {
+            map.entry(name.to_ascii_lowercase()).or_default().push(at);
+        };
+        let record = |map: &mut HashMap<String, LifecycleSummary>, name: &str, at: usize, is_make: bool| {
+            map.entry(name.to_ascii_lowercase()).or_default().record(at, is_make);
+        };
+        for (at, stmt) in all.iter().enumerate() {
+            match stmt {
+                ParsedStatement::Definition { name, .. } => {
+                    push(&mut index.made_definition_or_rename, name, at);
+                    record(&mut index.non_trigger_lifecycle, name, at, true);
+                }
+                ParsedStatement::Other { kind, name, .. } => match kind {
+                    Kind::View => {
+                        push(&mut index.made_view, name, at);
+                        record(&mut index.non_trigger_lifecycle, name, at, true);
+                    }
+                    Kind::Trigger => {
+                        push(&mut index.made_trigger, name, at);
+                        record(&mut index.trigger_lifecycle, name, at, true);
+                    }
+                    Kind::VirtualTable => {
+                        push(&mut index.made_vtable_or_rename, name, at);
+                        record(&mut index.non_trigger_lifecycle, name, at, true);
+                    }
+                },
+                ParsedStatement::Change(change) => match change {
+                    Change::DropTable(n) => {
+                        push(&mut index.table_changes, n, at);
+                        record(&mut index.non_trigger_lifecycle, n, at, false);
+                    }
+                    Change::DropIndex(n) => {
+                        push(&mut index.drop_index, n, at);
+                        record(&mut index.non_trigger_lifecycle, n, at, false);
+                    }
+                    Change::DropView(n) => {
+                        push(&mut index.drop_view, n, at);
+                        record(&mut index.non_trigger_lifecycle, n, at, false);
+                    }
+                    Change::DropTrigger(n) => {
+                        push(&mut index.drop_trigger, n, at);
+                        record(&mut index.trigger_lifecycle, n, at, false);
+                    }
+                    Change::RenameTable { from, to } => {
+                        push(&mut index.table_changes, from, at);
+                        push(&mut index.made_definition_or_rename, to, at);
+                        push(&mut index.made_vtable_or_rename, to, at);
+                        // For a self-rename (`ALTER TABLE t RENAME TO t`), `makes` takes precedence over `unmakes`.
+                        if from.eq_ignore_ascii_case(to) {
+                            record(&mut index.non_trigger_lifecycle, to, at, true);
+                        } else {
+                            record(&mut index.non_trigger_lifecycle, from, at, false);
+                            record(&mut index.non_trigger_lifecycle, to, at, true);
+                        }
+                    }
+                    Change::AddColumn { table, .. }
+                    | Change::DropColumn { table, .. }
+                    | Change::RenameColumn { table, .. } => {
+                        push(&mut index.table_changes, table, at);
+                    }
+                },
+                ParsedStatement::OtherSql { .. } => {}
+            }
+        }
+        index
+    }
+
+    fn first_at_or_after(map: &HashMap<String, Vec<usize>>, name: &str, start: usize) -> Option<usize> {
+        let list = map.get(&name.to_ascii_lowercase())?;
+        let pos = list.partition_point(|&g| g < start);
+        list.get(pos).copied()
+    }
+
+    fn has_after(map: &HashMap<String, Vec<usize>>, name: &str, after: usize) -> bool {
+        map.get(&name.to_ascii_lowercase()).is_some_and(|list| list.last().is_some_and(|&g| g > after))
+    }
+
+    fn first_drop_index(&self, name: &str, start: usize) -> Option<usize> {
+        Self::first_at_or_after(&self.drop_index, name, start)
+    }
+
+    fn first_drop_view(&self, name: &str, start: usize) -> Option<usize> {
+        Self::first_at_or_after(&self.drop_view, name, start)
+    }
+
+    fn first_drop_trigger(&self, name: &str, start: usize) -> Option<usize> {
+        Self::first_at_or_after(&self.drop_trigger, name, start)
+    }
+
+    fn is_definition_made_after(&self, name: &str, after: usize) -> bool {
+        Self::has_after(&self.made_definition_or_rename, name, after)
+    }
+
+    fn is_other_made_after(&self, kind: Kind, name: &str, after: usize) -> bool {
+        let map = match kind {
+            Kind::View => &self.made_view,
+            Kind::Trigger => &self.made_trigger,
+            Kind::VirtualTable => &self.made_vtable_or_rename,
+        };
+        Self::has_after(map, name, after)
+    }
+
+    fn lifecycle(&self, name: &str, is_trigger: bool) -> Option<LifecycleSummary> {
+        let map = if is_trigger { &self.trigger_lifecycle } else { &self.non_trigger_lifecycle };
+        map.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    fn is_made_before(&self, name: &str, is_trigger: bool, before: usize) -> bool {
+        self.lifecycle(name, is_trigger).and_then(|s| s.first_make).is_some_and(|first| first < before)
+    }
+
+    fn is_left_after(&self, name: &str, is_trigger: bool, after: usize) -> bool {
+        self.lifecycle(name, is_trigger).and_then(|s| s.last_event).is_some_and(|(last, is_make)| last > after && is_make)
+    }
+}
+
 /// What the later statements leave of a table that an earlier statement made under `name`.
 #[derive(Debug, PartialEq, Default)]
 struct Fate {
@@ -626,44 +934,61 @@ struct Fate {
     column_renamed: bool,
 }
 
-/// Follows a table through the statements after the one that made it.
-fn fate_of_table(name: &str, later: &[&String]) -> Fate {
+/// Follows a table through the indexed statements starting at global index `start`.
+fn fate_of_table_indexed(name: &str, start: usize, all: &[ParsedStatement], index: &StatementIndex) -> Fate {
     let mut fate = Fate::default();
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    for (at, statement) in later.iter().enumerate() {
-        let Some(change) = changes(statement) else { continue };
-        let current = fate.renamed.as_deref().unwrap_or(name);
-        match change {
-            Change::DropTable(n) if same(&n, current) => {
-                fate.left.push((current.to_string(), at));
-                fate.dropped_at = Some(at);
-                return fate;
-            }
-            Change::RenameTable { from, to } if same(&from, current) => {
-                fate.left.push((current.to_string(), at));
-                fate.renamed = Some(to);
-            }
-            Change::AddColumn { table, column } if same(&table, current) => {
-                fate.altered = true;
-                fate.absent.retain(|c| !same(c, &column));
-                fate.present.push(column);
-            }
-            Change::DropColumn { table, column } if same(&table, current) => {
-                (fate.altered, fate.column_dropped) = (true, true);
-                fate.present.retain(|c| !same(c, &column));
-                fate.absent.push(column);
-            }
-            Change::RenameColumn { table, from, to } if same(&table, current) => {
-                (fate.altered, fate.column_renamed) = (true, true);
-                fate.absent.retain(|c| !same(c, &to));
-                match fate.present.iter_mut().find(|c| same(c, &from)) {
-                    Some(c) => *c = to,
-                    None => fate.present.push(to),
+    let mut cursor = start;
+    let mut current_key = name.to_ascii_lowercase();
+    loop {
+        let Some(indices) = index.table_changes.get(&current_key) else { break };
+        let pos = indices.partition_point(|&g| g < cursor);
+        if pos >= indices.len() {
+            break;
+        }
+        let mut switched = false;
+        for &g in &indices[pos..] {
+            let current = fate.renamed.as_deref().unwrap_or(name);
+            let ParsedStatement::Change(ref change) = all[g] else { continue };
+            match change {
+                Change::DropTable(_) => {
+                    fate.left.push((current.to_string(), g));
+                    fate.dropped_at = Some(g);
+                    return fate;
                 }
-                // The old name is gone, as a dropped column's is
-                fate.absent.push(from);
+                Change::RenameTable { to, .. } => {
+                    fate.left.push((current.to_string(), g));
+                    fate.renamed = Some(to.clone());
+                    current_key = to.to_ascii_lowercase();
+                    cursor = g + 1;
+                    switched = true;
+                    break;
+                }
+                Change::AddColumn { column, .. } => {
+                    fate.altered = true;
+                    fate.absent.retain(|c| !same(c, column));
+                    fate.present.push(column.clone());
+                }
+                Change::DropColumn { column, .. } => {
+                    (fate.altered, fate.column_dropped) = (true, true);
+                    fate.present.retain(|c| !same(c, column));
+                    fate.absent.push(column.clone());
+                }
+                Change::RenameColumn { from, to, .. } => {
+                    (fate.altered, fate.column_renamed) = (true, true);
+                    fate.absent.retain(|c| !same(c, to));
+                    match fate.present.iter_mut().find(|c| same(c, from)) {
+                        Some(c) => *c = to.clone(),
+                        None => fate.present.push(to.clone()),
+                    }
+                    // The old name is gone, as a dropped column's is
+                    fate.absent.push(from.clone());
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if !switched {
+            break;
         }
     }
     fate
@@ -757,171 +1082,188 @@ pub(crate) struct Compared {
 /// a table altered later was not looked for at all; then what later statements dropped was not checked to be gone,
 /// and a column renamed later was not looked for. `a_database_that_holds_less_than_the_files_leave_is_refused` now
 /// runs it against what a real SQLite holds after every prefix of several sets of files.
-pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]) -> Compared {
+/// Compares one file's range of pre-parsed statements (`range`) inside `all` against the indexed `live` schema.
+fn compare_parsed(all: &[ParsedStatement], range: Range<usize>, index: &StatementIndex, live: &LiveSchema) -> Compared {
     let mut out = Compared { same: Vec::new(), problems: Vec::new(), dropped_later: Vec::new(), altered_later: Vec::new(), by_name: Vec::new(), not_checked: 0 };
-    let own = statements(sql);
-    // sqlite_master holds the statement as it was written, comments included: read it the same way as the file.
-    // SQLite compares names without regard to ASCII case
-    // (a trigger may share a table's name: the entry looked for is one that reads as a table or an index)
-    let in_database = |name: &str| live.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).find_map(|(_, sql)| statements(sql).first().and_then(|s| definition(s)));
-    // A view, a trigger or a virtual table of that name, as what it is
-    let there = |kind: Kind, name: &str| live.iter().any(|(n, sql)| n.eq_ignore_ascii_case(name) && statements(sql).first().and_then(|s| other_object(s)).is_some_and(|(k, ..)| k == kind));
     // The rest of a trigger's body follows its first statement as pieces of their own, up to `END`
     let mut in_trigger = false;
-    for (i, statement) in own.iter().enumerate() {
-        let reads = definition(statement).is_some() || other_object(statement).is_some() || changes(statement).is_some();
-        if in_trigger && !reads {
-            in_trigger = !statement.eq_ignore_ascii_case("END");
-            continue;
-        }
-        in_trigger = false;
-        let later: Vec<&String> = own[i + 1..].iter().chain(following).collect();
-        if let Some((kind, name, on)) = other_object(statement) {
-            in_trigger = kind == Kind::Trigger;
-            // A virtual table is renamed and dropped as a table is; a trigger goes with its table
-            let fate = match kind {
-                Kind::VirtualTable => fate_of_table(&name, &later),
-                _ => Fate::default(),
-            };
-            let dropped = |s: &&String| match (kind, changes(s)) {
-                (Kind::View, Some(Change::DropView(n))) | (Kind::Trigger, Some(Change::DropTrigger(n))) => n.eq_ignore_ascii_case(&name),
-                _ => false,
-            };
-            // A trigger goes with what it is on: a table, or (an INSTEAD OF trigger) a view
-            let with_its_table = on.as_deref().and_then(|t| [fate_of_table(t, &later).dropped_at, later.iter().position(|s| matches!(changes(s), Some(Change::DropView(n)) if n.eq_ignore_ascii_case(t)))].into_iter().flatten().min());
-            let mut left = fate.left.clone();
-            if let Some(at) = [later.iter().position(dropped), with_its_table].into_iter().flatten().min() {
-                left.push((name.clone(), at));
-            }
-            let is_dropped = fate.dropped_at.is_some() || left.len() > fate.left.len();
-            let last = fate.renamed.clone().unwrap_or_else(|| name.clone());
-            let mut all_gone = true;
-            for (old, at) in &left {
-                let made_again = later[at + 1..].iter().any(|s| {
-                    other_object(s).is_some_and(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(old)) || matches!(changes(s), Some(Change::RenameTable { to, .. }) if kind == Kind::VirtualTable && to.eq_ignore_ascii_case(old))
-                });
-                if !made_again && there(kind, old) {
-                    out.problems.push(format!("the {} {} is still in the database, though a later statement drops or renames it: that statement was not run", kind.word(), display_text(old)));
-                    all_gone = false;
-                }
-            }
-            if !all_gone {
+    for idx in range {
+        let statement = &all[idx];
+        if in_trigger {
+            if let ParsedStatement::OtherSql { is_end } = statement {
+                in_trigger = !*is_end;
                 continue;
             }
-            if is_dropped {
-                out.dropped_later.push(last);
-            } else if there(kind, &last) {
-                out.by_name.push(format!("{} {last}", kind.word()));
-            } else {
-                out.problems.push(format!("the {} {} is not in the database", kind.word(), display_text(&last)));
-            }
-            continue;
+            in_trigger = false;
         }
-        let Some((name, wanted)) = definition(statement) else {
-            out.not_checked += 1;
-            continue;
-        };
-        let same_definition = |out: &mut Compared, name: &str, wanted: &str| match in_database(name) {
-            Some((_, found)) if found == wanted => out.same.push(name.to_string()),
-            Some((_, found)) => out.problems.push(format!("{} is defined differently in the database\n      file:     {}\n      database: {}", display_text(name), display_text(wanted), display_text(&found))),
-            None => out.problems.push(format!("{} is not in the database", display_text(name))),
-        };
-        // A name the later statement at `at` took away (a drop, or a rename): it must be gone, unless a statement after
-        // that makes the name again (a table or an index made under it, or a table renamed to it). `true` if it is
-        let gone = |out: &mut Compared, old: &str, at: usize, how: &str| {
-            let made_again = later[at + 1..].iter().any(|s| {
-                definition(s).is_some_and(|(n, _)| n.eq_ignore_ascii_case(old)) || matches!(changes(s), Some(Change::RenameTable { to, .. }) if to.eq_ignore_ascii_case(old))
-            });
-            if !made_again && in_database(old).is_some() {
-                out.problems.push(format!("{} is still in the database, though a later statement {how} it: that statement was not run", display_text(old)));
-                return false;
-            }
-            true
-        };
-        if !wanted.starts_with("CREATE TABLE ") {
-            // An index. Its table is followed when it can be read; an index whose table cannot be is compared as written
-            let table = index_table(&wanted, &name);
-            let fate = table.as_deref().map(|t| fate_of_table(t, &later)).unwrap_or_default();
-            let dropped_at = later.iter().position(|s| matches!(changes(s), Some(Change::DropIndex(n)) if n.eq_ignore_ascii_case(&name)));
-            // Whichever comes first: the index dropped, or its table (the index goes with it)
-            if let Some(at) = [dropped_at, fate.dropped_at].into_iter().flatten().min() {
-                if gone(&mut out, &name, at, "drops") {
-                    out.dropped_later.push(name);
+        match statement {
+            ParsedStatement::Other { kind, name, on } => {
+                let kind = *kind;
+                in_trigger = kind == Kind::Trigger;
+                // A virtual table is renamed and dropped as a table is; a trigger goes with its table
+                let fate = match kind {
+                    Kind::VirtualTable => fate_of_table_indexed(name, idx + 1, all, index),
+                    _ => Fate::default(),
+                };
+                let dropped_at = match kind {
+                    Kind::View => index.first_drop_view(name, idx + 1),
+                    Kind::Trigger => index.first_drop_trigger(name, idx + 1),
+                    Kind::VirtualTable => None,
+                };
+                // A trigger goes with what it is on: a table, or (an INSTEAD OF trigger) a view
+                let with_its_table = on.as_deref().and_then(|t| {
+                    [fate_of_table_indexed(t, idx + 1, all, index).dropped_at, index.first_drop_view(t, idx + 1)]
+                        .into_iter()
+                        .flatten()
+                        .min()
+                });
+                let mut left = fate.left.clone();
+                if let Some(at) = [dropped_at, with_its_table].into_iter().flatten().min() {
+                    left.push((name.clone(), at));
                 }
-            } else if fate.renamed.is_some() || fate.column_renamed {
-                match in_database(&name) {
-                    Some(_) => out.altered_later.push(name),
-                    None => out.problems.push(format!("{} is not in the database (an index on {}, which a later statement renames or renames a column of: only its presence is checked)", display_text(&name), display_text(table.as_deref().unwrap_or_default()))),
+                let is_dropped = fate.dropped_at.is_some() || left.len() > fate.left.len();
+                let last = fate.renamed.clone().unwrap_or_else(|| name.clone());
+                let mut all_gone = true;
+                for (old, at) in &left {
+                    let made_again = index.is_other_made_after(kind, old, *at);
+                    if !made_again && live.there(kind, old) {
+                        out.problems.push(format!("the {} {} is still in the database, though a later statement drops or renames it: that statement was not run", kind.word(), display_text(old)));
+                        all_gone = false;
+                    }
                 }
-            } else {
-                same_definition(&mut out, &name, &wanted);
-            }
-            continue;
-        }
-        let fate = fate_of_table(&name, &later);
-        let last = fate.renamed.clone().unwrap_or_else(|| name.clone());
-        // Every name the table had and left (renamed away, or dropped under) must be gone
-        let all_gone = fate.left.iter().fold(true, |ok, (old, at)| {
-            let how = if fate.dropped_at == Some(*at) { "drops" } else { "renames" };
-            gone(&mut out, old, *at, how) && ok
-        });
-        if fate.dropped_at.is_some() {
-            if all_gone {
-                out.dropped_later.push(last);
-            }
-            continue;
-        }
-        if !all_gone {
-            continue;
-        }
-        let made_as = if fate.renamed.is_some() { format!(" (made as {}, renamed by a later statement)", display_text(&name)) } else { String::new() };
-        let as_made = format!("CREATE TABLE {last}{}", &wanted["CREATE TABLE ".len() + name.len()..]);
-        if !fate.altered {
-            // Untouched, or only renamed: the same definition under its last name. When a later statement renames
-            // what one of its foreign keys names, SQLite has rewritten that target: the two are compared with every
-            // target written one way, the file's under the names the later statements leave
-            let after = with_references(&as_made, |r| {
-                let (table, columns, _) = reference_after(r, &later);
-                (table, columns)
-            });
-            if !references(&as_made).iter().any(|r| reference_after(r, &later).2) {
-                same_definition(&mut out, &last, &as_made);
-            } else {
-                match in_database(&last) {
-                    Some((_, found)) if with_references(&found, |r| (r.table.clone(), r.columns.clone())) == after => out.same.push(last),
-                    Some((_, found)) => out.problems.push(format!(
-                        "{} is defined differently in the database\n      file, with what its foreign keys name as later statements rename it: {}\n      database: {}", display_text(&last), display_text(&after), display_text(&found)
-                    )),
-                    None => out.problems.push(format!("{} is not in the database", display_text(&last))),
+                if !all_gone {
+                    continue;
+                }
+                if is_dropped {
+                    out.dropped_later.push(last);
+                } else if live.there(kind, &last) {
+                    out.by_name.push(format!("{} {last}", kind.word()));
+                } else {
+                    out.problems.push(format!("the {} {} is not in the database", kind.word(), display_text(&last)));
                 }
             }
-            continue;
-        }
-        let Some((_, found)) = in_database(&last) else {
-            out.problems.push(format!("{} is not in the database{made_as}; a later statement alters it, so its definition is not compared, but it must be there", display_text(&last)));
-            continue;
-        };
-        let list = |names: Vec<&String>| names.iter().map(|c| display_text(c)).collect::<Vec<_>>().join(", ");
-        let columns = columns_of(&found);
-        let has = |column: &String| columns.iter().any(|c| c.eq_ignore_ascii_case(column));
-        // What the later statements do to the column list may come to nothing (a column renamed and renamed back):
-        // then the definition as the file made it is what a database with every statement run holds
-        let made = columns_of(&as_made);
-        let made_has = |column: &String| made.iter().any(|c| c.eq_ignore_ascii_case(column));
-        let unchanged_columns = fate.present.iter().all(made_has) && !fate.absent.iter().any(made_has);
-        let missing: Vec<&String> = fate.present.iter().filter(|c| !has(c)).collect();
-        let lingering: Vec<&String> = fate.absent.iter().filter(|c| has(c)).collect();
-        if !missing.is_empty() {
-            out.problems.push(format!("{} has no column {} in the database{made_as}; a later statement adds it or renames a column to it\n      database: {}", display_text(&last), list(missing), display_text(&found)));
-        } else if !lingering.is_empty() {
-            out.problems.push(format!("{} still has the column {} in the database{made_as}; a later statement drops or renames it\n      database: {}", display_text(&last), list(lingering), display_text(&found)));
-        } else if !fate.column_dropped && found == as_made && !unchanged_columns {
-            out.problems.push(format!("{} is still defined in the database as this file made it{made_as}, though a later statement alters it: that statement was not run\n      database: {}", display_text(&last), display_text(&found)));
-        } else {
-            out.altered_later.push(last);
+            ParsedStatement::Definition { name, wanted, is_table, index_table: idx_table } => {
+                let same_definition = |out: &mut Compared, name: &str, wanted: &str| match live.in_database(name) {
+                    Some(found) if found == wanted => out.same.push(name.to_string()),
+                    Some(found) => out.problems.push(format!("{} is defined differently in the database\n      file:     {}\n      database: {}", display_text(name), display_text(wanted), display_text(found))),
+                    None => out.problems.push(format!("{} is not in the database", display_text(name))),
+                };
+                // A name the later statement at `at` took away (a drop, or a rename): it must be gone, unless a statement after
+                // that makes the name again (a table or an index made under it, or a table renamed to it). `true` if it is
+                let gone = |out: &mut Compared, old: &str, at: usize, how: &str| {
+                    let made_again = index.is_definition_made_after(old, at);
+                    if !made_again && live.in_database(old).is_some() {
+                        out.problems.push(format!("{} is still in the database, though a later statement {how} it: that statement was not run", display_text(old)));
+                        return false;
+                    }
+                    true
+                };
+                if !*is_table {
+                    // An index. Its table is followed when it can be read; an index whose table cannot be is compared as written
+                    let fate = idx_table.as_deref().map(|t| fate_of_table_indexed(t, idx + 1, all, index)).unwrap_or_default();
+                    let dropped_at = index.first_drop_index(name, idx + 1);
+                    // Whichever comes first: the index dropped, or its table (the index goes with it)
+                    if let Some(at) = [dropped_at, fate.dropped_at].into_iter().flatten().min() {
+                        if gone(&mut out, name, at, "drops") {
+                            out.dropped_later.push(name.clone());
+                        }
+                    } else if fate.renamed.is_some() || fate.column_renamed {
+                        match live.in_database(name) {
+                            Some(_) => out.altered_later.push(name.clone()),
+                            None => out.problems.push(format!("{} is not in the database (an index on {}, which a later statement renames or renames a column of: only its presence is checked)", display_text(name), display_text(idx_table.as_deref().unwrap_or_default()))),
+                        }
+                    } else {
+                        same_definition(&mut out, name, wanted);
+                    }
+                    continue;
+                }
+                let fate = fate_of_table_indexed(name, idx + 1, all, index);
+                let last = fate.renamed.clone().unwrap_or_else(|| name.clone());
+                // Every name the table had and left (renamed away, or dropped under) must be gone
+                let all_gone = fate.left.iter().fold(true, |ok, (old, at)| {
+                    let how = if fate.dropped_at == Some(*at) { "drops" } else { "renames" };
+                    gone(&mut out, old, *at, how) && ok
+                });
+                if fate.dropped_at.is_some() {
+                    if all_gone {
+                        out.dropped_later.push(last);
+                    }
+                    continue;
+                }
+                if !all_gone {
+                    continue;
+                }
+                let made_as = if fate.renamed.is_some() { format!(" (made as {}, renamed by a later statement)", display_text(name)) } else { String::new() };
+                let as_made = format!("CREATE TABLE {last}{}", &wanted["CREATE TABLE ".len() + name.len()..]);
+                if !fate.altered {
+                    // Untouched, or only renamed: the same definition under its last name. When a later statement renames
+                    // what one of its foreign keys names, SQLite has rewritten that target: the two are compared with every
+                    // target written one way, the file's under the names the later statements leave
+                    let mut any_rewritten = false;
+                    let after = with_references(&as_made, |r| {
+                        let (table, columns, rewritten) = reference_after_indexed(r, idx + 1, all, index);
+                        any_rewritten |= rewritten;
+                        (table, columns)
+                    });
+                    if !any_rewritten {
+                        same_definition(&mut out, &last, &as_made);
+                    } else {
+                        match live.in_database(&last) {
+                            Some(found) if with_references(found, |r| (r.table.clone(), r.columns.clone())) == after => out.same.push(last),
+                            Some(found) => out.problems.push(format!(
+                                "{} is defined differently in the database\n      file, with what its foreign keys name as later statements rename it: {}\n      database: {}", display_text(&last), display_text(&after), display_text(found)
+                            )),
+                            None => out.problems.push(format!("{} is not in the database", display_text(&last))),
+                        }
+                    }
+                    continue;
+                }
+                let Some(found) = live.in_database(&last) else {
+                    out.problems.push(format!("{} is not in the database{made_as}; a later statement alters it, so its definition is not compared, but it must be there", display_text(&last)));
+                    continue;
+                };
+                let list = |names: Vec<&String>| names.iter().map(|c| display_text(c)).collect::<Vec<_>>().join(", ");
+                let columns = columns_of(found);
+                let has = |column: &String| columns.iter().any(|c| c.eq_ignore_ascii_case(column));
+                // What the later statements do to the column list may come to nothing (a column renamed and renamed back):
+                // then the definition as the file made it is what a database with every statement run holds
+                let made = columns_of(&as_made);
+                let made_has = |column: &String| made.iter().any(|c| c.eq_ignore_ascii_case(column));
+                let unchanged_columns = fate.present.iter().all(made_has) && !fate.absent.iter().any(made_has);
+                let missing: Vec<&String> = fate.present.iter().filter(|c| !has(c)).collect();
+                let lingering: Vec<&String> = fate.absent.iter().filter(|c| has(c)).collect();
+                if !missing.is_empty() {
+                    out.problems.push(format!("{} has no column {} in the database{made_as}; a later statement adds it or renames a column to it\n      database: {}", display_text(&last), list(missing), display_text(found)));
+                } else if !lingering.is_empty() {
+                    out.problems.push(format!("{} still has the column {} in the database{made_as}; a later statement drops or renames it\n      database: {}", display_text(&last), list(lingering), display_text(found)));
+                } else if !fate.column_dropped && found == as_made && !unchanged_columns {
+                    out.problems.push(format!("{} is still defined in the database as this file made it{made_as}, though a later statement alters it: that statement was not run\n      database: {}", display_text(&last), display_text(found)));
+                } else {
+                    out.altered_later.push(last);
+                }
+            }
+            ParsedStatement::Change(_) | ParsedStatement::OtherSql { .. } => {
+                out.not_checked += 1;
+            }
         }
     }
     out
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]) -> Compared {
+    let own = statements(sql);
+    let own_len = own.len();
+    let mut all = Vec::with_capacity(own_len + following.len());
+    for statement in &own {
+        all.push(ParsedStatement::parse(statement));
+    }
+    for statement in following {
+        all.push(ParsedStatement::parse(statement));
+    }
+    let index = StatementIndex::build(&all);
+    let live_schema = LiveSchema::build(live);
+    compare_parsed(&all, 0..own_len, &index, &live_schema)
 }
 
 /// Compares every file with the database: (the file's name, what was found), in file order. Each file is compared
@@ -931,62 +1273,43 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
 /// to be followed from: it is checked here, the name must be gone unless the later statements leave something under it. An `ALTER`
 /// of such a table, and statements that change rows, are not checked (they are counted in `not_checked`).
 pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec<(String, Compared)> {
-    let all: Vec<(usize, String)> = files.iter().enumerate().flat_map(|(i, file)| statements(&file.sql).into_iter().map(move |s| (i, s))).collect();
-    // Whether a statement makes something under `name`, among the names a `DROP` of `what` is about. Tables, indexes
-    // and views share their names; a trigger's name is its own, so a trigger called what a table is called does not
-    // make the table (until 2026-12-03 it counted, and the `DROP TABLE` of a table made by hand was then not checked)
-    let makes = |statement: &str, name: &str, what: &str| match other_object(statement) {
-        Some((Kind::Trigger, n, _)) => what == "trigger" && n.eq_ignore_ascii_case(name),
-        Some((_, n, _)) => what != "trigger" && n.eq_ignore_ascii_case(name),
-        None => {
-            what != "trigger"
-                && (definition(statement).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name)) || matches!(changes(statement), Some(Change::RenameTable { to, .. }) if to.eq_ignore_ascii_case(name)))
+    let mut all = Vec::new();
+    let mut file_ranges = Vec::with_capacity(files.len());
+    let mut file_of = Vec::new();
+    for (file_idx, file) in files.iter().enumerate() {
+        let start = all.len();
+        for statement in statements(&file.sql) {
+            all.push(ParsedStatement::parse(&statement));
+            file_of.push(file_idx);
         }
-    };
-    // Whether a statement takes the name away again, among the same names
-    let unmakes = |statement: &str, name: &str, what: &str| match changes(statement) {
-        Some(Change::DropTrigger(n)) => what == "trigger" && n.eq_ignore_ascii_case(name),
-        Some(Change::DropTable(n) | Change::DropIndex(n) | Change::DropView(n)) => what != "trigger" && n.eq_ignore_ascii_case(name),
-        Some(Change::RenameTable { from, .. }) => what != "trigger" && from.eq_ignore_ascii_case(name),
-        _ => false,
-    };
+        file_ranges.push(start..all.len());
+    }
+    let index = StatementIndex::build(&all);
+    let live_schema = LiveSchema::build(live);
     let mut out: Vec<(String, Compared)> = files
         .iter()
-        .enumerate()
-        .map(|(i, file)| {
-            let following: Vec<String> = files[i + 1..].iter().flat_map(|later| statements(&later.sql)).collect();
-            (file.name.clone(), compare(&file.sql, &following, live))
-        })
+        .zip(file_ranges)
+        .map(|(file, range)| (file.name.clone(), compare_parsed(&all, range, &index, &live_schema)))
         .collect();
-    for (at, (file, statement)) in all.iter().enumerate() {
-        let (name, what) = match changes(statement) {
-            Some(Change::DropTable(n)) => (n, "table"),
-            Some(Change::DropIndex(n)) => (n, "index"),
-            Some(Change::DropView(n)) => (n, "view"),
-            Some(Change::DropTrigger(n)) => (n, "trigger"),
+    for (at, statement) in all.iter().enumerate() {
+        let (name, is_trigger) = match statement {
+            ParsedStatement::Change(Change::DropTable(n) | Change::DropIndex(n) | Change::DropView(n)) => (n.as_str(), false),
+            ParsedStatement::Change(Change::DropTrigger(n)) => (n.as_str(), true),
             _ => continue,
         };
         // Made by a statement before: followed from that statement
-        if all[..at].iter().any(|(_, s)| makes(s, &name, what)) {
+        if index.is_made_before(name, is_trigger, at) {
             continue;
         }
         // What the statements after it leave under the name. A name made again and left there is checked from the
         // statement that makes it. One made again and taken away again (a view of the name, then dropped) is not there
         // at the end, as when nothing makes it: whatever holds the name now is what this DROP was to remove
         // (until 2026-12-03 any later statement that made the name ended the check)
-        let left = all[at + 1..].iter().fold(false, |there, (_, s)| if makes(s, &name, what) { true } else { there && !unmakes(s, &name, what) });
-        if left {
+        if index.is_left_after(name, is_trigger, at) {
             continue;
         }
-        let found = live.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name)).filter_map(|(_, sql)| statements(sql).into_iter().next()).find_map(|s| match (other_object(&s), definition(&s)) {
-            (Some((Kind::Trigger, ..)), _) => (what == "trigger").then_some("trigger"),
-            _ if what == "trigger" => None,
-            (Some((kind, ..)), _) => Some(kind.word()),
-            (None, Some((_, d))) => Some(if d.starts_with("CREATE TABLE ") { "table" } else { "index" }),
-            (None, None) => None,
-        });
-        if let Some(kind) = found {
-            out[*file].1.problems.push(format!("the {kind} {} is still in the database, though a statement of this file drops it and no statement leaves that name: that statement was not run", display_text(&name)));
+        if let Some(kind) = live_schema.orphan_drop_kind(name, is_trigger) {
+            out[file_of[at]].1.problems.push(format!("the {kind} {} is still in the database, though a statement of this file drops it and no statement leaves that name: that statement was not run", display_text(name)));
         }
     }
     out
@@ -1949,5 +2272,125 @@ mod tests {
         for bad in ["local-checks-catalog", "STATUS_DB_ID", "c69ee500800e41ddad0c00bb662d0f83", "c69ee500-800e-41dd-ad0c-00bb662d0f8", "c69ee500-800e-41dd-ad0c-00bb662d0f8g", "../x"] {
             assert!(!d1_id_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn compare_all_scales_with_many_migration_files() {
+        let count = 200usize;
+        let mut files = Vec::with_capacity(count);
+        let mut live_rows = Vec::new();
+        for i in 0..count {
+            let mut sql = format!(
+                "CREATE TABLE t_{i} (id INTEGER PRIMARY KEY, val TEXT NOT NULL);\n\
+                 CREATE INDEX idx_{i} ON t_{i} (val);\n"
+            );
+            if i > 0 {
+                let prev = i - 1;
+                sql.push_str(&format!(
+                    "CREATE TABLE child_{i} (id INTEGER PRIMARY KEY, ref_id INTEGER REFERENCES t_{prev}(id));\n"
+                ));
+            }
+            if i % 10 == 5 {
+                let target = i - 5;
+                sql.push_str(&format!(
+                    "ALTER TABLE t_{target} ADD COLUMN extra_{i} TEXT;\n\
+                     CREATE VIEW v_{i} AS SELECT id FROM t_{i};\n\
+                     CREATE TRIGGER tr_{i} AFTER INSERT ON t_{i} BEGIN SELECT 1; END;\n"
+                ));
+            }
+            if i % 20 == 15 {
+                let target = i - 10;
+                sql.push_str(&format!(
+                    "ALTER TABLE t_{target} RENAME TO t_{target}_renamed;\n\
+                     DROP INDEX idx_{target};\n\
+                     DROP VIEW v_{target};\n\
+                     DROP TRIGGER tr_{target};\n"
+                ));
+            }
+            if i % 25 == 20 {
+                sql.push_str(&format!("DROP TABLE IF EXISTS legacy_{i};\n"));
+            }
+            files.push(m(i as u64 + 1, &format!("{:04}_step.sql", i + 1), &sql));
+        }
+
+        // Build matching final live sqlite_master state
+        for i in 0..count {
+            let is_altered = i % 10 == 0 && i + 5 < count;
+            let is_renamed = i % 20 == 5 && i + 10 < count;
+            let table_name = if is_renamed { format!("t_{i}_renamed") } else { format!("t_{i}") };
+            let table_sql = if is_altered {
+                format!("CREATE TABLE {table_name} (id INTEGER PRIMARY KEY, val TEXT NOT NULL, extra_{} TEXT)", i + 5)
+            } else if is_renamed {
+                format!("CREATE TABLE \"{table_name}\" (id INTEGER PRIMARY KEY, val TEXT NOT NULL)")
+            } else {
+                format!("CREATE TABLE {table_name} (id INTEGER PRIMARY KEY, val TEXT NOT NULL)")
+            };
+            live_rows.push((table_name, table_sql));
+            if !is_renamed {
+                live_rows.push((format!("idx_{i}"), format!("CREATE INDEX idx_{i} ON t_{i} (val)")));
+            }
+            if i > 0 {
+                let prev = i - 1;
+                let prev_renamed = prev % 20 == 5 && prev + 10 < count;
+                let child_sql = if prev_renamed {
+                    format!("CREATE TABLE child_{i} (id INTEGER PRIMARY KEY, ref_id INTEGER REFERENCES \"t_{prev}_renamed\"(id))")
+                } else {
+                    format!("CREATE TABLE child_{i} (id INTEGER PRIMARY KEY, ref_id INTEGER REFERENCES t_{prev}(id))")
+                };
+                live_rows.push((format!("child_{i}"), child_sql));
+            }
+            if i % 10 == 5 && !is_renamed {
+                live_rows.push((format!("v_{i}"), format!("CREATE VIEW v_{i} AS SELECT id FROM t_{i}")));
+                live_rows.push((format!("tr_{i}"), format!("CREATE TRIGGER tr_{i} AFTER INSERT ON t_{i} BEGIN SELECT 1; END")));
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let results = compare_all(&files, &live_rows);
+        let elapsed = start.elapsed();
+        eprintln!("compare_all(200 files, {} live rows) took {:?}", live_rows.len(), elapsed);
+        assert_eq!(results.len(), count);
+        let problems: Vec<String> = results.into_iter().flat_map(|(name, c)| c.problems.into_iter().map(move |p| format!("{name}: {p}"))).collect();
+        assert!(problems.is_empty(), "unexpected problems:\n{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn rename_cycles_self_renames_and_same_name_live_rows() {
+        let migrations = |files: &[&str]| files.iter().enumerate().map(|(i, sql)| m(i as u64 + 1, &format!("{:04}_file.sql", i + 1), sql)).collect::<Vec<_>>();
+        let rows = |items: &[(&str, &str)]| items.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect::<Vec<_>>();
+        let problems = |files: &[&str], items: &[(&str, &str)]| compare_all(&migrations(files), &rows(items)).into_iter().flat_map(|(_, f)| f.problems).collect::<Vec<_>>();
+
+        // Rename cycle A -> B -> A with column alter after returning to A: must terminate and track final columns
+        let cycle = [
+            "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (ref_id INTEGER REFERENCES a(id));",
+            "ALTER TABLE a RENAME TO b;",
+            "ALTER TABLE b RENAME TO a;\nALTER TABLE a ADD COLUMN note TEXT;",
+        ];
+        assert!(problems(&cycle, &[
+            ("a", "CREATE TABLE \"a\" (id INTEGER PRIMARY KEY, note TEXT)"),
+            ("child", "CREATE TABLE child (ref_id INTEGER REFERENCES \"a\"(id))"),
+        ]).is_empty());
+        let p = problems(&cycle, &[
+            ("a", "CREATE TABLE \"a\" (id INTEGER PRIMARY KEY)"),
+            ("child", "CREATE TABLE child (ref_id INTEGER REFERENCES \"a\"(id))"),
+        ]);
+        assert!(p.len() == 1 && p[0].contains("a has no column note"), "{p:?}");
+
+        // Self-rename: must not loop in fate_of_table_indexed, and `makes` takes precedence over `unmakes` in compare_all
+        let self_rename_created = ["CREATE TABLE t (x INT);", "ALTER TABLE t RENAME TO t;"];
+        let p = problems(&self_rename_created, &[("t", "CREATE TABLE \"t\" (x INT)")]);
+        assert!(p.len() == 1 && p[0].contains("t is still in the database, though a later statement renames it"), "{p:?}");
+        let drop_then_self_rename = ["DROP TABLE t;", "ALTER TABLE t RENAME TO t;"];
+        assert!(problems(&drop_then_self_rename, &[("t", "CREATE TABLE t (x INT)")]).is_empty());
+        let self_rename_then_drop = ["ALTER TABLE t RENAME TO t;", "DROP TABLE t;"];
+        assert!(problems(&self_rename_then_drop, &[("t", "CREATE TABLE t (x INT)")]).is_empty());
+
+        // Same-name trigger and table in LiveSchema: row order is preserved regardless of which appears first
+        let trigger = ("shared", "CREATE TRIGGER shared AFTER INSERT ON other BEGIN SELECT 1; END");
+        let table = ("shared", "CREATE TABLE shared (id INT)");
+        let other = ("other", "CREATE TABLE other (id INT)");
+        let files = ["CREATE TABLE other (id INT);\nCREATE TABLE shared (id INT);\nCREATE TRIGGER shared AFTER INSERT ON other BEGIN SELECT 1; END;"];
+        assert!(problems(&files, &[other, trigger, table]).is_empty());
+        assert!(problems(&files, &[other, table, trigger]).is_empty());
     }
 }
