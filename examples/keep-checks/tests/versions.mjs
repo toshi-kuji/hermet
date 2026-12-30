@@ -1,6 +1,6 @@
 // Two versions of the Worker at once, as for a moment while a deploy spreads (Issue #673): the Gate of the new version
 // reaches the Shared Renderer of the old one, which refuses the call. The Gate then renders the response itself: the
-// visitor gets it, and the cache gets nothing.
+// visitor gets it, and Workers Cache gets nothing. The site's own 404 and 500 are not refusals: they are sent as they are.
 //
 // The build in build/ runs twice in one workerd, under two version IDs. Node and workerd alone; nothing reaches Cloudflare.
 //
@@ -26,7 +26,8 @@ function workerd() {
 // The new version: the built Gate, whose Shared Renderer is the old version's. What that one answers is kept for the test
 // to read (/__asked), since the cache would see the same. x-test-old-path: the old version is asked for this path
 // instead, so that it can be one that has no such page. x-test-bare: its refusal loses its headers, as the answer of an
-// old version made with a Hermet before the fix, or of Cloudflare itself
+// old version made with a Hermet before the fix, or of Cloudflare itself. x-test-same: the new version's own Shared
+// Renderer is asked, as when no deploy is spreading
 const MAIN = `import { WorkerEntrypoint } from "cloudflare:workers";
 import Gate from "./index.js";
 export * from "./index.js";
@@ -34,9 +35,10 @@ let asked = [];
 export default class extends WorkerEntrypoint {
   async fetch(request) {
     if (new URL(request.url).pathname === "/__asked") { const all = asked; asked = []; return Response.json(all); }
-    const old = request.headers.get("x-test-old-path"), bare = request.headers.has("x-test-bare");
+    const old = request.headers.get("x-test-old-path"), bare = request.headers.has("x-test-bare"), same = request.headers.has("x-test-same");
     const SharedRenderer = ({ props }) => ({ fetch: async (input, init) => {
       const sent = new Request(input, init);
+      if (same) return this.ctx.exports.SharedRenderer({ props }).fetch(sent);
       const url = new URL(sent.url);
       if (old) url.pathname = old;
       const headers = new Headers(sent.headers);
@@ -89,6 +91,7 @@ async function get(path, { method = "GET", ...headers } = {}) {
   const body = await r.text();
   return { status: r.status, body, header: (name) => r.headers.get(name), old: await (await fetch(base + "/__asked")).json() };
 }
+const answers = [];
 const REFUSED = [[500, "no-store"]];
 
 let log = "";
@@ -132,6 +135,21 @@ try {
   const kept = await get("/kept");
   is("/kept: the old version's answer is used", [kept.old, kept.status], [[[200, "public, max-age=3600"]], 200]);
   is("a path that neither has", [(await get("/none")).status], [404]);
+
+  // The site's own answers: a load that finds nothing, and one that fails. Sent as they are, from one call of the load
+  for (const what of ["page", "islands", "text", "file"]) {
+    for (const [how, status] of [["none", 404], ["error", 500]]) {
+      const own = await get(`/answer/${what}/${how}`, { "x-test-same": "1" });
+      is(`/answer/${what}/${how}: the site's own ${status}, with no fragment, and nothing internal for the browser`, [own.status, own.body.includes("<hermet-patch"), own.header("x-hermet-shared-renderer-answered")], [status, false, null]);
+      const loads = () => log.split("\n").filter((line) => line.includes(`load of ${what}/${how}`)).length;
+      for (let i = 0; i < 40 && loads() === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      own.loads = loads;
+      answers.push([`/answer/${what}/${how}`, own]);
+    }
+  }
+  // A second call would have been made before the answer was sent: its line has had time to arrive
+  await new Promise((r) => setTimeout(r, 300));
+  for (const [path, own] of answers) is(`${path}: the load ran once`, own.loads(), 1);
 } catch (e) {
   failed++;
   console.log(`FAIL ${e.stack}`);

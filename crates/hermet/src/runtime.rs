@@ -8274,7 +8274,7 @@ fn version_missing(path: &str) -> Result<Response> {
 /// While a deploy spreads, the call can reach the Shared Renderer of another version of the Worker, which refuses it, and
 /// Cloudflare can answer the call with an error of its own (Issue #673). Neither has [`SHARED_RENDERER_ANSWERED`]. The
 /// response is then rendered here, by the same code with the same input (the path and the props: nothing of the
-/// visitor), and is not cached.
+/// visitor), and is not stored in Workers Cache.
 async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, props: serde_json::Value, range: Option<&str>) -> Result<Response> {
     let headers = Headers::new();
     if let Some(range) = range {
@@ -8295,7 +8295,7 @@ async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, pr
         // This version refuses its own props: not a deploy but a mistake in Hermet, and the refusal is the answer
         console_error!("{path}: this version of the Worker does not accept the props it made for the Shared Renderer; {}", res.status_code());
     } else {
-        console_warn!("{path}: the Shared Renderer of this version of the Worker was not reached ({status}), as happens while a deploy spreads; rendered in the Gate, not cached");
+        console_warn!("{path}: the Shared Renderer of this version of the Worker was not reached ({status}), as happens while a deploy spreads; rendered in the Gate, not stored in Workers Cache");
     }
     // The callers stream the body, which only a response that came from JavaScript can do
     Ok(Response::from(worker::web_sys::Response::from(res)))
