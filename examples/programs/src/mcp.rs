@@ -12,6 +12,7 @@ const VERSION: &str = "2026-07-28";
 
 #[derive(serde::Deserialize)]
 struct Message {
+    jsonrpc: Option<String>,
     /// Not there on a notification, which gets no answer
     id: Option<Value>,
     method: String,
@@ -24,9 +25,12 @@ fn error(status: u16, id: Option<Value>, code: i32, message: &str, data: Value) 
 }
 
 pub async fn answer(ctx: context::ProgramApi, body: ApiBody) -> Result<Answer, Reject> {
-    let Ok(Message { id, method, params }) = body.json() else {
+    let Ok(Message { jsonrpc, id, method, params }) = body.json() else {
         return Ok(error(400, None, -32600, "Not a JSON-RPC message", Value::Null));
     };
+    if jsonrpc.as_deref() != Some("2.0") {
+        return Ok(error(400, id, -32600, "Not a JSON-RPC 2.0 message", Value::Null));
+    }
     // Each header says again what the body says, for the servers on the way that read no body
     let version = params["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str();
     let name = if method == "tools/call" { params["name"].as_str() } else { None };

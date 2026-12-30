@@ -96,8 +96,8 @@ check("the old token, which is another client", call("/api/status", token="statu
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
 
 
-def mcp(method, params=None, id=1, version="2026-07-28", **headers):
-    message = {"jsonrpc": "2.0", "method": method, "params": {**(params or {}), "_meta": {"io.modelcontextprotocol/protocolVersion": version}}}
+def mcp(method, params=None, id=1, version="2026-07-28", jsonrpc="2.0", **headers):
+    message = {**({} if jsonrpc is None else {"jsonrpc": jsonrpc}), "method": method, "params": {**(params or {}), "_meta": {"io.modelcontextprotocol/protocolVersion": version}}}
     if id is not None:
         message["id"] = id
     status, _, body = call("/mcp", message, **{"mcp_protocol_version": version, "mcp_method": method, **headers})
@@ -115,6 +115,9 @@ status, body = mcp("tools/call", {"name": "add"})
 check("a header that is not there", (status, body["error"]["code"], body["error"]["data"]["header"]), (400, -32020, "mcp-name"))
 status, body = mcp("tools/list", version="2020-01-01")
 check("another version", (status, body["error"]["code"]), (400, -32022))
+for jsonrpc in (None, "1.0"):
+    status, body = mcp("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}}, jsonrpc=jsonrpc, mcp_name="add")
+    check(f"jsonrpc {jsonrpc}", (status, body["id"], body["error"]["code"]), (400, 1, -32600))
 status, body = mcp("prompts/list")
 check("a method it does not have", (status, body["error"]["code"]), (404, -32601))
 
