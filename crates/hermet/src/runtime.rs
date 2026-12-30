@@ -14808,6 +14808,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual scaling benchmark, compares elapsed times"]
     fn manifest_build_and_find_get_scaling_regression() {
         use std::hint::black_box;
         use std::time::Instant;

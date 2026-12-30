@@ -851,6 +851,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual scaling benchmark, compares elapsed times"]
     fn route_trie_lookup_scaling_regression_50_vs_500_routes() {
         use std::hint::black_box;
         use std::time::Instant;
