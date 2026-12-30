@@ -72,6 +72,25 @@ const local = base.startsWith("http://127.0.0.1");
   await page.goto(base + "/cart");
   const full = await cart();
   const headerOnCart = await headerCount();
+  const origViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 568 });
+  const cartA11y = await page.evaluate(() => {
+    const region = document.querySelector('[data-island="cart-detail"] .table-scroll');
+    const headThs = [...document.querySelectorAll('[data-island="cart-detail"] table thead th')];
+    const footThs = [...document.querySelectorAll('[data-island="cart-detail"] table tfoot th')];
+    return {
+      overflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      region: region ? {
+        role: region.getAttribute("role"),
+        ariaLabel: region.getAttribute("aria-label"),
+        tabindex: region.getAttribute("tabindex"),
+      } : null,
+      headScopes: headThs.map((th) => th.getAttribute("scope")),
+      fifthHeader: headThs[4]?.textContent.trim() ?? "",
+      footScopes: footThs.map((th) => th.getAttribute("scope")),
+    };
+  });
+  if (origViewport) await page.setViewportSize(origViewport);
   await collect();
   await submit('[data-cart-row="1"] form button');
   const afterRemove = await cart();
@@ -89,12 +108,16 @@ const local = base.startsWith("http://127.0.0.1");
     ["Sold-out products have no add-to-cart button", soldOutPage],
     ["The cart page shows the quantity per product and the total (two of 1, one of 3, ¥3,940)",
       JSON.stringify(full.rows) === JSON.stringify([["1", "2"], ["3", "1"]]) && full.total === "3940" && headerOnCart === 3],
+    ["At 320x568 the cart page has no horizontal overflow and wraps the table in a focusable scroll region",
+      cartA11y.overflowX === 0 && cartA11y.region?.role === "region" && Boolean(cartA11y.region?.ariaLabel?.trim()) && cartA11y.region?.tabindex === "0"],
+    ["The cart table exposes scope on all th elements and labels the fifth column header",
+      cartA11y.headScopes.length === 5 && cartA11y.headScopes.every((s) => s === "col") && cartA11y.fifthHeader.length > 0 && cartA11y.footScopes.length === 1 && cartA11y.footScopes[0] === "row"],
     ["\"Remove one\" leaves one of 1 and a total of ¥2,660", JSON.stringify(afterRemove.rows) === JSON.stringify([["1", "1"], ["3", "1"]]) && afterRemove.total === "2660"],
     ["\"Empty the cart\" empties it, and the header count goes to 0", afterClear.empty && headerAfterClear === 0],
     ["No CSP violations and no console errors", violations.length === 0 && errors.length === 0],
   ];
   console.log(`url: ${base}`);
-  console.log(JSON.stringify({ guestLanded, listCount, newBadges, soldOutBadges, start, afterTwo, soldOutPage, full, headerOnCart, afterRemove, afterClear, headerAfterClear, violations, errors }));
+  console.log(JSON.stringify({ guestLanded, listCount, newBadges, soldOutBadges, start, afterTwo, soldOutPage, full, headerOnCart, cartA11y, afterRemove, afterClear, headerAfterClear, violations, errors }));
   let ok = true;
   for (const [name, pass] of checks) { console.log(`${pass ? "OK  " : "NG  "} ${name}`); ok &&= pass; }
   process.exit(ok ? 0 : 1);
