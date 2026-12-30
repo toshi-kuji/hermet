@@ -81,7 +81,7 @@ mod runtime;
 pub use runtime::*;
 
 pub use queue::{MessageOf, QueueSender};
-pub use binding::{BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
+pub use binding::{Ai, BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {
@@ -197,7 +197,7 @@ macro_rules! generated {
 }
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` across `gate`, `gate_with`,
-/// `shared_renderer`, `scheduled`, and `queue`.
+/// `shared_renderer`, `scheduled`, `queue` and `incoming_email`.
 #[macro_export]
 macro_rules! cached_app {
     ($build:expr) => {{

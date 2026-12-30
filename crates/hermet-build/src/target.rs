@@ -23,9 +23,9 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 24] = [
+const SUPPORTED: [&str; 25] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "version_metadata", "vars",
-    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "durable_objects", "triggers", "build", "route", "routes", "assets", "observability",
+    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "durable_objects", "ai", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -614,6 +614,11 @@ impl Resolved {
         list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "binding"), text(t, "queue"))).collect()
     }
 
+    /// The Workers AI binding's name (`bindings::ai`), when the mode has one.
+    pub fn ai_binding(&self) -> Option<String> {
+        lookup(&self.table, &["ai", "binding"]).and_then(|v| v.as_str()).map(str::to_string)
+    }
+
     /// The Durable Object bindings: the binding's name and the class's. The site's own (`bindings::durable_object`),
     /// then the two Hermet reaches its classes for WebSocket routes through (`Worker::websockets`), when the mode has them.
     pub fn durable_object_bindings(&self) -> Vec<(String, String)> {
@@ -736,6 +741,10 @@ impl Resolved {
         // A Durable Object class of this Worker: the class by its name. The classes themselves are in `exports`
         for (binding, class) in self.durable_object_bindings() {
             bindings.push(format!("{{\"name\":{},\"type\":\"durable_object_namespace\",\"class_name\":{}}}", json_string(&binding), json_string(&class)));
+        }
+        // Workers AI: the binding's name and nothing else. There is nothing to create beforehand
+        if let Some(name) = self.ai_binding() {
+            bindings.push(format!("{{\"name\":{},\"type\":\"ai\"}}", json_string(&name)));
         }
         // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.172.1)
         if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
@@ -916,32 +925,59 @@ pub fn public_files_in_wasm(wasm: &[u8]) -> Result<std::collections::BTreeSet<St
     Ok(files)
 }
 
-/// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
-fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
-    // An unsigned LEB128 number of at most 32 bits, and what follows it
-    fn number(bytes: &[u8]) -> Option<(usize, &[u8])> {
-        let mut value = 0u32;
-        for (i, byte) in bytes.iter().take(5).enumerate() {
-            value |= u32::from(byte & 0x7f).checked_shl(7 * i as u32)?;
-            if byte & 0x80 == 0 {
-                return Some((value as usize, &bytes[i + 1..]));
+/// Whether the site receives email: the built Worker has a handler of it (`#[event(email)]`), read from what its Wasm
+/// exports without running it.
+pub fn receives_email_in_wasm(wasm: &[u8]) -> Result<bool, String> {
+    let read = || {
+        // The export section: how many, then for each its name, a byte for its kind (0: a function), and an index
+        for (_, exports) in wasm_sections(wasm)?.into_iter().filter(|(kind, _)| *kind == 7) {
+            let (count, mut rest) = leb128(exports)?;
+            for _ in 0..count {
+                let (name, after) = counted(rest)?;
+                let (&kind, after) = after.split_first()?;
+                if name == b"email" && kind == 0 {
+                    return Some(true);
+                }
+                rest = leb128(after)?.1;
             }
         }
-        None
+        Some(false)
+    };
+    read().ok_or_else(|| "the built Worker's Wasm cannot be read for what it exports".to_string())
+}
+
+/// An unsigned LEB128 number of at most 32 bits, and what follows it.
+fn leb128(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let mut value = 0u32;
+    for (i, byte) in bytes.iter().take(5).enumerate() {
+        value |= u32::from(byte & 0x7f).checked_shl(7 * i as u32)?;
+        if byte & 0x80 == 0 {
+            return Some((value as usize, &bytes[i + 1..]));
+        }
     }
-    fn counted(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-        let (length, rest) = number(bytes)?;
-        (rest.len() >= length).then(|| rest.split_at(length))
-    }
+    None
+}
+
+/// As many bytes as the number before them says, and what follows them.
+fn counted(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = leb128(bytes)?;
+    (rest.len() >= length).then(|| rest.split_at(length))
+}
+
+/// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
+fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    // A custom section: its name, then its content
+    wasm_sections(wasm)?.into_iter().filter(|(kind, _)| *kind == 0).map(|(_, section)| counted(section)).collect()
+}
+
+/// The sections of a Wasm module, in order: kind, then content. `None` when `wasm` is not one.
+fn wasm_sections(wasm: &[u8]) -> Option<Vec<(u8, &[u8])>> {
     let mut rest = wasm.strip_prefix(b"\0asm").and_then(|after| after.get(4..))?;
     let mut sections = Vec::new();
     while let Some((&kind, after)) = rest.split_first() {
         let (section, after) = counted(after)?;
         rest = after;
-        // A custom section: its name, then its content
-        if kind == 0 {
-            sections.push(counted(section)?);
-        }
+        sections.push((kind, section));
     }
     Some(sections)
 }
@@ -1367,6 +1403,32 @@ id = "kv-alice"
     }
 
     #[test]
+    fn a_built_worker_that_receives_email() {
+        // An export section: each export is its name, its kind (0: a function, 2: a memory) and an index
+        let exports = |list: &[(&str, u8, &[u8])]| {
+            let mut section = vec![list.len() as u8];
+            for (name, kind, index) in list {
+                section.push(name.len() as u8);
+                section.extend(name.bytes());
+                section.push(*kind);
+                section.extend(*index);
+            }
+            let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+            wasm.extend([7, section.len() as u8]);
+            wasm.extend(section);
+            wasm
+        };
+        let receives = |wasm: &[u8]| receives_email_in_wasm(wasm);
+        assert_eq!(receives(b"\0asm\x01\0\0\0"), Ok(false));
+        assert_eq!(receives(&exports(&[("memory", 2, &[0]), ("fetch", 0, &[0x80, 0x02]), ("email", 0, &[3])])), Ok(true));
+        // Another name that has the word in it, and something of that name that is no function
+        assert_eq!(receives(&exports(&[("email_x", 0, &[1]), ("send_email", 0, &[2]), ("email", 2, &[0])])), Ok(false));
+        assert!(receives(b"export default {}").is_err());
+        let cut = exports(&[("fetch", 0, &[0x80])]);
+        assert!(receives(&cut).is_err());
+    }
+
+    #[test]
     fn public_files_of_a_built_worker() {
         let files = |wasm: &[u8]| public_files_in_wasm(wasm).map(|files| files.into_iter().collect::<Vec<_>>());
         // A Worker with no JS and no CSS file, and one built with a Hermet that writes no section
@@ -1439,6 +1501,19 @@ id = "kv-alice"
         assert!(meta.contains(r#"{"name":"BRAKE","type":"ratelimit","namespace_id":"1001","simple":{"limit":30,"period":60}}"#), "{meta}");
         let code = crate::bindings_code(&resolved(&w));
         assert!(code.contains("pub const r#BRAKE: ::hermet::RateLimit = ::hermet::RateLimit::binding(\"BRAKE\");"), "{code}");
+    }
+
+    /// The Workers AI binding goes into the upload as `type: "ai"`, and the site's code gets a typed constant for it
+    #[test]
+    fn the_workers_ai_binding_in_the_upload() {
+        let w = with("[ai]\nbinding = \"AI\"");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let meta = resolved(&w).upload_metadata("index.js", None);
+        assert!(meta.contains(r#"{"name":"AI","type":"ai"}"#), "{meta}");
+        let code = crate::bindings_code(&resolved(&w));
+        assert!(code.contains("pub const r#AI: ::hermet::Ai = ::hermet::Ai::binding(\"AI\");"), "{code}");
+        // A site without it sends none
+        assert!(!resolved(&with("")).upload_metadata("index.js", None).contains("\"ai\""));
     }
 
     /// An email binding goes into the upload as `type: "send_email"`, with the restrictions that are set

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermet inbox sample</title>
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet inbox sample</h1></header>
+<main>
+<h2>The latest messages</h2>
+<p class="supporting">This site receives email for <code>{address}</code>. A message goes to R2 as it arrives, and a queue hands it to a consumer afterwards. The page is public, so it shows nothing that a message says. Reload it to see new messages.</p>
+<div class="card" role="region" aria-label="Latest messages" tabindex="0"><table>
+<thead><tr><th>Message</th><th>Bytes</th><th>State</th></tr></thead>
+<tbody>{messages}</tbody>
+</table></div>
+</main>
+</body>
+</html>

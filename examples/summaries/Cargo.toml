@@ -1,0 +1,28 @@
+[package]
+name = "hermet-summaries"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A form that takes a post and answers at once, and a queue consumer that asks a model of Workers AI for a summary"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+# Only the Worker build uses worker (the tests of src/summaries.rs run natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+# Only tests/e2e.rs uses these, natively. ureq is a synchronous HTTP client; without its default features (TLS, gzip) it
+# brings few crates, and plain HTTP on this machine is all the test needs
+[dev-dependencies]
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }
