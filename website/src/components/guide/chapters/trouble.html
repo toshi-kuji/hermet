@@ -56,6 +56,10 @@
 <td data-label="What to check and how to fix it">They do not work in <code>wrangler dev</code>. When you start the site with <code>hermet dev</code>, the response header <code>x-hermet-shared-renderer-cache</code> (<code>MISS</code> or <code>HIT</code>) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.</td>
 </tr>
 <tr>
+<td data-label="Symptom">A warning <code>public.fragment</code> appears</td>
+<td data-label="What to check and how to fix it">A link names an <code>id</code> that the generated page it leads to does not have, so the page opens and does not scroll. Look for a typing mistake after the <code>#</code>, or a heading that was renamed after the link was written. If a Client Island adds the element after the page loads, the link is fine as it is. See <a href="/guide/static#render-at-build-time-static-generation">Render at build time (static generation)</a>.</td>
+</tr>
+<tr>
 <td data-label="Symptom">A warning <code>site.hermet_version</code> appears</td>
 <td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: run <code>hermet update</code> to move the site to the version of the command (see <a href="/guide/changes">What will change</a>), or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
 </tr>

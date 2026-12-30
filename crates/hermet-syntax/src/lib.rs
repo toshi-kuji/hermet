@@ -6,6 +6,7 @@
 mod html;
 mod trusted;
 mod anchors;
+pub mod fragments;
 pub mod prerender;
 pub mod langs_record;
 pub mod css;
