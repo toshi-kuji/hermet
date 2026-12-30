@@ -26,6 +26,7 @@ macro_rules! markdown {
 }
 mod identity;
 mod prerender;
+mod queue;
 mod redirect;
 mod registry;
 mod room_check;
@@ -75,6 +76,7 @@ pub use login::{login_address, login_code_from, login_code_typed, login_id_ok, l
 mod runtime;
 pub use runtime::*;
 
+pub use queue::{MessageOf, QueueSender};
 pub use binding::{BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.

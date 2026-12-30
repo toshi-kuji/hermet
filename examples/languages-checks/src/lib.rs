@@ -48,9 +48,11 @@
 use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
 use serde::Deserialize;
 
-/// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer`)
+/// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer<Translation>`)
 pub mod bindings {
-    hermet::bindings!();
+    hermet::bindings! {
+        TRANSLATED: Consumer<crate::Translation>,
+    }
 }
 
 use bindings::{DB, MAIL, NOTES, SESSIONS, TRANSLATED};

@@ -190,9 +190,9 @@ async fn webhook(ctx: context::Webhook, body: WebhookBody) -> std::result::Resul
     body.json::<u32>().map(|_| ())
 }
 
-const NOTIFY: Consumer = Consumer::of("NOTIFY", "context-types-jobs");
-const RESIZE: Consumer = Consumer::of("RESIZE", "context-types-images");
-const SHORT: Consumer = Consumer::of("SHORT", "context-types-short");
+const NOTIFY: Consumer<String> = Consumer::of("NOTIFY", "context-types-jobs");
+const RESIZE: Consumer<String> = Consumer::of("RESIZE", "context-types-images");
+const SHORT: Consumer<u32> = Consumer::of("SHORT", "context-types-short");
 
 /// One handler serves both ways to register a consumer
 async fn consumer(ctx: context::Queue, job: String) -> std::result::Result<(), Retry> {
@@ -309,8 +309,8 @@ fn manifest() -> App {
         .webhook(Webhook::at("/webhooks/closure", Verify::stripe("SECRET"), |ctx, body| async move { let _ = ctx.purge(&[]).await?; body.json::<u32>().map(|_| ()) }))
         .consumer(NOTIFY, consumer)
         .consumer_concurrent(RESIZE, 6, consumer)
-        // The type of the message is the site's: a closure names it
-        .consumer(SHORT, |ctx, job: u32| async move { let _ = (ctx.bindings(), job); Ok(()) })
+        // The consumer's constant carries the type of the message, so a closure's arguments need no types
+        .consumer(SHORT, |ctx, job| async move { let _ = (ctx.bindings(), job.leading_zeros()); Ok(()) })
         .cron(cron)
         .api(Api::post(logged_in("/api/mine"), my_api_post))
         .api(Api::post(only_for([REGULAR], "/api/regular"), my_api_post).limit(Limit::brake("BRAKE").per_client()))

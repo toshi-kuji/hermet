@@ -127,7 +127,7 @@
 //!
 //! ```compile_fail,E0599
 //! // Nor send to a queue
-//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! fn queue(ctx: hermet::context::ApiGet) { let _ = ctx.queue(JOBS); }
 //! ```
 //!
@@ -181,7 +181,7 @@
 //!
 //! ```compile_fail,E0599
 //! // Nor send to a queue
-//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! fn call(ctx: hermet::context::LoggedInApiGet) { let _ = ctx.queue(JOBS); }
 //! ```
 //!
@@ -228,7 +228,7 @@
 //!
 //! ```compile_fail,E0599
 //! // Nor send to a queue
-//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! fn call(ctx: hermet::context::WebSocket) { let _ = ctx.queue(JOBS); }
 //! ```
 //!
@@ -345,13 +345,13 @@
 //! ```compile_fail,E0308
 //! // A consumer takes its context first, then the message
 //! async fn run(_job: u32, _ctx: hermet::context::Queue) -> Result<(), hermet::Retry> { Ok(()) }
-//! const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
+//! const RUN: hermet::Consumer<u32> = hermet::Consumer::of("RUN", "jobs");
 //! fn add(app: hermet::App) -> hermet::App { app.consumer(RUN, run) }
 //! ```
 //!
 //! ```compile_fail,E0308
 //! async fn run(_job: u32, _ctx: hermet::context::Queue) -> Result<(), hermet::Retry> { Ok(()) }
-//! const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
+//! const RUN: hermet::Consumer<u32> = hermet::Consumer::of("RUN", "jobs");
 //! fn add(app: hermet::App) -> hermet::App { app.consumer_concurrent(RUN, 6, run) }
 //! ```
 //!
@@ -440,7 +440,7 @@
 //!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>) = (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"));
 //! }
 //!
-//! const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+//! const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
 //! const MAIL: hermet::Email = hermet::Email::binding("MAIL");
 //! const DB: hermet::D1 = hermet::D1::binding("DB");
 //! const NOTICES: hermet::Kv = hermet::Kv::binding("NOTICES");
@@ -1231,7 +1231,7 @@ impl Webhook {
 
     /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): answer the sender at once and do
     /// the work in a consumer.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+    pub fn queue<T>(&self, name: crate::Queue<T>) -> crate::Result<crate::QueueSender<T>> {
         self.deps.queue(name)
     }
 
@@ -1294,7 +1294,7 @@ impl Queue {
     }
 
     /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): a consumer passes the next step on.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+    pub fn queue<T>(&self, name: crate::Queue<T>) -> crate::Result<crate::QueueSender<T>> {
         self.deps.queue(name)
     }
 
@@ -1380,8 +1380,8 @@ impl Cron {
 
     /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): a scheduled job hands each piece
     /// of its work to a consumer.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
-        self.bindings.queue(name.binding_name())
+    pub fn queue<T>(&self, name: crate::Queue<T>) -> crate::Result<crate::QueueSender<T>> {
+        self.bindings.queue(name)
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).

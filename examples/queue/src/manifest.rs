@@ -14,7 +14,7 @@ pub fn app() -> App {
         // The form posts to the page's own path. Hermet checks the Origin before calling the handler.
         // The brake is counted per client (the connecting IP of a guest): one client that floods the form gets 429
         .form(Form::at("/", jobs::enqueue).limit(Limit::brake(BRAKE).per_client()))
-        // One call per message. The type of the message is the handler's first argument (jobs::Job)
+        // One call per message, read as the type the queue has in `bindings` (jobs::Job)
         .consumer(RUN, jobs::run)
         .consumer(GIVEN_UP, jobs::give_up)
 }

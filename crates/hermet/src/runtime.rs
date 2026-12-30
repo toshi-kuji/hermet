@@ -251,9 +251,9 @@ impl Bindings {
 
     /// Reached through `Deps::queue`, `context::Webhook::queue`, `context::Cron::queue` and `context::Queue::queue` only, for the reason
     /// `email` is: a page or a Server Island must not send.
-    pub(crate) fn queue(&self, name: &str) -> Result<worker::Queue> {
-        self.check(name)?;
-        self.env.queue(name)
+    pub(crate) fn queue<T>(&self, name: crate::Queue<T>) -> Result<crate::QueueSender<T>> {
+        self.check(name.name())?;
+        Ok(crate::QueueSender::new(self.env.queue(name.name())?))
     }
 
     pub fn var(&self, name: &str) -> Result<String> {
@@ -1429,21 +1429,16 @@ impl Deps {
     /// The binding that sends to a queue (Cloudflare Queues), declared in `cloudflare.rs` with `bindings::queue()`:
     /// `deps.queue(bindings::JOBS)?.send(&Notify { post_id }).await?`. The response does not wait for the work; the
     /// consumer (`App::consumer`) does it afterwards, and Cloudflare delivers the message again when it fails.
-    /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
+    /// `name`: the typed constant (`hermet::bindings!`), which carries the type of the queue's messages. A plain name
+    /// or a constant of another kind does not compile.
     ///
-    /// The queue is the workers-rs type as it is: `send(&message)` takes a value that is `serde::Serialize` and sends
-    /// it as JSON, which is what the consumer's argument is read from; `send_batch` sends several at once.
-    /// JSON is the one form `App::consumer` reads and `hermet dev` delivers as Cloudflare does. `send_raw` and
-    /// `send_raw_batch` with `QueueContentType::V8` send values JSON cannot carry, and are outside that: a consumer
-    /// reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes and a `Map` or a
-    /// `Set` as `{}`, a `BigInt` is not read at all (the message is retried), and `hermet dev` refuses a v8 message
-    /// when it is sent.
+    /// What it returns sends that type and no other, as JSON ([`crate::QueueSender`]).
     ///
     /// Here, on `context::Webhook`, on `context::Cron` and on `context::Queue` only. What pages, Server Islands and `Api::get` receive has
     /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
     /// arrives when someone merely follows a link.
-    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
-        self.bindings.queue(name.binding_name())
+    pub fn queue<T>(&self, name: crate::Queue<T>) -> Result<crate::QueueSender<T>> {
+        self.bindings.queue(name)
     }
 
     /// Counts this call against a Rate Limiting binding under `key`, and refuses with 429 (`Reject::TooManyRequests`)
@@ -1838,7 +1833,9 @@ impl From<Reject> for Retry {
 type ConsumerFn = std::rc::Rc<dyn Fn(context::Queue, &str) -> Boxed<std::result::Result<(), Retry>>>;
 
 struct Registered {
-    consumer: crate::Consumer,
+    /// The site's name for the consumer, and the queue's name at Cloudflare (`crate::Consumer` without its type)
+    name: &'static str,
+    queue: &'static str,
     /// The handler: its type as a function pointer, and its address. A handler is a function and holds no state of
     /// an `App` (`App::consumer` takes nothing else), so the same one registered by another `App` is the same handler
     handler: (std::any::TypeId, usize),
@@ -1921,7 +1918,7 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
         match done {
             Ok(()) => message.ack(),
             Err(Retry(why)) => {
-                console_error!("queue {name}, consumer {}: message {} (delivery {}) is retried: {why}", consumer.name(), message.id(), message.attempts());
+                console_error!("queue {name}, consumer {}: message {} (delivery {}) is retried: {why}", consumer, message.id(), message.attempts());
                 message.retry();
             }
         }
@@ -6981,8 +6978,9 @@ impl<L: SiteLocale> App<L> {
     /// with `async fn notify(ctx: context::Queue, job: Notify) -> Result<(), Retry>`.
     ///
     /// `consumer` is the constant the build writes for `triggers::queue(NOTIFY)` of `cloudflare.rs`
-    /// (`hermet::bindings!()`). The handler is called once per message, with the message read as its second argument's
-    /// type (`serde::Deserialize`, from the JSON `Queue::send` wrote). `Ok(())` finishes the message; `Err` has
+    /// (`hermet::bindings!`), and carries the type of the queue's messages: a handler that takes another type does not
+    /// compile. The handler is called once per message, with the message read as that type (`serde::Deserialize`, from
+    /// the JSON `QueueSender::send` wrote). `Ok(())` finishes the message; `Err` has
     /// Cloudflare deliver it again (see `Retry`), and the other messages of the same batch are not affected.
     ///
     /// Messages in a batch are handled one after another, in order (within-batch concurrency of 1). For independent
@@ -6996,7 +6994,7 @@ impl<L: SiteLocale> App<L> {
     ///
     /// The site's `#[event(queue)]` hands the batches to `hermet::queue`, which calls the consumers of the `App` it is
     /// given and no other. Stops at startup if a consumer is registered twice.
-    pub fn consumer<T, Fut>(self, consumer: crate::Consumer, handle: fn(context::Queue, T) -> Fut) -> Self
+    pub fn consumer<T, Fut>(self, consumer: crate::Consumer<T>, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -7018,7 +7016,7 @@ impl<L: SiteLocale> App<L> {
     /// multiple concurrent subrequests) is the practical upper bound for I/O-bound consumers.
     ///
     /// Stops at startup if `concurrency` is 0 or if the consumer is registered twice.
-    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
+    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer<T>, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -7027,7 +7025,7 @@ impl<L: SiteLocale> App<L> {
         self.register_consumer(consumer, concurrency, handle)
     }
 
-    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
+    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer<T>, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -7043,8 +7041,8 @@ impl<L: SiteLocale> App<L> {
                 0 => Vec::new(),
                 id => all.sets[id as usize - 1].clone(),
             };
-            assert!(!set.iter().any(|&i| all.entries[i].consumer.name() == consumer.name()), "App::consumer: the consumer {} is registered twice", consumer.name());
-            let same = |e: &Registered| e.handler == handler && e.consumer.name() == consumer.name() && e.consumer.queue() == consumer.queue() && e.concurrency == concurrency;
+            assert!(!set.iter().any(|&i| all.entries[i].name == consumer.name()), "App::consumer: the consumer {} is registered twice", consumer.name());
+            let same = |e: &Registered| e.handler == handler && e.name == consumer.name() && e.queue == consumer.queue() && e.concurrency == concurrency;
             let entry = match all.entries.iter().position(same) {
                 Some(entry) => entry,
                 None => {
@@ -7056,7 +7054,7 @@ impl<L: SiteLocale> App<L> {
                             Box::pin(async move { Err(Retry(why)) })
                         }
                     });
-                    all.entries.push(Registered { consumer, handler, concurrency, call });
+                    all.entries.push(Registered { name: consumer.name(), queue: consumer.queue(), handler, concurrency, call });
                     all.entries.len() - 1
                 }
             };
@@ -7445,11 +7443,11 @@ impl<L: SiteLocale> App<L> {
 
     /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, its within-batch
     /// concurrency, and the handler.
-    fn consumer_of(&self, queue: &str) -> Option<(crate::Consumer, (std::any::TypeId, usize), usize, ConsumerFn)> {
+    fn consumer_of(&self, queue: &str) -> Option<(&'static str, (std::any::TypeId, usize), usize, ConsumerFn)> {
         let set = self.core.consumers.checked_sub(1)? as usize;
         CONSUMERS.with(|all| {
             let all = all.borrow();
-            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.consumer.queue() == queue).map(|e| (e.consumer, e.handler, e.concurrency, e.call.clone()))
+            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.queue == queue).map(|e| (e.name, e.handler, e.concurrency, e.call.clone()))
         })
     }
 
@@ -10427,8 +10425,8 @@ mod tests {
     async fn second_handler(_ctx: context::Queue, _job: Job) -> std::result::Result<(), Retry> {
         Ok(())
     }
-    const NOTIFY: crate::Consumer = crate::Consumer::of("NOTIFY", "site-jobs");
-    const GIVEN_UP: crate::Consumer = crate::Consumer::of("GIVEN_UP", "site-dead");
+    const NOTIFY: crate::Consumer<Job> = crate::Consumer::of("NOTIFY", "site-jobs");
+    const GIVEN_UP: crate::Consumer<Job> = crate::Consumer::of("GIVEN_UP", "site-dead");
     fn handler_of<T: 'static, Fut: 'static>(handle: fn(context::Queue, T) -> Fut) -> (std::any::TypeId, usize) {
         (std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(), handle as usize)
     }
@@ -10441,7 +10439,7 @@ mod tests {
     #[test]
     fn an_app_has_only_the_consumers_it_registered() {
         let with = App::new(&GENERATED).consumer(NOTIFY, first_handler);
-        let found = with.consumer_of("site-jobs").map(|(consumer, handler, concurrency, _)| (consumer.name(), handler, concurrency));
+        let found = with.consumer_of("site-jobs").map(|(consumer, handler, concurrency, _)| (consumer, handler, concurrency));
         assert_eq!(found, Some(("NOTIFY", handler_of(first_handler), 1)));
         assert!(with.consumer_of("site-dead").is_none());
 
@@ -10452,7 +10450,7 @@ mod tests {
         // An App with a consumer of another queue does not get the first App's queue, nor the first one this one's
         let other = App::new(&GENERATED).consumer(GIVEN_UP, second_handler);
         assert!(other.consumer_of("site-jobs").is_none());
-        assert_eq!(other.consumer_of("site-dead").map(|(consumer, _, concurrency, _)| (consumer.name(), concurrency)), Some(("GIVEN_UP", 1)));
+        assert_eq!(other.consumer_of("site-dead").map(|(consumer, _, concurrency, _)| (consumer, concurrency)), Some(("GIVEN_UP", 1)));
         assert!(with.consumer_of("site-dead").is_none());
 
         // The same consumer with another handler in another App: each App calls its own
@@ -10505,7 +10503,7 @@ mod tests {
         }
         let serial = || App::new(&GENERATED).consumer(NOTIFY, first_handler);
         let concurrent = || App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
-        let other = || App::new(&GENERATED).consumer(NOTIFY, other_job);
+        let other = || App::new(&GENERATED).consumer(crate::Consumer::of("NOTIFY", "site-jobs"), other_job);
         let first = (serial().core.consumers, concurrent().core.consumers, other().core.consumers);
         assert!(first.0 != first.1 && first.0 != first.2 && first.1 != first.2, "{first:?}");
         assert_eq!(registry_sizes(), (3, 3));
