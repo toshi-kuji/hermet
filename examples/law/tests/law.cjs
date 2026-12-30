@@ -64,6 +64,47 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
 
   // 3
   await Promise.all([page.waitForURL(/\/login/), guestLink.click()]);
+  const loginHint = await page.evaluate(() => {
+    const input = document.querySelector("#login-name");
+    const hint = document.querySelector("#login-name-hint");
+    return {
+      describedBy: input?.getAttribute("aria-describedby"),
+      title: input?.getAttribute("title") || "",
+      invalid: input?.getAttribute("aria-invalid"),
+      hintVisible: Boolean(hint && hint.offsetParent !== null),
+      hintText: hint?.textContent?.trim() || "",
+      hasError: Boolean(document.querySelector("#login-name-error")),
+    };
+  });
+  check(
+    "login page: #login-name exposes aria-describedby, title, and visible #login-name-hint",
+    loginHint.describedBy === "login-name-hint"
+      && loginHint.title.includes("ASCII")
+      && loginHint.invalid === "false"
+      && loginHint.hintVisible
+      && loginHint.hintText.includes("1 to 32 ASCII")
+      && !loginHint.hasError,
+    loginHint,
+  );
+  for (const bad of ["山田", "alice smith"]) {
+    const res = await context.request.post(base + "/login", {
+      headers: { origin: base },
+      form: { name: bad, next: "/law/kenpo/7" },
+      maxRedirects: 0,
+    });
+    const body = await res.text();
+    check(
+      `POST /login invalid name (${bad}): 422 with format guidance, preserved next, and no session cookie`,
+      res.status() === 422
+        && !res.headers()["set-cookie"]
+        && body.includes('aria-invalid="true"')
+        && body.includes('aria-describedby="login-name-error login-name-hint"')
+        && body.includes('id="login-name-error"')
+        && body.includes("1 to 32 ASCII")
+        && body.includes('name="next" value="/law/kenpo/7"'),
+      { status: res.status() },
+    );
+  }
   await page.fill('input[name="name"]', user);
   await Promise.all([page.waitForURL((u) => u.pathname === "/law/kenpo/7"), page.click('form[action="/login"] button[type="submit"]')]);
   await island("header").locator("span").waitFor({ timeout: 10000 });

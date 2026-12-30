@@ -28,6 +28,8 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
       assert.doesNotMatch(await res.text(), /<hermet-patch/);
     }
   }
+  const badLogin = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded", "accept-encoding": "identity" }, body: "name=%E5%B1%B1%E7%94%B0&next=%2Flaw%2Fkenpo%2F7" });
+  const badLoginBody = await badLogin.text();
   const login = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: "name=islands&next=%2Flaws" });
   const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
   const pages = { "/law/kenpo/1": { header: 1, favorite: 1 }, "/law/kenpo": { header: 1, "my-favorites": 1 }, "/laws": { header: 1 }, "/login": { header: 1 } };
@@ -44,6 +46,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
   const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
   const article = seen.filter((s) => s.path === "/law/kenpo/1");
   const checks = [
+    ["invalid login name: 422 with format guidance, preserved next, and no session cookie", badLogin.status === 422 && !badLogin.headers.get("set-cookie") && badLoginBody.includes('aria-invalid="true"') && badLoginBody.includes('id="login-name-error"') && badLoginBody.includes("1 to 32 ASCII") && badLoginBody.includes('name="next" value="/law/kenpo/7"')],
     ["logged in: the login worked", cookie.startsWith("__Host-")],
     ["an article: header and favorite once each, and nothing else (guest and reader)", article.every((s) => s.status === 200 && same(s.patches, s.expected))],
     ["an article: the favorite Island asks a guest to log in, and shows a reader the toggle", /Log in/i.test(article[0].favorite || "") && /favorites/i.test(article[1].favorite || "") && !/Log in/i.test(article[1].favorite || "")],

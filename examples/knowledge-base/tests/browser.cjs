@@ -75,6 +75,35 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-"));
   check("empty search: back to the full list, ?q= removed", s.allShown && s.results.length === 0 && s.url === "", JSON.stringify(s));
   // Login as alice, then download the CSV from the header link
   await page.goto(B + "/login?next=/");
+  const loginHint = await page.evaluate(() => {
+    const input = document.querySelector("#login-name");
+    const hint = document.querySelector("#login-name-hint");
+    return {
+      describedBy: input?.getAttribute("aria-describedby"),
+      title: input?.getAttribute("title") || "",
+      invalid: input?.getAttribute("aria-invalid"),
+      hintVisible: Boolean(hint && hint.offsetParent !== null),
+      hintText: hint?.textContent?.trim() || "",
+      hasError: Boolean(document.querySelector("#login-name-error")),
+    };
+  });
+  check("login page: #login-name exposes aria-describedby, title, and visible #login-name-hint",
+    loginHint.describedBy === "login-name-hint" && loginHint.title.includes("ASCII") && loginHint.invalid === "false"
+      && loginHint.hintVisible && loginHint.hintText.includes("1 to 32 ASCII") && !loginHint.hasError,
+    JSON.stringify(loginHint));
+  for (const bad of ["alice smith", "太郎"]) {
+    const res = await ctx.request.post(B + "/login", {
+      headers: { origin: B },
+      form: { name: bad, next: "/tags/cache" },
+      maxRedirects: 0,
+    });
+    const body = await res.text();
+    check(`POST /login invalid name (${bad}): 422 with format guidance, preserved next, and no session cookie`,
+      res.status() === 422 && !res.headers()["set-cookie"] && body.includes('aria-invalid="true"')
+        && body.includes('aria-describedby="login-name-error login-name-hint"') && body.includes('id="login-name-error"')
+        && body.includes("1 to 32 ASCII") && body.includes('name="next" value="/tags/cache"'),
+      `${res.status()}`);
+  }
   await page.fill("#login-name", "alice");
   await Promise.all([page.waitForURL(B + "/"), page.click(".login button")]);
   await page.waitForSelector(".account a[href='/my/posts.csv']");

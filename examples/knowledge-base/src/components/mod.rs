@@ -52,5 +52,7 @@ pub struct SearchView;
 hermet::template!(SearchView, "components/search.html");
 
 /// Client Island: puts the page to return to after login into the form.
-pub struct NextField;
+pub struct NextField {
+    pub value: String,
+}
 hermet::template!(NextField, "components/next_field.html");

@@ -1,18 +1,23 @@
 //! Sample login and logout. This is not real authentication (you only enter a name).
 //! Hermet creates the session (an unguessable ID in the cookie, the contents in KV; plan 7.3, D9).
 
-use hermet::{context, FormData, LocalUrl, Redirect, Reject, User};
+use hermet::{context, FormData, InvalidPage, LocalUrl, Redirect, Reject, User};
 
 use crate::session::{member_for, valid_name};
 
 /// `POST /login` (name, next, logout_others) → starts a session and returns 303 to the original page (next).
 /// next can be tampered with from outside, so only same-site paths are accepted.
 pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
-    let name = form.get("name").map(str::trim).filter(|n| valid_name(n)).ok_or(Reject::BadRequest)?;
-    let next = form
-        .get("next")
-        .and_then(LocalUrl::new)
-        .unwrap_or_else(|| LocalUrl::new("/members").expect("same-site path"));
+    let next_param = form.get("next").and_then(LocalUrl::new);
+    let raw_name = form.get("name").unwrap_or_default();
+    let name = raw_name.trim();
+    if !valid_name(name) {
+        return Err(Reject::Invalid(InvalidPage::in_layout(
+            crate::pages::login::LoginView::invalid(raw_name, next_param.as_ref()),
+            crate::components::layout,
+        )));
+    }
+    let next = next_param.unwrap_or_else(|| LocalUrl::new("/members").expect("same-site path"));
     // The administrator is recognised by the secret name, and gets a fixed user ID: the name is not written anywhere
     // (src/api/admin.rs)
     let is_admin = crate::api::admin::admin_name(&ctx).is_some_and(|admin| admin == name);

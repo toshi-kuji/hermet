@@ -1,7 +1,15 @@
 <h1>Log in</h1>
 <p>This is a demo. Enter a name to log in.</p>
-<form method="post" action="/login">
-  <label>Name <input type="text" name="name" required maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
+<form class="login" method="post" action="/login">
+  <label for="login-name">Name</label>
+  <input id="login-name" type="text" name="name" value="{name}" required maxlength="32" pattern="[A-Za-z0-9_\-]+" title="Use 1 to 32 ASCII letters, digits, hyphens (-), or underscores (_)." autocomplete="username" aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
+  <small id="login-name-hint">Use 1 to 32 ASCII letters, digits, hyphens (-), or underscores (_).</small>
+  {name_error}
   {next_field}
   <button type="submit">Log in</button>
 </form>
+<style>
+.login { display: grid; gap: 8px; max-width: 360px; }
+.login button { justify-self: start; }
+.login input[aria-invalid="true"] { border-color: #b3261e; border-width: 2px; }
+</style>

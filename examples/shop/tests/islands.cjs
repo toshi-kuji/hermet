@@ -32,6 +32,8 @@ const store = require("./store.cjs")(base, process.env.HERMET_DEV_MODE || build)
 const sequence = () => store.count("SELECT coalesce(max(seq), 0) AS n FROM recent_views");
 
 (async () => {
+  const badLogin = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded", "accept-encoding": "identity" }, body: "name=bad+name&next=%2Fproducts" });
+  const badLoginBody = await badLogin.text();
   const user = store.local ? `islands-${Date.now().toString(36)}` : "alice";
   const login = await fetch(base + "/login", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: `name=${user}&next=%2Fproducts` });
   const cookie = login.headers.get("set-cookie").split(";")[0];
@@ -64,6 +66,7 @@ const sequence = () => store.count("SELECT coalesce(max(seq), 0) AS n FROM recen
   const others = seen.filter((s) => !s.path.includes("/products/"));
   const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
   const checks = [
+    ["invalid login name: 422 with format guidance, preserved next, and no session cookie", badLogin.status === 422 && !badLogin.headers.get("set-cookie") && badLoginBody.includes('aria-invalid="true"') && badLoginBody.includes('id="login-name-error"') && badLoginBody.includes("1 to 32 ASCII") && badLoginBody.includes('name="next" value="/products"')],
     ["the product page, public and members-only: header, cart, recommend and recent once each, and nothing else", product.every((s) => s.status === 200 && same(s.patches, { header: 1, cart: 1, recommend: 1, recent: 1 }))],
     ["the product page: recent ran once per view (one row each)", product.every((s) => s.recentRows === 1)],
     ["other pages: recent did not run (no fragment, no row)", others.every((s) => !s.patches.recent && s.recentRows === 0)],
