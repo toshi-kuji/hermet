@@ -9,7 +9,8 @@
 //! Uses neither Wrangler nor Node.js; calls the Cloudflare REST API directly. The API shapes are the ones confirmed in the step 0 prototype.
 //! Both commands pass the same checks as `hermet check --deploy` before calling the API.
 //!
-//! Deploy steps: build -> (with [assets]) public directory check -> the account's queues are read, and a queue the
+//! Deploy steps: build -> (with [assets]) public directory check -> the token is checked with reads ([`access`]), and a
+//! token that cannot deploy the Worker, or a custom domain the Worker cannot have, stops here -> the account's queues are read, and a queue the
 //! mode names that is missing, or a queue the Worker receives from that the mode does not name, stops here -> public
 //! file upload -> the Worker is removed from the queues the mode declares as detached (concurrently) -> Worker upload
 //! (with it, Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> in
@@ -54,6 +55,7 @@ use hermet_build::{
 };
 
 use crate::{
+    access,
     api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
     manifest_check,
@@ -160,6 +162,8 @@ pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, hermet_vers
         };
         found.extend(tool);
         worker_build = path;
+        // Only where worker-build cannot add the target itself
+        found.extend(crate::wasm_target::missing(dir, true));
     } else {
         found.retain(|d| d.code != "deploy.build_command");
     }
@@ -626,9 +630,25 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let public = dir.join(PUBLIC_DIR);
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
-    // Always check queues. Only sites that may need a key have to list secrets before the upload.
-    // Check queue failures first when both reads run.
-    let (queue_res, keys_res) = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
+    // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
+    // The token's result comes first, as it explains the failures of the other reads; then the queues'.
+    let domains_json = (!me.domains().is_empty()).then(|| me.domains_json());
+    let (access_res, (queue_res, keys_res)) = std::thread::scope(|s| {
+        let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref()));
+        let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
+        (token.join().expect("token check thread panicked"), reads)
+    });
+    match access_res {
+        Ok(notes) => {
+            for note in &notes {
+                println!("Token: {note}");
+            }
+        }
+        Err((what, why)) => {
+            println!("Failed: {what} ({why}). {NOTHING_WRITTEN}");
+            return Ok(ExitCode::from(1));
+        }
+    }
     let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
@@ -774,7 +794,6 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Any custom domains removed by a succeeding `set_domains` call are surfaced even on partial failure, because a
     // retry will no longer see those removals.
     let domains = me.domains();
-    let domains_json = (!domains.is_empty()).then(|| me.domains_json());
     let post = apply_post_upload(&api, &script, &name, &schedules, &queue_plan.attach, domains_json.as_deref());
     if post.cron.is_ok() {
         done.push("cron triggers");
@@ -948,9 +967,6 @@ fn apply_post_upload(api: &Api, script: &str, name: &str, schedules: &str, attac
     })
 }
 
-/// The code of the API error for a Worker that does not exist (seen on Cloudflare 2026-12-13, for the list of its secrets).
-const NO_SUCH_WORKER: i64 = 10007;
-
 /// What a Worker has of session keys.
 pub(crate) enum SessionKeys {
     /// The Worker does not exist yet
@@ -963,7 +979,7 @@ pub(crate) enum SessionKeys {
 /// when the names could not be read: the caller must then write nothing that depends on them.
 pub(crate) fn session_keys(api: &Api, script: &str) -> Result<SessionKeys, String> {
     let reply = api.call("GET", &format!("{script}/secrets"), &[], Body::None)?;
-    if reply.codes().contains(&NO_SUCH_WORKER) {
+    if reply.codes().contains(&access::NO_SUCH_WORKER) {
         return Ok(SessionKeys::NoWorker);
     }
     if !reply.ok() {
@@ -1189,7 +1205,7 @@ fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
 fn fetch_queues_page(api: &Api, page: usize, per_page: usize) -> Result<(Vec<QueueAt>, Option<usize>), String> {
     let reply = api.call("GET", &format!("/queues?page={page}&per_page={per_page}"), &[], Body::None)?;
     if !reply.ok() {
-        return Err(reply.describe());
+        return Err(access::described(&reply, "Queues: Edit, or Workers Scripts: Edit"));
     }
     let Some(Json::Arr(items)) = reply.result() else {
         return Err("Cloudflare's answer about the queues was not a list".to_string());
@@ -1337,6 +1353,21 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     Ok(plan)
 }
 
+/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: what to tell about it.
+/// `Err`: what stops the deploy, and why.
+///
+/// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
+/// what would stop that step stops the deploy before the upload. The step plans them again: a name can be taken in between.
+fn check_access(api: &Api, me: &Resolved, script: &str, name: &str, origins: Option<&str>) -> Result<Vec<String>, (&'static str, String)> {
+    let worker = access::worker(api, name).map_err(|why| ("token", why))?;
+    let Some(origins) = origins else { return Ok(Vec::new()) };
+    let added = match worker {
+        access::Worker::Exists => plan_domains(api, script, name, origins).map_err(|why| ("custom domains", why))?.added,
+        access::Worker::New | access::Worker::Unknown => me.domains(),
+    };
+    Ok(access::zones(api, &added))
+}
+
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
 /// The separate, best-effort list of secrets in the final report is still useful on every site.
 fn preflight(api: &Api, me: &Resolved, name: &str, session_script: Option<&str>) -> (Result<QueuePlan, String>, Result<Option<SessionKeys>, String>) {
@@ -1357,9 +1388,43 @@ fn preflight(api: &Api, me: &Resolved, name: &str, session_script: Option<&str>)
 /// the answer to the first call is not what permits the write.
 /// A domain of the Worker's own that the plan marks as changed stops the deploy before the list is sent (see below).
 fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
+    let DomainPlan { own_unmarked, removed, .. } = plan_domains(api, script, name, origins)?;
+    // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
+    // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
+    // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
+    // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
+    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
+    match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
+        reply if reply.ok() => {}
+        reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
+            let (are, their) = if own_unmarked.len() == 1 { ("is", "its") } else { ("are", "their") };
+            return Err(format!(
+                "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
+                reply.describe(),
+                own_unmarked.join(", ")
+            ));
+        }
+        reply => return Err(access::described(&reply, DOMAINS_PERMISSION)),
+    }
+    Ok(removed)
+}
+
+/// What a deploy does to the Worker's custom domains.
+struct DomainPlan {
+    added: Vec<String>,
+    /// The Worker's own domains that the plan marks neither as changed nor as unchanged
+    own_unmarked: Vec<String>,
+    removed: Vec<String>,
+}
+
+const DOMAINS_PERMISSION: &str = "Workers Scripts: Edit on the account, and Workers Routes: Edit on the zone of each domain that is added or removed";
+
+/// The first half of [`set_domains`], which writes nothing: asks Cloudflare for the plan, and stops where the list
+/// cannot be sent.
+fn plan_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<DomainPlan, String> {
     let sent = |r: Result<Reply, String>| match r {
         Ok(reply) if reply.ok() => Ok(reply),
-        Ok(reply) => Err(reply.describe()),
+        Ok(reply) => Err(access::described(&reply, DOMAINS_PERMISSION)),
         Err(e) => Err(e),
     };
     let plan = sent(api.call("POST", &format!("{script}/domains/changeset?replace_state=true"), &[], Body::Json(origins)))?;
@@ -1413,24 +1478,8 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             own_changed.join(", ")
         ));
     }
-    // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
-    // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
-    // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
-    // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
-    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
-        reply if reply.ok() => {}
-        reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
-            let (are, their) = if own_unmarked.len() == 1 { ("is", "its") } else { ("are", "their") };
-            return Err(format!(
-                "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
-                reply.describe(),
-                own_unmarked.join(", ")
-            ));
-        }
-        reply => return Err(reply.describe()),
-    }
-    Ok(listed("removed").into_iter().map(host).collect())
+    let hosts = |key: &str| listed(key).into_iter().map(host).collect();
+    Ok(DomainPlan { added: hosts("added"), removed: hosts("removed"), own_unmarked })
 }
 
 /// Fetches the account subdomain (only when `workers_dev` is true) and the Worker's secret names concurrently.
@@ -2364,6 +2413,84 @@ mod tests {
             .join(",")
     }
 
+    /// The check of the token: which answers stop a deploy, which are only said, and which are not known.
+    #[test]
+    fn a_token_is_stopped_only_for_what_its_own_deploy_would_meet() {
+        type Answer = (u16, &'static str);
+        const OK: Answer = (200, r#"{"success":true,"errors":[],"result":{}}"#);
+        const REFUSED: Answer = (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#);
+        const INVALID: Answer = (401, r#"{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}],"result":null}"#);
+        const NONE: Answer = (404, r#"{"success":false,"errors":[{"code":10007,"message":"no such Worker"}],"result":null}"#);
+        const ACTIVE: Answer = (200, r#"{"success":true,"errors":[],"result":{"status":"active"}}"#);
+        const EXPIRED: Answer = (200, r#"{"success":true,"errors":[],"result":{"status":"expired"}}"#);
+        const MALFORMED: Answer = (400, r#"{"success":false,"errors":[{"code":6003,"message":"Invalid request headers"}],"result":null}"#);
+        const BUSY: Answer = (500, r#"{"success":false,"errors":[{"code":10000,"message":"internal"}],"result":null}"#);
+        const CHALLENGE: Answer = (403, "<html>");
+        // The Worker's setting, the user's token, the account's token, the list of accounts -> what is concluded
+        let check_with = |worker: Answer, user: Answer, account: Answer, accounts: Answer| {
+            let server = MockServer::start(move |method, path| {
+                assert_eq!(method, "GET", "the check only reads");
+                let (status, body) = match path.as_str() {
+                    "/accounts/acc/workers/scripts/app/subdomain" => worker,
+                    "/user/tokens/verify" => user,
+                    "/accounts/acc/tokens/verify" => account,
+                    "/accounts" => accounts,
+                    other => panic!("{other}"),
+                };
+                (status, body.to_string())
+            });
+            access::worker(&Api::for_test(server.base.clone(), "acc", "tok"), "app")
+        };
+        let check = |worker, user, account| check_with(worker, user, account, INVALID);
+        // A token of another account than the one the deploy goes to: it is valid, and the account is what to look at
+        assert!(check_with(REFUSED, INVALID, INVALID, OK).unwrap_err().starts_with("it cannot use the Worker app in the account acc ("));
+        assert_eq!(check(OK, INVALID, INVALID), Ok(access::Worker::Exists));
+        assert_eq!(check(NONE, INVALID, INVALID), Ok(access::Worker::New));
+        // Not the token's failure, or not known to be: the deploy goes on as before
+        for (worker, user, account) in [(BUSY, INVALID, INVALID), (CHALLENGE, INVALID, INVALID), (MALFORMED, ACTIVE, INVALID), (MALFORMED, BUSY, INVALID)] {
+            assert_eq!(check(worker, user, account), Ok(access::Worker::Unknown), "{worker:?}");
+        }
+        // A token that is active, of a user or of the account, or that could not be asked about: its permissions
+        for (user, account) in [(ACTIVE, INVALID), (INVALID, ACTIVE), (BUSY, BUSY)] {
+            let why = check(REFUSED, user, account).unwrap_err();
+            assert!(why.starts_with("it cannot use the Worker app in the account acc (HTTP 403: Authentication error (10000))") && why.contains("Workers Scripts: Edit"), "{why}");
+        }
+        for worker in [REFUSED, INVALID, MALFORMED] {
+            assert!(check(worker, INVALID, REFUSED).unwrap_err().starts_with("Cloudflare does not accept the token ("), "{worker:?}");
+        }
+        assert!(check(REFUSED, EXPIRED, INVALID).unwrap_err().starts_with("the token is expired, not active ("));
+    }
+
+    /// The zones of the domains a deploy adds: found by name from the longest, asked once each, and never a failure.
+    #[test]
+    fn a_zone_the_token_may_not_change_is_named() {
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let shared = std::sync::Arc::clone(&log);
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            shared.lock().unwrap().push(path.clone());
+            let zone = |name: &str, id: &str| (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"{id}"}}]}}"#));
+            match path.as_str() {
+                "/zones?name=good.example&account.id=acc" => zone("good.example", "z1"),
+                "/zones?name=closed.example&account.id=acc" => zone("closed.example", "z2"),
+                "/zones/z1/workers/routes" => (200, r#"{"success":true,"errors":[],"result":[]}"#.to_string()),
+                "/zones/z2/workers/routes" => (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#.to_string()),
+                p if p.starts_with("/zones?name=") => (200, r#"{"success":true,"errors":[],"result":[]}"#.to_string()),
+                other => panic!("{other}"),
+            }
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let hosts = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(access::zones(&api, &hosts(&["good.example", "a.b.good.example"])).is_empty());
+        let asked = log.lock().unwrap().clone();
+        assert_eq!(asked.iter().filter(|p| p.contains("name=good.example&")).count(), 1, "{asked:?}");
+        assert_eq!(asked.iter().filter(|p| p.ends_with("/z1/workers/routes")).count(), 1, "{asked:?}");
+        let lines = access::zones(&api, &hosts(&["www.closed.example", "closed.example", "hidden.example"]));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("the token cannot read the Workers routes of the zone closed.example") && lines[0].contains("Workers Routes: Edit"), "{lines:?}");
+        assert!(lines[1].starts_with("the token does not show the zone of hidden.example"), "{lines:?}");
+    }
+
     #[test]
     fn preflight_runs_plan_queues_and_session_keys_in_parallel_and_preserves_error_precedence() {
         use std::sync::Arc;
@@ -2414,7 +2541,7 @@ mod tests {
                 Ok(_) => panic!("expected failure"),
             },
         };
-        assert!(first_err.contains("Failed: queues (HTTP 403: queues refused (10000))"), "{first_err}");
+        assert!(first_err.contains("Failed: queues (HTTP 403: queues refused (10000). This takes the token permission Queues: Edit"), "{first_err}");
         assert!(keys_res.err().unwrap().contains("secrets boom"));
 
         // The same site without sessions still checks queues, but a failed secret lookup cannot block it.

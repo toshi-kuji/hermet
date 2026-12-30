@@ -8,6 +8,8 @@
 //! modules, the names and sizes of the text variables of `cloudflare.rs`), never text of the answer and never the value
 //! of a secret. So it is shown also for a request that carried a secret, whose answer is not shown at all.
 
+/// The code for a token without the permission a call takes.
+pub(crate) const REFUSED: i64 = crate::access::REFUSED;
 /// The code for a Worker whose top-level code failed when Cloudflare loaded it to check the upload: an error thrown
 /// there, more than 1 second of CPU time, or more than 128 MB of memory, as Cloudflare names them ("Validation Errors").
 pub(crate) const STARTUP_FAILED: i64 = 10021;
@@ -45,6 +47,7 @@ pub(crate) fn upload(codes: &[i64], sent: &Upload) -> Vec<String> {
     let mut lines = Vec::new();
     for code in unique(codes) {
         let line = match code {
+            REFUSED => format!("the token may not upload the Worker {}. This takes the permission Workers Scripts: Edit on the account (a token that may only read passes the check before the upload). A token for chosen Workers only cannot make a new Worker", sent.worker),
             STARTUP_FAILED => "Cloudflare loads the Worker to check an upload, and the code that runs as its modules are loaded (before any request) failed. Cloudflare names three causes: an error thrown there, more than 1 second of CPU time, and more than 128 MB of memory. Change what the Worker does when it is loaded, then deploy again".to_string(),
             TOO_LARGE => {
                 let total: usize = sent.modules.iter().map(|(_, size)| size).sum();
@@ -121,6 +124,7 @@ mod tests {
     #[test]
     fn each_code_hermet_knows_is_explained() {
         let s = sent();
+        assert!(upload(&[REFUSED], &s)[0].contains("may not upload the Worker my-site. This takes the permission Workers Scripts: Edit"));
         assert!(upload(&[STARTUP_FAILED], &s)[0].starts_with("code 10021: Cloudflare loads the Worker to check an upload"));
         assert!(upload(&[TOO_LARGE], &s)[0].contains("The modules of this upload came to 72.0 MiB, the largest index_bg.wasm (70.0 MiB)"));
         assert!(upload(&[BUSY], &s)[0].contains("changing the Worker my-site") && upload(&[BUSY], &s)[0].ends_with("Run the same command again once that has finished"));
@@ -154,7 +158,7 @@ mod tests {
     fn other_codes_and_repeats() {
         let s = sent();
         // Codes Hermet does not explain: nothing; a code that comes twice: once; several: in their order
-        assert!(upload(&[10013, 10000, 100402], &s).is_empty());
+        assert!(upload(&[10013, 100402], &s).is_empty());
         assert!(secret(&[STARTUP_FAILED, TOO_LARGE, 10007], "w", "x").is_empty());
         assert_eq!(upload(&[BUSY, BUSY], &s).len(), 1);
         let both = upload(&[TOO_MANY_VALUES, 9999, VALUE_TOO_LARGE], &s);

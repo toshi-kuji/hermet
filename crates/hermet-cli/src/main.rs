@@ -17,6 +17,7 @@
 //!
 //! Exit codes: 0 means no problems, 1 means problems found, 2 means bad arguments, unreadable files, and the like.
 
+mod access;
 mod agents;
 mod api;
 mod assets;
@@ -36,6 +37,7 @@ mod record;
 mod site_version;
 mod token;
 mod update;
+mod wasm_target;
 mod worker_build;
 mod workerd;
 
@@ -194,12 +196,16 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     // A site that is not configured in cloudflare.rs alone is not checked any further: its configuration would be a guess
     let files = target::diagnose_config_files(&dir);
     // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
-    let (found, evaluated) = if files.is_empty() {
+    let (mut found, evaluated) = if files.is_empty() {
         let (found, resolved) = gather_rust(&dir, env.as_deref(), deploy, true, true);
         (found, resolved.is_some())
     } else {
         (files, false)
     };
+    // --full on a Rust without the Worker's target: said here, in place of cargo's errors
+    let no_target = if full && evaluated { wasm_target::missing(&dir, false) } else { None };
+    let builds = full && no_target.is_none();
+    found.extend(no_target);
     let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = found.len() - errors;
 
@@ -209,7 +215,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     // above found problems, so that one run lists both. Not when the configuration could not be read: the build would
     // stop at the build script and say that again
     let mut cargo_ok = None;
-    if full && (errors == 0 || evaluated) {
+    if builds && (errors == 0 || evaluated) {
         if !json && errors > 0 {
             print_text(&found);
             println!("Problems so far: {errors}. Building the site's code as well (cargo build)");
@@ -239,6 +245,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             (0, _) => println!("No problems{target}. Warnings: {warnings}"),
             (_, Some(true)) => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build found nothing more"),
             (_, Some(false)) => println!("Problems: {errors}, warnings: {warnings}{target}, and cargo build failed (its output is above)"),
+            (_, None) if full && !builds => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build was not run: the target it builds for is not installed"),
             (_, None) if full => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build was not run: the configuration could not be read, and it would stop for the same reason"),
             _ => println!("Problems: {errors}, warnings: {warnings}{target}"),
         }
