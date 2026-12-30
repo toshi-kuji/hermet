@@ -5,7 +5,7 @@
 //  - the Server Islands demo mounts an empty polite status region ([data-status])
 //  - clicking a play button transitions aria-label through Pause, Resume, Pause, and "Play <demo> again" and announces loading/completion
 //  - clicking visitor buttons announces loading/completion, refreshes on repeat clicks, and cancels stale timers on rapid switches
-//  - omitting data-label on [data-play] falls back to "demo" rather than "undefined"
+//  - another demo's button names that demo while it plays and while it is paused
 //  - under normal motion, scrolling a demo into view auto-plays silently and transitions through Pause, Resume, and Play again
 //  - island arrival bars show expected visible fill ratios at rest, keep the 8px dot when waiting, and settle after playback
 // Exits with status 1 if a check fails.
@@ -33,7 +33,6 @@ const readButtons = (page) =>
   page.evaluate(() =>
     Array.from(document.querySelectorAll("x-stage [data-play]")).map((btn) => ({
       state: btn.dataset.state,
-      label: btn.dataset.label ?? null,
       ariaLabel: btn.getAttribute("aria-label"),
     })),
   );
@@ -85,7 +84,6 @@ const readBars = (page) =>
           initial.length === EXPECTED_DEMOS.length &&
             initial.every((b, i) =>
               b.state === "idle" &&
-              b.label === EXPECTED_DEMOS[i] &&
               b.ariaLabel === `Play ${EXPECTED_DEMOS[i]}`,
             ),
           initial,
@@ -319,20 +317,19 @@ const readBars = (page) =>
           guestDone,
         );
 
-        // Fallback when data-label is omitted on [data-play]
+        // Each button has the labels of its own demo
         await page.locator("#rust x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-terminal"));
         await page.waitForFunction(() => document.querySelector("#rust x-terminal")?.dataset.ready === "1");
         const terminalPlay = page.locator("#rust x-stage [data-play]");
-        await terminalPlay.evaluate((b) => b.removeAttribute("data-label"));
         await terminalPlay.click();
-        const fallbackPlaying = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
+        const playing = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
         await terminalPlay.click();
-        const fallbackPaused = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
+        const paused = await terminalPlay.evaluate((b) => b.getAttribute("aria-label"));
         check(
-          "reduced-motion /: missing data-label falls back to 'demo' without 'undefined'",
-          fallbackPlaying === "Pause demo" && fallbackPaused === "Resume demo",
-          { fallbackPlaying, fallbackPaused },
+          "reduced-motion /: the CLI workflow button names its own demo",
+          playing === "Pause CLI workflow demo" && paused === "Resume CLI workflow demo",
+          { playing, paused },
         );
 
         check("reduced-motion /: raised no error", errors.length === 0, errors);

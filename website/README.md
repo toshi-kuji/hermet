@@ -115,7 +115,7 @@ guide are in English only so far, and they have no URL in Japanese. The parts ar
 contents, search and page links, the Copy button, the controls of the demos) have their words in both languages.
 
 - **Words in Rust** are written with `lang.pick("English", "日本語")`, where `lang` is `ctx.locale()`. A Client Island
-  that writes words itself chooses them by `<html lang>`, which `{hermet:lang}` writes.
+  has no words of its own: the ones its script writes are in `data-*` attributes, filled from Rust in the same way.
 - **Links between pages** in shared parts are made with `lang.link("/path")`: the Japanese page where there is one, else
   the English page. The header links to the same page in the other language when there is
   one.

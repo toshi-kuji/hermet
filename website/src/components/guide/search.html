@@ -1,4 +1,4 @@
-<x-guide-search hidden>
+<x-guide-search hidden data-none="{none}" data-found-one="{found_one}" data-found="{found}">
   <button class="open" type="button" aria-label="{search}" aria-haspopup="dialog">
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
   </button>
@@ -20,13 +20,8 @@
 .open:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 </style>
 <script type="module" for="x-guide-search">
-const WORDS = document.documentElement.lang === "ja" ? {
-  none: (query) => `「${query}」に一致するページはありません。`,
-  found: (n, query) => `「${query}」の検索結果: ${n}件`,
-} : {
-  none: (query) => `No pages match "${query}".`,
-  found: (n, query) => `${n} ${n === 1 ? "result" : "results"} for "${query}".`,
-};
+// A word with a value in it has the value's name in braces: "Hi, {name}"
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 customElements.define("x-guide-search", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.ready) return;
@@ -38,7 +33,7 @@ customElements.define("x-guide-search", class extends HTMLElement {
       const raw = input.value.trim();
       const query = raw.toLowerCase();
       const matches = query ? chapters.filter(a => a.textContent.toLowerCase().includes(query)).slice(0, 8) : [];
-      const noMatch = WORDS.none(raw);
+      const noMatch = fill(this.dataset.none, { query: raw });
       list.replaceChildren();
       list.hidden = !matches.length;
       empty.hidden = !query || matches.length > 0;
@@ -46,7 +41,7 @@ customElements.define("x-guide-search", class extends HTMLElement {
       status.textContent = !query
         ? ""
         : matches.length
-          ? WORDS.found(matches.length, raw)
+          ? fill(matches.length === 1 ? this.dataset.foundOne : this.dataset.found, { n: matches.length, query: raw })
           : noMatch;
       for (const chapter of matches) {
         const li = document.createElement("li"), link = document.createElement("a");

@@ -2,12 +2,9 @@
 // <x-code> (written around each code sample of the guide): adds a "Copy" button that copies the sample's text and
 // makes horizontally overflowing samples focusable by keyboard. Without JS the sample is shown as it is, with no
 // button. Where the clipboard cannot be written, the text is selected instead.
-// The words follow <html lang>.
-const WORDS = document.documentElement.lang === "ja" ? {
-  copy: "コピー", copied: "コピーしました", selected: "選択しました", sample: (name) => name ? `${name}のコード例` : "コード例",
-} : {
-  copy: "Copy", copied: "Copied", selected: "Selected", sample: (name) => name ? `${name} code sample` : "Code sample",
-};
+// The words are in the data attributes of the chapter around it (pages/guide/chapter.html).
+// A word with a value in it has the value's name in braces: "Hi, {name}"
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const instances = new Set();
 const pending = new Set();
 const byPre = new WeakMap();
@@ -89,14 +86,15 @@ class XCode extends HTMLElement {
   connectedCallback() {
     const pre = this.querySelector("pre");
     if (!pre) return;
+    const words = this.closest("[data-copy]").dataset;
     if (!this.dataset.ready) {
       this.dataset.ready = "1";
       const button = document.createElement("button");
       button.type = "button";
-      button.setAttribute("aria-label", WORDS.copy);
+      button.setAttribute("aria-label", words.copy);
       const buttonText = document.createElement("span");
       buttonText.setAttribute("aria-hidden", "true");
-      buttonText.textContent = WORDS.copy;
+      buttonText.textContent = words.copy;
       button.append(buttonText);
       const status = document.createElement("span");
       status.className = "sr";
@@ -122,7 +120,7 @@ class XCode extends HTMLElement {
           status.textContent = text;
         }
         timer = setTimeout(() => {
-          buttonText.textContent = WORDS.copy;
+          buttonText.textContent = words.copy;
           clearTimeout(announce);
           announce = 0;
           status.textContent = "";
@@ -134,16 +132,17 @@ class XCode extends HTMLElement {
         const selection = getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
-        say(WORDS.selected);
+        say(words.selected);
       };
       button.addEventListener("click", () => {
-        try { navigator.clipboard.writeText(pre.textContent).then(() => say(WORDS.copied), select); } catch { select(); }
+        try { navigator.clipboard.writeText(pre.textContent).then(() => say(words.copied), select); } catch { select(); }
       });
       this.append(button, status);
     }
     const file = this.querySelector(".doc-file")?.textContent?.trim();
     const lang = pre.dataset.lang?.trim();
-    const label = WORDS.sample(file || lang);
+    const name = file || lang;
+    const label = name ? fill(words.sampleOf, { name }) : words.sample;
     if (this.#pre && this.#pre !== pre) {
       observer?.unobserve(this.#pre);
       byPre.delete(this.#pre);

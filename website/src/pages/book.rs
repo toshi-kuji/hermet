@@ -362,9 +362,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         skip: tr("Skip to content", "本文へ"),
         dark: hermet::static_url!("img/hermet-logo-dark.webp"),
         light: hermet::static_url!("img/hermet-logo-light.webp"),
-        theme: Markup::of(&ThemeToggle {
-            label: tr("Switch theme", "テーマを切り替える"),
-        }),
+        theme: ThemeToggle::markup(p.locale()),
         preload: FontPreload::markup(),
         cover_preload: if cover {
             Markup::of(&CoverPreload {

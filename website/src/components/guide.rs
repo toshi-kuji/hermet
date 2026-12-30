@@ -9,12 +9,21 @@ use crate::manifest::Lang;
 pub struct Search {
     search: &'static str,
     close: &'static str,
+    none: &'static str,
+    found_one: &'static str,
+    found: &'static str,
 }
 hermet::template!(Search, "components/guide/search.html");
 
 impl Search {
     pub fn new(lang: Lang) -> Self {
-        Self { search: lang.pick("Search the guide", "ガイドを検索"), close: lang.pick("Close", "閉じる") }
+        Self {
+            search: lang.pick("Search the guide", "章のタイトルを検索"),
+            close: lang.pick("Close", "閉じる"),
+            none: lang.pick("No pages match \"{query}\".", "「{query}」に一致する章はありません。"),
+            found_one: lang.pick("1 result for \"{query}\".", "「{query}」の検索結果: 1件"),
+            found: lang.pick("{n} results for \"{query}\".", "「{query}」の検索結果: {n}件"),
+        }
     }
 }
 

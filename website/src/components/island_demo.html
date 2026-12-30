@@ -1,5 +1,6 @@
 <x-stage class="demo">
-  <x-island-demo class="demo-inner">
+  <x-island-demo class="demo-inner" data-hello="{hello_name}" data-cart="{cart_name}" data-guest-cart="{guest_cart}" data-items="{items}" data-login="{login}"
+    data-waiting="{waiting}" data-loading="{loading}" data-start="{start}" data-done="{done}">
     <div class="demo-bar">
       <div class="hm-segment" role="group" aria-label="{view_as}">
         <span class="hm-segment__label">{view_as}</span>
@@ -82,23 +83,10 @@
 // <x-island-demo>: a reproduction of a page whose Server Islands arrive after the shared HTML. The shared HTML is
 // there at once; each island is filled in after its delay, and the bar beside it shows when. Choosing another
 // visitor plays it again: the shared HTML stays as it is and only the islands change.
-// The words follow <html lang>; the ones shown before the script runs come from IslandDemo::new (components/mod.rs)
-const WORDS = document.documentElement.lang === "ja" ? {
-  guest: "ゲスト", member: "会員", guestCart: "ゲストのカート", login: "ログイン", waiting: "待機中", loading: "読み込み中…",
-  hello: (name) => `${name}さん、こんにちは`, cart: (name) => `${name}さんのカート`, items: (n) => `商品${n}点`,
-  start: (who) => `Server Islandsを読み込んでいます（${who}として表示）。`,
-  done: (who, header, cart, n) => `読み込みが完了しました（${who}として表示）: ${header}、${cart}（${n}点）。`,
-} : {
-  guest: "Guest", member: "Member", guestCart: "Guest cart", login: "Log in", waiting: "waiting", loading: "Loading…",
-  hello: (name) => `Hi, ${name}`, cart: (name) => `${name}'s cart`, items: (n) => `In your cart: ${n} items`,
-  start: (who) => `Loading Server Islands for ${who}.`,
-  done: (who, header, cart, n) => `${who} loaded: ${header}, ${cart} (${n} items).`,
-};
-const PEOPLE = {
-  guest:  { label: WORDS.guest,  header: null,                cart: [WORDS.guestCart, 0] },
-  member: { label: WORDS.member, header: WORDS.hello("mika"), cart: [WORDS.cart("mika"), 2] },
-  vip:    { label: "VIP",        header: WORDS.hello("ren"),  cart: [WORDS.cart("ren"), 5] },
-};
+// Every word comes from IslandDemo::new (components/mod.rs), in the data attributes of the element
+// A word with a value in it has the value's name in braces: "Hi, {name}"
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+const PEOPLE = { guest: { name: null, items: 0 }, member: { name: "mika", items: 2 }, vip: { name: "ren", items: 5 } };
 const DELAYS = { header: 400, cart: 900 };
 const el = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
 const shift = (pct) => "translateX(calc(max(var(--space-8), " + pct + "%) - 100%))";
@@ -156,11 +144,22 @@ customElements.define("x-island-demo", class extends HTMLElement {
     }
   }
 
+  // What the islands show to the visitor chosen: `who` is the word on their button
+  visitor() {
+    const { name, items } = PEOPLE[this.person], words = this.dataset;
+    return {
+      who: this.querySelector('[data-as="' + this.person + '"]').textContent,
+      header: name && fill(words.hello, { name }),
+      cart: name ? fill(words.cart, { name }) : words.guestCart,
+      n: items,
+    };
+  }
+
   content(name) {
-    const who = PEOPLE[this.person];
-    if (name === "cart") return [el("strong", who.cart[0]), el("span", WORDS.items(who.cart[1]))];
-    if (who.header) return [el("span", who.header)];
-    const login = el("a", WORDS.login);
+    const { header, cart, n } = this.visitor();
+    if (name === "cart") return [el("strong", cart), el("span", fill(this.dataset.items, { n }))];
+    if (header) return [el("span", header)];
+    const login = el("a", this.dataset.login);
     login.setAttribute("href", "#cache");
     return [login];
   }
@@ -168,21 +167,21 @@ customElements.define("x-island-demo", class extends HTMLElement {
   // ms is null while the island is on its way
   row(name, ms) {
     const { time, bar } = this.islands[name];
-    time.textContent = ms === null ? WORDS.waiting : ms + " ms";
+    time.textContent = ms === null ? this.dataset.waiting : ms + " ms";
     bar.style.transform = shift(ms === null ? 0 : Math.min(100, ms / 10));
   }
 
   script({ auto = false } = {}) {
-    const who = PEOPLE[this.person];
+    const visitor = this.visitor();
     if (auto) this.#clearStatus();
-    else this.#say(WORDS.start(who.label));
+    else this.#say(fill(this.dataset.start, visitor));
     const names = Object.keys(DELAYS);
     const pending = new Set(names);
     for (const name of names) {
       const { slot, body } = this.islands[name];
       slot.dataset.state = "loading";
       slot.removeAttribute("data-new");
-      body.replaceChildren(el("span", WORDS.loading));
+      body.replaceChildren(el("span", this.dataset.loading));
       this.row(name, null);
     }
     return {
@@ -195,7 +194,7 @@ customElements.define("x-island-demo", class extends HTMLElement {
         slot.setAttribute("data-new", "");
         this.row(name, Math.round(t));
         if (!auto && name === "cart") {
-          this.#say(WORDS.done(who.label, who.header ?? WORDS.login, who.cart[0], who.cart[1]));
+          this.#say(fill(this.dataset.done, { ...visitor, header: visitor.header ?? this.dataset.login }));
         }
       }]),
       // the bars of the islands still on their way grow with the clock

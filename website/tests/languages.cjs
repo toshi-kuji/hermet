@@ -26,6 +26,9 @@ const japanese = (url) => (url === "/" ? "/ja" : "/ja" + url);
 const english = (url) => url.slice(3) || "/";
 const all = (html, pattern) => Array.from(html.matchAll(pattern), (match) => match[1]);
 
+// Published in both languages: a page that loses its Japanese version fails here, and is not taken for one in English only
+for (const url of ["/", "/guide", "/faq", "/security"]) assert.ok(pages.has(url) && pages.has(japanese(url)), `${url}: in both languages`);
+
 let checked = 0, both = 0;
 for (const [url, html] of pages) {
   if (isBook(url)) continue;

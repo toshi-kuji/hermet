@@ -47,7 +47,7 @@ impl SiteHeader {
             language: Markup::each(other.map(|href| LanguageLink { href, code: language.0, name: language.1 })),
             logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
             logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
-            theme_toggle: Markup::of(&ThemeToggle { label: lang.pick("Switch theme", "テーマを切り替える") }),
+            theme_toggle: ThemeToggle::markup(lang),
             home_url: lang.link("/"),
             skip: lang.pick("Skip to main content", "本文へスキップ"),
             nav_label: lang.pick("Site", "サイトメニュー"),
@@ -83,23 +83,43 @@ impl FontPreload {
 
 /// The one control of a demo: play, pause, resume. `<x-stage>` drives it.
 pub struct PlayButton {
-    demo: &'static str,
     play: String,
+    pause: String,
+    resume: String,
+    again: String,
 }
 hermet::template!(PlayButton, "components/play_button.html");
 
 impl PlayButton {
-    /// `demo` names the demo in `lang`. `stage.html` writes the label again with the same words when the state changes.
+    /// `demo` names the demo in `lang`. `stage.html` changes the label with the state.
     pub fn new(lang: Lang, demo: &'static str) -> Self {
-        Self { demo, play: lang.pick(format!("Play {demo}"), format!("{demo}を再生")) }
+        Self {
+            play: lang.pick(format!("Play {demo}"), format!("{demo}を再生")),
+            pause: lang.pick(format!("Pause {demo}"), format!("{demo}を一時停止")),
+            resume: lang.pick(format!("Resume {demo}"), format!("{demo}を再開")),
+            again: lang.pick(format!("Play {demo} again"), format!("{demo}をもう一度再生")),
+        }
     }
 }
 
 /// The light and dark switch in the header.
 pub struct ThemeToggle {
-    pub label: &'static str,
+    label: &'static str,
+    light: &'static str,
+    dark: &'static str,
 }
 hermet::template!(ThemeToggle, "components/theme_toggle.html");
+
+impl ThemeToggle {
+    /// `label` is the name of the button before the script runs. The script names the theme it switches to.
+    pub fn markup(lang: Lang) -> Markup {
+        Markup::of(&ThemeToggle {
+            label: lang.pick("Switch theme", "テーマを切り替える"),
+            light: lang.pick("Switch to light theme", "ライトテーマに切り替える"),
+            dark: lang.pick("Switch to dark theme", "ダークテーマに切り替える"),
+        })
+    }
+}
 
 /// 01: a page whose Server Islands arrive after the shared HTML (a reproduction in the browser).
 pub struct IslandDemo {
@@ -119,6 +139,16 @@ pub struct IslandDemo {
     timeline: &'static str,
     row_header: &'static str,
     row_cart: &'static str,
+    // What the script writes: a value goes where its name is in braces
+    hello_name: &'static str,
+    cart_name: &'static str,
+    guest_cart: &'static str,
+    items: &'static str,
+    login: &'static str,
+    waiting: &'static str,
+    loading: &'static str,
+    start: &'static str,
+    done: &'static str,
 }
 hermet::template!(IslandDemo, "components/island_demo.html");
 
@@ -148,6 +178,15 @@ impl IslandDemo {
             timeline: lang.pick("When each part of the response arrived", "レスポンスの各部分が届くまでの時間"),
             row_header: lang.pick("Island: header", "Island: ヘッダー"),
             row_cart: lang.pick("Island: cart", "Island: カート"),
+            hello_name: lang.pick("Hi, {name}", "{name}さん、こんにちは"),
+            cart_name: lang.pick("{name}'s cart", "{name}さんのカート"),
+            guest_cart: lang.pick("Guest cart", "ゲストのカート"),
+            items: lang.pick("In your cart: {n} items", "商品{n}点"),
+            login: lang.pick("Log in", "ログイン"),
+            waiting: lang.pick("waiting", "待機中"),
+            loading: lang.pick("Loading…", "読み込み中…"),
+            start: lang.pick("Loading Server Islands for {who}.", "Server Islandsを読み込んでいます（{who}として表示）。"),
+            done: lang.pick("{who} loaded: {header}, {cart} ({n} items).", "読み込みが完了しました（{who}として表示）: {header}、{cart}（{n}点）。"),
         }
     }
 }
@@ -200,6 +239,8 @@ impl CodeCheck {
 pub struct StartCommands {
     commands: &'static str,
     copy: &'static str,
+    copied: &'static str,
+    selected: &'static str,
 }
 hermet::template!(StartCommands, "components/start_commands.html");
 
@@ -208,6 +249,8 @@ impl StartCommands {
         Self {
             commands: lang.pick("Getting started commands", "最初に実行するコマンド"),
             copy: lang.pick("Copy", "コピー"),
+            copied: lang.pick("Copied", "コピーしました"),
+            selected: lang.pick("Selected", "選択しました"),
         }
     }
 }
