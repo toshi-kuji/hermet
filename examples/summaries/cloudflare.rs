@@ -35,7 +35,7 @@ fn worker(name: &str, posts: bindings::D1Binding) -> Worker {
         .env(BRAKE, bindings::rate_limit().namespace("1013").simple(5, 60))
         .triggers([
             // 3 deliveries at most (the first and 2 retries), a minute apart: a model that is out of capacity is asked
-            // again later, and not at once. Then the message moves to the dead letter queue
+            // again later, and not at once. The minute is also how long an attempt holds a post (src/claim.rs). Then the message moves to the dead letter queue
             triggers::queue(SUMMARIZE).name(JOBS_QUEUE).max_retries(2).retry_delay(60).dead_letter_queue(DEAD_QUEUE),
             triggers::queue(GIVEN_UP).name(DEAD_QUEUE),
         ])

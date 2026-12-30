@@ -112,26 +112,51 @@ pub async fn add(ctx: hermet::context::Form, form: hermet::FormData) -> Result<h
     Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
 }
 
+/// The post as one attempt took it
 #[cfg(target_arch = "wasm32")]
 #[derive(Deserialize)]
-struct Text {
+struct Taken {
     text: String,
+    asked: u32,
 }
 
-/// The consumer of the queue (`SUMMARIZE`): asks the model for the summary and saves it. An error of the model (`?`) has
-/// Cloudflare deliver the message again; after the consumer's retries are used up it moves to the dead letter queue,
-/// where `give_up` receives it.
+/// The consumer of the queue (`SUMMARIZE`): asks the model for the summary and saves it. An error has Cloudflare deliver
+/// the message again; after the consumer's retries are used up it moves to the dead letter queue, where `give_up`
+/// receives it.
+///
+/// Cloudflare can deliver a message more than once, also while the first delivery is still at work, and a second call
+/// would be billed too. So one attempt at a time holds the post (`claim`).
 #[cfg(target_arch = "wasm32")]
 pub async fn summarize(ctx: hermet::context::Queue, post: Post) -> Result<(), hermet::Retry> {
+    use crate::claim;
     let db = ctx.bindings().d1(crate::bindings::POSTS)?;
-    // Only a post that still waits: Cloudflare can deliver a message again after it was finished, and that must not be a
-    // second call. A row that is gone (the table keeps the latest 20) has nothing left to do either
-    let waiting: Option<Text> = db.prepare("UPDATE posts SET asked = asked + 1 WHERE id = ?1 AND state = 'waiting' RETURNING text").bind(&[post.id.into()])?.first(None).await?;
-    let Some(Text { text }) = waiting else { return Ok(()) };
-    let answer: Answer = ctx.ai(crate::bindings::AI)?.run(MODEL, input(&text)).await?;
-    let summary = answer.text().ok_or_else(|| hermet::Retry::because(format!("the model wrote nothing for post {}", post.id)))?;
-    db.prepare("UPDATE posts SET summary = ?1, state = 'done' WHERE id = ?2").bind(&[summary.into(), post.id.into()])?.run().await?;
-    Ok(())
+    let taken: Option<Taken> = db.prepare(claim::TAKE).bind(&[post.id.into(), claim::SECONDS.into()])?.first(None).await?;
+    let Some(Taken { text, asked }) = taken else {
+        // Finished, or gone (the table keeps the latest 20): nothing is left to do. Held by another attempt: come back
+        // later, in case that one does not finish
+        return match db.prepare(claim::WAITS).bind(&[post.id.into()])?.first::<Post>(None).await? {
+            Some(_) => Err(hermet::Retry::because(format!("another delivery is asking the model for post {}", post.id))),
+            None => Ok(()),
+        };
+    };
+    match ask(&ctx, &text).await {
+        Ok(summary) => {
+            db.prepare(claim::SAVE).bind(&[post.id.into(), asked.into(), summary.into()])?.run().await?;
+            Ok(())
+        }
+        Err(why) => {
+            // If this fails, the post is free again when its minute is over
+            let _ = db.prepare(claim::RELEASE).bind(&[post.id.into(), asked.into()])?.run().await;
+            Err(why)
+        }
+    }
+}
+
+/// One call to the model. It is billed.
+#[cfg(target_arch = "wasm32")]
+async fn ask(ctx: &hermet::context::Queue, text: &str) -> Result<String, hermet::Retry> {
+    let answer: Answer = ctx.ai(crate::bindings::AI)?.run(MODEL, input(text)).await?;
+    answer.text().ok_or_else(|| hermet::Retry::because("the model wrote nothing"))
 }
 
 /// The consumer of the dead letter queue (`GIVEN_UP`): marks the post as given up, unless it has its summary.

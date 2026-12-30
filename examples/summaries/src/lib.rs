@@ -6,9 +6,12 @@
 //! - `src/manifest.rs`: the page, the form, and the two consumers
 //! - `src/summaries.rs`: the message, what the model is sent and answers (plain Rust, tested natively:
 //!   `HERMET_MODE=local cargo test -p hermet-summaries`), the form's handler and the two consumers
+//! - `src/claim.rs`: the SQL that lets one delivery at a time ask the model for a post
 //! - `dev/ai.json`: what `hermet dev` answers in the model's place
 //! - `db/migrations/POSTS/`: the table of the posts
 
+#[cfg(target_arch = "wasm32")]
+mod claim;
 pub mod pages;
 pub mod summaries;
 

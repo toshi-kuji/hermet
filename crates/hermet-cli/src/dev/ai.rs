@@ -62,6 +62,7 @@ fn check(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
             return Err(format!("the model {model:?} takes a list with one entry or more: [{{ \"answer\": … }}]"));
         }
         let mut fits_all = false;
+        let mut whens: Vec<&str> = Vec::new();
         for (n, entry) in entries.list().iter().enumerate() {
             let at = format!("entry {} of the model {model:?}", n + 1);
             if fits_all {
@@ -72,7 +73,14 @@ fn check(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
                     files.push(file);
                 }
             }
-            fits_all = entry.get("when").is_none();
+            let when = entry.get("when").and_then(Json::str);
+            if let Some(when) = when {
+                if let Some(before) = whens.iter().position(|before| when.contains(before)) {
+                    return Err(format!("{at} is never reached: every text that has its \"when\" has the \"when\" of entry {} too. Write the more specific one first, or remove one", before + 1));
+                }
+                whens.push(when);
+            }
+            fits_all = when.is_none();
         }
     }
     Ok((models.into_iter().map(|(model, _)| model).collect(), files))
@@ -138,6 +146,8 @@ mod tests {
         let text = text.replace("{ \"answer\": null }, ", "");
         assert_eq!(check(&text), Ok((vec!["@cf/a".to_string(), "@cf/b".to_string(), "@cf/c".to_string()], vec!["img/cat.png".to_string(), "dog.png".to_string()])));
         assert_eq!(check("{}"), Ok((vec![], vec![])));
+        // The longer text first: both can be reached
+        assert!(check(r#"{"m":[{"when":"busy today","answer":1},{"when":"busy","answer":2}]}"#).is_ok());
     }
 
     #[test]
@@ -155,6 +165,8 @@ mod tests {
             (r#"{"m":[{"answer":1,"answer":2}]}"#, "has the key \"answer\" twice"),
             (r#"{"m":[{"anwser":1}]}"#, "has the key \"anwser\""),
             (r#"{"m":[{"when":"","answer":1}]}"#, "has a \"when\" that is not a text"),
+            (r#"{"m":[{"when":"cold","answer":0},{"when":"busy","answer":1},{"when":"so busy today","answer":2}]}"#, "entry 3 of the model \"m\" is never reached: every text that has its \"when\" has the \"when\" of entry 2 too"),
+            (r#"{"m":[{"when":"busy","answer":1},{"when":"busy","answer":2}]}"#, "entry 2 of the model \"m\" is never reached"),
             (r#"{"m":[{"error":"busy"}]}"#, "has an \"error\" that is not"),
             (r#"{"m":[{"error":{"code":"3040","message":"x"}}]}"#, "has an \"error\" that is not"),
             (r#"{"m":[{"file":"../secret"}]}"#, "has a \"file\" that is not a path inside the folder dev"),

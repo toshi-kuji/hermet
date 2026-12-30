@@ -9,6 +9,7 @@ whose calls all failed is marked as given up.
 | `cloudflare.rs` | The Workers AI binding (`AI`); the queue between the form and the model (`JOBS`, `SUMMARIZE`) and its dead letter queue (`GIVEN_UP`); the D1 database of the posts (`POSTS`); the brake at the form's entrance (`BRAKE`, Rate Limiting). Two modes: `default` (deployed; reads the database ID from the environment) and `local` (for `hermet dev`) |
 | `src/manifest.rs` | The page `/`, `Form::at("/", summaries::add)` with the brake, and the two consumers |
 | `src/summaries.rs` | The model's name, what it is sent and what is read from its answer (plain Rust, tested natively), the form's handler and the two consumers |
+| `src/claim.rs` | The SQL that lets one delivery at a time ask the model for a post |
 | `dev/ai.json` | What `hermet dev` answers in the model's place: a summary, a failure, and an answer without text |
 | `src/pages/` | The page: the form and the latest 20 posts. It is not cached (`Cache::None`), because a summary arrives after the form's answer |
 | `db/migrations/POSTS/` | The table of the posts |
@@ -19,8 +20,11 @@ whose calls all failed is marked as given up.
 1. `POST /`: Hermet checks that the POST comes from this site, then the brake (5 a minute for one client).
 2. `summaries::add` refuses an empty post and one over 2000 characters, saves the post, sends its number to the queue,
    and answers with a 303 back to the page.
-3. `summaries::summarize` receives the number. It calls the model only for a post that still waits for its summary:
-   Cloudflare can deliver a message more than once, and a second call would be billed too.
+3. `summaries::summarize` receives the number. It calls the model only for a post that still waits for its summary and
+   that no other delivery holds: Cloudflare can deliver a message more than once, also while the first delivery is at
+   work, and a second call would be billed too. A delivery holds the post for a minute. One that was stopped halfway is
+   therefore followed by the next, and an answer that arrives after another delivery has taken the post is not saved. A
+   call that takes longer than the minute can still be made twice.
 4. An error of the model, or an answer without text, has the message delivered again a minute later. After 3 deliveries
    (the first and `max_retries(2)`) it moves to the dead letter queue, where `summaries::give_up` marks the post.
 

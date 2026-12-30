@@ -8,7 +8,7 @@
 //! `hermet dev exec` builds and starts the site, runs the command after `--` once the site answers, stops the site, and
 //! ends with the command's exit status. The test finds the site's address in `HERMET_DEV_URL`.
 //!
-//! The site is a `cdylib` alone, so a file here cannot `use` it. The test sees what is outside: the answers over HTTP, the
+//! The site is a `cdylib` alone, so a file here cannot `use` it. Apart from the SQL of `src/claim.rs`, the test sees what is outside: the answers over HTTP, the
 //! rows of the local D1 (`hermet dev d1`), and how a message ended (`hermet dev queue`).
 //!
 //! It is one test because its steps share the site's database: each step starts from the rows the one before left.
@@ -18,6 +18,10 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
+
+/// The SQL of the consumer. The file has nothing else, so it can be compiled here too
+#[path = "../src/claim.rs"]
+mod claim;
 
 const RUN_WITH: &str = "hermet dev exec --mode local --fresh -- cargo test --test e2e -- --ignored";
 
@@ -54,6 +58,32 @@ fn a_post_gets_its_summary_or_is_given_up() {
     let (status, output) = hermet_dev(&["queue", "SUMMARIZE", r#"{"id":1}"#]);
     assert_eq!(status, 0, "{output}");
     assert_eq!(posts(), all);
+
+    // Two deliveries that overlap. While one attempt holds a post, another delivery does not ask the model: it is tried
+    // again (3 times at once here, a minute apart on Cloudflare), and the count stays at the one attempt
+    sql("INSERT INTO posts (id, text) VALUES (4, 'Asked for twice.')", &[]);
+    assert_eq!(sql(claim::TAKE, &["4", &claim::SECONDS.to_string()])[0]["asked"], 1);
+    let (status, output) = hermet_dev(&["queue", "SUMMARIZE", r#"{"id":4}"#]);
+    assert_eq!(status, 1, "{output}");
+    wait_for_posts_from(4, &[post(4, "given up", 1, None)]);
+    // The attempt that holds it can still save its summary
+    sql(claim::SAVE, &["4", "1", "'late'"]);
+    assert_eq!(posts_from(4), [post(4, "done", 1, Some("late"))]);
+
+    // An attempt that was stopped, or takes too long, holds the post no longer than its time. The next one takes it, and
+    // from then on the first can neither save its answer nor release the post
+    sql("INSERT INTO posts (id, text) VALUES (5, 'Slow.')", &[]);
+    assert_eq!(sql(claim::TAKE, &["5", "0"])[0]["asked"], 1);
+    assert_eq!(sql(claim::TAKE, &["5", "60"])[0]["asked"], 2);
+    sql(claim::SAVE, &["5", "1", "'old'"]);
+    sql(claim::RELEASE, &["5", "1"]);
+    assert_eq!(posts_from(5), [post(5, "waiting", 2, None)]);
+    assert!(sql(claim::TAKE, &["5", "60"]).is_empty());
+    assert_eq!(sql(claim::WAITS, &["5"]).len(), 1);
+    // The second released it, so a delivery asks the model at once
+    sql(claim::RELEASE, &["5", "2"]);
+    assert_eq!(hermet_dev(&["queue", "SUMMARIZE", r#"{"id":5}"#]).0, 0);
+    assert_eq!(posts_from(5), [post(5, "done", 3, Some(SUMMARY))]);
 
     // The brake: 5 posts a minute for one client (the two refused ones counted), so a sixth within a minute is refused.
     // The count starts again with each minute of the clock, so it may take a few more
@@ -100,20 +130,35 @@ fn post(id: u64, state: &str, asked: u64, summary: Option<&str>) -> Post {
     Post { id, state: state.to_string(), asked, summary: summary.map(str::to_string) }
 }
 
-/// The table `posts`, read with `hermet dev d1`.
-fn posts() -> Vec<Post> {
-    let (status, output) = hermet_dev(&["d1", "POSTS", "SELECT id, state, asked, summary FROM posts ORDER BY id"]);
+/// Runs one statement on the local D1 with `hermet dev d1`, with the values written in the place of `?1`, `?2`, …
+fn sql(statement: &str, values: &[&str]) -> Vec<serde_json::Value> {
+    let statement = values.iter().enumerate().fold(statement.to_string(), |s, (i, value)| s.replace(&format!("?{}", i + 1), value));
+    let (status, output) = hermet_dev(&["d1", "POSTS", &statement]);
     assert_eq!(status, 0, "{output}");
     let results: serde_json::Value = serde_json::from_str(&output).unwrap_or_else(|e| panic!("{e}: {output}"));
-    let rows = results[0]["results"].as_array().unwrap_or_else(|| panic!("no rows: {output}"));
+    results[0]["results"].as_array().unwrap_or_else(|| panic!("no rows: {output}")).clone()
+}
+
+/// The table `posts`.
+fn posts() -> Vec<Post> {
+    posts_from(1)
+}
+
+/// The rows of the table `posts` from this number on.
+fn posts_from(id: u64) -> Vec<Post> {
+    let rows = sql("SELECT id, state, asked, summary FROM posts WHERE id >= ?1 ORDER BY id", &[&id.to_string()]);
     rows.iter().map(|row| post(row["id"].as_u64().unwrap(), row["state"].as_str().unwrap(), row["asked"].as_u64().unwrap(), row["summary"].as_str())).collect()
 }
 
 /// The consumers run after the form's answer, so the table is read until it says what is expected.
 fn wait_for_posts(expected: &[Post]) {
+    wait_for_posts_from(1, expected);
+}
+
+fn wait_for_posts_from(id: u64, expected: &[Post]) {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
-        let now = posts();
+        let now = posts_from(id);
         if now == expected {
             return;
         }
