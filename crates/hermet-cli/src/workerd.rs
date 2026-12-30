@@ -16,7 +16,9 @@
 
 use std::{
     fs,
+    net::TcpListener,
     path::{Path, PathBuf},
+    process::{Child, Command},
     time::Duration,
 };
 
@@ -106,6 +108,43 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
     }
     verify_executable(&bin, executable)?;
     Ok(bin)
+}
+
+/// Starts workerd with `listener` as the socket its configuration calls `name`. On Unix workerd is given the open socket, so
+/// that no other process can take the port in between. Elsewhere it is closed just before workerd starts, and workerd opens
+/// the address its configuration has.
+pub(crate) fn spawn_with_socket(command: &mut Command, name: &str, listener: TcpListener) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::{io::AsRawFd, process::CommandExt};
+        extern "C" {
+            fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
+        }
+        // The same number on Linux and macOS
+        const F_SETFD: std::os::raw::c_int = 2;
+        let fd = listener.as_raw_fd();
+        command.arg(format!("--socket-fd={name}={fd}"));
+        // SAFETY: runs in the child between fork and exec; fcntl(F_SETFD, 0) only clears close-on-exec on the child's copy
+        // of the socket, so that workerd has it
+        unsafe {
+            command.pre_exec(move || {
+                if fcntl(fd, F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn();
+        // The child has its own copy; this one is closed, so that the socket goes away with workerd
+        drop(listener);
+        child
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        drop(listener);
+        command.spawn()
+    }
 }
 
 // Read the cached executable in chunks. Keep the explicit HERMET_WORKERD_BIN override independent.

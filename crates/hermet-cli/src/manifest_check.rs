@@ -32,7 +32,7 @@ use std::{
 
 use hermet_build::{credentials, target};
 
-use crate::{deploy::Module, dev::capnp_string};
+use crate::{deploy::Module, dev::capnp_string, workerd};
 
 /// Where the checks' `workerd` run, relative to the site folder: each in a folder of its own inside it, removed when the
 /// check ends (and this one too, once it is empty).
@@ -243,36 +243,7 @@ fn start(bin: &Path, folder: &Path, listener: TcpListener, log: fs::File) -> Res
     let err = log.try_clone().map_err(|e| format!("cannot write the log of workerd ({e})"))?;
     command.stdout(log).stderr(err);
     crate::dev::stop_with_parent(&mut command);
-    #[cfg(unix)]
-    {
-        use std::os::unix::{io::AsRawFd, process::CommandExt};
-        extern "C" {
-            fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
-        }
-        // The same number on Linux and macOS
-        const F_SETFD: std::os::raw::c_int = 2;
-        let fd = listener.as_raw_fd();
-        command.arg(format!("--socket-fd=check={fd}"));
-        // SAFETY: runs in the child between fork and exec; fcntl(F_SETFD, 0) only clears close-on-exec on the child's copy
-        // of the socket, so that workerd has it
-        unsafe {
-            command.pre_exec(move || {
-                if fcntl(fd, F_SETFD, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()));
-        // The child has its own copy; this one is closed, so that the socket goes away with workerd
-        drop(listener);
-        child
-    }
-    #[cfg(not(unix))]
-    {
-        drop(listener);
-        command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))
-    }
+    workerd::spawn_with_socket(&mut command, "check", listener).map_err(|e| format!("cannot start {} ({e})", bin.display()))
 }
 
 enum Asked {
