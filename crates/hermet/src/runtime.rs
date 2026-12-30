@@ -2224,8 +2224,17 @@ impl AccessGuard {
 }
 
 type WriteFn = Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::Result<Response, Reject>>>;
+/// As [`WriteFn`], for a form with a file: it reads the body itself
+type UploadFn = Box<dyn Fn(Deps, Option<Session>, Request) -> Boxed<std::result::Result<Response, Reject>>>;
 
-/// A form endpoint (POST, application/x-www-form-urlencoded). Redirects back with 303 after processing.
+/// What a form's body is, with the site's handler. The code of an upload is behind the function, which is made where a
+/// site writes `Form::upload`: a site that does not write it has none of it in its Worker.
+enum FormHandle {
+    Fields(WriteFn),
+    Upload(UploadFn),
+}
+
+/// A form endpoint (POST): `Form::at`, or `Form::upload` for a form with a file. Redirects back with 303 after processing.
 ///
 /// `Lc` is the language type its handler reads: [`NoLocale`] for one that takes `context::Form`, and the site's for one
 /// that takes `context::Form<Lang>`. `App::form` checks it against the site's. A site writes `Form` without it.
@@ -2238,7 +2247,7 @@ pub struct Form<Lc = NoLocale> {
 /// [`Form`] in one piece
 struct FormRoute {
     pattern: Pattern,
-    handle: WriteFn,
+    handle: FormHandle,
     /// Of a form at [`cloudflare_access`]
     access: Option<AccessGuard>,
     only_for: Option<Vec<Member>>,
@@ -2441,11 +2450,97 @@ fn add(site: App<Lang>) -> App<Lang> {
         // Only the part that calls the handler and boxes the result is duplicated per handler type.
         // The 400 for an unreadable body and building the 303 response live in one place, form_response (keeps the Wasm small. 2026-11-21)
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            form_response(Lc::read_form(&body, |locale, form| match R::context(deps, session, locale) {
+            form_response(Lc::read_form(FormData::parse(&body), |locale, form| match R::context(deps, session, locale) {
                 Some(ctx) => Box::pin(handle(ctx, form)),
                 None => Box::pin(async { Err(Reject::Forbidden) }),
             }))
         });
+        Self::of(&route, FormHandle::Fields(handle))
+    }
+
+    /// A form with a file, which goes to R2 as it arrives:
+    /// `Form::upload("/photos", Upload::to(PHOTOS, "photo", BodyLimit::mib(10)), photos::add)`, with
+    /// `async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<Redirect, Reject>`.
+    ///
+    /// The path and the context are those of [`Form::at`], and `limit` and `only_for` work as there. The form in the
+    /// page is an ordinary one, and needs no JS: `<form method="post" action="/photos" enctype="multipart/form-data">`.
+    ///
+    /// - **The file field is the last field of the form.** Its other fields, `{hermet:lang-field}` too, come before it, and
+    ///   a button after it has no `name`. The handler has their values before the file is read, and Hermet knows from the
+    ///   order how long the file is. A form with a field after the file gets 400, and nothing is stored,
+    ///   also when the handler refuses the form without storing the file. The handler may have run by then. Of a file over
+    ///   twice the limit the rest is not read, and the handler's answer is sent
+    /// - Who may send it (the Origin, `only_for`, [`cloudflare_access`]) and the declared limits are checked before the body
+    ///   is read. The handler is called when the fields were read, and the file is stored when it calls
+    ///   [`IncomingFile::store`](crate::IncomingFile::store)
+    /// - The handler also gets [`SentFile::Nothing`](crate::SentFile::Nothing) and
+    ///   [`SentFile::TooLarge`](crate::SentFile::TooLarge), and can show the page again for them ([`Reject::Invalid`])
+    /// - If the handler answers `Err(…)` after the file was stored, Hermet deletes the object. An object can be left without
+    ///   its row in a database when the Worker is stopped between the two
+    /// - One file per form. An upload is not public: the site decides who gets it, with a [`File`] of an API
+    ///
+    /// ```
+    /// use hermet::{App, BodyLimit, FileKind, Form, LocalUrl, Redirect, Reject, SentFile, Upload, R2};
+    /// const PHOTOS: R2 = R2::binding("PHOTOS");
+    /// fn add(app: App) -> App {
+    ///     app.form(Form::upload("/photos", Upload::to(PHOTOS, "photo", BodyLimit::mib(10)), |ctx, form, file| async move {
+    ///         let _caption = form.get("caption").ok_or(Reject::BadRequest)?;
+    ///         let _guest = ctx.session().is_none();
+    ///         let SentFile::File(file) = file else { return Err(Reject::BadRequest) };
+    ///         if !file.first_bytes().starts_with(b"\x89PNG\r\n\x1a\n") {
+    ///             return Err(Reject::BadRequest);
+    ///         }
+    ///         let key = format!("photos/{}", file.random_name()?);
+    ///         file.store(&key, FileKind::Png).await?;
+    ///         Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+    ///     }))
+    /// }
+    /// ```
+    ///
+    /// A bucket is needed, and a limit:
+    ///
+    /// ```compile_fail,E0061
+    /// let _ = hermet::Upload::to(hermet::R2::binding("PHOTOS"), "photo");
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// let _ = hermet::Upload::to(hermet::Kv::binding("PHOTOS"), "photo", hermet::BodyLimit::mib(1));
+    /// ```
+    #[cfg_attr(feature = "locales", doc = r#"
+```
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+use hermet::{App, BodyLimit, Form, Reject, Upload, R2};
+fn add(site: App<Lang>) -> App<Lang> {
+    let routes = site.routes();
+    let to = Upload::to(R2::binding("PHOTOS"), "photo", BodyLimit::mib(10));
+    site.form(Form::upload(routes.form("/photos"), to, |ctx, _form, _file| async move { let _: Lang = ctx.locale(); Err(Reject::BadRequest) }))
+}
+```
+"#)]
+    pub fn upload<R, F, Fut>(route: R, upload: crate::Upload, handle: F) -> Self
+    where
+        R: FormRoutePath<Lc>,
+        F: Fn(R::Context, FormData, crate::SentFile) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
+    {
+        let handle = std::rc::Rc::new(handle);
+        let handle: UploadFn = Box::new(move |deps, session, req| {
+            let handle = handle.clone();
+            Box::pin(async move {
+                let bucket = deps.bindings().env.bucket(upload.bucket.name())?;
+                let call: crate::upload::Call = Box::new(move |form, file| {
+                    form_response(Lc::read_form(Some(form), |locale, form| match R::context(deps, session, locale) {
+                        Some(ctx) => Box::pin(handle(ctx, form, file)),
+                        None => Box::pin(async { Err(Reject::Forbidden) }),
+                    }))
+                });
+                crate::upload::run(upload, req, bucket, call).await
+            })
+        });
+        Self::of(&route, FormHandle::Upload(handle))
+    }
+
+    fn of<R: FormRoutePath<Lc>>(route: &R, handle: FormHandle) -> Self {
         Form { route: FormRoute { pattern: fixed_write_path(route.form_path()), handle, access: route.guard().0, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
     }
 }
@@ -2453,21 +2548,21 @@ fn add(site: App<Lang>) -> App<Lang> {
 /// How a form's handler reads the language: not at all ([`NoLocale`]), or from the field of the form.
 #[doc(hidden)]
 pub trait FormLocale: SiteLocale + Sized {
-    /// Reads a form's body and makes the handler's work. `None`, a 400, for a body that is not such a form.
+    /// Makes the handler's work for a form's values. `None`, a 400, for a body that could not be read (`None`) or is not such a form.
     #[doc(hidden)]
-    fn read_form<T: 'static>(body: &str, call: impl FnOnce(Self::Current, FormData) -> Boxed<T>) -> Option<Boxed<T>>;
+    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce(Self::Current, FormData) -> Boxed<T>) -> Option<Boxed<T>>;
 }
 
 impl FormLocale for NoLocale {
-    fn read_form<T: 'static>(body: &str, call: impl FnOnce((), FormData) -> Boxed<T>) -> Option<Boxed<T>> {
-        FormData::parse(body).map(|form| call((), form))
+    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce((), FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+        form.map(|form| call((), form))
     }
 }
 
 #[cfg(feature = "locales")]
 impl<L: Locale> FormLocale for L {
-    fn read_form<T: 'static>(body: &str, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
-        in_form_language(body, call)
+    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+        in_form_language(form, call)
     }
 }
 
@@ -2475,8 +2570,8 @@ impl<L: Locale> FormLocale for L {
 /// a 400, for a body that cannot be read, and for a field that is missing, empty, sent twice, or not one of the site's
 /// tags as Hermet writes them (`ja`, not `JA`): anything else is not a form a page of the site sent.
 #[cfg(feature = "locales")]
-fn form_language<L: Locale>(body: &str) -> Option<(L, FormData)> {
-    let mut form = FormData::parse(body)?;
+fn form_language<L: Locale>(form: Option<FormData>) -> Option<(L, FormData)> {
+    let mut form = form?;
     let tag = form.take_lang_field()?;
     let locale = *L::ALL.iter().find(|l| l.tag() == tag)?;
     Some((locale, form))
@@ -2486,8 +2581,8 @@ fn form_language<L: Locale>(body: &str) -> Option<(L, FormData)> {
 /// may render a view before it returns its future, and that view is in the language too. `None`, a 400, as
 /// [`form_language`].
 #[cfg(feature = "locales")]
-fn in_form_language<L: Locale, T: 'static>(body: &str, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
-    let (locale, form) = form_language::<L>(body)?;
+fn in_form_language<L: Locale, T: 'static>(form: Option<FormData>, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+    let (locale, form) = form_language::<L>(form)?;
     Some(crate::locale::made_in_language(Some(crate::locale::locale_index(locale)), || call(locale, form)))
 }
 
@@ -8892,17 +8987,26 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         loaded = Some((id, session));
     }
 
+    // What reads the body: this function, or the form itself for one with a file
+    enum Reads<'a> {
+        Text(&'a WriteFn),
+        Upload(&'a UploadFn),
+    }
+    let is_form = matches!(route, Kind::Form(_));
+    let (want, reads) = match route {
+        Kind::Form(FormRoute { handle: FormHandle::Fields(h), .. }) => ("application/x-www-form-urlencoded", Reads::Text(h)),
+        Kind::Form(FormRoute { handle: FormHandle::Upload(h), .. }) => ("multipart/form-data", Reads::Upload(h)),
+        Kind::Api(h, _, _) => ("application/json", Reads::Text(h)),
+    };
     let length = headers.get("content-length")?.and_then(|v| v.parse::<usize>().ok());
-    if length.is_some_and(|n| n > BODY_LIMIT) {
+    if matches!(reads, Reads::Text(_)) && length.is_some_and(|n| n > BODY_LIMIT) {
         return plain(413, "Payload Too Large");
     }
     let content_type = headers.get("content-type")?.unwrap_or_default().to_ascii_lowercase();
-    let is_form = matches!(route, Kind::Form(_));
-    let (want, handle) = match route {
-        Kind::Form(f) => ("application/x-www-form-urlencoded", &f.handle),
-        Kind::Api(h, _, _) => ("application/json", h),
-    };
     if content_type.split(';').next().map(str::trim) != Some(want) {
+        if is_form {
+            console_warn!("POST {path}: the form was sent as {content_type:?}, and the route takes {want} (the enctype of the form in the page)");
+        }
         return plain(415, "Unsupported Media Type");
     }
     // The declared limits: after who may send it and what the headers say of the body, before the body is read.
@@ -8928,8 +9032,12 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     // For the counts Hermet keeps per client in a handler (wrong login codes). Only this header is read for it
     let client_ip = headers.get("cf-connecting-ip")?;
     // Count while reading and cut off beyond the limit, so the limit also applies to transfers without Content-Length (chunked)
-    let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
-        return plain(413, "Payload Too Large");
+    let body = match reads {
+        Reads::Text(_) => match read_limited(&mut req, BODY_LIMIT).await? {
+            Some(body) => body,
+            None => return plain(413, "Payload Too Large"),
+        },
+        Reads::Upload(_) => String::new(),
     };
 
     let mut sessions = app.session_ctl(&env, session_id, session.clone());
@@ -8938,7 +9046,13 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
             .and_then(crate::parse_session_cookie).map(|cookie| cookie.key);
     }
     let for_islands = (session.clone(), cookie_header.clone(), access.clone());
-    let make = || handle(Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access }, session, body);
+    let make = || {
+        let deps = Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access };
+        match reads {
+            Reads::Text(handle) => handle(deps, session, body),
+            Reads::Upload(handle) => handle(deps, session, req),
+        }
+    };
     // On a site built with languages, the handler's work keeps a record of {hermet:lang-field} written where no language
     // is known, from the call that makes it to its end (crate::locale::Watched)
     #[cfg(feature = "locales")]
@@ -14084,7 +14198,7 @@ mod tests {
 
         #[test]
         fn a_form_with_languages_takes_one_language_of_the_site_and_refuses_the_rest() {
-            let read = |body: &str| form_language::<Lang>(body).map(|(locale, form)| (locale, form.pairs().to_vec()));
+            let read = |body: &str| form_language::<Lang>(FormData::parse(body)).map(|(locale, form)| (locale, form.pairs().to_vec()));
             let name = || vec![("name".to_string(), "Aki".to_string())];
             assert_eq!(read("hermet-lang=ja&name=Aki"), Some((Lang::Ja, name())), "the field is taken out of the values");
             assert_eq!(read("name=Aki&hermet-lang=ar"), Some((Lang::Ar, name())));
@@ -14130,7 +14244,7 @@ mod tests {
             let field = || Markup::of(&LangField).into_html();
             crate::locale::render_in(Some(en), || {
                 // A closure that renders before it returns its future, and its future renders after an await
-                let mut work = in_form_language::<Lang, (String, String)>("name=Aki&hermet-lang=ja", |locale, form| {
+                let mut work = in_form_language::<Lang, (String, String)>(FormData::parse("name=Aki&hermet-lang=ja"), |locale, form| {
                     assert_eq!((locale, form.get("hermet-lang")), (Lang::Ja, None));
                     let before = field();
                     Box::pin(async move {
@@ -14150,7 +14264,7 @@ mod tests {
             });
             assert!(crate::locale::rendering_is_empty());
             // A form that is refused (400) calls nothing
-            assert!(in_form_language::<Lang, ()>("hermet-lang=fr", |_, _| panic!("not called")).is_none());
+            assert!(in_form_language::<Lang, ()>(FormData::parse("hermet-lang=fr"), |_, _| panic!("not called")).is_none());
         }
 
         #[test]

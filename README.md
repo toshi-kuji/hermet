@@ -13,7 +13,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
 - [Design philosophy](#design-philosophy) and the questions we keep in mind
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, forms with a file, queues, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -2874,7 +2874,7 @@ pub async fn add(ctx: context::Form, form: FormData) -> Result<Redirect, Reject>
   - **The declaration goes into `form-action` on every page of the site.** There is one CSP for the whole site, so a form on any page can submit directly to a declared destination (this cannot be scoped per page).
   - Hermet checks the origin of a form's 303 destination against the same list. For an undeclared external destination it returns 500 instead of redirecting and logs only the destination's origin (the path and query may contain payment IDs and the like).
 - `LocalUrl` is a different type from the `Url` used in links (`href`). To use the same destination in a link, convert it with `.to_url()`.
-- Paths for `Form::at` and `Api::post` must be fixed (a path containing `{id}` stops the Worker at startup). Send the target ID in the body. A GET to a path that has only a form or an API returns 405 (`Allow: POST`).
+- Paths for `Form::at`, `Form::upload` and `Api::post` must be fixed (a path containing `{id}` stops the Worker at startup). Send the target ID in the body. A GET to a path that has only a form or an API returns 405 (`Allow: POST`).
 - The Gate checks every POST before the handler runs. Using `Sec-Fetch-Site` (or `Origin` if it is absent), it rejects anything not from the same origin with 403.
 
 **JSON API (`Api::post`)**
@@ -3164,6 +3164,56 @@ Forms, `Api::post`, webhooks, program APIs and queue consumers purge with `ctx.p
 - `ctx.purge` accepts `Purge::Page` (the page at that URL, including equivalent URL spellings), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. Each target is sent once: targets that name the same page or tag (`/products/1` and `/products/1/`, a path written with its characters and with their `%xx`), or the same prefix, are taken once before they are split into calls, so a URL named twice is never sent twice. If more than 100 remain, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
 - Cloudflare and `hermet dev` compare Cache-Tag values without regard to ASCII case. Path and prefix matching remain case-sensitive. Hermet hashes site tags beginning with `h:`, `path:` or `hermet-` in any ASCII case. Use the original spelling to purge a hashed tag. Each call to `ctx.purge_later` queues a repeated target once. Separate calls may record later changes to the same target.
 - `Purge::Page` clears both spellings of a path such as `/tags/a|b` and `/tags/a%7Cb`. The same applies to `[`, `]` and a literal `%` (one without two hex digits after it). Even if two fixed routes use these spellings for different pages, purging either clears both. They still have separate cache entries. This rule does not change redirects or `Purge::Prefix`.
+
+### A form with a file (`Form::upload`)
+
+A visitor sends a file with an ordinary HTML form, and the site stores it in R2. It needs no JavaScript, and the answer is a redirect, as for other forms. The manifest says which field has the file, which bucket gets it, and how large it may be.
+
+```rust
+// Manifest
+.form(
+    Form::upload("/photos", Upload::to(PHOTOS, "photo", BodyLimit::mib(10)), photos::add)
+        .limit(Limit::brake(BRAKE).per_client()),
+)
+
+pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<Redirect, Reject> {
+    let caption = form.get("caption").ok_or(Reject::BadRequest)?;        // the fields are here before the file is read
+    let file = match file {
+        SentFile::File(file) => file,
+        SentFile::Nothing => return refused("Choose a photo."),          // Err(Reject::Invalid(…)): the page again
+        SentFile::TooLarge => return refused("At most 10 MB."),
+    };
+    if !file.first_bytes().starts_with(b"\x89PNG\r\n\x1a\n") {
+        return refused("The photo has to be a PNG file.");
+    }
+    let id = file.random_name()?;
+    file.store(&format!("photos/{id}"), FileKind::Png).await?;           // the file goes to R2 now
+    // … save the id and the caption in D1. If that fails and the answer is an Err, Hermet deletes the file …
+    Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+}
+```
+
+```html
+<form method="post" action="/photos" enctype="multipart/form-data">
+  <input name="caption" required>
+  <input type="file" name="photo" accept="image/png" required>
+  <button>Upload</button>
+</form>
+```
+
+- **The file field is the last field of the form.** The other fields, `{hermet:lang-field}` too, come before it, and a button after it has no `name`. R2 has to know the length of a file before its first byte, and a form does not give it. With the file last, it follows from the length of the whole request. A form with a field after the file gets 400, with the reason in the log, and nothing is stored. That holds for a form the handler refuses without storing its file as well, and the handler may have run by then. The exception is a file over twice the limit: Hermet does not read the rest of it, and the handler's answer is sent.
+- **The file is not held in memory.** It goes to R2 as it arrives, when the handler calls `store`. If the visitor's connection breaks, R2 has nothing of it.
+- **The checks come first.** The Origin, `.only_for(…)`, `cloudflare_access(…)` and `.limit(…)` work as on every form, before the body is read. The handler can refuse a field before the file is stored.
+- **The limit is of the file**: from 1 KiB to 1 GiB. The other fields together have 64 KiB (413). For a file over the limit the handler gets `SentFile::TooLarge`. Cloudflare has a limit of its own for a request, [by the plan of the zone](https://developers.cloudflare.com/workers/platform/limits/#request-and-response-limits) (100 MB on Free and Pro), and answers a larger one itself.
+- **When the form is refused, the visitor chooses the file again.** `Reject::Invalid` shows the page with the text that was typed, but a page cannot fill in a file field. Hermet reads the rest of a refused file, up to twice the limit, so that the browser is done sending when the answer arrives. A larger one is answered at once, and a browser may then show a connection error of its own in place of the page.
+- **The browser is not trusted.** `sent_name()` and `sent_type()` are what the visitor's browser said. Show the name as text, and do not make a key from it. The type is not stored: `store(key, kind)` takes a `FileKind`, which has no HTML, SVG or JavaScript. `first_bytes()` (512 bytes) tells kinds of file apart, but does not prove that the rest is sound.
+- **Every file has a new key.** `store` does not replace an object: a key that is in use is a 500, and the object stays as it was. `random_name()` gives 32 characters from 128 random bits. To replace a file, store the new one, change the row that names it, and then delete the old object.
+- **What a later step leaves.** If the handler answers `Err(…)` after `store`, Hermet deletes the object. An object can still be left without its row, when the Worker is stopped between the two or the deletion fails (that is in the log).
+- **An upload is not public.** R2 keeps it, and the site decides who gets it: a `File` of an [`Api::get`](#api-get-kinds) for a logged-in user, or one at `shared(…)`, which needs the location declared with `App::shared_r2`. Hermet sends a `File` with `nosniff` and a CSP that runs nothing.
+- `hermet dev` does the same with its local R2, the limit and a refused upload included. It has no limit of Cloudflare's for the size of a request.
+- **Not supported**: several files in one form, and a request without `Content-Length` (411; browsers send one with a form).
+
+[`examples/upload`](examples/upload/README.md) is a photo wall: PNG, JPEG and WebP, with a caption in D1.
 
 ### Sending email
 
@@ -4025,6 +4075,16 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | 202 without a body, errors as JSON, a request header, a body limit of 256 KiB | `src/jobs.rs` | `tests/local.py` | CI, manual and PR |
 | A small MCP server: headers compared with the body, errors with 400 or 404 and a JSON-RPC body | `src/mcp.rs` | `tests/local.py` | CI, manual and PR |
 
+#### `examples/upload`: a form with a file, stored in R2
+
+[examples/upload/README.md](examples/upload/README.md). Not deployed.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| `Form::upload`: a file of up to 10 MiB reaches R2 as it was sent, and the site shows it | `src/manifest.rs`, `src/photos.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
+| What is refused leaves nothing in R2: no file, a file over the limit, a refused field, a field after the file, a body that breaks off, a row that D1 refuses after the file was stored | `src/photos.rs` | `tests/local.py` | CI, manual and PR |
+| Refused before the body is read: a POST from another site (403), another content type (415), past the brake (429) | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
+
 #### `examples/counter`: a Durable Object that counts
 
 [examples/counter/README.md](examples/counter/README.md). Not deployed as a demo. Its deploy and its flow were run against Cloudflare by hand (2026-12-11); CI checks the deploy against a mock of the API, which answers as Cloudflare answered the same declarations that day.
@@ -4719,6 +4779,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
 | `examples/programs` | APIs for programs outside the browser (`ProgramApi`): a JSON API with a key per customer, a route with one token, and a small MCP server |
+| `examples/upload` | A photo wall: an HTML form with a file (`Form::upload`), stored in R2 as it arrives and shown again by the site |
 | `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |
 | `examples/rooms` | Rooms on a WebSocket route: the visitors of a room see each other's words, a form's handler sends to a room, and a Client Island opens the connection |
 | `examples/languages` | A site in two languages: pages generated at build time in the languages each was written in, the redirect of a path without a language, a Server Island in the page's language |

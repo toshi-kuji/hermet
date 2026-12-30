@@ -32,6 +32,7 @@ mod registry;
 mod room_check;
 mod route;
 mod session;
+mod upload;
 mod value;
 mod webhook;
 mod websocket;
@@ -50,6 +51,7 @@ pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, 
 pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
 pub use session::{set_target, SetRefused, ended_key, ended_ref_key, marker_ttl_secs, unseen_end_until_ms, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_mac, session_cookie_value, SessionCookie, session_expired, session_id_from, session_key, session_ref, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use program::{Answer, BearerToken, BodyLimit, Callers, ProgramApi, PROGRAM_BODY_LIMIT_MAX};
+pub use upload::{IncomingFile, SentFile, Upload};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};

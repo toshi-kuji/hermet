@@ -12,7 +12,7 @@
 //! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
-//! | [`Form`] | the handler of a form (`Form::at`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
+//! | [`Form`] | the handler of a form (`Form::at`, `Form::upload`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
 //! | [`ApiGet`] | the handler of a GET API at a path alone (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`ApiPost`] | the handler of a POST API (`Api::post`) at a path alone, beside the body | `session()`, `shared()`, and the methods of `Deps` |
 //! | [`LoggedInApiPost`] | the handler of a POST API for a logged-in user (`Api::post` at [`logged_in(…)`](crate::logged_in) or [`only_for(…)`](crate::only_for)), beside the body | the same; `session()` is a `&Session` |

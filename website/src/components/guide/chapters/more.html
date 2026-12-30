@@ -32,6 +32,10 @@
 <td data-label="When to read it">APIs for programs outside the browser. Read it when another server, a command line tool or an agent should call your site: a JSON API with a key per customer, errors as JSON and an idempotency key; a route with one token in a secret; and a small server for the Model Context Protocol.</td>
 </tr>
 <tr>
+<td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/upload"><code>examples/upload</code></a></td>
+<td data-label="When to read it">A form with a file. Read it when a visitor should send a picture or a document: the file goes to R2 as it arrives, its kind is told by its first bytes, and a form that is refused leaves nothing in the bucket.</td>
+</tr>
+<tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/counter"><code>examples/counter</code></a></td>
 <td data-label="When to read it">A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in <code>cloudflare.rs</code>, a form's handler that calls it, and a Server Island that shows its number on a cached page.</td>
 </tr>

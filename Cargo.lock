@@ -528,6 +528,18 @@ name = "hermet-syntax"
 version = "0.14.4"
 
 [[package]]
+name = "hermet-upload"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "serde_json",
+ "worker",
+]
+
+[[package]]
 name = "hermet-websocket-checks"
 version = "0.0.0"
 dependencies = [
