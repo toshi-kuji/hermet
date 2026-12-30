@@ -45,7 +45,7 @@ for attempt in range(2):
     if minute == int(time.time()) // 60:
         break
 
-if statuses != [400] * 30 or refused != (429, "") or accepted != 303 or not cookie or signed_in != (429, ""):
+if statuses != [422] * 30 or refused != (429, "") or accepted != 303 or not cookie or signed_in != (429, ""):
     raise SystemExit(f"{site}: unexpected login results {statuses}, {refused[0]}, {accepted}, {signed_in[0]}")
 if site == "knowledge-base" and search != [200] * 60 + [429]:
     raise SystemExit(f"unexpected search results {search}")
