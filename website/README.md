@@ -119,6 +119,8 @@ contents, search and page links, the Copy button, the controls of the demos) hav
 - **Links between pages** in shared parts are made with `lang.link("/path")`: the Japanese page where there is one, else
   the English page. The header links to the same page in the other language when there is
   one.
+- **A link from a Japanese page to a document in English**: write 「（英語）」 after it when the document is not going to be
+  in Japanese in the next release, as for the repository's README and `SECURITY.md`.
 - **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
   URL, the contents, the previous and next links and the link in the header follow from that.
 - **A page is one HTML file for both languages**, and its words are in Rust: in the arms of a `match` on the language, or

@@ -87,6 +87,7 @@ pub struct Home {
     samples: &'static str,
     foot_note: &'static str,
     foot_label: &'static str,
+    docs: &'static str,
     security: &'static str,
     source: &'static str,
 }
@@ -116,13 +117,14 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
     let read_guide = lang.pick("Read the guide", "ガイドを読む");
     let samples = lang.pick("Browse the samples", "サンプルを見る");
     let foot_label = lang.pick("Footer", "フッター");
+    let docs = lang.docs();
     let security = lang.pick("Security", "セキュリティ");
     let source = lang.pick("This site's source", "このサイトのソースコード");
     let play_islands = play("Server Islands demo", "Server Islandsのデモ");
     Ok(Some(match lang {
         Lang::En => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
-            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, security,
+            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
             source,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "A reproduction in your browser, delayed on purpose so you can watch the islands arrive. The ",
@@ -189,7 +191,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
         },
         Lang::Ja => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
-            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, security,
+            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
             source,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "ブラウザの中での再現です。Islandが届く様子が見えるように、わざと遅らせています。実際のストリーミングは、",

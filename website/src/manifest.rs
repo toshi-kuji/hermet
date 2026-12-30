@@ -25,6 +25,11 @@ impl Lang {
         self.url(&Lang::path(path).expect("a path without a language"))
     }
 
+    /// The link to the README, which is in English only.
+    pub fn docs(self) -> &'static str {
+        self.pick("Docs", "Docs（英語）")
+    }
+
     /// `og:locale`
     pub fn og_locale(self) -> &'static str {
         self.pick("en_US", "ja_JP")

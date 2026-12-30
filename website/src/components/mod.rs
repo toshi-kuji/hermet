@@ -30,6 +30,7 @@ pub struct SiteHeader {
     book: &'static str,
     book_url: Url,
     faq_url: Url,
+    docs: &'static str,
 }
 hermet::template!(SiteHeader, "components/site_header.html");
 
@@ -56,6 +57,7 @@ impl SiteHeader {
             book: lang.pick("Book", "入門書"),
             book_url: lang.link("/book/"),
             faq_url: lang.link("/faq"),
+            docs: lang.docs(),
         })
     }
 }
