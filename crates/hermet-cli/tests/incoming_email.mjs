@@ -48,3 +48,12 @@ const answer = (from, to, raw = "raw") => ({ from, to, raw });
   assert.deepEqual(done().reply, { from: "inbox@Example.org", to: "A@example.com", raw: "from a stream" });
   await assert.rejects(make("Subject: x\r\n\r\n").message.reply(answer("inbox@example.org", "a@example.com")), /Message-ID/);
 }
+// The first line is empty: no headers, and what follows is the body, whatever it looks like
+for (const end of ["\r\n", "\n"]) {
+  const raw = end + ["Message-ID: <body@example.org>", "Subject: body text"].join(end);
+  const { message, done } = make(raw);
+  assert.deepEqual([...message.headers], []);
+  assert.deepEqual(new Uint8Array(await new Response(message.raw).arrayBuffer()), bytes(raw));
+  await assert.rejects(message.reply(answer("inbox@example.org", "a@example.com")), /no Message-ID/);
+  assert.equal(done().reply, null);
+}

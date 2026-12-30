@@ -12,15 +12,16 @@ const PIECE = 64 * 1024;
 // The header block of a message: up to the first empty line, with a value that goes on over several lines as one
 export function headersOf(bytes) {
   const headers = new Headers();
-  // The block ends at the first empty line. Looked for in the bytes, so a large message is not decoded for it
+  // The block ends at the first empty line, which can be the very first one: then there are no headers. Looked for in
+  // the bytes, so a large message is not decoded for it
   let end = bytes.length;
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] !== 10) continue;
-    const next = bytes[i + 1] === 13 ? i + 2 : i + 1;
-    if (bytes[next] === 10) {
-      end = i;
+  for (let line = 0, next; line < bytes.length; line = next + 1) {
+    if (bytes[line] === 10 || (bytes[line] === 13 && bytes[line + 1] === 10)) {
+      end = line;
       break;
     }
+    next = bytes.indexOf(10, line);
+    if (next < 0) break;
   }
   const text = new TextDecoder().decode(bytes.subarray(0, end)).replace(/\r?\n(?=[ \t])/g, "");
   for (const line of text.split(/\r?\n/)) {
