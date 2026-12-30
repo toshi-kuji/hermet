@@ -8271,9 +8271,10 @@ fn version_missing(path: &str) -> Result<Response> {
 /// The Shared Renderer, called with the props a response is cached under ([`crate::cache::shared_renderer_props`]). Every GET the
 /// Gate sends to the Shared Renderer goes through here: a call without props would be shared by every version of the Worker.
 ///
-/// While a deploy spreads, the call can reach the Shared Renderer of another version of the Worker, which refuses it
-/// ([`SHARED_RENDERER_REFUSED`]; Issue #673). The response is then rendered here, by the same code with the same input
-/// (the path and the props: nothing of the visitor), and is not cached.
+/// While a deploy spreads, the call can reach the Shared Renderer of another version of the Worker, which refuses it, and
+/// Cloudflare can answer the call with an error of its own (Issue #673). Neither has [`SHARED_RENDERER_ANSWERED`]. The
+/// response is then rendered here, by the same code with the same input (the path and the props: nothing of the
+/// visitor), and is not cached.
 async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, props: serde_json::Value, range: Option<&str>) -> Result<Response> {
     let headers = Headers::new();
     if let Some(range) = range {
@@ -8284,16 +8285,17 @@ async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, pr
     let req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
     let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", &props)?);
     let res = shared_renderer.fetch_request(req).await?;
-    if !res.headers().has(SHARED_RENDERER_REFUSED)? {
+    let status = res.status_code();
+    if answered(&res)? {
         return Ok(res);
     }
     // Boxed: this is rare, and every page request would carry the state of the render otherwise
     let res = Box::pin(render_shared(app, path.to_string(), env.clone(), Some(props))).await?;
-    if res.headers().has(SHARED_RENDERER_REFUSED)? {
+    if !answered(&res)? {
         // This version refuses its own props: not a deploy but a mistake in Hermet, and the refusal is the answer
         console_error!("{path}: this version of the Worker does not accept the props it made for the Shared Renderer; {}", res.status_code());
     } else {
-        console_warn!("{path}: the Shared Renderer that was reached is of another version of the Worker (a deploy is spreading); rendered in the Gate, not cached");
+        console_warn!("{path}: the Shared Renderer of this version of the Worker was not reached ({status}), as happens while a deploy spreads; rendered in the Gate, not cached");
     }
     // The callers stream the body, which only a response that came from JavaScript can do
     Ok(Response::from(worker::web_sys::Response::from(res)))
@@ -8434,9 +8436,16 @@ type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
 /// Shared Renderer's `<head>` (never forwarded to browsers by [`page_response_headers`]).
 const SHARED_RENDERER_STYLES_HEADER: &str = "x-hermet-styles";
 
-/// Internal Shared Renderer -> Gate header on the refusal of a call that this version of the Worker does not make: props
-/// it would not cache the response under, or a path or a member type it does not have. Such a response is never stored.
-const SHARED_RENDERER_REFUSED: &str = "x-hermet-shared-renderer-refused";
+/// Internal Shared Renderer -> Gate header on an answer other than 200 (a 404, or the 500 of a load that failed): it is
+/// the site's answer to this call. Without it, such a status is a refusal ([`refused`]), one of a Hermet before this
+/// header, or an error Cloudflare made without running the Shared Renderer.
+const SHARED_RENDERER_ANSWERED: &str = "x-hermet-shared-renderer-answered";
+
+/// Whether a response to a call of the Shared Renderer is the site's answer ([`SHARED_RENDERER_ANSWERED`]). 206 and 416
+/// are the cache's, made from a stored 200.
+fn answered(response: &Response) -> Result<bool> {
+    Ok(matches!(response.status_code(), 200 | 206 | 416) || response.headers().has(SHARED_RENDERER_ANSWERED)?)
+}
 
 /// Wraps a stream of Server Island patches so any scoped stylesheet `<link>` already present in the page's `<head>`
 /// (from `seen`) or emitted by an earlier fragment is skipped, preserving the `<head>` stylesheet cascade order.
@@ -10410,7 +10419,7 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
     // What this call was made with, and what the Gate makes for the response about to be returned
     // (crate::cache::shared_renderer_props): the two must be the same, or the response would be cached where no later request
     // looks for it, or where another deploy would find it. They differ when the Gate is of another version of the Worker,
-    // while a deploy spreads. The refusal is not stored, and says it is one, so that the Gate renders the response itself
+    // while a deploy spreads. The refusal is not stored, and the Gate renders the response itself
     let version = worker_version(&env);
     let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::shared_renderer_props_match(props.as_ref(), v, member, kept));
     let not_keyed = || {
@@ -10572,10 +10581,11 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
     }
 }
 
-/// Marks a response as the Shared Renderer's refusal of a call this version of the Worker does not make ([`SHARED_RENDERER_REFUSED`]).
+/// The Shared Renderer's refusal of a call this version of the Worker does not make: props it would not cache the response
+/// under, or a path or a member type it does not have. Not the site's answer ([`SHARED_RENDERER_ANSWERED`]), and never stored.
 fn refused(response: Result<Response>) -> Result<Response> {
     let response = response?;
-    response.headers().set(SHARED_RENDERER_REFUSED, "1")?;
+    response.headers().delete(SHARED_RENDERER_ANSWERED)?;
     Ok(response)
 }
 
@@ -10627,6 +10637,9 @@ fn shared_renderer_typed_response(status: u16, cache_control: &str, content_type
     headers.set("cache-control", cache_control)?;
     if !cache_tag.is_empty() {
         headers.set("cache-tag", cache_tag)?;
+    }
+    if status != 200 {
+        headers.set(SHARED_RENDERER_ANSWERED, "1")?;
     }
     Ok(Response::ok(body)?.with_status(status).with_headers(headers))
 }

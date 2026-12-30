@@ -25,7 +25,8 @@ function workerd() {
 
 // The new version: the built Gate, whose Shared Renderer is the old version's. What that one answers is kept for the test
 // to read (/__asked), since the cache would see the same. x-test-old-path: the old version is asked for this path
-// instead, so that it can be one that has no such page
+// instead, so that it can be one that has no such page. x-test-bare: its refusal loses its headers, as the answer of an
+// old version made with a Hermet before the fix, or of Cloudflare itself
 const MAIN = `import { WorkerEntrypoint } from "cloudflare:workers";
 import Gate from "./index.js";
 export * from "./index.js";
@@ -33,7 +34,7 @@ let asked = [];
 export default class extends WorkerEntrypoint {
   async fetch(request) {
     if (new URL(request.url).pathname === "/__asked") { const all = asked; asked = []; return Response.json(all); }
-    const old = request.headers.get("x-test-old-path");
+    const old = request.headers.get("x-test-old-path"), bare = request.headers.has("x-test-bare");
     const SharedRenderer = ({ props }) => ({ fetch: async (input, init) => {
       const sent = new Request(input, init);
       const url = new URL(sent.url);
@@ -42,7 +43,7 @@ export default class extends WorkerEntrypoint {
       headers.set("x-test-props", JSON.stringify(props instanceof Map ? Object.fromEntries(props) : props));
       const answer = await this.env.OLD.fetch(new Request(url, { headers }));
       asked.push([answer.status, answer.headers.get("cache-control")]);
-      return answer;
+      return bare ? new Response(null, { status: 500 }) : answer;
     } });
     const ctx = { waitUntil: (p) => this.ctx.waitUntil(p), passThroughOnException() {}, props: this.ctx.props, exports: { SharedRenderer } };
     return Gate.prototype.fetch.call({ env: this.env, ctx }, request);
@@ -105,7 +106,7 @@ try {
   for (const path of ["/timed", "/fixed"]) {
     const page = await get(path);
     is(`${path}: refused by the old version, and the visitor gets the page, whole`, [page.old, page.status, /id="made">\d+</.test(page.body), page.body.trimEnd().endsWith("</html>")], [REFUSED, 200, true, true]);
-    is(`${path}: the browser keeps nothing, and is not told of the refusal`, [page.header("cache-control"), page.header("x-hermet-shared-renderer-refused")], ["private, no-store", null]);
+    is(`${path}: the browser keeps nothing, and is not told of the refusal`, [page.header("cache-control"), page.header("x-hermet-shared-renderer-answered")], ["private, no-store", null]);
   }
   const head = await get("/timed", { method: "HEAD" });
   is("/timed to HEAD", [head.old, head.status, head.body], [REFUSED, 200, ""]);
@@ -115,6 +116,10 @@ try {
   is("/stamp.csv: the file", [file.old, file.status, /^made,\d+\n$/.test(file.body), file.header("content-length")], [REFUSED, 200, true, String(file.body.length)]);
   const part = await get("/stamp.csv", { range: "bytes=0-3" });
   is("/stamp.csv: a Range of it", [part.old, part.status, part.body, part.header("content-range")], [REFUSED, 206, "made", `bytes 0-3/${file.body.length}`]);
+
+  // An error with nothing of Hermet in it
+  const bare = await get("/timed", { "x-test-bare": "1" });
+  is("/timed: an empty 500 in place of the refusal", [bare.status, /id="made">\d+</.test(bare.body)], [200, true]);
 
   // The old version has no such page yet: its 404 is not the answer either
   for (const path of ["/timed", "/framed", "/stamp.txt"]) {
