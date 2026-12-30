@@ -16,12 +16,13 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
+    ops::ControlFlow,
     path::Path,
 };
 
 use hermet_syntax::{
     base64, hex,
-    prerender::{resolve, rule_matches, rule_url, scan, served_pathname, served_url},
+    prerender::{resolve, rule_matches, rule_url, scan_filtered, served_pathname, served_url},
     sha256,
 };
 
@@ -163,54 +164,48 @@ pub fn page_files(url: &str, html: &str) -> Vec<String> {
             found.push(rel);
         }
     };
-    for el in scan(html) {
-        let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-        match el.name.as_str() {
-            "link" => {
-                const RELS: [&str; 7] = ["stylesheet", "preload", "modulepreload", "icon", "apple-touch-icon", "mask-icon", "manifest"];
-                let wanted = attr("rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|r| RELS.iter().any(|w| r.eq_ignore_ascii_case(w))));
-                // A preload of audio or video is not stored, like the file itself
-                let media = attr("as").is_some_and(|a| ["audio", "video", "track"].iter().any(|m| a.trim().eq_ignore_ascii_case(m)));
-                if let (true, false, Some(href)) = (wanted, media, attr("href")) {
-                    add(href);
+    let _ = scan_filtered(html, &["link", "script", "style", "img", "source", "video"], |el| {
+        if el.name.eq_ignore_ascii_case("link") {
+            const RELS: [&str; 7] = ["stylesheet", "preload", "modulepreload", "icon", "apple-touch-icon", "mask-icon", "manifest"];
+            let wanted = el.attr("rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|r| RELS.iter().any(|w| r.eq_ignore_ascii_case(w))));
+            // A preload of audio or video is not stored, like the file itself
+            let media = el.attr("as").is_some_and(|a| ["audio", "video", "track"].iter().any(|m| a.trim().eq_ignore_ascii_case(m)));
+            if wanted && !media {
+                if let Some(href) = el.attr("href") {
+                    add(&href);
                 }
             }
-            "script" => {
-                if let Some(src) = attr("src") {
-                    add(src);
-                } else if attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) {
-                    for value in el.content.as_deref().map(import_map_urls).unwrap_or_default() {
-                        add(&value);
-                    }
-                }
-            }
-            "style" => {
-                for value in el.content.as_deref().map(css_urls).unwrap_or_default() {
+        } else if el.name.eq_ignore_ascii_case("script") {
+            if let Some(src) = el.attr("src") {
+                add(&src);
+            } else if el.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) {
+                for value in el.content.map(import_map_urls).unwrap_or_default() {
                     add(&value);
                 }
             }
-            "img" => {
-                if let Some(src) = attr("src") {
-                    add(src);
-                }
-                for value in attr("srcset").map(srcset_urls).unwrap_or_default() {
-                    add(&value);
-                }
+        } else if el.name.eq_ignore_ascii_case("style") {
+            for value in el.content.map(css_urls).unwrap_or_default() {
+                add(&value);
             }
+        } else if el.name.eq_ignore_ascii_case("img") {
+            if let Some(src) = el.attr("src") {
+                add(&src);
+            }
+            for value in el.attr("srcset").as_deref().map(srcset_urls).unwrap_or_default() {
+                add(&value);
+            }
+        } else if el.name.eq_ignore_ascii_case("source") {
             // <source srcset> is an image of <picture>; <source src> is audio or video
-            "source" => {
-                for value in attr("srcset").map(srcset_urls).unwrap_or_default() {
-                    add(&value);
-                }
+            for value in el.attr("srcset").as_deref().map(srcset_urls).unwrap_or_default() {
+                add(&value);
             }
-            "video" => {
-                if let Some(poster) = attr("poster") {
-                    add(poster);
-                }
+        } else if el.name.eq_ignore_ascii_case("video") {
+            if let Some(poster) = el.attr("poster") {
+                add(&poster);
             }
-            _ => {}
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
     found
 }
 

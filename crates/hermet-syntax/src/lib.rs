@@ -1817,9 +1817,15 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
     let Some((open, close)) = head else {
         return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
     };
-    let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
-        e.name == "link" && e.attrs.iter().any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("canonical")))
-    });
+    let masked = mask_html(html, false, true);
+    let written = prerender::scan_filtered(&masked[open..close], &["link"], |e| {
+        if e.attr("rel").is_some_and(|value| value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("canonical"))) {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .is_break();
     if written {
         return Err("the page already has <link rel=\"canonical\"> in its <head>, and the site declares its public origin, so Hermet writes one too. Take it out of the template; to name another URL for this page, use Page::canonical".into());
     }
@@ -1844,11 +1850,17 @@ pub fn insert_alternates(html: &str, links: &[(&str, &str)]) -> Result<Option<St
     let Some((open, close)) = head else {
         return Err("the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into());
     };
-    let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
-        e.name == "link"
-            && e.attrs.iter().any(|(name, _)| name == "hreflang")
-            && e.attrs.iter().any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("alternate")))
-    });
+    let masked = mask_html(html, false, true);
+    let written = prerender::scan_filtered(&masked[open..close], &["link"], |e| {
+        if e.has_attr("hreflang")
+            && e.attr("rel").is_some_and(|value| value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("alternate")))
+        {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .is_break();
     if written {
         return Ok(None);
     }

@@ -22,6 +22,9 @@ fn decision(form: &FormData) -> Result<(u64, Redirect), Reject> {
 }
 
 pub async fn reject(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
+    if form.get("confirm") != Some("yes") {
+        return Err(Reject::BadRequest);
+    }
     let (id, back) = decision(&form)?;
     // A stale form cannot remove a published post. Deletion frees both draft slots in the same write.
     ctx.bindings().d1(DB)?

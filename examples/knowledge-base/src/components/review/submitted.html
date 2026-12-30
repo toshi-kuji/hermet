@@ -7,12 +7,16 @@
     <form method="post" action="/review/approve">
       <input type="hidden" name="id" value="{id}">
       <input type="hidden" name="page" value="{page}">
-      <button type="submit">Approve</button>
+      <button type="submit" aria-label="Approve {title}">Approve</button>
     </form>
-    <form method="post" action="/review/reject">
+    <form method="post" action="/review/reject" class="reject-form">
       <input type="hidden" name="id" value="{id}">
       <input type="hidden" name="page" value="{page}">
-      <button type="submit" class="reject">Reject and delete</button>
+      <span class="reject-confirm-field">
+        <input type="checkbox" id="reject-confirm-{id}" name="confirm" value="yes" required>
+        <label for="reject-confirm-{id}" class="reject-confirm">Confirm permanent deletion</label>
+      </span>
+      <button type="submit" class="reject" aria-label="Reject and delete {title}">Reject and delete</button>
     </form>
   </div>
 </li>

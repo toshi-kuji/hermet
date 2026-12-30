@@ -2,6 +2,9 @@
 // Verifies:
 //  - loading / at 1280x800 fetches only the 2 eager module scripts (headline, theme_toggle) before scrolling
 //  - anchor jumps to #cache, #rust, #ai, and #start load and upgrade each deferred island cleanly
+//  - x-copy-code > pre on / emits static tabindex="0", role="region", and aria-label="Getting started commands"
+//    before hydration (320x568), sets data-scrollable="" after hydrating at 320x568, removes all four attributes
+//    when non-overflowing at 1280x800, and defers removal until blur when focused during hydration
 //  - loading /guide/forms at 1280x800 (< 1320px) never fetches outline JS, while resizing to 1320px fetches and activates x-outline
 //  - scrolling /guide/forms updates aria-current="location", selects the last heading at page bottom, auto-scrolls an overflowing outline panel, and makes zero heading getBoundingClientRect() calls during scroll
 //  - zero console, page, CSP, or Trusted Types errors across all scenarios
@@ -117,9 +120,189 @@ const setupMonitoring = async (page) => {
           );
         }
 
+        const widePreAfter = await page.evaluate(async () => {
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const pre = document.querySelector("x-copy-code > pre");
+          return {
+            overflows: pre ? pre.scrollWidth > pre.clientWidth : null,
+            tabindex: pre?.getAttribute("tabindex") ?? null,
+            role: pre?.getAttribute("role") ?? null,
+            ariaLabel: pre?.getAttribute("aria-label") ?? null,
+            dataScrollable: pre?.getAttribute("data-scrollable") ?? null,
+          };
+        });
+        check(
+          "/: after hydrating #start at 1280x800, non-overflowing x-copy-code > pre removes focus attributes",
+          widePreAfter.overflows === false &&
+            widePreAfter.tabindex === null &&
+            widePreAfter.role === null &&
+            widePreAfter.ariaLabel === null &&
+            widePreAfter.dataScrollable === null,
+          widePreAfter,
+        );
+
         const violations = await page.evaluate(() => window.__cspViolations || []);
         check("/: zero console or page errors", errors.length === 0, errors);
         check("/: zero CSP or Trusted Types violations", violations.length === 0, violations);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 1b. Narrow viewport (320x568): static focus attributes before scroll and data-scrollable="" after hydration
+    {
+      const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+      const page = await context.newPage();
+      const { errors, requestedScripts } = await setupMonitoring(page);
+
+      try {
+        const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
+        check("/ (320x568): answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.waitForFunction(() =>
+          document.querySelector("x-theme-toggle")?.dataset.ready === "1" &&
+          document.querySelector("x-headline")?.dataset.ready === "1",
+        );
+
+        const beforeScroll = await page.evaluate(() => {
+          const pre = document.querySelector("x-copy-code > pre");
+          return {
+            copyCodeDefined: customElements.get("x-copy-code") !== undefined,
+            overflows: pre ? pre.scrollWidth > pre.clientWidth : null,
+            tabindex: pre?.getAttribute("tabindex") ?? null,
+            role: pre?.getAttribute("role") ?? null,
+            ariaLabel: pre?.getAttribute("aria-label") ?? null,
+            dataScrollable: pre?.getAttribute("data-scrollable") ?? null,
+          };
+        });
+        check(
+          "/ (320x568): before scrolling, x-copy-code stays deferred and pre has static focus attributes",
+          !requestedScripts.includes("start_commands") &&
+            beforeScroll.copyCodeDefined === false &&
+            beforeScroll.overflows === true &&
+            beforeScroll.tabindex === "0" &&
+            beforeScroll.role === "region" &&
+            beforeScroll.ariaLabel === "Getting started commands" &&
+            beforeScroll.dataScrollable === null,
+          { requestedScripts: [...new Set(requestedScripts)].sort(), beforeScroll },
+        );
+
+        await page.evaluate(() => { location.hash = "#start"; });
+        await page.waitForFunction(
+          () => customElements.get("x-copy-code") !== undefined &&
+            document.querySelector("x-copy-code")?.dataset.ready === "1",
+          null,
+          { timeout: 5000 },
+        );
+        const afterScroll = await page.evaluate(async () => {
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const pre = document.querySelector("x-copy-code > pre");
+          return {
+            overflows: pre ? pre.scrollWidth > pre.clientWidth : null,
+            tabindex: pre?.getAttribute("tabindex") ?? null,
+            role: pre?.getAttribute("role") ?? null,
+            ariaLabel: pre?.getAttribute("aria-label") ?? null,
+            dataScrollable: pre?.getAttribute("data-scrollable") ?? null,
+          };
+        });
+        check(
+          "/ (320x568): scrolling to #start hydrates x-copy-code and sets data-scrollable=\"\"",
+          requestedScripts.includes("start_commands") &&
+            afterScroll.overflows === true &&
+            afterScroll.tabindex === "0" &&
+            afterScroll.role === "region" &&
+            afterScroll.ariaLabel === "Getting started commands" &&
+            afterScroll.dataScrollable === "",
+          afterScroll,
+        );
+
+        const violations = await page.evaluate(() => window.__cspViolations || []);
+        check("/ (320x568): zero console or page errors", errors.length === 0, errors);
+        check("/ (320x568): zero CSP or Trusted Types violations", violations.length === 0, violations);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 1c. Wide viewport (1280x800): focusing x-copy-code > pre before hydration keeps focus until blur
+    {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      const { errors } = await setupMonitoring(page);
+
+      try {
+        const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
+        check("/ (1280x800 focus): answers 200", res !== null && res.status() === 200, res && res.status());
+        await page.waitForFunction(() =>
+          document.querySelector("x-theme-toggle")?.dataset.ready === "1" &&
+          document.querySelector("x-headline")?.dataset.ready === "1",
+        );
+
+        const preBeforeFocus = await page.evaluate(() => {
+          const pre = document.querySelector("x-copy-code > pre");
+          pre.focus();
+          return {
+            copyCodeDefined: customElements.get("x-copy-code") !== undefined,
+            isFocused: document.activeElement === pre,
+          };
+        });
+        await page.waitForFunction(
+          () => customElements.get("x-copy-code") !== undefined &&
+            document.querySelector("x-copy-code")?.dataset.ready === "1",
+          null,
+          { timeout: 5000 },
+        );
+        const whileFocused = await page.evaluate(async () => {
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const pre = document.querySelector("x-copy-code > pre");
+          return {
+            overflows: pre.scrollWidth > pre.clientWidth,
+            isFocused: document.activeElement === pre,
+            tabindex: pre.getAttribute("tabindex"),
+            role: pre.getAttribute("role"),
+            ariaLabel: pre.getAttribute("aria-label"),
+            dataScrollable: pre.getAttribute("data-scrollable"),
+          };
+        });
+        check(
+          "/ (1280x800 focus): hydrating while x-copy-code > pre is focused preserves focus and attributes",
+          preBeforeFocus.copyCodeDefined === false &&
+            preBeforeFocus.isFocused === true &&
+            whileFocused.overflows === false &&
+            whileFocused.isFocused === true &&
+            whileFocused.tabindex === "0" &&
+            whileFocused.role === "region" &&
+            whileFocused.ariaLabel === "Getting started commands" &&
+            whileFocused.dataScrollable === null,
+          { preBeforeFocus, whileFocused },
+        );
+
+        const afterBlur = await page.evaluate(() => {
+          const pre = document.querySelector("x-copy-code > pre");
+          pre.blur();
+          return {
+            isFocused: document.activeElement === pre,
+            tabindex: pre.getAttribute("tabindex"),
+            role: pre.getAttribute("role"),
+            ariaLabel: pre.getAttribute("aria-label"),
+            dataScrollable: pre.getAttribute("data-scrollable"),
+          };
+        });
+        check(
+          "/ (1280x800 focus): blurring x-copy-code > pre removes deferred focus attributes",
+          afterBlur.isFocused === false &&
+            afterBlur.tabindex === null &&
+            afterBlur.role === null &&
+            afterBlur.ariaLabel === null &&
+            afterBlur.dataScrollable === null,
+          afterBlur,
+        );
+
+        const violations = await page.evaluate(() => window.__cspViolations || []);
+        check("/ (1280x800 focus): zero console or page errors", errors.length === 0, errors);
+        check("/ (1280x800 focus): zero CSP or Trusted Types violations", violations.length === 0, violations);
       } finally {
         await context.close();
       }
