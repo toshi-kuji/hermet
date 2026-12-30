@@ -197,7 +197,7 @@ macro_rules! generated {
 }
 
 /// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` across `gate`, `gate_with`,
-/// `shared_renderer`, `scheduled`, and `queue`.
+/// `shared_renderer`, `scheduled`, `queue` and `incoming_email`.
 #[macro_export]
 macro_rules! cached_app {
     ($build:expr) => {{

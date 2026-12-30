@@ -1,0 +1,28 @@
+[package]
+name = "hermet-inbox"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A site that receives email: each message goes to R2 as it arrives, and a queue hands it to a consumer afterwards"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+# Only the Worker build uses worker (the tests of src/inbox.rs run natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+# Only tests/e2e.rs uses these, natively. ureq is a synchronous HTTP client; without its default features (TLS, gzip) it
+# brings few crates, and plain HTTP on this machine is all the test needs
+[dev-dependencies]
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

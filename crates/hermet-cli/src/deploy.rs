@@ -438,6 +438,16 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     Ok(Some(Artifacts { public, modules, main_module }))
 }
 
+/// Whether a built Worker has a handler of incoming email ([`target::receives_email_in_wasm`]).
+pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool, String> {
+    for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
+        if target::receives_email_in_wasm(&module.bytes).map_err(|why| format!("{why} ({name})"))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
 /// On success, whether the Worker uses sessions. Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
@@ -653,6 +663,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         result
     };
     let public = dir.join(PUBLIC_DIR);
+    let receives_email = receives_email(&modules)?;
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
     // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
@@ -854,6 +865,10 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
 
     report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
+    // Which addresses bring email to this Worker is set at Cloudflare, and a deploy neither reads nor changes it
+    if receives_email {
+        println!("  incoming email: this Worker has a handler. The addresses that go to it are set in the Cloudflare dashboard (Email Routing, a routing rule with the action \"Send to a Worker\"); hermet deploy does not read or change them");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

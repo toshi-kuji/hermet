@@ -24,6 +24,7 @@
 //! | [`ProgramApi`] | the handler of an API for programs (`ProgramApi::at`), beside the body | the same as [`Webhook`], and `caller()`, `header(…)`, `limit(…)`, `limit_exact(…)` |
 //! | [`CallerCheck`] | the function that says who a token's sender is (`Callers::checked`), beside the token | `bindings()`, `shared()` |
 //! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
+//! | [`IncomingEmail`] | the handler of incoming email (`App::incoming_email`), beside the message | `bindings()`, `shared()`, `limit(…)`, `limit_exact(…)`, `purge(…)`, `email(…)`, `queue(…)`, `ai(…)`, `room(…)` |
 //! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `ai(…)`, `room(…)` |
 //! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room_name()`, `send_to_room(…)`, `storage()` |
 //! | [`Login`] | the functions of an `EmailLogin` declared `.with_locale::<Lang>()` | `locale()`, `invalid_page(…)`, `invalid_page_in_layout(…)` |
@@ -344,6 +345,33 @@
 //! ```
 //!
 //! ```compile_fail,E0599
+//! // Whoever sent an email is not a user of the site: no session, no control of one, no cookie
+//! fn call(ctx: hermet::context::IncomingEmail) { let _ = ctx.session(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::IncomingEmail) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::IncomingEmail) { let _ = ctx.cookie("cart"); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // The sender's address on an email proves nothing: a message ends nobody's sessions
+//! fn call(ctx: hermet::context::IncomingEmail, user: hermet::User) { let _ = ctx.revoke_user(&user); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // As a webhook, it purges now
+//! fn call(ctx: hermet::context::IncomingEmail) { let _ = ctx.purge_later(&[]); }
+//! ```
+//!
+//! ```compile_fail,E0614
+//! fn deps(ctx: &hermet::context::IncomingEmail) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
 //! // The scheduled job records what to purge (`ctx.purge_later`), and the same run purges it after the job
 //! fn call(ctx: hermet::context::Cron) { let _ = ctx.purge(&[]); }
 //! ```
@@ -493,6 +521,12 @@
 //!     let _: &Shared = ctx.shared();
 //!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.ai(AI), ctx.room(CHAT, "lobby"));
 //!     let _ = (ctx.purge(&[]).await, ctx.revoke_user(&user).await, ctx.revoke_user_with_disconnect(&user, None).await);
+//! }
+//! const BRAKE: hermet::RateLimit = hermet::RateLimit::binding("BRAKE");
+//! async fn incoming_email(ctx: context::IncomingEmail) {
+//!     let _: &Shared = ctx.shared();
+//!     let _ = (ctx.bindings(), ctx.email(MAIL), ctx.queue(JOBS), ctx.room(CHAT, "lobby"), ctx.purge(&[]).await);
+//!     let _ = (ctx.limit(BRAKE, "a@example.com").await, ctx.limit_exact(hermet::Limit::exact(DB, 10, hermet::Per::Hour), "a@example.com").await);
 //! }
 //! async fn cron(ctx: context::Cron) {
 //!     let _ = (ctx.shared_d1(DB), ctx.shared_kv(NOTICES), ctx.bindings());
@@ -1488,6 +1522,73 @@ impl Queue {
     /// message (same as `SessionCtl::retry_session_disconnect`).
     pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
         self.deps.sessions().retry_session_disconnect(value).await
+    }
+}
+
+/// What the handler of incoming email receives ([`crate::App::incoming_email`]), beside the message.
+///
+/// The sender is not a user of the site, so there is no session, no control of one and no cookie. Anyone can write any
+/// sender's address on an email, so it does not end a user's sessions either, which a [`Webhook`] can. The message
+/// itself is the argument after it.
+pub struct IncomingEmail {
+    deps: crate::Deps,
+    /// As [`ServerIsland::shared`]: made on the first call, for this message alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl IncomingEmail {
+    pub(crate) fn new(deps: crate::Deps) -> Self {
+        IncomingEmail { deps, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// Counts this message against a Rate Limiting binding (same as [`Deps::limit`](crate::Deps::limit)). With `?`, a
+    /// message over the limit is a temporary failure, and its sender's server may send it again later.
+    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> Result<(), crate::Reject> {
+        self.deps.limit(name, key).await
+    }
+
+    /// Counts this message against an exact limit (same as [`Deps::limit_exact`](crate::Deps::limit_exact)). With `?`, as
+    /// [`IncomingEmail::limit`].
+    pub async fn limit_exact(&self, exact: crate::Exact, key: &str) -> Result<(), crate::Reject> {
+        self.deps.limit_exact(exact, key).await
+    }
+
+    /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
+    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+        self.deps.purge(items).await
+    }
+
+    /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a notice to the site's owner, say. An
+    /// answer to the message itself is `message.reply(…)`, and it needs no binding.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+        self.deps.email(name)
+    }
+
+    /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): store the message, answer the
+    /// sender's server, and do the rest in a consumer. A queue's message holds 128 KB, so send the key of the stored
+    /// email and not the email.
+    pub fn queue<T>(&self, name: crate::Queue<T>) -> crate::Result<crate::QueueSender<T>> {
+        self.deps.queue(name)
+    }
+
+    /// The binding that calls a model of Workers AI (same as [`Deps::ai`](crate::Deps::ai)). A call is billed.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> crate::Result<worker::Ai> {
+        self.deps.ai(name)
+    }
+
+    /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.deps.room(route, room)
     }
 }
 

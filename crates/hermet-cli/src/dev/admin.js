@@ -6,6 +6,8 @@
 // POST /cron (body: a cron expression, or empty): runs the site's scheduled job once, as that cron trigger would
 // POST /queue (body: { consumer, body }): puts one JSON message into the queue of that consumer, and answers when the
 //   message is finished (done, moved to the dead letter queue, or dropped): { queue, id, deliveries, end }
+// POST /email?from=…&to=… (the message's bytes): hands one incoming email to the site's handler, and answers what became
+//   of it (HermetDevEmail in entry.js)
 // POST /d1/<BINDING>/file (SQL text): every statement of it, or none
 // GET, PUT, DELETE /r2/<BINDING>/object?key=… and GET /r2/<BINDING>/list?prefix=…: passed to the R2 stand-in's own way in
 // GET, PUT, DELETE /kv/<BINDING>/<key> and GET /kv/<BINDING>/ (list): passed to the KV stand-in as the binding would send them
@@ -34,6 +36,9 @@ export default {
       if (consumers.length === 0) return refuse("this mode receives from no queue (triggers::queue in cloudflare.rs)");
       if (!consumers.includes(asked.consumer)) return refuse(`${JSON.stringify(asked.consumer)} is not a consumer of this mode (${consumers.join(", ")})`);
       return env.QUEUES.fetch("http://queues/put", { method: "POST", body: JSON.stringify(asked) });
+    }
+    if (request.method === "POST" && url.pathname === "/email") {
+      return env.INCOMING.fetch("http://site/email" + url.search, { method: "POST", body: await request.arrayBuffer() });
     }
     const kv = /^\/kv\/([A-Za-z0-9_]+)(\/.*)$/.exec(url.pathname);
     if (kv) {

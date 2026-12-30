@@ -33,7 +33,7 @@ Exit codes: 0 no problems, 1 problems found, 2 invalid arguments and the like
 Run "hermet <command> --help" for the options of a command."#;
 
 /// The help of each command, by its words. A command comes before the longer ones that start with the same word.
-const TOPICS: [(&str, &str); 17] = [
+const TOPICS: [(&str, &str); 18] = [
     ("new", NEW),
     ("update", UPDATE),
     ("agents", AGENTS),
@@ -43,6 +43,7 @@ const TOPICS: [(&str, &str); 17] = [
     ("dev r2", DEV_DATA),
     ("dev cron", DEV_DATA),
     ("dev queue", DEV_DATA),
+    ("dev email", DEV_DATA),
     ("dev exec", DEV_EXEC),
     ("check", CHECK),
     ("check-public", CHECK_PUBLIC),
@@ -201,13 +202,14 @@ Wrangler rebuilds with the hermet build --mode <name> written in that file."#;
 
 const DEV: &str = r#"Usage: hermet dev [options]
        hermet dev exec [options] -- <command> [args...]
-       hermet dev d1|kv|r2|cron|queue ...
+       hermet dev d1|kv|r2|cron|queue|email ...
 
 Build one mode for development and serve it on this machine with workerd alone,
 at http://127.0.0.1:8787: no Node.js, no Wrangler, nothing sent to
-Cloudflare. While it runs, hermet dev d1, kv, r2, cron and queue work with its
-local data (hermet dev d1 --help). hermet dev exec runs one command, such as a
-test, against the site and stops it (hermet dev exec --help).
+Cloudflare. While it runs, hermet dev d1, kv, r2, cron, queue and email work
+with its local data and handlers (hermet dev d1 --help). hermet dev exec runs
+one command, such as a test, against the site and stops it (hermet dev exec
+--help).
 
 Options:
   --mode <name>             Mode to build and serve (default: "default")
@@ -245,6 +247,8 @@ Queues: kept in memory. A queue the site receives from is delivered to it
 without waiting, a retry is delivered again at once, and each delivery is
 printed. hermet dev queue puts one message in by hand.
 
+Incoming email: none arrives here. hermet dev email hands one message to the
+site's handler. What the handler forwards or replies is printed, not sent.
 Workers AI: no model is called and nothing is billed. A call is answered from
 the site's dev/ai.json, and fails when no answer there fits it.
 
@@ -283,8 +287,8 @@ Options:
 The command runs in the current folder, with these variables:
   HERMET_DEV_URL            Address of the site (http://127.0.0.1:<port>)
   HERMET_MODE               The mode
-hermet dev d1, kv, r2, cron and queue reach the site from it, with the same
---mode.
+hermet dev d1, kv, r2, cron, queue and email reach the site from it, with the
+same --mode.
 
 Exit status: the command's. If the site does not build or start, the command is
 not run and the status is 1. 127 when the command cannot be started, and 130 or
@@ -311,6 +315,7 @@ const DEV_DATA: &str = r#"Usage: hermet dev d1 <BINDING> <SQL> [options]
        hermet dev r2 <BINDING> list [--prefix <p>] [options]
        hermet dev cron [--cron <expression>] [options]
        hermet dev queue <CONSUMER> '<JSON>' [options]
+       hermet dev email <file> --from <address> --to <address> [options]
 
 Work with the local data of the hermet dev that is running, never Cloudflare's.
 Fails when no hermet dev of that mode is running.
@@ -331,6 +336,13 @@ names which, when the mode has several.
 queue: puts one message into the queue of a consumer (a triggers::queue name of
 that mode) and waits until it is finished. Exit code 0 when the consumer
 finished it, 1 when it was moved to the dead letter queue or dropped.
+
+email: hands one email to the site's handler of incoming email
+(App::incoming_email). The file is the whole message as it is sent (headers, an
+empty line, body). --from and --to are the envelope's addresses, which the
+headers do not have to match; an empty --from is a notice of a server. Exit code
+0 when the site accepted it, 1 when it rejected it or failed. Run it twice to
+see what a message that arrives again does.
 
 Put -- before SQL or a value that starts with --.
 

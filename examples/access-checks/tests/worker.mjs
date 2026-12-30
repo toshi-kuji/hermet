@@ -71,6 +71,8 @@ export async function start(port) {
   cpSync(join(root, "build"), join(dir, "worker"), { recursive: true });
   writeFileSync(join(dir, "worker", "clock.js"), CLOCK);
   writeFileSync(join(dir, "worker", "cached.js"), CACHED);
+  // What entry.js imports
+  cpSync(join(root, "../../crates/hermet-cli/src/dev/incoming_email.js"), join(dir, "worker", "incoming_email.js"));
   writeFileSync(join(dir, "worker", "main.js"), MAIN);
   writeFileSync(join(dir, "keys.js"), KEYS);
   const modules = files(join(dir, "worker")).map((f) => relative(join(dir, "worker"), f)).filter((f) => /\.(js|wasm)$/.test(f)).sort((a, b) => (b === "main.js") - (a === "main.js"));

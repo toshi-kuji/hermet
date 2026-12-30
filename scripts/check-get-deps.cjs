@@ -19,7 +19,7 @@
 //    and the compiler says how it is written now
 //  - What the GET contexts hold (GetDeps) is Hermet's own: a site cannot name it. No case below goes through it, so a case
 //    fails for the method it is about, and not because the type is private
-//  - What nobody is logged in for: context::Webhook, context::ProgramApi and context::Queue purge now (purge()), context::Cron records what to purge
+//  - What nobody is logged in for: context::Webhook, context::ProgramApi, context::Queue and context::IncomingEmail purge now (purge()), context::Cron records what to purge
 //    (purge_later()), and none has the other's method or sessions(). context::Room has neither, and no bindings()
 //  - Queues: queue() compiles on the contexts that may change something, and fails on those of a GET, on Shared and on Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
@@ -117,7 +117,7 @@ pub async fn f(ctx: hermet::context::${type}) {
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` }))),
-  ...["Webhook", "Queue", "ProgramApi"].map((type) => ({ name: `control: purge(), queue(), email() and ai() can be called on context::${type}`, ok: true, code: `
+  ...["Webhook", "Queue", "IncomingEmail", "ProgramApi"].map((type) => ({ name: `control: purge(), queue(), email() and ai() can be called on context::${type}`, ok: true, code: `
 pub async fn f(ctx: hermet::context::${type}) {
     const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
@@ -131,7 +131,7 @@ pub async fn f(ctx: hermet::context::Cron) {
     let _ = ctx.purge_later(&[]).await;
     let _ = (ctx.shared_d1("DB"), ctx.queue(JOBS), ctx.email(MAIL), ctx.ai("AI"));
 }` },
-  ...[["Webhook", "sessions()"], ["Webhook", "purge_later(&[])"], ["ProgramApi", "sessions()"], ["ProgramApi", "purge_later(&[])"], ["CallerCheck", "purge(&[])"], ["CallerCheck", 'queue("JOBS")'], ["CallerCheck", 'ai("AI")'], ["Room<String>", 'ai("AI")'], ["Queue", "sessions()"], ["Queue", "purge_later(&[])"], ["Cron", "sessions()"], ["Cron", "purge(&[])"], ["Room<String>", "bindings()"], ["Room<String>", "purge(&[])"]].map(([type, call]) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+  ...[["Webhook", "sessions()"], ["Webhook", "purge_later(&[])"], ["ProgramApi", "sessions()"], ["ProgramApi", "purge_later(&[])"], ["CallerCheck", "purge(&[])"], ["CallerCheck", 'queue("JOBS")'], ["CallerCheck", 'ai("AI")'], ["Room<String>", 'ai("AI")'], ["Queue", "sessions()"], ["Queue", "purge_later(&[])"], ["IncomingEmail", "session()"], ["IncomingEmail", "sessions()"], ["IncomingEmail", "purge_later(&[])"], ["Cron", "sessions()"], ["Cron", "purge(&[])"], ["Room<String>", "bindings()"], ["Room<String>", "purge(&[])"]].map(([type, call]) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` })),

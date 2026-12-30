@@ -366,6 +366,15 @@ jobs:
           hermet build --mode local
           hermet-check-public
           hermet dev exec --mode local --fresh -- cargo test --locked --test e2e -- --ignored
+      # A site that receives email (examples/inbox), against hermet dev (tests/e2e.rs): a message is in the local R2 byte
+      # for byte, the same one again stores nothing more, one that failed half-way is finished, another address is
+      # rejected, and a message over the brake is a temporary failure. No email is sent or received
+      - name: Inbox - tests, hermet build, and messages handed over with hermet dev email in a running Worker (tests/e2e.rs)
+        working-directory: examples/inbox
+        run: |
+          cargo test --locked -p hermet-inbox
+          hermet build
+          hermet dev exec --fresh -- cargo test --locked --test e2e -- --ignored
       # Summaries by a model of Workers AI (examples/summaries): what the model is sent and answers, the build, and the
       # flow against hermet dev (tests/e2e.rs): the form answers at once and the consumer saves the summary, a failed call
       # is made again (3 times), and the brake stops a flood. The answers come from dev/ai.json: no model is called and
@@ -631,6 +640,8 @@ jobs:
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/search.cjs
       - name: Check the dev email subject in the log and the saved message
         run: node crates/hermet-cli/tests/email.mjs
+      - name: Check the message that hermet dev email hands to a site
+        run: node crates/hermet-cli/tests/incoming_email.mjs
       # Logging in with a code sent by email (examples/login): the email's text and the migrations, the build, and the
       # whole flow against hermet dev (tests/local.py): the code read from the email kept as a file, the session, a
       # code used once, the counts of wrong codes and of codes per address, that the database holds no code, and that

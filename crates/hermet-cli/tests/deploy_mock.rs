@@ -1142,6 +1142,22 @@ fn custom_domains_against_a_mock_api() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// A site that receives email (examples/inbox): the deploy says where the addresses are set, and asks Cloudflare nothing
+/// about them.
+#[test]
+fn a_worker_that_receives_email_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    let site = site("inbox", "inbox", "");
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-arrived","queue_name":"hermet-inbox-arrived","consumers":[]}]"#);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("  incoming email: this Worker has a handler. The addresses that go to it are set in the Cloudflare dashboard"), "{out}");
+    assert!(!mock.routes().iter().any(|route| route.contains("email") || route.contains("zones")), "{:?}", mock.routes());
+}
+
 /// Queues (examples/queue, mode local: a binding that sends to hermet-queue-jobs, a consumer of that queue with
 /// max_retries 2 and the dead letter queue hermet-queue-dead, and a consumer of the dead letter queue).
 #[test]
@@ -1184,6 +1200,7 @@ fn queue_consumers_against_a_mock_api() {
     assert_eq!(mock.find("POST /queues/q-dead/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{}}"#);
     assert!(out.contains("  queue consumers: RUN receives from hermet-queue-jobs, GIVEN_UP receives from hermet-queue-dead\n"), "{out}");
     assert!(!out.contains("queue consumers removed"), "another Worker's consumer is left alone: {out}");
+    assert!(!out.contains("incoming email"), "a Worker without a handler of it: {out}");
     assert!(!routes.iter().any(|r| r.starts_with("DELETE ")), "{routes:?}");
 
     // 2. The Worker is the consumer of both already (as the list of queues names it, `script`; and as the consumers API

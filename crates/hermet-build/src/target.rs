@@ -925,32 +925,59 @@ pub fn public_files_in_wasm(wasm: &[u8]) -> Result<std::collections::BTreeSet<St
     Ok(files)
 }
 
-/// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
-fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
-    // An unsigned LEB128 number of at most 32 bits, and what follows it
-    fn number(bytes: &[u8]) -> Option<(usize, &[u8])> {
-        let mut value = 0u32;
-        for (i, byte) in bytes.iter().take(5).enumerate() {
-            value |= u32::from(byte & 0x7f).checked_shl(7 * i as u32)?;
-            if byte & 0x80 == 0 {
-                return Some((value as usize, &bytes[i + 1..]));
+/// Whether the site receives email: the built Worker has a handler of it (`#[event(email)]`), read from what its Wasm
+/// exports without running it.
+pub fn receives_email_in_wasm(wasm: &[u8]) -> Result<bool, String> {
+    let read = || {
+        // The export section: how many, then for each its name, a byte for its kind (0: a function), and an index
+        for (_, exports) in wasm_sections(wasm)?.into_iter().filter(|(kind, _)| *kind == 7) {
+            let (count, mut rest) = leb128(exports)?;
+            for _ in 0..count {
+                let (name, after) = counted(rest)?;
+                let (&kind, after) = after.split_first()?;
+                if name == b"email" && kind == 0 {
+                    return Some(true);
+                }
+                rest = leb128(after)?.1;
             }
         }
-        None
+        Some(false)
+    };
+    read().ok_or_else(|| "the built Worker's Wasm cannot be read for what it exports".to_string())
+}
+
+/// An unsigned LEB128 number of at most 32 bits, and what follows it.
+fn leb128(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let mut value = 0u32;
+    for (i, byte) in bytes.iter().take(5).enumerate() {
+        value |= u32::from(byte & 0x7f).checked_shl(7 * i as u32)?;
+        if byte & 0x80 == 0 {
+            return Some((value as usize, &bytes[i + 1..]));
+        }
     }
-    fn counted(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-        let (length, rest) = number(bytes)?;
-        (rest.len() >= length).then(|| rest.split_at(length))
-    }
+    None
+}
+
+/// As many bytes as the number before them says, and what follows them.
+fn counted(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = leb128(bytes)?;
+    (rest.len() >= length).then(|| rest.split_at(length))
+}
+
+/// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
+fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    // A custom section: its name, then its content
+    wasm_sections(wasm)?.into_iter().filter(|(kind, _)| *kind == 0).map(|(_, section)| counted(section)).collect()
+}
+
+/// The sections of a Wasm module, in order: kind, then content. `None` when `wasm` is not one.
+fn wasm_sections(wasm: &[u8]) -> Option<Vec<(u8, &[u8])>> {
     let mut rest = wasm.strip_prefix(b"\0asm").and_then(|after| after.get(4..))?;
     let mut sections = Vec::new();
     while let Some((&kind, after)) = rest.split_first() {
         let (section, after) = counted(after)?;
         rest = after;
-        // A custom section: its name, then its content
-        if kind == 0 {
-            sections.push(counted(section)?);
-        }
+        sections.push((kind, section));
     }
     Some(sections)
 }
@@ -1373,6 +1400,32 @@ id = "kv-alice"
         let cut = wasm_with(&[("hermet_websocket_routes", b"\x05rooms")]);
         assert!(ids(&cut[..cut.len() - 1]).is_err());
         assert_eq!(hermet_syntax::WEBSOCKET_ROUTES_SECTION, "hermet_websocket_routes");
+    }
+
+    #[test]
+    fn a_built_worker_that_receives_email() {
+        // An export section: each export is its name, its kind (0: a function, 2: a memory) and an index
+        let exports = |list: &[(&str, u8, &[u8])]| {
+            let mut section = vec![list.len() as u8];
+            for (name, kind, index) in list {
+                section.push(name.len() as u8);
+                section.extend(name.bytes());
+                section.push(*kind);
+                section.extend(*index);
+            }
+            let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+            wasm.extend([7, section.len() as u8]);
+            wasm.extend(section);
+            wasm
+        };
+        let receives = |wasm: &[u8]| receives_email_in_wasm(wasm);
+        assert_eq!(receives(b"\0asm\x01\0\0\0"), Ok(false));
+        assert_eq!(receives(&exports(&[("memory", 2, &[0]), ("fetch", 0, &[0x80, 0x02]), ("email", 0, &[3])])), Ok(true));
+        // Another name that has the word in it, and something of that name that is no function
+        assert_eq!(receives(&exports(&[("email_x", 0, &[1]), ("send_email", 0, &[2]), ("email", 2, &[0])])), Ok(false));
+        assert!(receives(b"export default {}").is_err());
+        let cut = exports(&[("fetch", 0, &[0x80])]);
+        assert!(receives(&cut).is_err());
     }
 
     #[test]

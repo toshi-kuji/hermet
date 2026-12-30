@@ -223,11 +223,14 @@ fn config(site: &Site, value: &str, port: u16) -> Result<String, String> {
     Ok(format!(
         "# Written by hermet for the check of the manifest. Removed when the check ends.\n\
 using Workerd = import \"/workerd/workerd.capnp\";\n\n\
-const config :Workerd.Config = (\n  services = [\n    (name = \"site\", worker = .site),\n    (name = \"none\", network = (allow = [])),\n  ],\n  sockets = [\n    (name = \"check\", address = {address}, http = (), service = (name = \"site\", entrypoint = \"SharedRenderer\")),\n  ],\n);\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"site\", worker = .site),\n    (name = \"none\", network = (allow = [])),\n  ],\n  sockets = [\n    (name = \"check\", address = {address}, http = (), service = (name = \"site\", entrypoint = \"SharedRenderer\")),\n  ],\n  extensions = [(modules = [(name = \"cloudflare-internal:email\", internal = true, esModule = {email_message})])],\n);\n\n\
 const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n    (name = {binding}, text = {value}),\n  ],\n  globalOutbound = \"none\",\n);\n",
         address = q(&format!("127.0.0.1:{port}")),
         date = q(site.compatibility_date),
         flags = flags.join(", "),
+        // workerd has cloudflare:email and not the module that one imports: without a stand-in for it, a Worker whose
+        // code names EmailMessage does not start
+        email_message = q(crate::dev::EMAIL_MESSAGE_JS),
         binding = q(hermet_syntax::MANIFEST_CHECK_BINDING),
         value = q(value),
     ))
@@ -422,8 +425,10 @@ mod tests {
         assert!(text.contains("address = \"127.0.0.1:4242\""));
         // The main module first; the one binding is the value; outbound requests go to a network that allows nothing
         assert!(text.find("worker/index.js").unwrap() < text.find("worker/index_bg.wasm").unwrap());
-        // Two services, one socket (and the service it names), two modules, one binding
-        assert_eq!(text.matches("(name = ").count(), 7, "{text}");
+        // Two services, one socket (and the service it names), two modules, one binding, and the stand-in for the module
+        // that cloudflare:email imports
+        assert_eq!(text.matches("(name = ").count(), 8, "{text}");
+        assert!(text.contains("(name = \"cloudflare-internal:email\", internal = true, esModule = \"// hermet dev: the EmailMessage"), "{text}");
         assert!(text.contains("(name = \"HERMET_MANIFEST_CHECK\", text = \"abc\")"));
         assert!(text.contains("(name = \"none\", network = (allow = []))") && text.contains("globalOutbound = \"none\""));
         assert!(text.contains("compatibilityDate = \"2026-11-13\"") && text.contains("compatibilityFlags = [\"nodejs_compat\"]"));

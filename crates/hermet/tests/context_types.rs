@@ -209,6 +209,18 @@ async fn consumer(ctx: context::Queue, job: String) -> std::result::Result<(), R
     if job.is_empty() { Err(Retry::because("an empty job")) } else { Ok(()) }
 }
 
+async fn incoming_email(ctx: context::IncomingEmail, message: worker::ForwardableEmailMessage) -> std::result::Result<(), Retry> {
+    let _: &Shared = ctx.shared();
+    let _: worker::Bucket = ctx.bindings().r2("MAIL")?;
+    ctx.limit("BRAKE", &message.from()).await?;
+    // The errors of workers-rs's own calls become a Retry too
+    message.forward("owner@example.com").await?;
+    let _ = ctx.purge(&[]).await?;
+    ctx.queue(hermet::Queue::<u32>::binding("JOBS"))?.send(&1).await?;
+    message.set_reject("no");
+    Ok(())
+}
+
 async fn cron(ctx: context::Cron) -> Result<()> {
     let _ = (ctx.bindings(), ctx.shared_d1("DB")?, ctx.shared_kv("NOTICES")?);
     ctx.purge_later(&[]).await
@@ -332,6 +344,7 @@ fn manifest() -> App {
         .consumer_concurrent(RESIZE, 6, consumer)
         // The consumer's constant carries the type of the message, so a closure's arguments need no types
         .consumer(SHORT, |ctx, job| async move { let _ = (ctx.bindings(), job.leading_zeros()); Ok(()) })
+        .incoming_email(incoming_email)
         .cron(cron)
         .api(Api::post(logged_in("/api/mine"), my_api_post))
         .api(Api::post(only_for([REGULAR], "/api/regular"), my_api_post).limit(Limit::brake("BRAKE").per_client()))
@@ -351,6 +364,11 @@ fn a_path_is_any_reference_to_a_text() {
 #[test]
 fn every_form_goes_in_one_manifest() {
     let _ = manifest();
+    // Closures: the arguments have no type written, and `?` takes the errors of the bindings and of the message
+    let _ = App::new(&GENERATED).incoming_email(|ctx, message| async move {
+        ctx.bindings().r2("MAIL")?.put(message.to(), message.raw_bytes().await?).execute().await?;
+        Ok(())
+    });
     let _ = App::new(&GENERATED).purge_queue("DB").cron(|ctx| async move { ctx.purge_later(&[]).await });
 }
 
