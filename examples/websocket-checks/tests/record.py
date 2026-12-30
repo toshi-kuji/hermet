@@ -182,6 +182,22 @@ build("default")
 with Dev("default") as dev:
     check("default: the Worker has the two classes", classes() == "exported", classes())
     with_the_record("default", 1)
+    print("== default: a slow KV write does not delay closing an active room connection")
+    slow_cookie = login("slow-kv-room")
+    slow_client, _ = member("slow-room", slow_cookie)
+    check("connected to room before revocation", slow_client.status == 101, slow_client.status)
+    record_fault("slow-kv-room", "store-slow-2000:1")
+    began = time.time()
+    slow_call = Call("slow-kv-room", with_state=True)
+    closed, got = closed_with(slow_client, 4401, wait=1.5)
+    closed_after = time.time() - began
+    slow_call.join()
+    call_after = slow_call.ended - began
+    check(
+        "the room connection closes (4401) before the 2 s KV write finishes",
+        closed and closed_after < 1.5 and slow_call.status == 200 and slow_call.answer.get("closing") == "complete" and call_after >= 1.8,
+        (closed, got, round(closed_after, 3), slow_call.status, slow_call.answer, round(call_after, 3)),
+    )
     print("== default: a record of a version built without the rooms, beside rooms that run (a deploy that adds WebSocket routes to a site that had the record alone)")
     # The user's record answers as the earlier version's, which has the record's class alone; the Gate and the rooms
     # are the later version's
