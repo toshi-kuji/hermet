@@ -366,6 +366,17 @@ jobs:
           hermet build --mode local
           hermet-check-public
           hermet dev exec --mode local --fresh -- cargo test --locked --test e2e -- --ignored
+      # Summaries by a model of Workers AI (examples/summaries): what the model is sent and answers, the build, and the
+      # flow against hermet dev (tests/e2e.rs): the form answers at once and the consumer saves the summary, a failed call
+      # is made again (3 times), and the brake stops a flood. The answers come from dev/ai.json: no model is called and
+      # nothing is billed
+      - name: Summaries - tests, hermet build, and the calls to a model in a running Worker, answered from dev/ai.json (tests/e2e.rs)
+        working-directory: examples/summaries
+        run: |
+          HERMET_MODE=local cargo test --locked -p hermet-summaries
+          hermet build --mode local
+          hermet-check-public
+          hermet dev exec --mode local --fresh -- cargo test --locked --test e2e -- --ignored
       # APIs for programs outside the browser (examples/programs), against hermet dev: who is let in, what a browser gets,
       # what each route declares (request headers, status codes, body limit), a limit per token, and a small MCP server.
       # The tokens are local test values; nothing reaches Cloudflare
@@ -795,6 +806,10 @@ jobs:
       # a count, and with different periods count apart
       - name: hermet dev's Rate Limiting stand-in (crates/hermet-cli/tests/ratelimit/run.sh)
         run: bash crates/hermet-cli/tests/ratelimit/run.sh
+      # The answers in the place of Workers AI (src/dev/ai.js), through workerd's own AI binding: values, a file as bytes
+      # and as a stream, errors, and calls that no entry fits. No model is called
+      - name: hermet dev's answers in the place of Workers AI (crates/hermet-cli/tests/ai/run.sh)
+        run: bash crates/hermet-cli/tests/ai/run.sh
       # The site `hermet new` writes without a template (Issue #415), run by the steps it prints: `/` answers on hermet dev
       # with the page that greets, names the file to change and links to the guide, and the page is among the public
       # files (it is rendered at build time). Then the file the page names is changed, and `/` answers with the change.

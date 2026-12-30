@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermet summaries sample</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet summaries sample</h1></header>
+<main>
+<h2>Write a post</h2>
+<p class="supporting">The form saves the post and answers at once. A consumer in the same Worker then asks a model of Workers AI for a summary. A call that fails is made again, and after three calls the post is given up.</p>
+<form method="post" action="/">
+<label for="text">Post (up to 2000 characters)</label>
+<textarea id="text" name="text" maxlength="2000" required></textarea>
+<p class="actions"><button class="button filled" type="submit">Post</button></p>
+</form>
+<h2>The latest posts</h2>
+<p class="supporting">Reload the page to see a summary arrive. Everyone sees what you post here. The table keeps the latest 20.</p>
+{posts}
+</main>
+</body>
+</html>

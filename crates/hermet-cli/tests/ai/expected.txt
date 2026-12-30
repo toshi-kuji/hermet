@@ -1,0 +1,11 @@
+the binding's type -> Ai
+@cf/text {"messages":[{"role":"user","content":"Hello"}]} -> {"response":"Hi","score":0.5}
+@cf/text {"messages":[{"role":"system","content":"x"},{"role":"user","content":"please FAIL now"}]} -> InferenceUpstreamError: 3040: Capacity temporarily exceeded
+@cf/text {"FAIL":"a key"} -> {"response":"Hi","score":0.5}
+@cf/text {"prompt":"null, please"} -> null
+@cf/text {"prompt":"null, please"} -> null
+@cf/bytes {"prompt":"a cat"} -> a stream of the bytes 0 255 65
+@cf/bytes {"prompt":"a dog"} -> InferenceUpstreamError: hermet dev: no answer for the model "@cf/bytes" in dev/ai.json fits this call (no "when" is in its input)
+@cf/other {"prompt":"a cat"} -> InferenceUpstreamError: hermet dev: no answer for the model "@cf/other" in dev/ai.json
+constructor {"prompt":"a cat"} -> InferenceUpstreamError: hermet dev: no answer for the model "constructor" in dev/ai.json
+run through AI Gateway -> InferenceUpstreamError: hermet dev answers run and run_bytes of a Workers AI binding only (asked for POST /ai-gateway/run)

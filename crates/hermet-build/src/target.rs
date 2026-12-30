@@ -23,9 +23,9 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 24] = [
+const SUPPORTED: [&str; 25] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "version_metadata", "vars",
-    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "durable_objects", "triggers", "build", "route", "routes", "assets", "observability",
+    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "durable_objects", "ai", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -614,6 +614,11 @@ impl Resolved {
         list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "binding"), text(t, "queue"))).collect()
     }
 
+    /// The Workers AI binding's name (`bindings::ai`), when the mode has one.
+    pub fn ai_binding(&self) -> Option<String> {
+        lookup(&self.table, &["ai", "binding"]).and_then(|v| v.as_str()).map(str::to_string)
+    }
+
     /// The Durable Object bindings: the binding's name and the class's. The site's own (`bindings::durable_object`),
     /// then the two Hermet reaches its classes for WebSocket routes through (`Worker::websockets`), when the mode has them.
     pub fn durable_object_bindings(&self) -> Vec<(String, String)> {
@@ -736,6 +741,10 @@ impl Resolved {
         // A Durable Object class of this Worker: the class by its name. The classes themselves are in `exports`
         for (binding, class) in self.durable_object_bindings() {
             bindings.push(format!("{{\"name\":{},\"type\":\"durable_object_namespace\",\"class_name\":{}}}", json_string(&binding), json_string(&class)));
+        }
+        // Workers AI: the binding's name and nothing else. There is nothing to create beforehand
+        if let Some(name) = self.ai_binding() {
+            bindings.push(format!("{{\"name\":{},\"type\":\"ai\"}}", json_string(&name)));
         }
         // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.172.1)
         if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
@@ -1439,6 +1448,19 @@ id = "kv-alice"
         assert!(meta.contains(r#"{"name":"BRAKE","type":"ratelimit","namespace_id":"1001","simple":{"limit":30,"period":60}}"#), "{meta}");
         let code = crate::bindings_code(&resolved(&w));
         assert!(code.contains("pub const r#BRAKE: ::hermet::RateLimit = ::hermet::RateLimit::binding(\"BRAKE\");"), "{code}");
+    }
+
+    /// The Workers AI binding goes into the upload as `type: "ai"`, and the site's code gets a typed constant for it
+    #[test]
+    fn the_workers_ai_binding_in_the_upload() {
+        let w = with("[ai]\nbinding = \"AI\"");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let meta = resolved(&w).upload_metadata("index.js", None);
+        assert!(meta.contains(r#"{"name":"AI","type":"ai"}"#), "{meta}");
+        let code = crate::bindings_code(&resolved(&w));
+        assert!(code.contains("pub const r#AI: ::hermet::Ai = ::hermet::Ai::binding(\"AI\");"), "{code}");
+        // A site without it sends none
+        assert!(!resolved(&with("")).upload_metadata("index.js", None).contains("\"ai\""));
     }
 
     /// An email binding goes into the upload as `type: "send_email"`, with the restrictions that are set

@@ -23,6 +23,7 @@
 //    (purge_later()), and none has the other's method or sessions(). context::Room has neither, and no bindings()
 //  - Queues: queue() compiles on the contexts that may change something, and fails on those of a GET, on Shared and on Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
+//  - Workers AI: ai() likewise. A call is billed, and a GET arrives when someone merely follows a link
 //  - The type of a queue's messages, in a copy of examples/queue: hermet::bindings! says it once, and what is sent and what
 //    the consumer reads are checked against it. A queue without its type does not compile either
 //  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (a GET too: it may read),
@@ -103,38 +104,40 @@ pub async fn f(d: hermet::Deps) {
     let _ = d.sessions().end().await;
     let _ = d.purge(&[]).await;
 }` },
-  ...["ApiPost", "Form"].map((type) => ({ name: `control: sessions(), purge() and queue() can be called on context::${type}`, ok: true, code: `
+  ...["ApiPost", "Form"].map((type) => ({ name: `control: sessions(), purge(), queue() and ai() can be called on context::${type}`, ok: true, code: `
 pub async fn f(ctx: hermet::context::${type}) {
     const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     let _ = ctx.sessions().end().await;
     let _ = ctx.purge(&[]).await;
     let _ = ctx.queue(JOBS);
+    const AI: hermet::Ai = hermet::Ai::binding("AI");
+    let _ = ctx.ai(AI);
 }` })),
-  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "LoggedInApiGet", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+  ...["ServerIsland", "ServerIslandWithQuery", "ApiGet", "LoggedInApiGet", "WebSocket"].flatMap((type) => ["sessions()", "purge(&[])", 'queue("JOBS")', 'ai("AI")'].map((call) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` }))),
-  ...["Webhook", "Queue", "ProgramApi"].map((type) => ({ name: `control: purge(), queue() and email() can be called on context::${type}`, ok: true, code: `
+  ...["Webhook", "Queue", "ProgramApi"].map((type) => ({ name: `control: purge(), queue(), email() and ai() can be called on context::${type}`, ok: true, code: `
 pub async fn f(ctx: hermet::context::${type}) {
     const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = ctx.purge(&[]).await;
-    let _ = (ctx.queue(JOBS), ctx.email(MAIL));
+    let _ = (ctx.queue(JOBS), ctx.email(MAIL), ctx.ai("AI"));
 }` })),
-  { name: "control: purge_later(), shared_d1(), queue() and email() can be called on context::Cron", ok: true, code: `
+  { name: "control: purge_later(), shared_d1(), queue(), email() and ai() can be called on context::Cron", ok: true, code: `
 pub async fn f(ctx: hermet::context::Cron) {
     const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = ctx.purge_later(&[]).await;
-    let _ = (ctx.shared_d1("DB"), ctx.queue(JOBS), ctx.email(MAIL));
+    let _ = (ctx.shared_d1("DB"), ctx.queue(JOBS), ctx.email(MAIL), ctx.ai("AI"));
 }` },
-  ...[["Webhook", "sessions()"], ["Webhook", "purge_later(&[])"], ["ProgramApi", "sessions()"], ["ProgramApi", "purge_later(&[])"], ["CallerCheck", "purge(&[])"], ["CallerCheck", 'queue("JOBS")'], ["Queue", "sessions()"], ["Queue", "purge_later(&[])"], ["Cron", "sessions()"], ["Cron", "purge(&[])"], ["Room<String>", "bindings()"], ["Room<String>", "purge(&[])"]].map(([type, call]) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
+  ...[["Webhook", "sessions()"], ["Webhook", "purge_later(&[])"], ["ProgramApi", "sessions()"], ["ProgramApi", "purge_later(&[])"], ["CallerCheck", "purge(&[])"], ["CallerCheck", 'queue("JOBS")'], ["CallerCheck", 'ai("AI")'], ["Room<String>", 'ai("AI")'], ["Queue", "sessions()"], ["Queue", "purge_later(&[])"], ["Cron", "sessions()"], ["Cron", "purge(&[])"], ["Room<String>", "bindings()"], ["Room<String>", "purge(&[])"]].map(([type, call]) => ({ name: `${call} cannot be called on context::${type}`, ok: false, want: `no method named \`${call.split("(")[0]}\``, code: `
 pub fn f(ctx: hermet::context::${type}) {
     let _ = ctx.${call};
 }` })),
   // In one crate for each context: rustc reports every one of these calls
   ...[["Page", []], ["BundledPage", ["shared()"]], ["MemberPage", []], ["BundledMemberPage", ["shared()"]]].map(([type, more]) => {
-    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', 'ai("AI")', ...more];
     return { name: `${calls.join(", ")} cannot be called on context::${type}`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct`), code: `
 pub fn f(ctx: hermet::context::${type}) {
 ${calls.map((call) => `    let _ = ctx.${call};`).join("\n")}
@@ -154,7 +157,7 @@ ${calls.map((call) => `    let _ = ctx.${call};`).join("\n")}
         .page(Page::at(per_member_bundled("/g"), |ctx| async move { Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).until_deploy())
         .page(Page::at(routes.per_member_bundled("/h"), |ctx| async move { Ok(View { text: ctx.member().name().to_string() }) }).only_for([EDITOR]).until_deploy())`) },
   ...[["shared", "hermet::context::Page", ["member()"]], ["bundled", "BundledPage", ["shared()", "member()"]], ["per_member", "MemberPage", []], ["per_member_bundled", "BundledMemberPage", ["shared()"]]].flatMap(([kind, type, more]) => [kind, `routes.${kind}`].map((route) => {
-    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    const calls = ["bindings()", "session()", 'cookie("cart")', "sessions()", "purge(&[])", 'queue("JOBS")', 'ai("AI")', ...more];
     return { name: `${calls.join(", ")} cannot be called in a closure at ${route}(…)`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct \`${type}<L>\``), code: closurePage(`
     let site = hermet::App::new(generated);
     let routes = site.routes();
@@ -183,7 +186,7 @@ ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
         .api(Api::get(logged_in("/e"), |ctx| async move { let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("c"), ctx.params()); Ok(Text::json(&(&ctx.session().user.id, ctx.query().get("q")))?) }))
         .api(Api::get(only_for([EDITOR], "/f"), |ctx| async move { let _ = ctx.session().member; Ok(None::<File>) }).limit(Limit::brake("BRAKE").per_client()))`) },
   ...[["shared", "SharedApiGet", ["bindings()", "session()", 'cookie("cart")', "query()"]], ["bundled", "BundledApiGet", ["shared()", "bindings()", "session()", 'cookie("cart")', "query()"]], ["logged_in", "LoggedInApiGet", []]].map(([kind, type, more]) => {
-    const calls = ["sessions()", "purge(&[])", 'queue("JOBS")', ...more];
+    const calls = ["sessions()", "purge(&[])", 'queue("JOBS")', 'ai("AI")', ...more];
     return { name: `${calls.join(", ")} cannot be called in a closure at Api::get(${kind}(…), …)`, ok: false, want: calls.map((call) => `no method named \`${call.split("(")[0]}\` found for struct \`${type}\``), code: getApi(`
     let _ = Api::get(${kind}("/x"), |ctx| async move {
 ${calls.map((call) => `        let _ = ctx.${call};`).join("\n")}
@@ -278,6 +281,19 @@ pub fn f(s: hermet::Shared) {
   { name: "queue() cannot be called on Bindings (every GET context gives one)", ok: false, want: "method `queue` is private", code: `
 pub fn f(ctx: hermet::context::ServerIsland) {
     let _ = ctx.bindings().queue("JOBS");
+}` },
+  { name: "ai() cannot be called on Shared (what a page's load receives)", ok: false, want: "no method named `ai`", code: `
+pub fn f(s: hermet::Shared) {
+    let _ = s.ai("AI");
+}` },
+  { name: "ai() cannot be called on Bindings (every GET context gives one)", ok: false, want: "method `ai` is private", code: `
+pub fn f(ctx: hermet::context::ServerIsland) {
+    let _ = ctx.bindings().ai("AI");
+}` },
+  { name: "a binding of another kind is not Workers AI", ok: false, want: "`Email: BindingName<Ai>` is not satisfied", code: `
+pub fn f(d: hermet::Deps) {
+    const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+    let _ = d.ai(MAIL);
 }` },
   { name: "control: a consumer is a function, or a closure that captures nothing", ok: true, code: `
 pub async fn run(_ctx: hermet::context::Queue, _job: u32) -> Result<(), hermet::Retry> {

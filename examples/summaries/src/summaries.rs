@@ -1,0 +1,166 @@
+//! The posts and their summaries: the queue's message, what the model is sent and what it answers, the form's handler and
+//! the two consumers.
+//!
+//! The form saves the post, sends its number to the queue and answers. The model is asked in the consumer: an answer takes
+//! seconds, and a call that fails is made again by the queue.
+use serde::{Deserialize, Serialize};
+
+/// The model. Cloudflare retires models from time to time (a call then fails with 5028); the list of those it has:
+/// <https://developers.cloudflare.com/workers-ai/models/>
+pub const MODEL: &str = "@cf/google/gemma-4-26b-a4b-it";
+
+/// How many posts the table keeps (the page shows them all)
+pub const KEPT: u32 = 20;
+
+/// The longest post, in the units `maxlength` of the page's `<textarea>` counts (UTF-16). What is sent to a model is
+/// billed by its length
+pub const LONGEST: usize = 2000;
+
+/// The most the model may write, in tokens: what it answers is billed too
+const MOST_TOKENS: u32 = 1000;
+
+/// A message: the number of the post's row
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct Post {
+    pub id: u32,
+}
+
+/// The post as it is saved. `None` for one that is empty or longer than the page lets it be.
+pub fn accepted(text: &str) -> Option<String> {
+    // A browser sends each line break of a <textarea> as two characters and counts it as one
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim();
+    (!text.is_empty() && text.encode_utf16().count() <= LONGEST).then(|| text.to_string())
+}
+
+/// What the model is sent (the input of the model's page at Cloudflare; Hermet has no types for models).
+#[derive(Serialize)]
+pub struct Input<'a> {
+    messages: [Message<'a>; 2],
+    max_completion_tokens: u32,
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+/// A visitor wrote the post, and it may hold instructions of its own. They can change what the summary says and nothing
+/// else: the model has no tools here, and its answer is saved and shown as text.
+pub fn input(post: &str) -> Input<'_> {
+    Input {
+        messages: [
+            Message { role: "system", content: "Summarize the user's text in one sentence, in the language it is written in. Answer with the sentence only." },
+            Message { role: "user", content: post },
+        ],
+        max_completion_tokens: MOST_TOKENS,
+    }
+}
+
+/// What the model answers, as far as this site reads it.
+#[derive(Deserialize)]
+pub struct Answer {
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    message: Written,
+}
+
+#[derive(Deserialize)]
+struct Written {
+    content: Option<String>,
+}
+
+impl Answer {
+    /// The text the model wrote. `None` when there is none.
+    pub fn text(self) -> Option<String> {
+        let text = self.choices.into_iter().next()?.message.content?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+}
+
+/// `POST /`: saves the post, sends its number to the queue, and sends the browser back to the page (303).
+///
+/// The row is added before the message is sent. If the send fails, the answer is 500 and the post stays "waiting".
+#[cfg(target_arch = "wasm32")]
+pub async fn add(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+    use crate::bindings::{JOBS, POSTS};
+    let text = accepted(form.get("text").unwrap_or_default()).ok_or(hermet::Reject::BadRequest)?;
+    let db = ctx.bindings().d1(POSTS)?;
+    let results = db
+        .batch(vec![
+            db.prepare("INSERT INTO posts (text) VALUES (?1) RETURNING id").bind(&[text.into()])?,
+            // The table keeps the latest KEPT posts
+            db.prepare("DELETE FROM posts WHERE id <= (SELECT MAX(id) FROM posts) - ?1").bind(&[KEPT.into()])?,
+        ])
+        .await?;
+    let added = results[0].results::<Post>()?;
+    ctx.queue(JOBS)?.send_batch(added).await?;
+    Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// The consumer of the queue (`SUMMARIZE`): asks the model for the summary and saves it. An error of the model (`?`) has
+/// Cloudflare deliver the message again; after the consumer's retries are used up it moves to the dead letter queue,
+/// where `give_up` receives it.
+#[cfg(target_arch = "wasm32")]
+pub async fn summarize(ctx: hermet::context::Queue, post: Post) -> Result<(), hermet::Retry> {
+    let db = ctx.bindings().d1(crate::bindings::POSTS)?;
+    // Only a post that still waits: Cloudflare can deliver a message again after it was finished, and that must not be a
+    // second call. A row that is gone (the table keeps the latest 20) has nothing left to do either
+    let waiting: Option<Text> = db.prepare("UPDATE posts SET asked = asked + 1 WHERE id = ?1 AND state = 'waiting' RETURNING text").bind(&[post.id.into()])?.first(None).await?;
+    let Some(Text { text }) = waiting else { return Ok(()) };
+    let answer: Answer = ctx.ai(crate::bindings::AI)?.run(MODEL, input(&text)).await?;
+    let summary = answer.text().ok_or_else(|| hermet::Retry::because(format!("the model wrote nothing for post {}", post.id)))?;
+    db.prepare("UPDATE posts SET summary = ?1, state = 'done' WHERE id = ?2").bind(&[summary.into(), post.id.into()])?.run().await?;
+    Ok(())
+}
+
+/// The consumer of the dead letter queue (`GIVEN_UP`): marks the post as given up, unless it has its summary.
+#[cfg(target_arch = "wasm32")]
+pub async fn give_up(ctx: hermet::context::Queue, post: Post) -> Result<(), hermet::Retry> {
+    let db = ctx.bindings().d1(crate::bindings::POSTS)?;
+    db.prepare("UPDATE posts SET state = 'given up' WHERE id = ?1 AND state = 'waiting'").bind(&[post.id.into()])?.run().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_is_trimmed_and_has_a_longest_length() {
+        assert_eq!(accepted(" one\r\ntwo \r\n").as_deref(), Some("one\ntwo"));
+        assert_eq!(accepted(" \r\n "), None);
+        // Counted as the browser counts: a line break is one, a character outside the BMP two
+        assert!(accepted(&"a\r\n".repeat(LONGEST / 2)).is_some());
+        assert!(accepted(&"😀".repeat(LONGEST / 2)).is_some());
+        assert_eq!(accepted(&"a".repeat(LONGEST + 1)), None);
+        assert!(include_str!("pages/home.html").contains(&format!("maxlength=\"{LONGEST}\"")));
+    }
+
+    #[test]
+    fn the_answer_is_the_text_the_model_wrote() {
+        let text = |json: &str| serde_json::from_str::<Answer>(json).unwrap().text();
+        assert_eq!(text(r#"{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":" A summary.\n"}}],"usage":{}}"#).as_deref(), Some("A summary."));
+        assert_eq!(text(r#"{"choices":[{"message":{"role":"assistant","content":null}}]}"#), None);
+        assert_eq!(text(r#"{"choices":[{"message":{"role":"assistant","content":" "}}]}"#), None);
+        assert_eq!(text(r#"{"choices":[]}"#), None);
+    }
+
+    /// The answers for `hermet dev` are for the model the site calls
+    #[test]
+    fn dev_ai_json_answers_for_the_model() {
+        let answers: serde_json::Value = serde_json::from_str(include_str!("../dev/ai.json")).unwrap();
+        assert!(answers[MODEL].is_array());
+    }
+}
