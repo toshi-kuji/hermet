@@ -22,6 +22,12 @@
 <td data-label="Cached">No</td>
 </tr>
 <tr>
+<td data-label="Route"><a href="#program-api">A POST API for programs</a></td>
+<td data-label="manifest"><code>.program_api(ProgramApi::at("/api/jobs", Callers::bearer("JOBS_TOKEN"), jobs::add))</code></td>
+<td data-label="What it can return">JSON or no body, with the status codes it declares. A program without the token gets 401</td>
+<td data-label="Cached">No</td>
+</tr>
+<tr>
 <td data-label="Route">GET JSON API</td>
 <td data-label="manifest"><code>.api(Api::get("/api/favorites", favorites::list))</code></td>
 <td data-label="What it can return">JSON (read-only)</td>
@@ -265,7 +271,53 @@
 <li><strong><code>None</code> means two things.</strong> For a <code>Text</code> or a <code>File</code>, <code>Ok(None)</code> is a 404. With a path alone, the answer is JSON, and <code>Ok(None)</code> is <code>null</code> with 200. A handler that returns nothing but <code>None</code> says which it is: <code>Ok(None::&lt;Text&gt;)</code>.</li>
 <li><strong>Member types go on the path of an API</strong>, for GET and POST alike. A page and a form have them after it: <code>Page::at(…).only_for([EDITOR])</code>.</li>
 <li>An API that is not cached takes a limit, <code>.limit(…)</code>. It is applied after who may ask and before the handler. At a path with a <code>&#123;name}</code>, the values share one count: <code>/audio/1</code> and <code>/audio/2</code> are counted together.</li>
-</ul><h2 id="purging-the-cache-purge">Purging the cache (Purge)</h2><ol class="doc-steps">
+</ul><h2 id="program-api">An API for programs outside the browser</h2><p><code>Api::post</code> is for JavaScript on your own pages. For a command line tool, another server or an agent, use a <code>ProgramApi</code>. The manifest says who may call it, which request headers the handler reads, which status codes it answers with, and how large the body may be.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="p">.</span><span class="n">program_api</span><span class="p">(</span>
+    <span class="nc">ProgramApi</span>::<span class="n">at</span><span class="p">(</span><span class="s">&#34;/api/jobs&#34;</span><span class="p">,</span> <span class="nc">Callers</span>::<span class="n">checked</span><span class="p">(</span><span class="n">jobs</span>::<span class="n">customer</span><span class="p">)</span><span class="p">,</span> <span class="n">jobs</span>::<span class="n">add</span><span class="p">)</span>
+        <span class="p">.</span><span class="n">reads_headers</span><span class="p">(</span><span class="p">[</span><span class="s">&#34;idempotency-key&#34;</span><span class="p">]</span><span class="p">)</span>
+        <span class="p">.</span><span class="n">answers</span><span class="p">(</span><span class="p">[</span><span class="mi">202</span><span class="p">,</span> <span class="mi">400</span><span class="p">]</span><span class="p">)</span>
+        <span class="p">.</span><span class="n">body_limit</span><span class="p">(</span><span class="nc">BodyLimit</span>::<span class="n">kib</span><span class="p">(</span><span class="mi">256</span><span class="p">)</span><span class="p">)</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/jobs.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">async</span> <span class="k">fn</span> <span class="n">add</span><span class="p">(</span><span class="n">ctx</span>: <span class="n">context</span>::<span class="nc">ProgramApi</span><span class="o">&lt;</span><span class="nc">Customer</span><span class="o">&gt;</span><span class="p">,</span> <span class="n">body</span>: <span class="nc">ApiBody</span><span class="p">)</span> -<span class="o">&gt;</span> <span class="nc">Result</span><span class="o">&lt;</span><span class="nc">Answer</span><span class="p">,</span> <span class="nc">Reject</span><span class="o">&gt;</span> &#123;
+    <span class="k">let</span> <span class="nc">Ok</span><span class="p">(</span><span class="n">job</span><span class="p">)</span> <span class="o">=</span> <span class="n">body</span><span class="p">.</span><span class="n">json</span>::<span class="o">&lt;</span><span class="nc">Job</span><span class="o">&gt;</span><span class="p">(</span><span class="p">)</span> <span class="k">else</span> &#123;
+        <span class="k">return</span> <span class="nc">Ok</span><span class="p">(</span><span class="nc">Answer</span>::<span class="n">json</span><span class="p">(</span><span class="mi">400</span><span class="p">,</span> <span class="o">&amp;</span><span class="nc">Problem</span> &#123; <span class="n">error</span>: <span class="s">&#34;the body is not a job&#34;</span> <span class="p">}</span><span class="p">)</span><span class="p">)</span><span class="p">;</span>
+    <span class="p">}</span><span class="p">;</span>
+    <span class="k">let</span> <span class="n">key</span> <span class="o">=</span> <span class="n">ctx</span><span class="p">.</span><span class="n">header</span><span class="p">(</span><span class="s">&#34;idempotency-key&#34;</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+    <span class="c1">// … store the job for ctx.caller() …</span>
+    <span class="nc">Ok</span><span class="p">(</span><span class="nc">Answer</span>::<span class="n">empty</span><span class="p">(</span><span class="mi">202</span><span class="p">)</span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></x-code><p>Who may call it is the second argument, so a route is never open by accident. A program sends its token as <code>Authorization: Bearer &lt;token&gt;</code>. Without a right token, the answer is 401.</p><div class="doc-table" role="region" tabindex="0" aria-label="Who may call an API for programs"><table>
+<thead>
+<tr>
+<th scope="col">Written</th>
+<th scope="col">Who may call it</th>
+<th scope="col"><code>ctx.caller()</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="Written"><code>Callers::bearer("JOBS_TOKEN")</code></td>
+<td data-label="Who may call it">Who sends the token in this Workers secret. Your code cannot read the secret</td>
+<td data-label="ctx.caller()"><code>&amp;()</code></td>
+</tr>
+<tr>
+<td data-label="Written"><code>Callers::checked(jobs::customer)</code></td>
+<td data-label="Who may call it">Whom your function finds for the token, for example by its hash in D1 (<code>token.sha256()</code>)</td>
+<td data-label="ctx.caller()">What the function returned</td>
+</tr>
+<tr>
+<td data-label="Written"><code>Callers::anyone()</code></td>
+<td data-label="Who may call it">Any program. Give such a route a limit</td>
+<td data-label="ctx.caller()"><code>&amp;()</code></td>
+</tr>
+</tbody>
+</table></div><ul>
+<li><strong>A browser is refused</strong> with 403, with a right token too. A page of the site calls <code>Api::post</code>.</li>
+<li><strong>With <code>Callers::checked</code>, your function decides which tokens are right.</strong> If it returns <code>Some</code> for every token, the route is open to everyone.</li>
+<li><code>.answers([…])</code> lists every status code the handler answers with. Without it, that is 200 alone. A status code that is not listed becomes a 500, with the reason in the log.</li>
+<li>What Hermet refuses, and <code>Err(Reject::…)</code>, is a status code without a body. For an error with a body of your own, return <code>Answer::json(400, &amp;problem)</code>.</li>
+<li>The body is JSON of at most 64 KiB, or up to 4 MiB with <code>.body_limit(…)</code>. Answers are never cached.</li>
+<li>There is no session and no cookie. <code>ctx</code> has <code>bindings()</code>, <code>shared()</code>, <code>purge(…)</code>, <code>email(…)</code>, <code>queue(…)</code> and <code>limit_exact(…)</code>, among others.</li>
+</ul><p>The sample <a href="https://github.com/toshi-kuji/hermet/tree/main/examples/programs"><code>examples/programs</code></a> has a JSON API with a key per customer, a route with one token, and a small server for the Model Context Protocol. The README has the full rules ("APIs for programs").</p><h2 id="purging-the-cache-purge">Purging the cache (Purge)</h2><ol class="doc-steps">
 <li>Tag the page: <code>.cache(Cache::Ttl(300)).tags(|p| vec![format!("product-{}", p.get("id").unwrap_or_default())])</code></li>
 <li>In the form or API that changed the data, purge by that tag: <code>ctx.purge(&amp;[Purge::Tag(…)])</code></li>
 </ol><ul>
@@ -273,7 +325,7 @@
 <li>For example, <code>Purge::Page</code> for <code>/tags/a|b</code> also clears <code>/tags/a%7Cb</code>. The two spellings share a purge tag even if you use them for different fixed routes. Their cached responses stay separate. <code>Purge::Prefix</code> still matches by prefix.</li>
 <li>Purge is limited to 5 calls per minute, with a burst allowance of 25. When you reach the limit, the result of <code>ctx.purge</code> tells you that the purge was rate-limited.</li>
 <li>A purge can take from a few seconds to over ten seconds to reach every data center. Locally, in <code>hermet dev</code>, a stand-in removes the entries at once (with no rate limit). Purge does nothing in <code>wrangler dev</code>.</li>
-<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>) and queue consumers (<code>context::Queue</code>) can purge the cache. A scheduled job (<code>context::Cron</code>) records what to purge with <code>ctx.purge_later</code>, and the purge happens later in the same run. Server Islands and GET APIs cannot purge, so following a link never purges the cache.</li>
+<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>), APIs for programs (<code>context::ProgramApi</code>) and queue consumers (<code>context::Queue</code>) can purge the cache. A scheduled job (<code>context::Cron</code>) records what to purge with <code>ctx.purge_later</code>, and the purge happens later in the same run. Server Islands and GET APIs cannot purge, so following a link never purges the cache.</li>
 </ul><h2 id="sending-email">Sending email</h2><p>A site can send email through Cloudflare Email Service: a contact form that notifies the owner, a confirmation after a sign-up, a report from a scheduled job. Declare the binding in <code>cloudflare.rs</code>, under a typed name.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">const</span> <span class="no">MAIL</span>: <span class="nc">Email</span> <span class="o">=</span> <span class="n">Email</span>::<span class="n">binding</span><span class="p">(</span><span class="s">&#34;MAIL&#34;</span><span class="p">);</span>
 
 <span class="n">Worker</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;my-site&#34;</span><span class="p">)</span>
@@ -291,7 +343,7 @@
     <span class="nb">Ok</span><span class="p">(</span><span class="n">Redirect</span>::<span class="n">to</span><span class="p">(</span><span class="n">LocalUrl</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;/thanks&#34;</span><span class="p">).</span><span class="n">unwrap</span><span class="p">()))</span>
 <span class="p">}</span>
 </code></pre></x-code><ul>
-<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>), scheduled jobs (<code>context::Cron</code>) and queue consumers (<code>context::Queue</code>) can send. Pages, Server Islands and GET APIs cannot: a cached page is rendered once and served many times, and following a link must not send anything.</li>
+<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>), APIs for programs (<code>context::ProgramApi</code>), scheduled jobs (<code>context::Cron</code>) and queue consumers (<code>context::Queue</code>) can send. Pages, Server Islands and GET APIs cannot: a cached page is rendered once and served many times, and following a link must not send anything.</li>
 <li><strong>Restrict the binding.</strong> <code>destination_address</code>, <code>allowed_destination_addresses</code> and <code>allowed_sender_addresses</code> are enforced by Cloudflare, whatever your code does. A form that notifies one inbox should be restricted to that inbox.</li>
 <li><strong>An empty list adds no restriction.</strong> Hermet omits <code>allowed_destination_addresses</code> or <code>allowed_sender_addresses</code> when that list is empty. For example, an empty recipient list leaves a fixed <code>destination_address</code> in effect. If your site requires a list, check that it has at least one address in <code>cloudflare.rs</code>.</li>
 <li><strong>Keep what a visitor writes out of the addresses and the subject.</strong> Use your own sender, recipient and subject, and put the visitor's text in the body.</li>
@@ -335,7 +387,7 @@
 <span class="p">}</span>
 </code></pre></x-code><ul>
 <li><strong><code>ctx.queue(JOBS)?</code> is the <code>Queue</code> of workers-rs.</strong> <code>send(&amp;message)</code> sends one value as JSON, and <code>send_batch(messages)</code> sends several. The consumer's first argument is read from that JSON. JSON is the one form a consumer reads: a value sent as v8 with <code>send_raw</code> (a <code>Uint8Array</code>, a <code>Map</code>) does not arrive as what was sent, and <code>hermet dev</code> refuses a v8 message.</li>
-<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>), scheduled jobs (<code>context::Cron</code>) and consumers (<code>context::Queue</code>) can send. Pages, Server Islands and GET APIs cannot: what they receive has no <code>queue</code>, so the code does not compile.</li>
+<li>Forms (<code>context::Form</code> and <code>context::AccessForm</code>), POST APIs (<code>context::ApiPost</code>, <code>context::LoggedInApiPost</code> and <code>context::AccessApiPost</code>), webhooks (<code>context::Webhook</code>), APIs for programs (<code>context::ProgramApi</code>), scheduled jobs (<code>context::Cron</code>) and consumers (<code>context::Queue</code>) can send. Pages, Server Islands and GET APIs cannot: what they receive has no <code>queue</code>, so the code does not compile.</li>
 <li>A consumer is a function (or a closure that captures nothing). Its first argument, <code>context::Queue</code>, is what it works with. The second is the message.</li>
 <li><strong><code>Ok(())</code> finishes the message. <code>Err(Retry)</code> asks for it again.</strong> <code>?</code> turns an error of a binding into a <code>Retry</code>, and <code>Retry::because("…")</code> gives a reason of your own. The reason is written to the log. Each message is answered on its own: one that fails does not make the others in its batch come again.</li>
 <li><strong>Write the consumer so that running it twice does no harm.</strong> Cloudflare delivers a message at least once, so the same message can arrive again, also after the consumer finished it. A message that carries the ID of a row and sets that row's state is safe as it is.</li>
@@ -382,7 +434,7 @@
 </code></pre></x-code><ul>
 <li><strong><code>ctx.bindings().durable_object(COUNTER)?</code> is the <code>ObjectNamespace</code> of workers-rs.</strong> <code>get_by_name("home")?</code> is the object of that name, and <code>fetch_with_str</code> sends it a request, which arrives at the class's <code>fetch</code>. The request goes to the object, not to the network: of the URL, only what the class reads matters. Another name is another object, with a state of its own.</li>
 <li><strong>One name in three places</strong>: the struct, <code>exports::durable_object("Counter")</code> and <code>.export_name("Counter")</code>. The build compares them and stops when they disagree.</li>
-<li>A class can be called wherever D1 and KV are reached by <code>bindings()</code>: forms, GET and POST APIs, Server Islands, webhooks, scheduled jobs and queue consumers. That a GET changes nothing is yours to keep.</li>
+<li>A class can be called wherever D1 and KV are reached by <code>bindings()</code>: forms, GET and POST APIs, Server Islands, webhooks, APIs for programs, scheduled jobs and queue consumers. That a GET changes nothing is yours to keep.</li>
 <li><strong>The <code>load</code> of a shared page cannot call a class</strong>: what it receives (<code>Shared</code>) has no Durable Object, so the code does not compile. To show an object's state on such a page, read it in a <a href="/guide/server">Server Island</a>.</li>
 <li>The storage is <code>"sqlite"</code> for a new class. Every mode declares the same classes, and each Worker has its own objects.</li>
 <li><strong>Locally, <code>hermet dev</code> runs the class in the same Worker.</strong> Its objects are kept with the local storage: they are there at the next start, and <code>--fresh</code> empties them.</li>
