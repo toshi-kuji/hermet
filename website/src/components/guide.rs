@@ -28,7 +28,7 @@ hermet::template!(TocGroup, "components/guide/toc_group.html");
 /// One chapter in the contents. `current` is the value of `aria-current`: `"page"` or `"false"`.
 pub struct TocItem {
     pub href: Url,
-    pub title: String,
+    pub title: &'static str,
     pub current: &'static str,
 }
 hermet::template!(TocItem, "components/guide/toc_item.html");
@@ -38,7 +38,7 @@ pub struct PagerLink {
     pub href: Url,
     pub to: &'static str,
     pub label: &'static str,
-    pub title: String,
+    pub title: &'static str,
 }
 hermet::template!(PagerLink, "components/guide/pager_link.html");
 

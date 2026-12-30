@@ -31,7 +31,7 @@ struct Text {
 }
 
 /// The chapters written in Japanese, by slug. A chapter that is not here has no URL in Japanese, and a Japanese page
-/// links to it in English and says so.
+/// links to it in English.
 const JAPANESE: &[(&str, Text)] = &[];
 
 impl Chapter {
@@ -47,16 +47,14 @@ impl Chapter {
     }
 
     /// The link to this chapter from a page in `lang`, and its name there.
-    fn link(&self, lang: Lang) -> (Url, String) {
+    fn link(&self, lang: Lang) -> (Url, &'static str) {
         let text = self.text(lang);
-        let link = lang.link_if(&self.path(), text.is_some());
-        let name = link.label(text.map_or(self.nav, |text| text.nav));
-        (link.href, name)
+        (lang.link_if(&self.path(), text.is_some()), text.map_or(self.nav, |text| text.nav))
     }
 }
 
 const GROUPS: [&str; 3] = ["The big picture", "Hands-on", "When you need it"];
-const GROUPS_JA: [&str; 3] = ["全体像", "手を動かす", "必要になったら"];
+const GROUPS_JA: [&str; 3] = ["全体像", "作ってみる", "必要に応じて読む"];
 
 const CHAPTERS: [Chapter; 22] = [
     Chapter { slug: "about", nav: "About this guide", title: "About this guide", summary: "Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.", group: 0, body: || Markup::of(&guide::About) },
@@ -163,7 +161,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
                 href: Url::fragment(&id).expect("each heading in a long chapter needs an id"),
                 title,
             }));
-            Markup::of(&guide::Outline { title: lang.pick("On this page", "このページの内容"), links })
+            Markup::of(&guide::Outline { title: lang.pick("On this page", "このページの目次"), links })
         }
     };
     #[cfg(target_arch = "wasm32")]
@@ -176,11 +174,11 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         title: text.title,
         path: ctx.url().as_str().to_string(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),
-        start: lang.pick("Getting started", "はじめに"),
-        guide_url: index.href,
-        chapters: lang.pick("Chapters", "章"),
-        foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermet: はじめに · 出典は"),
-        foot_end: lang.pick(".", "のREADMEとサンプルです。"),
+        start: lang.pick("Getting started", "ガイドの目次"),
+        guide_url: index,
+        chapters: lang.pick("Chapters", "前後の章"),
+        foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.summary.replace('`', ""),
         toc: toc(lang, Some(here.slug)),
         body,
@@ -228,18 +226,6 @@ mod tests {
         for (slug, _) in JAPANESE {
             assert!(CHAPTERS.iter().any(|c| c.slug == *slug), "{slug}: no such chapter");
             assert_eq!(JAPANESE.iter().filter(|(other, _)| other == slug).count(), 1, "{slug}: twice");
-        }
-    }
-
-    /// A chapter in English only is linked in English from a Japanese page, and the link says so.
-    #[test]
-    fn chapter_links_say_when_there_is_english_only() {
-        for c in &CHAPTERS {
-            assert_eq!(c.link(Lang::En).0.as_str(), format!("/guide/{}", c.slug));
-            let (href, name) = c.link(Lang::Ja);
-            let japanese = c.text(Lang::Ja).is_some();
-            assert_eq!(href.as_str().starts_with("/ja/"), japanese, "{}", c.slug);
-            assert_eq!(name.ends_with("（英語）"), !japanese, "{}", c.slug);
         }
     }
 

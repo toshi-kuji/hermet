@@ -27,8 +27,8 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
         font_preload: FontPreload::markup(),
         header: SiteHeader::markup(lang, "/"),
         island_demo: Markup::of(&IslandDemo::new(lang, play("Server Islands demo", "Server Islandsのデモ"))),
-        terminal: Markup::of(&Terminal::new(lang, play("CLI workflow demo", "CLIの操作のデモ"))),
-        code_check: Markup::of(&CodeCheck::new(lang, play("Compiler check demo", "コンパイラの検査のデモ"))),
+        terminal: Markup::of(&Terminal::new(lang, play("CLI workflow demo", "CLI操作のデモ"))),
+        code_check: Markup::of(&CodeCheck::new(lang, play("Compiler check demo", "コンパイラによるチェックのデモ"))),
         start_commands: Markup::of(&StartCommands::new(lang)),
     }))
 }

@@ -25,40 +25,20 @@ impl Lang {
         self.url(&Lang::path(path).expect("a path without a language"))
     }
 
-    /// A link to `path` (written without a language) from a page in this language.
-    pub fn link(self, path: &str) -> Link {
+    /// The URL a page in this language links to for `path` (written without a language): the page in this language where
+    /// there is one, else the English page.
+    pub fn link(self, path: &str) -> Url {
         self.link_if(path, TRANSLATED.contains(&path))
     }
 
     /// As [`Lang::link`], for a page that says itself whether it is written in this language (a chapter of the guide).
-    pub fn link_if(self, path: &str, translated: bool) -> Link {
-        match self {
-            Lang::En => Link { href: Lang::En.at(path), english_only: false },
-            Lang::Ja if translated => Link { href: Lang::Ja.at(path), english_only: false },
-            Lang::Ja => Link { href: Lang::En.at(path), english_only: true },
-        }
+    pub fn link_if(self, path: &str, translated: bool) -> Url {
+        if translated { self.at(path) } else { Lang::En.at(path) }
     }
 
     /// The URL of the page at `path` in the other language, if it is written in both.
     pub fn other(self, path: &str) -> Option<Url> {
         TRANSLATED.contains(&path).then(|| self.pick(Lang::Ja, Lang::En).at(path))
-    }
-}
-
-/// Where a link goes: the page in the reader's language, or the English page where there is no other.
-pub struct Link {
-    pub href: Url,
-    /// The reader's language is Japanese and the page is in English only: the words of the link say so.
-    pub english_only: bool,
-}
-
-impl Link {
-    pub fn label(&self, words: &str) -> String {
-        if self.english_only {
-            format!("{words}（英語）")
-        } else {
-            words.to_string()
-        }
     }
 }
 

@@ -85,9 +85,9 @@
 // The words follow <html lang>; the ones shown before the script runs come from IslandDemo::new (components/mod.rs)
 const WORDS = document.documentElement.lang === "ja" ? {
   guest: "ゲスト", member: "会員", guestCart: "ゲストのカート", login: "ログイン", waiting: "待機中", loading: "読み込み中…",
-  hello: (name) => `${name}さん、こんにちは`, cart: (name) => `${name}さんのカート`, items: (n) => `カートの中: ${n}点`,
-  start: (who) => `${who}向けのServer Islandsを読み込んでいます。`,
-  done: (who, header, cart, n) => `${who}向けの読み込みが終わりました: ${header}、${cart}（${n}点）。`,
+  hello: (name) => `${name}さん、こんにちは`, cart: (name) => `${name}さんのカート`, items: (n) => `商品${n}点`,
+  start: (who) => `Server Islandsを読み込んでいます（${who}として表示）。`,
+  done: (who, header, cart, n) => `読み込みが完了しました（${who}として表示）: ${header}、${cart}（${n}点）。`,
 } : {
   guest: "Guest", member: "Member", guestCart: "Guest cart", login: "Log in", waiting: "waiting", loading: "Loading…",
   hello: (name) => `Hi, ${name}`, cart: (name) => `${name}'s cart`, items: (n) => `In your cart: ${n} items`,

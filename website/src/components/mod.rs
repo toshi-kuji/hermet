@@ -23,13 +23,11 @@ pub struct SiteHeader {
     home_url: Url,
     skip: &'static str,
     nav_label: &'static str,
-    guide: String,
+    guide: &'static str,
     guide_url: Url,
-    book: String,
+    book: &'static str,
     book_url: Url,
-    faq: String,
     faq_url: Url,
-    docs: &'static str,
 }
 hermet::template!(SiteHeader, "components/site_header.html");
 
@@ -42,24 +40,20 @@ impl SiteHeader {
     /// `other` is the URL of the same page in the other language, if it is written in it.
     pub fn with_search(lang: Lang, other: Option<Url>, search: Markup) -> Markup {
         let language = lang.pick(("ja", "日本語"), ("en", "English"));
-        let (guide, book, faq) = (lang.link("/guide"), lang.link("/book/"), lang.link("/faq"));
         Markup::of(&SiteHeader {
             search,
             language: Markup::each(other.map(|href| LanguageLink { href, code: language.0, name: language.1 })),
             logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
             logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
             theme_toggle: Markup::of(&ThemeToggle { label: lang.pick("Switch theme", "テーマを切り替える") }),
-            home_url: lang.link("/").href,
+            home_url: lang.link("/"),
             skip: lang.pick("Skip to main content", "本文へスキップ"),
-            nav_label: lang.pick("Site", "サイト"),
-            guide: guide.label(lang.pick("Guide", "ガイド")),
-            guide_url: guide.href,
-            book: book.label(lang.pick("Book", "入門書")),
-            book_url: book.href,
-            faq: faq.label("Q&A"),
-            faq_url: faq.href,
-            // The README on GitHub is in English
-            docs: lang.pick("Docs", "Docs（英語）"),
+            nav_label: lang.pick("Site", "サイトメニュー"),
+            guide: lang.pick("Guide", "ガイド"),
+            guide_url: lang.link("/guide"),
+            book: lang.pick("Book", "入門書"),
+            book_url: lang.link("/book/"),
+            faq_url: lang.link("/faq"),
         })
     }
 }
@@ -125,14 +119,14 @@ impl IslandDemo {
     pub fn new(lang: Lang, play: Markup) -> Self {
         Self {
             play,
-            view_as: lang.pick("View as", "表示する相手"),
+            view_as: lang.pick("View as", "表示を切り替え"),
             guest: lang.pick("Guest", "ゲスト"),
             member: lang.pick("Member", "会員"),
             shared: lang.pick("Shared HTML", "共有HTML"),
             hello: lang.pick("Hi, mika", "mikaさん、こんにちは"),
             cart: lang.pick("mika's cart", "mikaさんのカート"),
-            cart_items: lang.pick("In your cart: 2 items", "カートの中: 2点"),
-            timeline: lang.pick("When each part of the response arrived", "レスポンスの各部分が届いた時間"),
+            cart_items: lang.pick("In your cart: 2 items", "商品2点"),
+            timeline: lang.pick("When each part of the response arrived", "レスポンスの各部分が届くまでの時間"),
             row_header: lang.pick("Island: header", "Island: ヘッダー"),
             row_cart: lang.pick("Island: cart", "Island: カート"),
         }
@@ -150,7 +144,7 @@ impl Terminal {
     pub fn new(lang: Lang, play: Markup) -> Self {
         Self {
             play,
-            label: lang.pick("Terminal: hermet new, hermet check, hermet dev, hermet build and hermet deploy --no-build, each succeeding.", "ターミナル: hermet new、hermet check、hermet dev、hermet build、hermet deploy --no-buildが、それぞれ成功している様子。"),
+            label: lang.pick("Terminal: hermet new, hermet check, hermet dev, hermet build and hermet deploy --no-build, each succeeding.", "ターミナル: hermet new、hermet check、hermet dev、hermet build、hermet deploy --no-buildを順に実行し、すべて成功した画面。"),
         }
     }
 }

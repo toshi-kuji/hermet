@@ -344,7 +344,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             "Getting started with web development in Rust, the Hermet Beginner’s Book. An illustration of Hidamari Books.",
             "Hermet入門書『RustではじめるWeb開発入門』と、ひだまり書店のイラスト。",
         ),
-        site: p.locale().link("/").href,
+        site: p.locale().link("/"),
         cover: url(home),
         home: url(&format!("{home}#contents")),
         contents,

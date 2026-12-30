@@ -3,7 +3,7 @@
 //  - a page in both languages names both in hreflang, links to the other in its header, and has the same headings (id)
 //    and the same code samples in both
 //  - a page in English only has no hreflang and no link to the other language
-//  - a link on a Japanese page goes to the Japanese page where there is one; to a page in English only it says 英語
+//  - a link on a Japanese page goes to the Japanese page where there is one
 // The Japanese pages of today are the book's. The checks of a page in both languages start with the first one that
 // src/manifest.rs or src/pages/guide.rs gives a Japanese version.
 // Exits with status 1 if a check fails.
@@ -62,14 +62,12 @@ for (const [url, html] of pages) {
 let links = 0;
 for (const [url, html] of pages) {
   if (!isJapanese(url)) continue;
-  for (const [, attributes, words] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
+  for (const [, attributes] of html.matchAll(/<a\b([^>]*)>/g)) {
     const target = attributes.match(/\shref="([^"#?]+)/)?.[1];
-    // A link to the other language has hreflang; a link with no words is the logo
+    // The link to the same page in the other language has hreflang
     if (!pages.has(target) || isJapanese(target) || /\shreflang=/.test(attributes)) continue;
     links++;
     assert.ok(!pages.has(japanese(target)), `${url}: links to ${target}, which is in Japanese at ${japanese(target)}`);
-    const text = words.replace(/<[^>]*>/g, "").trim();
-    assert.ok(!text || /英語/.test(text), `${url}: "${text}" links to ${target}, in English only, and does not say so`);
   }
 }
 assert.ok(checked > 20 && links > 0, "the pages were read");
