@@ -12,7 +12,7 @@ fails every time.
 | `cloudflare.rs` | The binding that sends (`JOBS`); the two queues the site receives from (`RUN` on the jobs' queue with `max_retries(2)` and a dead letter queue, `GIVEN_UP` on that dead letter queue); the D1 database of the jobs (`LOG`); the brake at the form's entrance (`BRAKE`, Rate Limiting). Two modes: `default` (deployed; reads the database ID from the environment) and `local` (local storage and queues) |
 | `src/manifest.rs` | The page `/`, `Form::at("/", jobs::enqueue)` with the brake, and the two consumers (`.consumer(RUN, jobs::run)`, `.consumer(GIVEN_UP, jobs::give_up)`) |
 | `src/jobs.rs` | The message (`Job { id }`), the form's choices (plain Rust, tested natively), the form's handler and the two consumers |
-| `src/lib.rs` | The entries of the Worker. `#[event(queue)]` hands each batch to `hermet::queue` |
+| `src/lib.rs` | The entries of the Worker. `#[event(queue)]` hands each batch to `hermet::queue`. `hermet::bindings!` says that both queues carry a `jobs::Job`: sending another type, or a consumer that takes another type, does not compile |
 | `src/pages/` | The page: the form and the latest jobs. It is not cached (`Cache::None`), because the jobs move on after the form's answer |
 | `db/migrations/LOG/` | The table of the jobs |
 | `tests/e2e.rs` | The whole flow on `hermet dev`, as a Rust test that `hermet dev exec` runs |

@@ -126,7 +126,7 @@ fn html_lang(parts: &[Part]) -> Option<String> {
     for part in parts {
         match part {
             Part::Lit(s) => text.push_str(s),
-            Part::PageLang | Part::PageDir | Part::Text(_) | Part::Attr(_) | Part::Url(_) => text.push(MARK),
+            Part::PageLang | Part::PageDir | Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push(MARK),
             Part::Head | Part::LangField => {}
         }
     }
@@ -205,7 +205,7 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
         let at = if matches!(part, Part::Lit(_)) { 0 } else { offsets.next().unwrap_or(0) };
         let mut problem = |msg: String| problems.push(SyntaxError { line: line(at), msg });
         // {hermet:head} has its own check of its place, below
-        if let Part::Text(name) | Part::Attr(name) | Part::Url(name) = &part {
+        if let Part::Text(name) | Part::Attr(name) | Part::Url(name) | Part::SrcsetUrl(name) = &part {
             let known = matches!(name.as_str(), "title" | "description" | "body" | "nav" | "pagination");
             let misplaced = if known && body_close.is_some_and(|close| at > close) {
                 Some(format!("{{{name}}} is after </body>, and a page ends at </body>: the value would be in no page. Write it before </body>"))
@@ -253,7 +253,7 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
                 "body" | "nav" | "pagination" => problem(format!("{{{name}}} is HTML, and cannot be the value of an attribute: write it in the content of an element")),
                 _ => problem(format!("{{{name}}} is not a value of layout.html. Its values are {VALUES}")),
             },
-            Part::Url(name) => match name.as_str() {
+            Part::Url(name) | Part::SrcsetUrl(name) => match name.as_str() {
                 "title" | "description" | "body" | "nav" | "pagination" => problem(format!("{{{name}}} cannot be the URL of an attribute: no value of layout.html is a URL")),
                 _ => problem(format!("{{{name}}} is not a value of layout.html. Its values are {VALUES}")),
             },

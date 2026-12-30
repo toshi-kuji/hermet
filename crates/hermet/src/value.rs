@@ -586,6 +586,53 @@ impl Url {
     }
 }
 
+/// The URL of one candidate of a `srcset`: a [`Url`] that a browser reads as one candidate and not as two. Only this type
+/// can be inserted into `srcset` of `<img>` and `<source>`.
+///
+/// ```ignore
+/// logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
+/// logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+/// ```
+///
+/// ```html
+/// <img src="{logo_1x}" srcset="{logo_1x} 1x, {logo_2x} 2x" width="141" height="40" alt="Hermet">
+/// ```
+///
+/// It is also a `Url` (`Deref`), so the same field can fill `src`. A `Url` is not a `SrcsetUrl`: `srcset="{field}"` with a
+/// field of type `Url` does not compile. This is the call that the template makes:
+///
+/// ```compile_fail,E0308
+/// let mut out = String::new();
+/// hermet::SrcsetUrl::write_srcset_url(&hermet::Url::local("/a.png").unwrap(), &mut out);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcsetUrl(Url);
+
+impl SrcsetUrl {
+    /// `Err` when the URL contains ASCII whitespace or a comma, which separate the candidates of a `srcset`. Such a URL is
+    /// refused and not encoded: a server may answer `%2C` with another resource than `,`. With `?` in a page's `load`, the
+    /// page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither.
+    pub fn new(url: Url) -> crate::Result<SrcsetUrl> {
+        if url.0.contains(|c: char| c == ',' || c.is_ascii_whitespace()) {
+            return Err(worker::Error::RustError(format!("SrcsetUrl::new: the URL {:?} contains whitespace or a comma, which separate the candidates of a srcset", url.0)));
+        }
+        Ok(SrcsetUrl(url))
+    }
+
+    /// Called by the code `hermet::template!` generates.
+    #[doc(hidden)]
+    pub fn write_srcset_url(&self, out: &mut String) {
+        self.0.write_attr_url(out);
+    }
+}
+
+impl std::ops::Deref for SrcsetUrl {
+    type Target = Url;
+    fn deref(&self) -> &Url {
+        &self.0
+    }
+}
+
 /// A same-site destination (for redirects). `Redirect::to` and `Flow::Redirect` accept only this type
 /// (split out 2026-11-20 after review. Before, they took `Url`, so an external URL made with `Url::https` could go straight into Location).
 ///

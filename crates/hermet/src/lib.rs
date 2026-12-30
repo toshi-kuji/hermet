@@ -27,6 +27,7 @@ macro_rules! markdown {
 mod identity;
 mod prerender;
 mod program;
+mod queue;
 mod redirect;
 mod registry;
 mod room_check;
@@ -66,7 +67,7 @@ pub use websocket::{
     WebSocketRoute, WebSocketSendError, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
 };
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
-pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
+pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, SrcsetUrl, Template, TextValue, TrustedHtml, Url};
 
 mod limit;
 mod members;
@@ -79,6 +80,7 @@ pub use login::{login_address, login_code_from, login_code_typed, login_id_ok, l
 mod runtime;
 pub use runtime::*;
 
+pub use queue::{MessageOf, QueueSender};
 pub use binding::{BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.

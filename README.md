@@ -1042,7 +1042,8 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - Create templates only with `hermet::template!`. A hand-written `impl Template` fails the build.
 - `href` and `src` accept only the validated `Url` type (as do `xlink:href`, `action`, `formaction`, `poster`, `cite`, `data`, and `ping`). The whole attribute value must be a single `{field}`.
 - A `Url` is made three ways: `Url::local("/products/1")` (a path on the same site), `Url::https("https://example.com/")` (another site), and `Url::fragment("install")` (`#install`, a place on the same page: a table of contents, a "skip to the content" link, a link to a footnote). The name of a fragment is the `id` of the element as it is written there (Hermet encodes `%` and `:~:` in the link, which a browser would read as something else than the `id`); whitespace, control characters, `"` `'` `<` `>` `&` `` ` `` and the characters that change the direction of text are refused. A fragment is for links: `Page::canonical` writes nothing for it and `Purge::Page` refuses it.
-- You cannot interpolate into `srcset` or `imagesrcset` (URL lists) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
+- `srcset` of `<img>` and `<source>` takes one `{field}` of type `SrcsetUrl` for the URL of each candidate, and the descriptor is text: `srcset="{small} 640w, {large} 1280w"` ([Images in several sizes](#images-in-several-sizes-srcset)).
+- You cannot interpolate into `imagesrcset` (a URL list) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
 - SVG animation elements (`<set>`, `<animate>`, `<animateMotion>`, `<animateTransform>`) can change attributes such as link targets, so none of their attributes accept interpolation. Animations with literal values are fine.
 - Event-handler attributes such as `onclick`, and the `style` attribute, are not allowed.
   - The page's CSP allows styles by hash, and an attribute cannot have one. What to write instead of a per-element `style="…"`:
@@ -1154,6 +1155,33 @@ static/
   - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
   - `"deferred"`: the same file as `external`, loaded without blocking rendering (fetched with `<link rel="preload">`, then a small script allowed by hash adds the stylesheet; without JS, a `<link>` inside `<noscript>` is used). With `font-display: swap`, text is shown in a system font until the web font arrives. In a site where Hermet emits no JS, this loads the same way as `external`.
 - A page opened just before a deploy may request a file from the previous version and get a 404. For a font, the text is shown in a system font, and reloading fixes it.
+
+#### Images in several sizes (`srcset`)
+
+A template can offer one image in several sizes or formats, and the browser fetches the one that fits its screen. Each file is in `static/`, and its URL goes in a field of type `SrcsetUrl`:
+
+```rust
+pub struct Header {
+    pub logo_1x: SrcsetUrl,
+    pub logo_2x: SrcsetUrl,
+}
+hermet::template!(Header, "components/header.html");
+
+Header {
+    logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
+    logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+}
+```
+
+```html
+<img src="{logo_1x}" srcset="{logo_1x} 1x, {logo_2x} 2x" width="141" height="40" alt="Hermet">
+```
+
+- Hermet does not make the sizes: put a file for each in `static/`.
+- For an image whose width follows the page, write the width of each file, and how wide the image is shown in `sizes`: `srcset="{small} 640w, {large} 1280w" sizes="100vw"`. For formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
+- Each candidate is one `{field}` and then an optional descriptor written as text: a pixel density (`2x`) or a width (`640w`). The template does not compile when a list mixes the two, has a descriptor twice (no descriptor is `1x`), or mixes fields with URLs written as text. A `srcset` without any field is left as it is written.
+- `SrcsetUrl::new` takes any `Url` and returns an error when it contains ASCII whitespace or a comma, which separate the candidates of a list. The URL is refused and not encoded, because a server may answer `%2C` with another file than `,`. With `?` in a page's Load, the page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither character.
+- A `SrcsetUrl` can also fill `src` and the other attributes that take a `Url`.
 
 ### Files at a fixed URL (`public/`)
 
@@ -1309,6 +1337,11 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - Same-site files referenced by `<script src>`, `<link href>`, `<img src>`, and `<source src>` exist (references are resolved against the page URL; `../` works).
     - `_headers` stays within its limits (2,000 characters per line, 100 rules).
     - Nothing is placed at a path that hermet-build already wrote.
+    - **A link to an `id` the linked page does not have is a warning** (`public.fragment`), and does not stop the build: `warning [public.fragment] .hermet/public/guide/a/index.html: the link "/guide/setup/#instal" names an id that /guide/setup/ does not have. It opens the page and does not scroll`. The links of templates and of converted content are both looked at, on the finished pages. The same link on several pages is one warning, which names up to 11 of them.
+      - Only links from a generated page to a generated page (itself included) are looked at. A page rendered on request, another site, a file that is not HTML, and an address in `_redirects` are not. A page with a `<base href>` is left out, and if `_redirects` has a pattern (`*`, `:name`), only links inside the page are checked.
+      - The page a path names is found as `hermet::rewrite_content_anchors` finds it (below). The path is percent-decoded first, and a relative link is resolved against the page's URL. The fragment is compared as a browser compares it: as it is in the URL (percent-encoded where it is not ASCII), then percent-decoded. An empty fragment, `#top` and a text fragment (`#:~:text=…`) need no element.
+      - An element that a Client Island adds after the page loads is not in the finished HTML, so a link to its `id` gets the warning too. The contents of a `<template>` are not in the document either: an `id` in it does not count, and its links are not looked at. In a declarative shadow root (`<template shadowrootmode>`) the links are looked at, and its `id`s do not count, because a fragment does not reach into a shadow root.
+      - A named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and `&nbsp;` is not decoded. A link that has one is left out, and so are the links to a page that has one in an `id`.
     - If your post-processing adds rules to `_headers`, do not remove the CSP (`! Content-Security-Policy`) in a rule that matches a page. Generation stops even if another rule adds it back, because Cloudflare does not necessarily apply rules in the order they are written.
   - **If generation or a check fails, the new output is not applied and the deploy is aborted. `.hermet/public` (including the HTML and `_headers` from the previous static generation) is restored to its state before the run.**
     - The Worker build output (the folder of `main`, `build/`) is not restored. If the build succeeds and a later step (rendering, post-processing, checks) fails, the Worker is the new build and `.hermet/public` is the previous one.
@@ -1321,7 +1354,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - **Collapsing changes exactly one thing**: the 307 redirect from a differently percent-encoded URL for a page (`/x/%61/`) to the canonical URL (`/x/a/`) also carries the four page headers.
     - If the total still exceeds 100, generation stops and reports the rule count and the limit (nothing is applied), and then, for each folder whose page rules were left as they were, what stood in the way: the pages that differ from the others and the header they differ in (`/search/ differs from the other pages in content-security-policy`), a page with a header Hermet does not add or with no rule, the rule of yours that also matches a page, or the source in `_redirects`. When nothing was collapsed because of `assets.not_found_handling` (see below) it says that instead, and a page whose header lines are in another order than the others is named with that. The folder with the most page rules comes first; up to three pages are named for a reason and the rest are counted. For a rule spanning two segments, moving the page to a sibling folder under the same prefix still leaves it in the group. Keep different policies under separate prefixes.
   - The exact rules of the checks, how restore works, the details of collapsing, and the production verification records are in [docs/verification.md](docs/verification.md).
-  - The same checks can be run on the whole folder before serving: `hermet-check-public [folder]` (default `.hermet/public`; install with `cargo install --path crates/hermet-build --bin hermet-check-public`). Use it when your own build places finished HTML without going through static generation, or as a last check before deploying. It exits with 0 if there are no problems and 1 otherwise. From Rust, `hermet_build::prerender::diagnose_public(folder)` returns the list of diagnostics.
+  - The same checks can be run on the whole folder before serving: `hermet-check-public [folder]` (default `.hermet/public`; install with `cargo install --path crates/hermet-build --bin hermet-check-public`). Use it when your own build places finished HTML without going through static generation, or as a last check before deploying. It exits with 0 if there are no problems and 1 otherwise; the warnings about links (`public.fragment`) are printed and do not change that. From Rust, `hermet_build::prerender::diagnose_public(folder)` returns the list of diagnostics, and `diagnose_fragments(folder)` the warnings about links.
   - The whole flow from generation to applying the output is callable from Rust: `hermet_build::prerender::generate_resolved(site_dir, &Options { progress }, None, &resolved)`, with the resolved configuration of the mode (`hermet build` and `hermet deploy` call it). Static generation needs neither Node.js nor Wrangler. On failure it returns the step that failed (`Step`: configuration, build, render, post-processing, check, apply, and so on), the page URL when known, and a list of reasons. Progress lines are passed to `progress`, so the caller decides whether to print them.
   - Only what static generation applied last time is removed (recorded in `.hermet/prerender-manifest`). Files written by hermet-build, such as `static/` files and their rules, are left alone. This cleanup also runs when you switch to a mode that builds the Worker without static generation. If static generation was interrupted, Hermet first restores the previous output and requests a rebuild of the public files.
   - In production, Static Assets serves the finished HTML. If a request matching the page's path pattern reaches the Gate (for example, a URL that was not generated), the Gate returns 404 without calling Load. There is no fallback to dynamic rendering. The endpoint that lists URLs to generate also returns 404 in production.
@@ -1796,7 +1829,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
       A site with pages at both `/b` and `/b/` keeps them apart: each path is its own page, `/b.html` is the page at `/b`, and `/b/index.html` and `/b/index` are the page at `/b/`, as Static Assets answers them. The same holds for a link to the page itself (`/guide/a#x` on the page at `/guide/a/`). The path is compared as written: it is not percent-decoded, and a path with a repeated `/` is not looked for under another spelling. (Checked against the asset worker of Wrangler 4.172.1, 2026-12-11.)
 
       **A generated page that does not go through this function**, at another spelling of one that does: when the site has `/b` from a template (its ids keep their names) and `/b/` from converted content, put `/b` in `ids_by_page` as well, with an empty set (the entry `("/b".to_string(), BTreeSet::new())`). The path `/b` then names that page, and a link to it (`/b#x`) stays as written. Without the entry, `/b` is read as the page at `/b/` and the link becomes `/b#c-x`, which the template's page does not have.
-    - Every other link stays as written: a fragment the page does not have, a page that is not in `ids_by_page` (`/about#team`, a page Hermet renders with its own ids), another site, a relative path. Make relative links same-site paths before the call. A fragment alone that is left as written (`#top`) is then refused by `built_html`, because it does not start with `c-`. `built_html` checks the form of a link, not that the page has the `id`: `#c-missing` passes.
+    - Every other link stays as written: a fragment the page does not have, a page that is not in `ids_by_page` (`/about#team`, a page Hermet renders with its own ids), another site, a relative path. Make relative links same-site paths before the call. A fragment alone that is left as written (`#top`) is then refused by `built_html`, because it does not start with `c-`. `built_html` checks the form of a link, not that the page has the `id`: `#c-missing` passes. The check of the finished pages warns about it, and about a link to another generated page left as written because that page does not have the `id` (`public.fragment`, above).
     - Nothing else in the HTML changes, and nothing is checked here: an `id` with a character trusted HTML refuses (a space, a quote) gets its prefix and `built_html` refuses it, with the reason.
     - A site of one page can pass an empty map: a page's links to itself, written without a path (`#setup`) or with its own (`/guide/setup/#setup`), are read against the page itself.
     - The check is `examples/guide`: its footnotes page has headings in Japanese, with an emoji and in Devanagari, and `tests/footnotes.cjs` selects each link in Chromium, inside the page and with the page's path, and arrives at the heading.
@@ -3269,7 +3302,14 @@ Worker::new("my-site")
 ```
 
 ```rust
-// src/manifest.rs (hermet::bindings!() gives bindings::JOBS and bindings::NOTIFY)
+// src/lib.rs: gives bindings::JOBS and bindings::NOTIFY, and says what the queue JOBS sends to carries
+pub mod bindings {
+    hermet::bindings! {
+        JOBS: Queue<crate::jobs::Notify>,
+    }
+}
+
+// src/manifest.rs
 App::new(hermet::generated!())
     .form(Form::at("/posts", posts::publish))
     .consumer(bindings::NOTIFY, jobs::notify)
@@ -3301,12 +3341,18 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 }
 ```
 
-- **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!()`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
-- **`ctx.queue(JOBS)?` returns the workers-rs `Queue`.** `send(&message)` sends a value that is `serde::Serialize` as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Hermet adds no message type of its own. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
-  - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. The `Queue` also has `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
+- **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
+- **The site says once which type a queue carries, and both ends are checked against it.** `cloudflare.rs` does not know the site's types, so the type is written in `hermet::bindings!`. The build knows which consumer receives from the queue a binding sends to, so `JOBS: Queue<crate::jobs::Notify>` makes `bindings::JOBS` a `hermet::Queue<Notify>` and `bindings::NOTIFY` a `hermet::Consumer<Notify>`. Sending another type, or registering a consumer that takes another type, does not compile. Neither does a queue whose type is not said: the compiler shows the line to write.
+  - **A queue the site only receives from is named by its consumer**: `NOTIFY: Consumer<crate::jobs::Notify>`. What another Worker sends there cannot be checked. A queue the site only sends to is named by its binding, as above. When two bindings send to one queue, the first in name order says the type for both.
+  - **A dead letter queue has a type of its own** (`GIVEN_UP: Consumer<crate::jobs::Notify>` in the example of a second consumer on `my-site-jobs-dead`). It is not taken from the queue whose messages end there, because several queues can share one, and because a message that did not fit the first consumer's type ends there too. To look at those as well, take `serde_json::Value`.
+  - **For several kinds of message in one queue, use an `enum`** as its type.
+  - **Which queue a name stands for is read from the mode being built.** If `JOBS` and `NOTIFY` are one queue in one mode and two in another, write the type of both. Written for both where they are one queue, the two must agree.
+  - **Messages already in the queue are not checked.** When a deploy changes the type, those sent before it are read as the new type, also when they are delivered again later. A field that is added needs `#[serde(default)]`, and one that is renamed `#[serde(alias = "…")]`, until the older messages are gone; a message that does not fit is retried and ends in the dead letter queue.
+- **`ctx.queue(JOBS)?` returns a `hermet::QueueSender<Notify>`.** `send(&message)` sends one message as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Both also take the workers-rs builders (`worker::MessageBuilder`, `worker::BatchMessageBuilder`), and the type is checked there too. The message is your own type: `serde::Serialize` to send it, `serde::Deserialize` to receive it. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
+  - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. Leave a builder's `content_type` as it is. `ctx.queue(JOBS)?.untyped()` is the workers-rs `Queue`, with nothing checked: for its `metrics()`, and for `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
 - **Where a site can send: forms, `Api::post`, webhooks, program APIs, scheduled jobs and consumers** (`ctx.queue` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
-- **A consumer is a function, called once per message**, with the message read as the type of its second argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from its first argument, `context::Queue`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
-- **A message that cannot be read as the consumer's type is retried too**, and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
+- **A consumer is a function, called once per message**, with the message read as the queue's type, its second argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from its first argument, `context::Queue`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. By default (`App::consumer`), the messages of a batch are handled one after another, in order. For independent messages whose async I/O can safely overlap and finish out of order, opt in with `App::consumer_concurrent(bindings::NOTIFY, 6, jobs::notify)` (Cloudflare Workers allows at most 6 concurrent open subrequests per invocation, so 6 — or fewer if a handler makes multiple concurrent subrequests — is the practical upper bound).
+- **A message that cannot be read as the queue's type is retried too** (one sent before the type changed, or sent by another Worker), and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
 - **`context::Queue`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`, and `queue()`, to pass the next step on). Nobody is logged in where a message is handled: there is no `Session` and no session control.
 - **A message can be delivered more than once**, also after the consumer returned `Ok`: Cloudflare delivers at least once. Write the consumer so that running it twice for one message does no harm. A message that carries the ID of a row and sets that row's state is safe as it is; for other work, record the work's ID in the same D1 `batch` as the work, as for [webhooks](#webhooks).
 - **Retries and the dead letter queue.** A message is delivered `max_retries` + 1 times at most (without the setting, Cloudflare retries 3 times). After that it moves to the consumer's `dead_letter_queue`, and is dropped when the consumer names none. A dead letter queue is a queue like any other: a second consumer can receive from it (`examples/queue` marks such jobs as given up). The settings are Cloudflare's, under its names: `max_batch_size` (1 to 100; 10 without it), `max_batch_timeout` (seconds, 0 to 60; 5 without it), `max_retries` (0 to 100) and `dead_letter_queue`.
@@ -3913,6 +3959,7 @@ The build fails on mistakes like these:
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
 - Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100, `max_concurrency` outside 1 to 250, `retry_delay` outside 0 to 86400; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
 - Sending to a queue from a page's `load`, a Server Island or `Api::get` (what they receive has no `queue`: the code does not compile)
+- Sending a queue another type than `hermet::bindings!` says it carries, or a consumer that takes another type, and a queue whose type is not said (the code does not compile)
 - A consumer that is a closure which captures something (`App::consumer` takes a function, or a closure that captures nothing: the code does not compile)
 - Durable Objects in `cloudflare.rs` (every mode): a binding without its class (`.export_name(…)`), or one that names a class the mode does not declare with a storage (not declared, declared deleted, or renamed); a class name that is not a Rust type's name, is `default` or `SharedRenderer`, or is declared twice; an entry with none or more than one of `.storage(…)`, `.renamed_to(…)` and `.deleted()`; a storage that is not `sqlite` or `legacy-kv`; a class renamed to itself, or to a name that is not declared with a storage; a class declared with a storage in one mode and not in another (`config.bindings_differ`)
 - A Durable Object class that `cloudflare.rs` declares with a storage and the built Worker does not export, and one declared renamed or deleted that the built Worker still exports (`build.durable_object_export`: found by `hermet build`, `hermet dev` and `hermet deploy` after the Worker is built, before anything is sent)
@@ -3959,7 +4006,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::LoggedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only; what 0.13.0 had (.only_for(…) after an API, Download) does not compile and is told how it is written now (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from context::ServerIsland, context::ApiGet, context::LoggedInApiGet or context::WebSocket, and the context of a page or of Api::get(shared(…), …) has no bindings(), session() or cookie() either; nor sessions() from context::Webhook, context::Queue and context::Cron; purge() is on the first two and purge_later() on the last; a consumer cannot be a closure that captures; what is sent to a queue and what its consumer reads are the type hermet::bindings! says (in a copy of examples/queue); durable_object() is not on Shared and takes a DurableObject constant only; what 0.13.0 had (.only_for(…) after an API, Download) does not compile and is told how it is written now (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -3967,6 +4014,13 @@ To compare template parsing and escaping against how a browser (Chromium) parses
 ```sh
 HERMET_V11_CASES=100000 HERMET_V11_OUT=/tmp/v11.jsonl cargo test -p hermet --test v11_fuzz
 node crates/hermet/tests/v11_browser.cjs /tmp/v11.jsonl   # requires Playwright
+```
+
+To check which image a browser chooses from a `srcset` that a template wrote:
+
+```sh
+HERMET_SRCSET_OUT=/tmp/srcset.json cargo test -p hermet --test srcset
+node crates/hermet/tests/srcset_browser.cjs /tmp/srcset.json   # requires Playwright
 ```
 
 ### Samples
@@ -4270,6 +4324,18 @@ hermet agents                               # prints the notes for AI coding age
 - Hermet's runtime is not released on crates.io (the crates named `hermet` and `hermet-macros` there are placeholders without code; only the `hermet` command and the three crates it is made of are released there). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
 
 ### Moving a site to a newer version (`hermet update`)
+
+**Upgrading from 0.14.4.** A site with [queues](#queues-background-jobs-and-retries) says once which type each queue carries, and the compiler checks what is sent and what the consumer reads against it. `hermet update` does not make this edit; until it is made, `hermet check --full` and `hermet build` stop and show the line to add for each queue. In `src/lib.rs`:
+
+| Before | Now |
+|---|---|
+| `hermet::bindings!();` | `hermet::bindings! { JOBS: Queue<crate::jobs::Notify> }`, with one entry per queue: the binding that sends to it, or its consumer (`GIVEN_UP: Consumer<crate::jobs::Notify>`) where the site only receives from it, as from a dead letter queue |
+
+- `ctx.queue(…)` takes the constant only. For a plain name, `ctx.queue("JOBS")`, write `ctx.queue(bindings::JOBS)`.
+- `ctx.queue(…)?` is a `hermet::QueueSender<Notify>` in place of the `worker::Queue`. `send` and `send_batch` take what they took, when it is of the queue's type. A value of another type with the same JSON (a struct that borrows, or `serde_json::json!`) has to become the queue's type. For `send_raw`, `send_raw_batch`, `metrics`, or a function of your own that takes `&worker::Queue`, add `.untyped()`.
+- `hermet::Queue` and `hermet::Consumer` have the message type as a parameter, where a function of your own names them: `hermet::Queue<Notify>`.
+- A closure given to `App::consumer` no longer needs the type of its message: `|ctx, job| async move { … }`.
+- What is in a queue does not change: the messages are the same JSON.
 
 **Upgrading from 0.13.0.** The Renderer is now named the Shared Renderer, in the documentation and in the code. A site's `src/lib.rs` names it in three places:
 

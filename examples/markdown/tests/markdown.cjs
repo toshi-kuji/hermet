@@ -26,7 +26,8 @@
 //      class of that <style> with the name of a class of src/global.css, and a @keyframes of style.css with the
 //      name of one of that layout.html
 //   7. A layout.html in the folder of a page function of the site's own is a warning. A folder of more than 100 pages
-//      fits the limit of _headers rules, each page under its folder's policy
+//      fits the limit of _headers rules, each page under its folder's policy. A link of a template to an id the linked
+//      page does not have is a warning (Issue #258), and the build before had none
 //   8. With css = "external", the CSS of a folder is a file of its own, linked with its integrity, under the policy
 //      the site had
 //
@@ -57,6 +58,7 @@ const page = (url) => {
 for (const d of [".hermet", "build"]) fs.rmSync(path.join(root, d), { recursive: true, force: true });
 const first = build();
 check("hermet build succeeds from a clean state", first.status === 0, first.all.slice(-2000));
+check("no link of the sample names an id that is not there", !first.all.includes("public.fragment"), first.all.slice(-2000));
 const URLS = ["/docs/", "/docs/writing/", "/docs/guide/", "/docs/guide/headings/", "/docs/guide/links/"];
 for (const url of URLS) check(`${url} is generated`, page(url).includes("HERMET_MARKDOWN_LAYOUT"));
 check("the draft (content/docs/drafts/next.md) is not generated", !fs.existsSync(path.join(pub, "docs/drafts")));
@@ -287,12 +289,17 @@ try {
 
 // 7. A layout.html beside a page function of the site's own, and a folder of more than 100 pages
 const many = path.join(root, "content/notes/many");
+const homeFile = path.join(root, "src/pages/home.html");
+const homeText = fs.readFileSync(homeFile, "utf8");
 try {
+  fs.writeFileSync(homeFile, homeText.replace('href="/notes/"', 'href="/notes#gone"').replace('href="/blog/"', 'href="/notes/#md-content"'));
   fs.writeFileSync(path.join(content, "layout.html"), kept["layout.html"]);
   fs.mkdirSync(many, { recursive: true });
   for (let i = 0; i < 120; i++) fs.writeFileSync(path.join(many, `page-${String(i).padStart(3, "0")}.md`), `# Page ${i}\n`);
   const r = build();
   check("hermet build succeeds with 120 more pages", r.status === 0, r.all.slice(-2000));
+  const missing = r.all.split("\n").filter((line) => line.includes("public.fragment"));
+  check("a link to an id the page does not have is a warning, with the page it is on, the link and the page it leads to", missing.length === 1 && missing[0] === 'warning [public.fragment] .hermet/public/index.html: the link "/notes#gone" names an id that /notes/ does not have. It opens the page and does not scroll', missing);
   check("a layout.html a page function of the site's own does not read is a warning", r.all.includes("warning: content/docs/layout.html is not used: the pages of content/docs are made by a page function of the site's own"), r.all.slice(-2000));
   check("the page of docs is the one of the site's template, without the JS of that layout.html", page("/docs/").includes("HERMET_MARKDOWN_LAYOUT") && !page("/docs/").includes("HERMET_MARKDOWN_BLOG_LAYOUT") && !page("/docs/").includes("<script"));
   const folded = rulesOf();
@@ -303,6 +310,7 @@ try {
   check("a page of the 120 is under a rule that allows the CSS of its folder", rule !== undefined && css.startsWith(LAYERS) && styleSrc(folded, rule).includes(hashOf(css)), [rule, styleSrc(folded, rule)]);
   check("the navigation of the folder lists the 120 pages under many", (page("/notes/").match(/<li><a href="\/notes\/many\/page-/g) || []).length === 120 && page("/notes/").includes("<li><span>many</span>\n<ul>"));
 } finally {
+  fs.writeFileSync(homeFile, homeText);
   fs.rmSync(path.join(content, "layout.html"), { force: true });
   fs.rmSync(many, { recursive: true, force: true });
 }

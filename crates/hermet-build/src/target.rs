@@ -1181,9 +1181,23 @@ id = "kv-alice"
         // Settings left out are not sent: Cloudflare's defaults apply
         assert_eq!(consumers[1].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{}}"#);
         let code = crate::bindings_code(&me);
-        assert!(code.contains("pub const r#JOBS: ::hermet::Queue = ::hermet::Queue::binding(\"JOBS\");"), "{code}");
-        assert!(code.contains("pub const r#NOTIFY: ::hermet::Consumer = ::hermet::Consumer::of(\"NOTIFY\", \"my-site-jobs\");"), "{code}");
-        assert!(code.contains("pub const r#DEAD: ::hermet::Consumer = ::hermet::Consumer::of(\"DEAD\", \"my-site-jobs-dead\");"), "{code}");
+        assert!(code.contains("pub const r#JOBS: ::hermet::Queue<\n    r#JOBS // from hermet::bindings! { JOBS: Queue<crate::YourMessage> }\n> = ::hermet::Queue::binding(\"JOBS\");"), "{code}");
+        // It receives from the queue JOBS sends to: one queue, one type
+        assert!(code.contains("pub const r#NOTIFY: ::hermet::Consumer<\n    r#JOBS // from hermet::bindings! { JOBS: Queue<crate::YourMessage> }\n> = ::hermet::Consumer::of(\"NOTIFY\", \"my-site-jobs\");"), "{code}");
+        // The dead letter queue has a type of its own, although what arrives there was sent to JOBS
+        assert!(code.contains("pub const r#DEAD: ::hermet::Consumer<\n    r#DEAD // from hermet::bindings! { DEAD: Consumer<crate::YourMessage> }\n> = ::hermet::Consumer::of(\"DEAD\", \"my-site-jobs-dead\");"), "{code}");
+        // Two bindings that send to one queue have one type too, the first one's (in name order), and so has its consumer.
+        // A name that cannot be a constant gives the type to none
+        let two = crate::bindings_code(&resolved(&with(concat!(
+            "[[queues.producers]]\nbinding = \"LATER\"\nqueue = \"jobs\"\n",
+            "[[queues.producers]]\nbinding = \"JOBS\"\nqueue = \"jobs\"\n",
+            "[[queues.producers]]\nbinding = \"Self\"\nqueue = \"jobs\"\n",
+            "[[queues.producers]]\nbinding = \"MAILS\"\nqueue = \"mails\"\n",
+            "[[queues.consumers]]\nconsumer = \"A\"\nqueue = \"jobs\"\n"
+        ))));
+        assert_eq!(two.matches("\n    r#JOBS // from hermet::bindings! { JOBS: Queue<crate::YourMessage> }\n").count(), 3, "{two}");
+        assert_eq!(two.matches("\n    r#MAILS // from").count(), 1, "{two}");
+        assert!(two.contains("// The Queue binding `Self` has no constant"), "{two}");
         // The queues a deploy removes the Worker from: read by the deploy alone (not in the upload, no constant)
         assert!(me.queue_detached().is_empty());
         let d = with("[queues]\ndetached = [\"old-jobs\", \"older-jobs\"]");

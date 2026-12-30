@@ -1266,6 +1266,13 @@ mod tests {
         assert!(why.starts_with("/notes/zzz: the load of the page at /notes/{slug} returned None"), "{why}");
         let why = stopped("error", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", fails).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.contains("failed") && why.contains("no such data"), "{why}");
+        // A URL that cannot stand in a srcset stops the generation, with the page and the URL (#242)
+        async fn srcset() -> crate::Result<Option<Note>> {
+            crate::SrcsetUrl::new(crate::Url::local("/img/a,b.png").unwrap())?;
+            unreachable!("the URL has a comma")
+        }
+        let why = stopped("srcset", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", srcset).prerender_each(|| vec!["/notes/a".into()])));
+        assert!(why.starts_with("/notes/a: ") && why.contains("SrcsetUrl::new: the URL \"/img/a,b.png\""), "{why}");
         // A load that waits for something: nothing can be waited for at build time
         let why = stopped("waits", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", waits).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.contains("did not finish at once"), "{why}");

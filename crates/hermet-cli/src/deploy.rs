@@ -329,6 +329,10 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
             println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
             return Ok(None);
         }
+        // Links to an id the linked page does not have: said, and nothing is stopped
+        for d in prerender::diagnose_fragments(&public_dir) {
+            println!("warning [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+        }
         let entries = match assets::manifest(&public_dir) {
             Ok(e) => e,
             Err(why) => {

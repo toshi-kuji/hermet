@@ -177,6 +177,10 @@ jobs:
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Differential tests against a browser
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/v11_browser.cjs "$RUNNER_TEMP/v11.jsonl"
+      - name: The image a browser chooses from a srcset that a template wrote (Chromium)
+        run: |
+          HERMET_SRCSET_OUT="$RUNNER_TEMP/srcset.json" cargo test --locked -p hermet --test srcset
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/srcset_browser.cjs "$RUNNER_TEMP/srcset.json"
       # The Trusted Types policy of a site with a Service Worker is created before any script of the site runs: a
       # module that tries to create a policy of that name is refused, with and without navigator.serviceWorker
       - name: The Service Worker's Trusted Types policy cannot be taken by a script of the site (Chromium)

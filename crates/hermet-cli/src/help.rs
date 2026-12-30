@@ -169,7 +169,11 @@ const CHECK_PUBLIC: &str = r#"Usage: hermet check-public [<public folder>]
 
 Check the finished HTML and _headers of the public folder (default:
 .hermet/public) as static generation does before it publishes them: the CSP and
-its hashes, the files a page refers to, the limits of _headers."#;
+its hashes, the files a page refers to, the limits of _headers.
+
+A link on a page of the folder to an id that the linked page of the folder does
+not have (/guide/setup/#instal) is a warning (public.fragment): it is printed,
+and the check passes. hermet build, hermet dev and hermet deploy print it too."#;
 
 const BUILD: &str = r#"Usage: hermet build [options]
 
