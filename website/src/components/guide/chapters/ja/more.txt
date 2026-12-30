@@ -56,7 +56,7 @@ Logging in with a one-time code sent by email, with no password stored. Read it 
 メールで送る1回限りのコードでログインします。パスワードは保存しません。サイトに会員がいるときに読んでください。マニフェストで宣言するログインフロー（`EmailLogin`）、2つのフォームのページ、アドレスが初めてログインしたときに会員を作る関数、必要なテーブル、会員限定のページがあります。このサンプルでは、1時間あたりの上限をフォームごとに分けているので、訪問者は、最後に頼んだコードを入力できます。
 
 A knowledge base: articles (cached pages), search (a Client Island and `Api::get`), your own posts as CSV (a download that needs login), a Server Island that receives the query, and a posting form that limits requests by connecting IP. An editor pages through the submissions, reads each body and approves or rejects it. Read it when you want an example of a different entry point for each kind of data. It also shows components placed in separate folders.
-ナレッジベースです。記事（キャッシュするページ）、検索（Client Islandと`Api::get`）、自分の投稿のCSV（ログインが必要なダウンロード）、クエリを受け取るServer Island、接続元のIPごとにリクエストを制限する投稿フォームがあります。編集者は、投稿をページごとに確認し、本文を読んで、承認するか却下します。データの種類ごとに入り口を分けた例を見たいときに読んでください。コンポーネントを別々のフォルダに置く例にもなっています。
+ナレッジベースです。記事（キャッシュするページ）、検索（Client Islandと`Api::get`）、自分の投稿のCSV（ログインが必要なダウンロード）、クエリを受け取るServer Island、接続元のIPごとにリクエストを制限する投稿フォームがあります。編集者は、投稿の一覧をページ送りで見て、本文を読んで、承認するか却下します。データの種類ごとに入り口を分けた例を見たいときに読んでください。コンポーネントを別々のフォルダに置く例にもなっています。
 
 A demo that uses Cloudflare's public status data. It mixes pages rendered at build time and pages rendered on each request in one site. Its D1 tables are created with `hermet d1 migrate`.
 Cloudflareが公開している稼働状況のデータを使ったデモです。ビルド時に描画するページと、リクエストのたびに描画するページが、1つのサイトにあります。D1のテーブルは`hermet d1 migrate`で作ります。

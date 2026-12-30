@@ -110,7 +110,7 @@ When a Server Island returns the element, the JS is sent just before the Island'
 Server Islandがその要素を返すときは、IslandのHTMLの直前にJSが送られます。
 
 An element inside a `<template>` counts. An element that only JS creates does not count: put a `<template>` with the element in the page, or leave `for` out.
-`<template>`の中の要素も数に入ります。JSだけが作る要素は数に入りません。その要素を入れた`<template>`をページに置くか、`for`を省いてください。
+`<template>`の中の要素も、ページにあるものとして扱います。JSだけが作る要素は、ページにあるものとして扱いません。その要素を入れた`<template>`をページに置くか、`for`を省いてください。
 
 A `<script>` without `for` is loaded with every page, as before.
 `for`のない`<script>`は、これまでどおり、すべてのページで読み込まれます。

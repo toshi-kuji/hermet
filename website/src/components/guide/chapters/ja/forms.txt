@@ -464,7 +464,7 @@ There is no session and no cookie. `ctx` has `bindings()`, `shared()`, `purge(�
 セッションもCookieもありません。`ctx`には、`bindings()`、`shared()`、`purge(…)`、`email(…)`、`queue(…)`、`ai(…)`、`limit_exact(…)`などがあります。
 
 The sample [`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs) has a JSON API with a key per customer, a route with one token, and a small server for the Model Context Protocol. The README has the full rules ("APIs for programs").
-サンプルの[`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs)には、顧客ごとのキーを使うJSON API、1つのトークンを使うルート、Model Context Protocolの小さなサーバーがあります。規則のすべては、READMEの「APIs for programs」（英語）にあります。
+サンプルの[`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs)には、顧客ごとのキーを使うJSON API、1つのトークンを使うルート、Model Context Protocolの小さなサーバーがあります。すべての規則は、READMEの「APIs for programs」（英語）にあります。
 
 Purging the cache (Purge)
 キャッシュを消す（パージ）
@@ -557,7 +557,7 @@ One real email has reached a deployed site. A second delivery, a failure, a reje
 デプロイしたサイトで、本物のメールを1通受け取れることは確認しました。2回届く場合、失敗、拒否、`forward`、`reply`は、`hermet dev`だけで試しています。
 
 The sample [`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox) is a small inbox. The README has the full rules ("Receiving email").
-サンプルの[`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox)は、小さな受信箱です。規則のすべては、READMEの「Receiving email」（英語）にあります。
+サンプルの[`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox)は、小さな受信箱です。すべての規則は、READMEの「Receiving email」（英語）にあります。
 
 Queues: work that runs after the answer
 キュー: 応答のあとで動かす処理
@@ -614,7 +614,7 @@ Nobody is logged in where a message is handled: `context::Queue` has the binding
 **ローカルの`hermet dev`は、キューをメモリに置き**、送られたメッセージを、すぐあとに届けます。待ち時間はありません。`.retry_delay(…)`があっても、やり直しはすぐに届き、バッチは1つずつ処理します。届けるたびに、その結果を表示します。別のターミナルで`hermet dev queue NOTIFY '{"post_id":7}'`を実行すると、メッセージを1つ入れ、コンシューマーが完了したかどうかを表示します。
 
 The sample [`examples/queue`](https://github.com/toshi-kuji/hermet/tree/main/examples/queue) shows the whole flow: a form that queues jobs, a consumer that retries one of them, and a second consumer on the dead letter queue. The README has the full rules ("Queues").
-サンプルの[`examples/queue`](https://github.com/toshi-kuji/hermet/tree/main/examples/queue)に、流れの全体があります。ジョブをキューに入れるフォーム、そのうち1つをやり直すコンシューマー、デッドレターキューの2つ目のコンシューマーです。規則のすべては、READMEの「Queues」（英語）にあります。
+サンプルの[`examples/queue`](https://github.com/toshi-kuji/hermet/tree/main/examples/queue)に、流れの全体があります。ジョブをキューに入れるフォーム、そのうち1つをやり直すコンシューマー、デッドレターキューの2つ目のコンシューマーです。すべての規則は、READMEの「Queues」（英語）にあります。
 
 Workers AI: calling a model
 Workers AI: モデルを呼び出す
@@ -653,7 +653,7 @@ To see what the real model answers, deploy the site under another name with a mo
 本物のモデルの答えを見るには、専用のモードで、別の名前を付けてサイトをデプロイします。その呼び出しには料金がかかります。
 
 The sample [`examples/summaries`](https://github.com/toshi-kuji/hermet/tree/main/examples/summaries) shows the whole flow. The README has the full rules ("Workers AI").
-サンプルの[`examples/summaries`](https://github.com/toshi-kuji/hermet/tree/main/examples/summaries)に、流れの全体があります。規則のすべては、READMEの「Workers AI」（英語）にあります。
+サンプルの[`examples/summaries`](https://github.com/toshi-kuji/hermet/tree/main/examples/summaries)に、流れの全体があります。すべての規則は、READMEの「Workers AI」（英語）にあります。
 
 Durable Objects: state in one place
 Durable Object: 1か所に置く状態
@@ -713,7 +713,7 @@ A connection that stays open is a WebSocket route (the next section), whose room
 開いたままにする接続には、WebSocketルート（次の節）を使います。そのルームは、Hermetの2つのクラスで動きます。サイトが自分で書いたクラスにWebSocketを渡すことは、まだHermetではできません。
 
 The sample [`examples/counter`](https://github.com/toshi-kuji/hermet/tree/main/examples/counter) is the whole of it: a form's handler that adds one, and a Server Island that shows the number. The README has the full rules ("Durable Objects").
-サンプルの[`examples/counter`](https://github.com/toshi-kuji/hermet/tree/main/examples/counter)に、この全体があります。1を足すフォームのハンドラーと、数を表示するServer Islandです。規則のすべては、READMEの「Durable Objects」（英語）にあります。
+サンプルの[`examples/counter`](https://github.com/toshi-kuji/hermet/tree/main/examples/counter)に、この全体があります。1を足すフォームのハンドラーと、数を表示するServer Islandです。すべての規則は、READMEの「Durable Objects」（英語）にあります。
 
 WebSocket routes: rooms
 WebSocketルート: ルーム
@@ -842,7 +842,7 @@ A manifest that registers a route in a mode that says nothing of them does not b
 マニフェストにルートがあるのに、モードにその状態が書かれていないと、ビルドできません。ビルドが、モードとルートの名前を示します。停止が効くのは、新しいコードが動く場所からで、デプロイの応答が返った瞬間ではありません。新しいGateは拒否し、新しいコードで動き出したルームは、持っている接続を閉じます。休んでいるルームは、何かで動き出すまで接続を持ち続け、その間は何も送られません。セッションの終了で、ルームは動き出します。止めたモードでも、ログアウト、`revoke_user`、`disconnect_member`はルームに届き、知らせを受けたルームは、持っているすべての接続を閉じます。停止のあとも残る接続は、その間にセッションが終わらなかったものです。
 
 The sample [`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms) is the whole of it: rooms whose visitors see each other's words, a form that rings a room's bell, and a Client Island that connects again. The README has the full rules ("WebSocket routes").
-サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られるルーム、ルームのベルを鳴らすフォーム、接続し直すClient Islandです。規則のすべては、READMEの「WebSocket routes」（英語）にあります。
+サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られるルーム、ルームのベルを鳴らすフォーム、接続し直すClient Islandです。すべての規則は、READMEの「WebSocket routes」（英語）にあります。
 
 Limiting requests
 リクエストを制限する

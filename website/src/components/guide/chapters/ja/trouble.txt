@@ -53,7 +53,7 @@ Check that the build and the deploy use the same mode and the same configuration
 `hermet build`が`error [build.manifest]`で止まる
 
 The built Worker stopped while it built its manifest, as it would at its first request. The message after it is the manifest's own: fix the line it names in `src/manifest.rs` (see [Mistakes that stop the Worker when it starts](#mistakes-that-stop-the-worker-when-it-starts) below). `hermet check --full` does not run the code, so it does not find these.
-ビルドしたWorkerが、マニフェストを組み立てる途中で止まりました。そのままなら、最初のリクエストで止まるところです。続くメッセージは、マニフェスト自身のものです。`src/manifest.rs`の、示された行を直してください（下の[起動時にWorkerが止まる間違い](#mistakes-that-stop-the-worker-when-it-starts)をご覧ください）。`hermet check --full`はコードを動かさないので、この間違いを見つけません。
+ビルドしたWorkerが、マニフェストを組み立てる途中で止まりました。そのままなら、最初のリクエストで止まるところです。そのあとに続くのは、マニフェストが出したメッセージです。`src/manifest.rs`の、示された行を直してください（下の[起動時にWorkerが止まる間違い](#mistakes-that-stop-the-worker-when-it-starts)をご覧ください）。`hermet check --full`はコードを動かさないので、この間違いを見つけません。
 
 `hermet build`, `hermet dev` or `hermet deploy` stops with `error [build.public_file]`
 `hermet build`、`hermet dev`、`hermet deploy`が`error [build.public_file]`で止まる

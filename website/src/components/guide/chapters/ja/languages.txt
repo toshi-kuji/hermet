@@ -614,7 +614,7 @@ At run time, before any Island of that page runs
 実行時。そのページのIslandが動く前
 
 The full rules are in "Serving a site in its languages" in the README.
-規則のすべては、READMEの「Serving a site in its languages」（英語）にあります。
+すべての規則は、READMEの「Serving a site in its languages」（英語）にあります。
 
 # with Markdown: ["markdown", "locales"]
 # Markdownも使うとき: ["markdown", "locales"]

@@ -254,7 +254,7 @@ When a link on a generated page names an `id` that the generated page it leads t
 生成したページのリンクが、リンク先の生成したページにない`id`を指していると（`/guide/setup/#instal`）、ビルドは`public.fragment`という警告を出し、リンクのあるページ、リンク、リンク先のページを示します。ビルドは止まらずに続きます。テンプレートのリンクも、変換した内容のリンクも確認します。リクエスト時に描画するページや、別のサイトへのリンクは確認しません。ページの読み込み後にClient Islandが加える要素はHTMLにないので、その`id`へのリンクにも警告が出ます。
 
 Cloudflare [limits `_headers` to 100 rules](https://developers.cloudflare.com/workers/platform/limits/#static-assets) on both Workers Free and Workers Paid. A single rule can set response headers for many pages. If the total exceeds 100 rules, Hermet first tries to combine rules for pages with identical headers in the same folder. If needed, it then tries sibling folders. For example, `/docs/setup/start/` and `/docs/tools/install/` can share `/docs/:folder/:page/`. Each name matches one segment. A wildcard like `/docs/*` could also match redirects and files. Hermet keeps earlier rules if combining them would change the headers it checks. If more than 100 rules remain, the build stops. Check the error for the rule count and the reason Hermet kept rules separate. For example, it can identify a page with a different Content Security Policy (CSP).
-Cloudflareでは、Workers FreeでもWorkers Paidでも、[`_headers`の規則は100個まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)（英語）です。1つの規則で、多くのページのレスポンスヘッダーを設定できます。合計が100個を超えると、Hermetは、まず同じフォルダにある、ヘッダーが同じページの規則をまとめます。必要なら、次に隣り合うフォルダでまとめます。たとえば、`/docs/setup/start/`と`/docs/tools/install/`は、`/docs/:folder/:page/`を共有できます。それぞれの名前は、パスの1区切りに一致します。`/docs/*`のようなワイルドカードは、リダイレクトやファイルにも一致するかもしれないので使いません。まとめると検査対象のヘッダーが変わる場合は、もとの規則を残します。それでも100個を超えると、ビルドが止まります。エラーで、規則の数と、まとめられなかった理由を確認してください。たとえば、Content Security Policy（CSP）がほかと違うページがわかります。
+Cloudflareでは、Workers FreeでもWorkers Paidでも、[`_headers`の規則は100個まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)（英語）です。1つの規則で、多くのページのレスポンスヘッダーを設定できます。合計が100個を超えると、Hermetは、まず同じフォルダにある、ヘッダーが同じページの規則をまとめます。必要なら、次に隣り合うフォルダでまとめます。たとえば、`/docs/setup/start/`と`/docs/tools/install/`は、`/docs/:folder/:page/`を共有できます。それぞれの名前は、パスの1セグメントに一致します。`/docs/*`のようなワイルドカードは、リダイレクトやファイルにも一致するかもしれないので使いません。まとめると検査対象のヘッダーが変わる場合は、もとの規則を残します。それでも100個を超えると、ビルドが止まります。エラーで、規則の数と、まとめられなかった理由を確認してください。たとえば、Content Security Policy（CSP）がほかと違うページがわかります。
 
 You can also put the render program in a package of its own. For example, [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide) keeps the code that converts Markdown to HTML in a separate package.
 描画プログラムは、独立したパッケージに置くこともできます。たとえば[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)は、MarkdownをHTMLに変換するコードを別のパッケージに分けています。
@@ -551,7 +551,7 @@ The elements and the class names are fixed, so your CSS can rely on them:
 `{nav}`は、サブフォルダに沿った、入れ子のリストです。最初の項目は、フォルダ自身のページ（直下の`index.md`）です。サブフォルダの項目は、そのフォルダ自身のページ（`guide/index.md`）で、下のリストにサブフォルダのページが並びます。
 
 A subfolder without an `index.md` is allowed: its entry is the folder's name as text, without a link. When you add `reference/index.md`, the entry becomes a link with that file's title.
-サブフォルダに`index.md`がなくてもかまいません。その項目は、リンクのない文字として、フォルダの名前になります。`reference/index.md`を加えると、そのファイルのタイトルのリンクになります。
+サブフォルダに`index.md`がなくてもかまいません。その項目は、リンクのないテキストとして、フォルダの名前になります。`reference/index.md`を加えると、そのファイルのタイトルのリンクになります。
 
 The link to the page being read has `aria-current="page"`.
 今読んでいるページへのリンクには、`aria-current="page"`が付きます。
