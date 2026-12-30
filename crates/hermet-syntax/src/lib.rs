@@ -474,7 +474,7 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     let mut want_canonical_link = false;
     let mut seen_rel = false;
 
-    scan_html(html, |ev| {
+    scan_html_inner(html, true, |ev| {
         match ev {
             HtmlEvent::EndTag { pos, name, ended: true } => {
                 if name.eq_ignore_ascii_case("body") {
@@ -5932,6 +5932,7 @@ mod page_language_tests {
 
     #[test]
     fn title_text_does_not_close_the_head_or_open_a_template() {
+        let head = "<script type=\"module\" src=\"/assets/app.js\" integrity=\"sha256-AAA=\"></script>";
         for text in ["literal </head>", "literal <template>", "literal <script>"] {
             let start = format!("<head><title>{text}</title>");
             let html = format!("{start}</head><body></body>");
@@ -5940,6 +5941,34 @@ mod page_language_tests {
             for output in [canonical, alternate] {
                 assert!(output.starts_with(&format!("{start}<link ")), "{output}");
             }
+
+            // Rendered page path: postprocess_rendered_html_with_lazy followed by insert_alternates
+            // (matching crates/hermet/src/prerender.rs).
+            let rendered_start = format!("<head>{head}<title>{text}</title>");
+            let rendered = format!("{rendered_start}</head><body></body>");
+            let body = postprocess_rendered_html_with_lazy(&rendered, &[], head, &[], &[], None, Some("/u"))
+                .unwrap()
+                .html;
+            let expected_canonical = format!("{rendered_start}<link rel=\"canonical\" href=\"/u\"></head><body>");
+            assert_eq!(body.as_ref(), expected_canonical, "canonical misplaced for {text:?}");
+
+            let with_alternates = insert_alternates(&body, &[("en", "/en")]).unwrap().unwrap();
+            let expected_both = format!(
+                "{rendered_start}<link rel=\"canonical\" href=\"/u\"><link rel=\"alternate\" hreflang=\"en\" href=\"/en\"></head><body>"
+            );
+            assert_eq!(with_alternates, expected_both, "alternates misplaced for {text:?}");
+
+            // {hermet:head} placed after a <title> containing literal </head> / <template> / <script>
+            let after_title_start = format!("<head><title>{text}</title>{head}");
+            let after_title = format!("{after_title_start}</head><body></body>");
+            let body_after = postprocess_rendered_html_with_lazy(&after_title, &[], head, &[], &[], None, Some("/u"))
+                .unwrap()
+                .html;
+            assert_eq!(
+                body_after.as_ref(),
+                format!("{after_title_start}<link rel=\"canonical\" href=\"/u\"></head><body>"),
+                "canonical misplaced when head follows title for {text:?}"
+            );
         }
     }
 
