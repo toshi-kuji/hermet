@@ -142,6 +142,9 @@ def checks(room):
 def deserializations(room):
     """How many times the room deserialized a socket's Kept attachment since a fault was last set on it."""
     return post("/deserializations", {"room": room})[0]
+def key_lookups(room):
+    """How many times the room queried runtime::cookie_key across JS FFI since a fault was last set on it."""
+    return post("/key-lookups", {"room": room})[0]
 def record_fault(user, what):
     """Makes the record of a user's connections fail its next calls that tell of a closing: fail:<n> (nothing is
     done), lose-answer:<n> (done, and the answer is lost); ignore-leave:1 keeps the rooms its sessions leave."""
@@ -1094,21 +1097,41 @@ with Dev("default") as dev:
     for client in crowd:
         client.close()
 
-    # Attachment deserialization counts: fast path parses once per socket (1 * M for send_to_all, 1 for reply, 1 for
-    # websocket_message); due path parses twice (2 * M for send_to_all, 2 for reply, 2 for websocket_message).
+    # Attachment deserialization and session key FFI lookup counts:
+    # - Warm broadcasts, reply, and websocket_message hit the in-memory attachment and key caches (0 parses, 0 FFI key lookups).
+    # - A cold broadcast after simulated hibernation wake (`cold-cache`) hydrates M sockets once and looks up each distinct key once.
     bcast_clients = [member("deser-bcast", login(f"db{i}"))[0] for i in range(5)]
     fault("deser-bcast", "")
     notify("members", "deser-bcast", text="fast broadcast")
     for client in bcast_clients:
         client.line()
     fast_bcast = deserializations("deser-bcast")
+    fast_keys = key_lookups("deser-bcast")
     fault("deser-bcast", "check-every-send")
     notify("members", "deser-bcast", text="due broadcast")
     for client in bcast_clients:
         client.line()
     due_bcast = deserializations("deser-bcast")
-    check("kept_of count, send_to_all (M=5): 1*M on fast path and 2*M on due path",
-          fast_bcast == 5 and due_bcast == 10, (fast_bcast, due_bcast))
+    due_keys = key_lookups("deser-bcast")
+    check("warm send_to_all (M=5): 0 deserializations and 0 key lookups on fast and due paths",
+          fast_bcast == 0 and fast_keys == 0 and due_bcast == 0 and due_keys == 0,
+          (fast_bcast, fast_keys, due_bcast, due_keys))
+
+    fault("deser-bcast", "")
+    fault("deser-bcast", "cold-cache")
+    notify("members", "deser-bcast", text="cold wake broadcast")
+    for client in bcast_clients:
+        client.line()
+    cold_bcast = deserializations("deser-bcast")
+    cold_keys = key_lookups("deser-bcast")
+    notify("members", "deser-bcast", text="post-wake warm broadcast")
+    for client in bcast_clients:
+        client.line()
+    post_wake_bcast = deserializations("deser-bcast")
+    post_wake_keys = key_lookups("deser-bcast")
+    check("cold wake send_to_all (M=5): hydrates M sockets once and looks up 1 key, then 0 on next broadcast",
+          cold_bcast == 5 and cold_keys == 1 and post_wake_bcast == 5 and post_wake_keys == 1,
+          (cold_bcast, cold_keys, post_wake_bcast, post_wake_keys))
     for client in bcast_clients:
         client.close()
 
@@ -1119,8 +1142,8 @@ with Dev("default") as dev:
     fault("deser-reply", "check-every-send")
     dr_due, _ = member("deser-reply", dr_user)
     due_reply = deserializations("deser-reply")
-    check("kept_of count, Connection::reply: 1 on fast path and 2 on due path",
-          fast_reply == 1 and due_reply == 2, (fast_reply, due_reply))
+    check("warm Connection::reply: 0 deserializations on fast path and due path",
+          fast_reply == 0 and due_reply == 0, (fast_reply, due_reply))
     dr_fast.close()
     dr_due.close()
 
@@ -1129,13 +1152,15 @@ with Dev("default") as dev:
     dm_client.say({"text": "count"})
     dm_fast_reply = dm_client.line()
     fast_msg_and_reply = deserializations("deser-msg")
+    fast_msg_keys = key_lookups("deser-msg")
     fault("deser-msg", "check-every-send")
     dm_client.say({"text": "count"})
     dm_due_reply = dm_client.line()
     due_msg_and_reply = deserializations("deser-msg")
-    check("kept_of count, websocket_message + reply: 2 (1+1) on fast path and 4 (2+2) on due path",
-          isinstance(dm_fast_reply, dict) and isinstance(dm_due_reply, dict) and fast_msg_and_reply == 2 and due_msg_and_reply == 4,
-          (dm_fast_reply, dm_due_reply, fast_msg_and_reply, due_msg_and_reply))
+    due_msg_keys = key_lookups("deser-msg")
+    check("warm websocket_message + reply: 0 deserializations and 0 key lookups on fast and due paths",
+          isinstance(dm_fast_reply, dict) and isinstance(dm_due_reply, dict) and fast_msg_and_reply == 0 and due_msg_and_reply == 0 and fast_msg_keys == 0 and due_msg_keys == 0,
+          (dm_fast_reply, dm_due_reply, fast_msg_and_reply, due_msg_and_reply, fast_msg_keys, due_msg_keys))
     dm_client.close()
 
     # --- A logout whose markers cannot all be written ----------------------------------------------------------

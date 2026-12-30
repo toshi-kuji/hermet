@@ -452,6 +452,153 @@ impl Departure {
     }
 }
 
+/// Per-room-object cache of whether a session key number (`HERMET_SESSION_KEY_<number>`) is present and valid in this
+/// Worker's `Env`. Stores only boolean validity, never raw secret material.
+#[derive(Default)]
+struct SessionKeyCache {
+    valid: RefCell<std::collections::HashMap<u32, bool>>,
+    #[cfg(feature = "test-faults")]
+    lookups: Cell<usize>,
+}
+
+impl SessionKeyCache {
+    fn has_key(&self, number: u32, lookup: impl FnOnce(u32) -> bool) -> bool {
+        if let Some(&ok) = self.valid.borrow().get(&number) {
+            return ok;
+        }
+        #[cfg(feature = "test-faults")]
+        self.lookups.set(self.lookups.get().saturating_add(1));
+        let ok = lookup(number);
+        self.valid.borrow_mut().insert(number, ok);
+        ok
+    }
+
+    #[cfg(feature = "test-faults")]
+    fn lookups(&self) -> usize {
+        self.lookups.get()
+    }
+
+    #[cfg(feature = "test-faults")]
+    fn reset_lookups(&self) {
+        self.lookups.set(0);
+    }
+
+    #[cfg(feature = "test-faults")]
+    fn clear(&self) {
+        self.valid.borrow_mut().clear();
+    }
+}
+
+/// Per-room-object write-through cache of parsed `Kept` socket attachments keyed by live `WebSocket` identity, plus a
+/// monotonic mutation epoch incremented on every attachment write, clear, or close.
+struct AttachmentCache {
+    #[cfg(target_arch = "wasm32")]
+    ids: worker::js_sys::WeakMap,
+    next_id: Cell<u64>,
+    entries: RefCell<std::collections::HashMap<u64, Rc<Kept>>>,
+    epoch: Cell<u64>,
+}
+
+impl AttachmentCache {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_arch = "wasm32")]
+            ids: worker::js_sys::WeakMap::new(),
+            next_id: Cell::new(1),
+            entries: RefCell::new(std::collections::HashMap::new()),
+            epoch: Cell::new(0),
+        }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    fn bump_epoch(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn id_of(&self, ws: &WebSocket) -> Option<u64> {
+        use worker::wasm_bindgen::JsCast;
+        let key: &worker::js_sys::Object = ws.as_ref().unchecked_ref();
+        self.ids.get(key).as_f64().map(|n| n as u64)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn id_of(&self, _ws: &WebSocket) -> Option<u64> {
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn id_or_assign(&self, ws: &WebSocket) -> u64 {
+        use worker::wasm_bindgen::JsCast;
+        let key: &worker::js_sys::Object = ws.as_ref().unchecked_ref();
+        if let Some(id) = self.ids.get(key).as_f64() {
+            return id as u64;
+        }
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1));
+        self.ids.set(key, &worker::wasm_bindgen::JsValue::from_f64(id as f64));
+        id
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn id_or_assign(&self, _ws: &WebSocket) -> u64 {
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1));
+        id
+    }
+
+    fn get(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
+        let id = self.id_of(ws)?;
+        self.entries.borrow().get(&id).cloned()
+    }
+
+    /// Hydrates a cache miss from a read without bumping the mutation epoch.
+    fn hydrate(&self, ws: &WebSocket, kept: Rc<Kept>) {
+        let id = self.id_or_assign(ws);
+        self.entries.borrow_mut().insert(id, kept);
+    }
+
+    /// Records a write-through attachment update and bumps the mutation epoch.
+    fn put(&self, ws: &WebSocket, kept: Rc<Kept>) {
+        let id = self.id_or_assign(ws);
+        self.entries.borrow_mut().insert(id, kept);
+        self.bump_epoch();
+    }
+
+    /// Evicts a closed or cleared socket from the cache and bumps the mutation epoch.
+    fn remove(&self, ws: &WebSocket) {
+        if let Some(id) = self.id_of(ws) {
+            self.entries.borrow_mut().remove(&id);
+            #[cfg(target_arch = "wasm32")]
+            {
+                use worker::wasm_bindgen::JsCast;
+                let key: &worker::js_sys::Object = ws.as_ref().unchecked_ref();
+                self.ids.delete(key);
+            }
+        }
+        self.bump_epoch();
+    }
+
+    fn get_or_load(&self, ws: &WebSocket, #[cfg(feature = "test-faults")] deserializations: &Cell<usize>) -> Option<Rc<Kept>> {
+        if let Some(kept) = self.get(ws) {
+            return Some(kept);
+        }
+        #[cfg(feature = "test-faults")]
+        deserializations.set(deserializations.get().saturating_add(1));
+        let kept = kept_of(ws)?;
+        self.hydrate(ws, kept.clone());
+        Some(kept)
+    }
+
+    #[cfg(feature = "test-faults")]
+    fn clear(&self) {
+        self.entries.borrow_mut().clear();
+    }
+}
+
 fn kept_of(ws: &WebSocket) -> Option<Rc<Kept>> {
     let text: String = ws.deserialize_attachment().ok()??;
     serde_json::from_str(&text).ok().map(Rc::new)
@@ -460,20 +607,32 @@ fn kept_of(ws: &WebSocket) -> Option<Rc<Kept>> {
 /// `session_ended`: the session has ended, and its record keeps its rooms as the end fixed them. The number of the
 /// use is dropped, so that the close tells the record nothing (`departure`). A user taken out of the room (`false`)
 /// keeps it: the record takes the room out of the lists of the user's sessions, which go on.
-fn ended_attachment(mut kept: Rc<Kept>, session_ended: bool) -> Result<String> {
+fn ended_kept(mut kept: Rc<Kept>, session_ended: bool) -> Rc<Kept> {
     if let Some(member) = Rc::make_mut(&mut kept).member.as_mut() {
         member.ended = true;
         if session_ended {
             (member.entered, member.lifetime) = (0, 0);
         }
     }
+    kept
+}
+
+#[cfg(test)]
+fn ended_attachment(kept: Rc<Kept>, session_ended: bool) -> Result<String> {
+    let kept = ended_kept(kept, session_ended);
     serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))
 }
 
 // A Close frame starts a handshake. End permission locally before sending it, even if the
 // peer takes time to answer. A notice must not be acknowledged if that transition failed.
-fn close_member(ws: &WebSocket, kept: Rc<Kept>, code: u16, reason: &str) -> Result<()> {
-    let saved = ended_attachment(kept, code == WEBSOCKET_CLOSE_SESSION_ENDED).and_then(|text| ws.serialize_attachment(text));
+fn close_member(attachments: &AttachmentCache, ws: &WebSocket, kept: Rc<Kept>, code: u16, reason: &str) -> Result<()> {
+    let updated = ended_kept(kept, code == WEBSOCKET_CLOSE_SESSION_ENDED);
+    let saved = serde_json::to_string(updated.as_ref())
+        .map_err(|e| Error::RustError(e.to_string()))
+        .and_then(|text| ws.serialize_attachment(text));
+    if saved.is_ok() {
+        attachments.put(ws, updated);
+    }
     ws.close(Some(code), Some(reason))?;
     saved
 }
@@ -493,8 +652,9 @@ async fn test_fault_of(state: &State) -> String {
 /// Abstraction over a slice of room sockets so `check_members_with` can be tested natively without a JS runtime.
 trait MemberSockets {
     fn len(&self) -> usize;
+    fn mutation_epoch(&self) -> u64;
     fn read_kept(&self, index: usize) -> Option<Rc<Kept>>;
-    fn write_kept(&self, index: usize, kept: &Kept) -> bool;
+    fn write_kept(&self, index: usize, kept: &Rc<Kept>) -> bool;
     fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()>;
 }
 
@@ -508,16 +668,24 @@ impl MemberSockets for RoomSockets<'_> {
         self.sockets.len()
     }
 
+    fn mutation_epoch(&self) -> u64 {
+        self.room.attachments.epoch()
+    }
+
     fn read_kept(&self, index: usize) -> Option<Rc<Kept>> {
         self.room.kept_of(&self.sockets[index])
     }
 
-    fn write_kept(&self, index: usize, kept: &Kept) -> bool {
-        serde_json::to_string(kept).ok().and_then(|text| self.sockets[index].serialize_attachment(text).ok()).is_some()
+    fn write_kept(&self, index: usize, kept: &Rc<Kept>) -> bool {
+        let ok = serde_json::to_string(kept.as_ref()).ok().and_then(|text| self.sockets[index].serialize_attachment(text).ok()).is_some();
+        if ok {
+            self.room.attachments.put(&self.sockets[index], kept.clone());
+        }
+        ok
     }
 
     fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
-        close_member(&self.sockets[index], kept, WEBSOCKET_CLOSE_SESSION_ENDED, "the session has ended")
+        close_member(&self.room.attachments, &self.sockets[index], kept, WEBSOCKET_CLOSE_SESSION_ENDED, "the session has ended")
     }
 }
 
@@ -578,11 +746,18 @@ where
             .filter_map(|(i, _)| kepts[i].as_deref().and_then(|kept| kept.member.as_ref()))
             .map(|member| (member.session.as_str(), member.tag.as_str())),
     );
+    let epoch_before = sockets.mutation_epoch();
     let found = read_markers(keys).await;
+    let mutated = sockets.mutation_epoch() != epoch_before;
     let (mut ended, mut unknown) = (0, 0);
     for (i, &due) in is_due.iter().enumerate() {
+        // Non-due sockets need not be re-read when no attachment write, clear, or close occurred during the await.
+        if !due && !mutated {
+            continue;
+        }
         // A terminal event must not be undone by writing an earlier attachment back after a wait.
-        // Non-due sockets are re-read as well so any concurrent close or revocation during the await takes effect.
+        // When any mutation occurred during the await, non-due sockets are refreshed too so concurrent closes or
+        // revocations take effect.
         let Some(kept) = sockets.read_kept(i) else {
             kepts[i] = None;
             continue;
@@ -606,9 +781,10 @@ where
                 if let Some(member) = updated.member.as_mut() {
                     member.checked_ms = now;
                 }
+                let updated = Rc::new(updated);
                 // A connection whose confirmation cannot be kept stays unconfirmed
                 if sockets.write_kept(i, &updated) {
-                    kepts[i] = Some(Rc::new(updated));
+                    kepts[i] = Some(updated);
                 } else {
                     unknown += 1;
                     kepts[i] = Some(kept);
@@ -763,6 +939,10 @@ pub(crate) struct RoomInner {
     sessions: Option<Rc<runtime::Sessions>>,
     /// When a check of this room last could not read a marker (Unix milliseconds; 0: never since the object started)
     check_failed: Rc<Cell<u64>>,
+    /// Per-room-object cache of session key validity booleans (shared with `WebSocketRoomObject`)
+    session_keys: Rc<SessionKeyCache>,
+    /// Per-room-object write-through cache of parsed `Kept` socket attachments (shared with `WebSocketRoomObject`)
+    attachments: Rc<AttachmentCache>,
     #[cfg(feature = "test-faults")]
     deserializations: Rc<Cell<usize>>,
 }
@@ -794,7 +974,9 @@ fn refusal_status(code: u16, kept: &Kept, newest: impl FnOnce() -> Option<u32>) 
 
 impl RoomInner {
     fn refused(&self, kept: &Kept) -> Option<u16> {
-        refused_connection(kept, &self.members, self.entry.only_for.as_deref(), |number| runtime::cookie_key(&self.env, number).is_some())
+        refused_connection(kept, &self.members, self.entry.only_for.as_deref(), |number| {
+            self.session_keys.has_key(number, |n| runtime::cookie_key(&self.env, n).is_some())
+        })
     }
 
     /// [`context::Room::send_to_room`]
@@ -813,9 +995,11 @@ impl RoomInner {
     }
 
     fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
-        #[cfg(feature = "test-faults")]
-        self.deserializations.set(self.deserializations.get().saturating_add(1));
-        let kept = kept_of(ws)?;
+        let kept = self.attachments.get_or_load(
+            ws,
+            #[cfg(feature = "test-faults")]
+            &self.deserializations,
+        )?;
         if let Some(code) = self.refused(&kept) {
             // Preserve the room departure information for the close handler.
             let _ = ws.close(Some(code), Some("reconnect to check access"));
@@ -1767,6 +1951,17 @@ impl<H> RoomCall<H> {
         let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-deserializations"), Method::Get)?).await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
+
+    /// For Hermet's own tests: the number of times this room queried `runtime::cookie_key` across JS FFI since a fault
+    /// was last set on it.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_key_lookups(&self) -> Result<usize> {
+        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-key-lookups"), Method::Get)?).await?;
+        serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
+    }
 }
 
 /// What the class `HermetWebSocketRoom` does: one object is one room of one route.
@@ -1797,6 +1992,10 @@ pub struct WebSocketRoomObject {
     /// tells the record nothing of such a session's leaving while one is being accepted. In memory only: an object
     /// accepts nothing while it is asleep or after it started again
     entering: RefCell<std::collections::HashMap<(String, String), (u32, Entered)>>,
+    /// Per-room-object cache of session key validity booleans (shared with `RoomInner`)
+    session_keys: Rc<SessionKeyCache>,
+    /// Per-room-object write-through cache of parsed `Kept` socket attachments (shared with `RoomInner`)
+    attachments: Rc<AttachmentCache>,
     #[cfg(feature = "test-faults")]
     fail_next_clear: Cell<bool>,
     #[cfg(feature = "test-faults")]
@@ -1820,6 +2019,8 @@ impl WebSocketRoomObject {
     pub fn new(state: State, env: Env, app: fn() -> Rc<App>) -> Self {
         WebSocketRoomObject {
             state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
+            session_keys: Rc::default(),
+            attachments: Rc::new(AttachmentCache::new()),
             #[cfg(feature = "test-faults")]
             fail_next_clear: Cell::new(false),
             #[cfg(feature = "test-faults")]
@@ -1828,9 +2029,11 @@ impl WebSocketRoomObject {
     }
 
     fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
-        #[cfg(feature = "test-faults")]
-        self.deserializations.set(self.deserializations.get().saturating_add(1));
-        kept_of(ws)
+        self.attachments.get_or_load(
+            ws,
+            #[cfg(feature = "test-faults")]
+            &self.deserializations,
+        )
     }
 
     /// What the room keeps of the notices it has confirmed.
@@ -1950,7 +2153,9 @@ impl WebSocketRoomObject {
                     (member.entered, member.lifetime) = (highest.number, highest.lifetime);
                     // A write that fails leaves that connection a lower number to tell, and the record keeps the room
                     if let Ok(text) = serde_json::to_string(kept.as_ref()) {
-                        let _ = ws.serialize_attachment(text);
+                        if ws.serialize_attachment(text).is_ok() {
+                            self.attachments.put(&ws, kept);
+                        }
                     }
                 }
             }
@@ -2006,7 +2211,7 @@ impl WebSocketRoomObject {
             let Some(kept) = self.kept_of(&ws) else { continue };
             if kept.member.as_ref().is_some_and(|member| told.covers(&member.tag, &member.session, member.number)) {
                 // Attempt every covered connection even when one of them needs a retry.
-                if let Err(e) = close_member(&ws, kept, code, reason) {
+                if let Err(e) = close_member(&self.attachments, &ws, kept, code, reason) {
                     result = Err(e);
                 }
             }
@@ -2074,6 +2279,8 @@ impl WebSocketRoomObject {
                     members: members.clone(),
                     sessions: sessions.clone(),
                     check_failed: self.check_failed.clone(),
+                    session_keys: self.session_keys.clone(),
+                    attachments: self.attachments.clone(),
                     #[cfg(feature = "test-faults")]
                     deserializations: self.deserializations.clone(),
                 },
@@ -2100,6 +2307,14 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             let fault = req.text().await?;
+            // Simulate Durable Object hibernation wake by clearing in-memory caches and counters.
+            if fault == "cold-cache" {
+                self.attachments.clear();
+                self.session_keys.clear();
+                self.deserializations.set(0);
+                self.session_keys.reset_lookups();
+                return Ok(Response::empty()?.with_status(204));
+            }
             // Model an attachment written before the room stored key numbers.
             if let Some(id) = fault.strip_prefix("legacy-attachment:") {
                 for ws in self.state.get_websockets() {
@@ -2108,6 +2323,7 @@ impl WebSocketRoomObject {
                     member.key_number = None;
                     let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
                     ws.serialize_attachment(text)?;
+                    self.attachments.put(&ws, kept);
                     return Response::empty();
                 }
                 return Response::error("Not Found", 404);
@@ -2136,6 +2352,7 @@ impl WebSocketRoomObject {
             self.state.storage().delete("hermet:test-checks").await?;
             self.check_failed.set(0);
             self.deserializations.set(0);
+            self.session_keys.reset_lookups();
             return Ok(Response::empty()?.with_status(204));
         }
         #[cfg(feature = "test-faults")]
@@ -2145,6 +2362,10 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-deserializations") {
             return Response::ok(self.deserializations.get().to_string());
+        }
+        #[cfg(feature = "test-faults")]
+        if (req.method(), url.path()) == (Method::Get, "/test-key-lookups") {
+            return Response::ok(self.session_keys.lookups().to_string());
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-lost") {
@@ -2164,7 +2385,7 @@ impl WebSocketRoomObject {
                 let Some(kept) = decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url) else {
                     return Response::error("Invalid connection metadata", 422);
                 };
-                let Ok(read) = serde_json::from_str::<Kept>(&kept) else {
+                let Ok(mut read) = serde_json::from_str::<Kept>(&kept) else {
                     return Response::error("Invalid connection metadata", 422);
                 };
                 if let Some(code) = room.refused(&read) {
@@ -2176,7 +2397,7 @@ impl WebSocketRoomObject {
                     return Response::error("Too Many Requests", 429);
                 }
                 let pair = WebSocketPair::new()?;
-                match &read.member {
+                let accepted_entered = match &read.member {
                     Some(member) => {
                         // From the question to the record until the socket is accepted with its attachment, the
                         // room does not tell the record that this session left (`departure`)
@@ -2195,12 +2416,12 @@ impl WebSocketRoomObject {
                             self.state.accept_websocket_with_tags(&pair.server, &[TAG_MEMBER, &format!("{TAG_USER}{}", member.tag)]);
                             let entered = later(entered, self.take_entering_number(&key));
                             pair.server.serialize_attachment(with_entered(&kept, entered))?;
-                            Ok::<_, Error>(Ok(()))
+                            Ok::<_, Error>(Ok(entered))
                         }
                         .await;
                         let waiting = self.end_entering(&key);
                         match accepted {
-                            Ok(Ok(())) => {}
+                            Ok(Ok(entered)) => Some(entered),
                             Ok(Err((refused, entered))) => {
                                 if let Some(departure) = self.departure(&room, &member.tag, &member.session, later(entered, waiting)) {
                                     departure.tell(&self.env).await;
@@ -2218,9 +2439,17 @@ impl WebSocketRoomObject {
                     None => {
                         self.state.accept_websocket_with_tags(&pair.server, &[TAG_GUEST]);
                         pair.server.serialize_attachment(kept)?;
+                        None
+                    }
+                };
+                if let Some(entered) = accepted_entered.filter(|entered| entered.number > 0) {
+                    if let Some(member) = read.member.as_mut() {
+                        (member.entered, member.lifetime) = (entered.number, entered.lifetime);
                     }
                 }
-                if let Err(e) = route.opened(room.clone(), pair.server.clone(), Rc::new(read)).await {
+                let kept = Rc::new(read);
+                self.attachments.put(&pair.server, kept.clone());
+                if let Err(e) = route.opened(room.clone(), pair.server.clone(), kept).await {
                     console_error!("WebSocket route {:?}, room {:?}: the callback for an opened connection failed: {e}", room.route_id, &*room.name);
                     let _ = pair.server.close(Some(1011), Some("the room could not open the connection"));
                 }
@@ -2286,6 +2515,7 @@ impl WebSocketRoomObject {
             }
             let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
             ws.serialize_attachment(text)?;
+            self.attachments.put(&ws, kept.clone());
         }
         // Nor does the message of a member whose session has ended, or cannot be confirmed now: the room's own
         // check, due a minute after the session was last confirmed. It has closed the connection of an ended
@@ -2354,6 +2584,7 @@ impl WebSocketRoomObject {
             return Err(Error::RustError("test attachment clear failure".into()));
         }
         ws.serialize_attachment(())?;
+        self.attachments.remove(ws);
         Ok(Some(kept))
     }
 
@@ -2856,23 +3087,84 @@ mod tests {
 
     struct MockSockets {
         attachments: RefCell<Vec<Option<String>>>,
+        cache: RefCell<Vec<Option<Rc<Kept>>>>,
+        use_cache: bool,
+        epoch: Cell<u64>,
         reads: Cell<usize>,
+        deserializations: Cell<usize>,
+        key_cache: SessionKeyCache,
+        key_lookups: Cell<usize>,
+        valid_keys: Option<std::collections::HashSet<u32>>,
         fail_write: Cell<bool>,
         closed: RefCell<Vec<usize>>,
     }
 
     impl MockSockets {
         fn new(kepts: Vec<Option<Kept>>) -> Self {
-            let attachments = kepts.into_iter().map(|k| k.map(|k| serde_json::to_string(&k).unwrap())).collect();
-            Self { attachments: RefCell::new(attachments), reads: Cell::new(0), fail_write: Cell::new(false), closed: RefCell::new(Vec::new()) }
+            let attachments = kepts.into_iter().map(|k| k.map(|k| serde_json::to_string(&k).unwrap())).collect::<Vec<_>>();
+            let len = attachments.len();
+            Self {
+                attachments: RefCell::new(attachments),
+                cache: RefCell::new(vec![None; len]),
+                use_cache: false,
+                epoch: Cell::new(0),
+                reads: Cell::new(0),
+                deserializations: Cell::new(0),
+                key_cache: SessionKeyCache::default(),
+                key_lookups: Cell::new(0),
+                valid_keys: None,
+                fail_write: Cell::new(false),
+                closed: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn new_cached(kepts: Vec<Option<Kept>>, valid_keys: impl IntoIterator<Item = u32>) -> Self {
+            let attachments = kepts.iter().map(|k| k.as_ref().map(|k| serde_json::to_string(k).unwrap())).collect();
+            let cache = kepts.into_iter().map(|k| k.map(Rc::new)).collect();
+            Self {
+                attachments: RefCell::new(attachments),
+                cache: RefCell::new(cache),
+                use_cache: true,
+                epoch: Cell::new(0),
+                reads: Cell::new(0),
+                deserializations: Cell::new(0),
+                key_cache: SessionKeyCache::default(),
+                key_lookups: Cell::new(0),
+                valid_keys: Some(valid_keys.into_iter().collect()),
+                fail_write: Cell::new(false),
+                closed: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn clear_caches(&self) {
+            for slot in self.cache.borrow_mut().iter_mut() {
+                *slot = None;
+            }
+            self.key_cache.valid.borrow_mut().clear();
         }
 
         fn reads(&self) -> usize {
             self.reads.get()
         }
 
+        fn deserializations(&self) -> usize {
+            self.deserializations.get()
+        }
+
+        fn key_lookups(&self) -> usize {
+            self.key_lookups.get()
+        }
+
+        fn bump_epoch(&self) {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+        }
+
         fn set_attachment(&self, index: usize, kept: Option<&Kept>) {
             self.attachments.borrow_mut()[index] = kept.map(|k| serde_json::to_string(k).unwrap());
+            if self.use_cache {
+                self.cache.borrow_mut()[index] = kept.cloned().map(Rc::new);
+            }
+            self.bump_epoch();
         }
 
         fn stored(&self, index: usize) -> Option<Kept> {
@@ -2885,24 +3177,65 @@ mod tests {
             self.attachments.borrow().len()
         }
 
-        fn read_kept(&self, index: usize) -> Option<Rc<Kept>> {
-            self.reads.set(self.reads.get() + 1);
-            let text = self.attachments.borrow()[index].clone()?;
-            serde_json::from_str(&text).ok().map(Rc::new)
+        fn mutation_epoch(&self) -> u64 {
+            self.epoch.get()
         }
 
-        fn write_kept(&self, index: usize, kept: &Kept) -> bool {
+        fn read_kept(&self, index: usize) -> Option<Rc<Kept>> {
+            self.reads.set(self.reads.get() + 1);
+            let kept = if self.use_cache {
+                let cached = self.cache.borrow()[index].clone();
+                if let Some(cached) = cached {
+                    cached
+                } else {
+                    self.deserializations.set(self.deserializations.get() + 1);
+                    let text = self.attachments.borrow()[index].clone()?;
+                    let parsed = serde_json::from_str::<Kept>(&text).ok().map(Rc::new)?;
+                    self.cache.borrow_mut()[index] = Some(parsed.clone());
+                    parsed
+                }
+            } else {
+                self.deserializations.set(self.deserializations.get() + 1);
+                let text = self.attachments.borrow()[index].clone()?;
+                serde_json::from_str::<Kept>(&text).ok().map(Rc::new)?
+            };
+            if let Some(valid_keys) = &self.valid_keys {
+                let paid = [Member::new("paid")];
+                if refused_connection(&kept, &paid, Some(&paid), |number| {
+                    self.key_cache.has_key(number, |n| {
+                        self.key_lookups.set(self.key_lookups.get() + 1);
+                        valid_keys.contains(&n)
+                    })
+                })
+                .is_some()
+                {
+                    return None;
+                }
+            }
+            Some(kept)
+        }
+
+        fn write_kept(&self, index: usize, kept: &Rc<Kept>) -> bool {
             if self.fail_write.get() {
                 return false;
             }
-            let Ok(text) = serde_json::to_string(kept) else { return false };
+            let Ok(text) = serde_json::to_string(kept.as_ref()) else { return false };
             self.attachments.borrow_mut()[index] = Some(text);
+            if self.use_cache {
+                self.cache.borrow_mut()[index] = Some(kept.clone());
+            }
+            self.bump_epoch();
             true
         }
 
         fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
-            let text = ended_attachment(kept, true)?;
+            let updated = ended_kept(kept, true);
+            let text = serde_json::to_string(updated.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
             self.attachments.borrow_mut()[index] = Some(text);
+            if self.use_cache {
+                self.cache.borrow_mut()[index] = Some(updated);
+            }
+            self.bump_epoch();
             self.closed.borrow_mut().push(index);
             Ok(())
         }
@@ -2969,7 +3302,7 @@ mod tests {
         let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
             .now_or_never()
             .unwrap();
-        assert_eq!(sockets.reads(), 6, "due broadcast reads each member twice (before and after await)");
+        assert_eq!(sockets.reads(), 6, "due broadcast reads each due member before and after await");
         assert_eq!((outcome.ended, outcome.unknown), (0, 0));
         for (i, kept) in outcome.kepts.iter().enumerate() {
             let kept = kept.as_ref().expect("confirmed member kept");
@@ -2978,7 +3311,21 @@ mod tests {
             assert_eq!(sockets.stored(i).unwrap().member.unwrap().checked_ms, now);
         }
 
-        // 3. Connection::reply pattern (1 member): 1 read on fast path, 2 on due path
+        // 3. Mixed broadcast (2 due, 3 fresh, unchanged mutation epoch): M + D reads (no post-await rereads of fresh sockets)
+        let mixed = MockSockets::new(vec![
+            Some(test_member("d1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+            Some(test_member("d2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 1)),
+            Some(test_member("f1", "s3", "t3", now - 10_000, now + 600_000, now - 1_000)),
+            Some(test_member("f2", "s4", "t4", now - 10_000, now + 600_000, now - 2_000)),
+            Some(test_member("f3", "s5", "t5", now - 10_000, now + 600_000, now - 3_000)),
+        ]);
+        let outcome = check_members_with(&mixed, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(mixed.reads(), 7, "mixed broadcast with unchanged epoch skips post-await rereads of fresh sockets (M + D)");
+        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+
+        // 4. Connection::reply pattern (1 member): 1 read on fast path, 2 on due path
         let reply_fast = MockSockets::new(vec![Some(test_member("r1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
         let outcome = check_members_with(&reply_fast, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
             .now_or_never()
@@ -2993,7 +3340,7 @@ mod tests {
         assert_eq!(reply_due.reads(), 2);
         assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
 
-        // 4. websocket_message pattern (pre-parsed): 1 total read on fast path, 2 total reads on due path
+        // 5. websocket_message pattern (pre-parsed): 1 total read on fast path, 2 total reads on due path
         let msg_fast = MockSockets::new(vec![Some(test_member("m1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
         let initial = msg_fast.read_kept(0);
         let outcome = check_members_with(&msg_fast, Some(vec![initial]), || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
@@ -3075,7 +3422,7 @@ mod tests {
         assert_eq!(check_failed.get(), now);
         assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
 
-        // 5. Post-await terminal events during read_markers (both due and non-due sockets):
+        // 5. Post-await terminal events during read_markers (mutation epoch changes -> all sockets refreshed):
         //    - index 0 (due): close_notice sets member.ended = true during await -> not overwritten, blocked
         //    - index 1 (due): take_closed clears attachment to None during await -> returns None, blocked
         //    - index 2 (non-due): close_notice sets member.ended = true during await -> re-read sees ended, blocked
@@ -3106,7 +3453,7 @@ mod tests {
         })
         .now_or_never()
         .unwrap();
-        assert_eq!(sockets.reads(), 10, "mixed broadcast re-reads all sockets after await (2 * M)");
+        assert_eq!(sockets.reads(), 10, "mutated mixed broadcast refreshes all sockets after await (2 * M)");
         assert!(sockets.closed.borrow().is_empty());
         assert!(sockets.stored(0).unwrap().member.unwrap().ended, "post-await member.ended must not be overwritten");
         assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
@@ -3114,6 +3461,115 @@ mod tests {
         assert!(!outcome.kepts[2].as_ref().unwrap().current(now, outcome.since, ttl));
         assert!(outcome.kepts[3].is_none());
         assert!(outcome.kepts[4].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        // 6. Post-await mutation on a single non-due socket (e.g. close_notice) still refreshes non-due sockets even
+        //    when due sockets are untouched.
+        let check_failed = Cell::new(0);
+        let due_ok = test_member("d0", "s0", "t0", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
+        let mut fresh_ended = test_member("f1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000);
+        let sockets = MockSockets::new_cached(vec![Some(due_ok), Some(fresh_ended.clone())], [1]);
+        let sockets_ref = &sockets;
+        let outcome = check_members_with(sockets_ref, None, || now, ttl, false, &check_failed, |keys| async move {
+            fresh_ended.member.as_mut().unwrap().ended = true;
+            sockets_ref.set_attachment(1, Some(&fresh_ended));
+            valid_markers(keys)
+        })
+        .now_or_never()
+        .unwrap();
+        assert_eq!(sockets.deserializations(), 0, "warm cached sockets perform 0 deserializations even when refreshed");
+        assert_eq!(sockets.key_lookups(), 1, "single distinct key_number looked up once");
+        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(!outcome.kepts[1].as_ref().unwrap().current(now, outcome.since, ttl));
+    }
+
+    #[test]
+    fn session_key_cache_caches_validity_and_preserves_refusal_semantics() {
+        let cache = SessionKeyCache::default();
+        let calls = Cell::new(0usize);
+        let lookup = |number: u32| {
+            calls.set(calls.get() + 1);
+            number == 2
+        };
+
+        // Valid key: looked up once, cached on repeat
+        assert!(cache.has_key(2, lookup));
+        assert!(cache.has_key(2, lookup));
+        assert_eq!(calls.get(), 1, "valid key_number must be cached after first lookup");
+
+        // Removed/malformed key: looked up once, cached as false on repeat
+        assert!(!cache.has_key(1, lookup));
+        assert!(!cache.has_key(1, lookup));
+        assert_eq!(calls.get(), 2, "invalid key_number must be cached after first lookup");
+
+        // Refusal and handshake HTTP status semantics remain unchanged
+        let paid = [Member::new("paid")];
+        let mut removed = test_member("r1", "s1", "t1", 1000, 9000, 1000);
+        removed.member.as_mut().unwrap().key_number = Some(1);
+        let code = refused_connection(&removed, &paid, Some(&paid), |n| cache.has_key(n, lookup));
+        assert_eq!(code, Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+        assert_eq!(refusal_status(code.unwrap(), &removed, || Some(2)), 401);
+
+        let mut newer = test_member("n1", "s2", "t2", 1000, 9000, 1000);
+        newer.member.as_mut().unwrap().key_number = Some(3);
+        let code = refused_connection(&newer, &paid, Some(&paid), |n| cache.has_key(n, lookup));
+        assert_eq!(code, Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+        assert_eq!(refusal_status(code.unwrap(), &newer, || Some(2)), 503);
+
+        let mut missing = test_member("m1", "s3", "t3", 1000, 9000, 1000);
+        missing.member.as_mut().unwrap().key_number = None;
+        let code = refused_connection(&missing, &paid, Some(&paid), |n| cache.has_key(n, lookup));
+        assert_eq!(code, Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+        assert_eq!(refusal_status(code.unwrap(), &missing, || Some(2)), 401);
+        assert_eq!(calls.get(), 3, "only 3 distinct key numbers (2, 1, 3) should have triggered lookups");
+    }
+
+    #[test]
+    fn warm_and_cold_cached_broadcasts_regression() {
+        use futures_util::FutureExt;
+
+        let now = 10_000_000;
+        let ttl = 3600;
+        let check_failed = Cell::new(0);
+
+        let mut m1 = test_member("c1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000);
+        let mut m2 = test_member("c2", "s2", "t2", now - 10_000, now + 600_000, now - 2_000);
+        let m3 = test_member("c3", "s3", "t3", now - 10_000, now + 600_000, now - 3_000);
+        let m4 = test_member("c4", "s4", "t4", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
+        let m5 = test_member("c5", "s5", "t5", now - 10_000, now + 600_000, now - 4_000);
+        m1.member.as_mut().unwrap().key_number = Some(1);
+        m2.member.as_mut().unwrap().key_number = Some(2);
+
+        // Simulate hibernation wake: cold caches before first broadcast
+        let sockets = MockSockets::new_cached(vec![Some(m1), Some(m2), Some(m3), Some(m4), Some(m5)], [1, 2]);
+        sockets.clear_caches();
+
+        // Cold mixed broadcast (1 due, 4 fresh, 2 distinct key_numbers):
+        // Hydrates all 5 sockets once (5 deserializations) and looks up each distinct key once (2 lookups).
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(sockets.deserializations(), 5, "cold broadcast hydrates M sockets once");
+        assert_eq!(sockets.key_lookups(), 2, "cold broadcast looks up each distinct key_number once");
+        assert_eq!(sockets.reads(), 6, "unchanged epoch skips post-await rereads of 4 fresh sockets (5 + 1)");
+        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+
+        // Repeated warm fast-path broadcasts: 0 additional deserializations, 0 additional key lookups
+        for _ in 0..5 {
+            let outcome = check_members_with(&sockets, None, || now + 100, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+                .now_or_never()
+                .unwrap();
+            assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now + 100, outcome.since, ttl))));
+        }
+        assert_eq!(sockets.deserializations(), 5, "warm broadcasts must perform 0 JSON attachment parses");
+        assert_eq!(sockets.key_lookups(), 2, "warm broadcasts must perform 0 cookie_key lookups");
+
+        // Warm due-path broadcast (every = true, no concurrent mutation): still 0 additional deserializations or key lookups
+        let outcome = check_members_with(&sockets, None, || now + 200, ttl, true, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now + 200, outcome.since, ttl))));
+        assert_eq!(sockets.deserializations(), 5, "warm due broadcast must perform 0 JSON attachment parses");
+        assert_eq!(sockets.key_lookups(), 2, "warm due broadcast must perform 0 cookie_key lookups");
     }
 
     #[test]
@@ -3132,35 +3588,48 @@ mod tests {
             json
         };
 
+        let sample_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(hermet_syntax::session_key_value_ok(sample_secret));
+
         let payloads = [("1 KiB", make_payload(1024)), ("12 KiB (KEPT_MAX)", make_payload(KEPT_MAX))];
         let iters = 200usize;
         for (label, json) in &payloads {
+            let parsed_once: Rc<Kept> = Rc::new(serde_json::from_str(json).unwrap());
             for sockets in [50usize, 200usize] {
-                for (mode, passes_before, passes_after) in [("fast-path send_to_all", 2usize, 1usize), ("due-path send_to_all", 3usize, 2usize)] {
+                let cached_entries: Vec<Rc<Kept>> = (0..sockets).map(|_| parsed_once.clone()).collect();
+                let key_cache = SessionKeyCache::default();
+                assert!(key_cache.has_key(1, |_| true));
+
+                for (mode, passes_before, warm_reads_after) in [("fast-path send_to_all", 1usize, sockets), ("mixed-due send_to_all (1 due)", 2usize, sockets + 1)] {
                     // Warm up
                     for _ in 0..10 {
                         let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
                         black_box(parsed);
                     }
+                    // Before: uncached JSON parse + session_key_name/session_key_value_ok per socket per pass
                     let start_before = Instant::now();
                     for _ in 0..iters {
                         for _ in 0..(sockets * passes_before) {
                             let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
-                            black_box(parsed);
+                            let name = hermet_syntax::session_key_name(black_box(1));
+                            let ok = hermet_syntax::session_key_value_ok(black_box(sample_secret));
+                            black_box((parsed, name, ok));
                         }
                     }
                     let before_us = start_before.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
 
+                    // After: warm in-memory Rc<Kept> cache hit + cached SessionKeyCache::has_key (0 JSON parses, 0 FFI lookups)
                     let start_after = Instant::now();
                     for _ in 0..iters {
-                        for _ in 0..(sockets * passes_after) {
-                            let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
-                            black_box(parsed);
+                        for i in 0..warm_reads_after {
+                            let kept = cached_entries[i % sockets].clone();
+                            let ok = key_cache.has_key(black_box(1), |_| unreachable!("key cached"));
+                            black_box((kept, ok));
                         }
                     }
                     let after_us = start_after.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
                     println!(
-                        "{label} ({} B) | {sockets} sockets | {mode}: before ({passes_before}x) = {before_us:.1} us/broadcast, after ({passes_after}x) = {after_us:.1} us/broadcast (saved {:.1} us, {:.1}%)",
+                        "{label} ({} B) | {sockets} sockets | {mode}: before ({passes_before}x uncached) = {before_us:.1} us/broadcast, after (warm cached) = {after_us:.2} us/broadcast (saved {:.1} us, {:.2}%)",
                         json.len(),
                         before_us - after_us,
                         (1.0 - after_us / before_us) * 100.0,
