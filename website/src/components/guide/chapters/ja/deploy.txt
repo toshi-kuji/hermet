@@ -301,9 +301,6 @@ Write the full path in the manifest (`/api/users`). Cloudflare does not take the
 Every page, API, form and webhook must be under a route. If you write `/users`, the build stops, names it and suggests `/api/users`. The Worker also answers at its own domains, its `workers.dev` address and its preview URLs, so with any of these the build does not stop.
 ページ、API、フォーム、Webhookは、どれもルートの対象に入っていなければなりません。`/users`と書くと、ビルドが止まり、そのパスを示して、`/api/users`ではないかと提案します。Workerは、自分のドメイン、`workers.dev`のアドレス、プレビューURLでも応答するので、このどれかがあれば、ビルドは止まりません。
 
-If only another Worker calls a path, through a service binding, name it on the Worker with `.unrouted_paths(["/internal/*"])`. The build then accepts that no route covers it. This setting is Hermet's own.
-ほかのWorkerがサービスバインディングで呼ぶだけのパスは、Workerに`.unrouted_paths(["/internal/*"])`と書いて示します。すると、そのパスがどのルートの対象でなくても、ビルドは止まりません。これはHermet独自の設定です。
-
 The pattern is a host name and a path, and a `*` may stand only at the end. `example.com/api/*` does not match `/api` itself. A pattern without `*` does not match a request with a query: `example.com/api` matches `/api` and not `/api?page=2`. The host must be in a zone of the same Cloudflare account and have a DNS record that Cloudflare proxies.
 パターンは、ホスト名とパスです。`*`を置けるのは末尾だけです。`example.com/api/*`は、`/api`そのものには一致しません。`*`のないパターンは、クエリの付いたリクエストに一致しません。`example.com/api`は`/api`に一致し、`/api?page=2`には一致しません。ホストは、同じCloudflareアカウントのゾーンにあり、CloudflareがプロキシするDNSレコードを持っていなければなりません。
 

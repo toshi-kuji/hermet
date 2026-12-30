@@ -1073,8 +1073,6 @@ pub struct Worker {
     routes_detached: Vec<String>,
     /// The hosts of its routes that may share the session cookie (`Worker::shared_session_hosts`)
     shared_session_hosts: Vec<String>,
-    /// The paths it answers that no route covers on purpose (`Worker::unrouted_paths`)
-    unrouted_paths: Vec<String>,
     /// A queue setting written on a trigger that is not a queue, in words
     trigger_misuse: Vec<String>,
     /// The Durable Object classes, and what became of earlier ones (`Worker::exports`)
@@ -1107,7 +1105,6 @@ impl Worker {
             routes: Vec::new(),
             routes_detached: Vec::new(),
             shared_session_hosts: Vec::new(),
-            unrouted_paths: Vec::new(),
             trigger_misuse: Vec::new(),
             classes: Vec::new(),
             websockets: None,
@@ -1264,19 +1261,6 @@ impl Worker {
     /// the sessions were added long after the route. A host in [`Worker::domains`] is this Worker's alone and is not named.
     pub fn shared_session_hosts<S: Into<String>>(mut self, hosts: impl IntoIterator<Item = S>) -> Self {
         self.shared_session_hosts = hosts.into_iter().map(Into::into).collect();
-        self
-    }
-    /// For a Worker with routes ([`triggers::fetch`]) and no other public address: the paths it answers that no route
-    /// covers on purpose, such as an API that only another Worker calls through a service binding. Hermet's own setting;
-    /// Cloudflare has none like it.
-    ///
-    /// Each is a path as the manifest has it (`"/internal/jobs"`, `"/users/{id}"`), or the start of paths with one `*` at the
-    /// end (`"/internal/*"`). Every other path of the manifest that no route covers stops `hermet build` and
-    /// `hermet deploy`: no request would reach it. The setting only says so to that check. It opens and closes nothing.
-    ///
-    /// A path that a route in the dashboard sends here needs no entry: write that route in [`triggers::fetch`].
-    pub fn unrouted_paths<S: Into<String>>(mut self, paths: impl IntoIterator<Item = S>) -> Self {
-        self.unrouted_paths = paths.into_iter().map(Into::into).collect();
         self
     }
     pub fn workers_dev(mut self, on: bool) -> Self {
@@ -1881,18 +1865,6 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("Worker::shared_session_hosts names {host:?} twice")));
         }
     }
-    for (i, path) in worker.unrouted_paths.iter().enumerate() {
-        let shape = path.starts_with('/') && !path.strip_suffix('*').unwrap_or(path).contains('*') && path.bytes().all(|b| b.is_ascii_graphic() && !b"?#".contains(&b));
-        if !shape {
-            return Err(ConfigError::Invalid(format!("Worker::unrouted_paths names {path:?}, which is not a path of this Worker. Write it as the manifest has it (\"/internal/jobs\"), or the start of paths with one * at the end (\"/internal/*\"): no host name, no ? and no #")));
-        }
-        if worker.routes.is_empty() {
-            return Err(ConfigError::Invalid(format!("Worker::unrouted_paths names {path:?}, and the Worker has no route (triggers::fetch). Take it out")));
-        }
-        if worker.unrouted_paths[..i].contains(path) {
-            return Err(ConfigError::Invalid(format!("Worker::unrouted_paths names {path:?} twice")));
-        }
-    }
     // The public origin: https:// and a host name, nothing else. It is written into every page as it is
     if let Some(origin) = &config.public_origin {
         if is_placeholder(origin) {
@@ -2254,11 +2226,6 @@ impl Resolved {
         &self.worker.shared_session_hosts
     }
 
-    /// The paths that no route covers on purpose, as written in [`Worker::unrouted_paths`].
-    pub fn unrouted_paths(&self) -> &[String] {
-        &self.worker.unrouted_paths
-    }
-
     /// The site's public origin (`https://example.com`), as written in [`Config::public_origin`].
     pub fn public_origin(&self) -> Option<&str> {
         self.config.public_origin.as_deref()
@@ -2488,9 +2455,9 @@ impl Resolved {
         };
         // "websockets" likewise: the state the mode wrote, in the words of `WebSockets::as_str`
         let websockets = self.worker.websockets.map(|state| format!(",\"websockets\":{}", json_string(state.as_str()))).unwrap_or_default();
-        // "routes_detached", "shared_session_hosts" and "unrouted_paths" likewise: only when the mode names any. Wrangler has none of them
+        // "routes_detached" and "shared_session_hosts" likewise: only when the mode names any. Wrangler has neither
         let list = |key: &str, items: &[String]| if items.is_empty() { String::new() } else { format!(",\"{key}\":[{}]", items.iter().map(|item| json_string(item)).collect::<Vec<_>>().join(",")) };
-        let routes = format!("{}{}{}", list("routes_detached", &self.worker.routes_detached), list("shared_session_hosts", &self.worker.shared_session_hosts), list("unrouted_paths", &self.worker.unrouted_paths));
+        let routes = format!("{}{}", list("routes_detached", &self.worker.routes_detached), list("shared_session_hosts", &self.worker.shared_session_hosts));
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
         format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
@@ -3858,8 +3825,8 @@ mod tests {
             WORKER.with(|w| *w.borrow_mut() = Some(of(Worker::new("w").compatibility_date("2026-11-13"))));
             evaluate(&Ctx::with_env("default", []), &Site::new(|_| Ok(base().worker(WORKER.with(|w| w.borrow().clone().unwrap())))))
         };
-        let r = worker(|w| w.triggers([triggers::fetch("example.com/api/*"), triggers::fetch_detached("example.com/old/*")]).shared_session_hosts(["example.com"]).unrouted_paths(["/internal/*"])).unwrap();
-        assert!(r.to_json().ends_with(",\"routes_detached\":[\"example.com/old/*\"],\"shared_session_hosts\":[\"example.com\"],\"unrouted_paths\":[\"/internal/*\"]}") && !r.wrangler_json().contains("old"), "{}", r.to_json());
+        let r = worker(|w| w.triggers([triggers::fetch("example.com/api/*"), triggers::fetch_detached("example.com/old/*")]).shared_session_hosts(["example.com"])).unwrap();
+        assert!(r.to_json().ends_with(",\"routes_detached\":[\"example.com/old/*\"],\"shared_session_hosts\":[\"example.com\"]}") && !r.wrangler_json().contains("old"), "{}", r.to_json());
         assert!(worker(|w| w.triggers([triggers::fetch_detached("example.com/api/*")])).unwrap().workers_dev(), "no route is left");
         for (of, said) in [
             ((|w| w.triggers([triggers::fetch("example.com/a"), triggers::fetch_detached("example.com/a")])) as fn(Worker) -> Worker, "is both added (triggers::fetch) and removed (triggers::fetch_detached)"),
@@ -3868,10 +3835,6 @@ mod tests {
             (|w| w.shared_session_hosts(["example.com"]), "is not the host of a route"),
             (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com/a"]), "is not the host of a route"),
             (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com", "example.com"]), "twice"),
-            (|w| w.unrouted_paths(["/internal/*"]), "has no route"),
-            (|w| w.triggers([triggers::fetch("example.com/a")]).unrouted_paths(["example.com/internal/*"]), "is not a path of this Worker"),
-            (|w| w.triggers([triggers::fetch("example.com/a")]).unrouted_paths(["/*/internal"]), "is not a path of this Worker"),
-            (|w| w.triggers([triggers::fetch("example.com/a")]).unrouted_paths(["/b", "/b"]), "twice"),
         ] {
             let e = worker(of).unwrap_err();
             assert!(e.code() == "config.invalid" && e.to_string().contains(said), "{e}");

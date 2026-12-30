@@ -123,8 +123,8 @@ impl Resolved {
             Some(Json::Arr(items)) => items.iter().map(|item| item.str().map(str::to_string)).collect::<Option<Vec<_>>>().ok_or(format!("the resolved configuration's {key} holds something other than text")),
             Some(_) => Err(format!("the resolved configuration's {key} is not a list")),
         };
-        let (routes_detached, shared_session_hosts, unrouted_paths) = (list("routes_detached")?, list("shared_session_hosts")?, list("unrouted_paths")?);
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker, websockets, routes_detached, shared_session_hosts, unrouted_paths })
+        let (routes_detached, shared_session_hosts) = (list("routes_detached")?, list("shared_session_hosts")?);
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker, websockets, routes_detached, shared_session_hosts })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -236,8 +236,6 @@ pub struct Resolved {
     pub routes_detached: Vec<String>,
     /// `Worker::shared_session_hosts(…)`: the hosts of routes where the session cookie may be shared
     pub shared_session_hosts: Vec<String>,
-    /// `Worker::unrouted_paths(…)`: the paths of the manifest that no route covers on purpose
-    pub unrouted_paths: Vec<String>,
     /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
     pub service_worker: Option<ServiceWorker>,
     /// `Worker::websockets(…)`: what the mode does with the site's WebSocket routes. `None` when it does not say.
@@ -1129,7 +1127,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None, websockets: None, routes_detached: Vec::new(), shared_session_hosts: Vec::new(), unrouted_paths: Vec::new() }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None, websockets: None, routes_detached: Vec::new(), shared_session_hosts: Vec::new() }
     }
 
     /// The error codes in order (warnings excluded)

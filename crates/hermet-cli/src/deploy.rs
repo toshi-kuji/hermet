@@ -513,7 +513,7 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&m
     // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
     let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
     print_text(&routes::unused(&declared, &paths.endpoints, &pages));
-    let mut problems = if elsewhere { Vec::new() } else { routes::unreachable(&declared, &me.unrouted_paths, &paths.endpoints, &pages) };
+    let mut problems = if elsewhere { Vec::new() } else { routes::unreachable(&declared, &paths.endpoints, &pages) };
     problems.extend(routes::missing_files(&me.domains(), &declared, &pages));
     print_text(&problems);
     if !problems.is_empty() {

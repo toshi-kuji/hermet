@@ -160,9 +160,9 @@ pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages
 
 /// What the Worker answers and no route covers: Cloudflare sends the Worker the whole path, so a request for `/api/users`
 /// never arrives at `/users`. One problem for each path, and one for all the generated pages. For a Worker whose routes
-/// are its only public address. `unrouted`: what is outside them on purpose (`Worker::unrouted_paths`).
-pub(crate) fn unreachable(routes: &[String], unrouted: &[String], endpoints: &[String], pages: &Pages) -> Vec<Diagnostic> {
-    let outside = |path: &str, covered: fn(&str, &str) -> bool| !routes.iter().any(|route| covered(split(route).1, path)) && !unrouted.iter().any(|given| matches(given, path));
+/// are its only public address.
+pub(crate) fn unreachable(routes: &[String], endpoints: &[String], pages: &Pages) -> Vec<Diagnostic> {
+    let outside = |path: &str, covered: fn(&str, &str) -> bool| !routes.iter().any(|route| covered(split(route).1, path));
     let mut methods: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let endpoints = endpoints.iter().filter_map(|endpoint| endpoint.split_once(':'));
     for (method, path) in pages.rendered.iter().map(|page| ("GET", page.as_str())).chain(endpoints).filter(|(_, path)| outside(path, reaches)) {
@@ -200,7 +200,7 @@ fn suggested(routes: &[String], path: &str) -> String {
         }
     }
     let host = split(&routes[0]).0;
-    let other = format!("add a route that covers it (such as triggers::fetch(\"{host}{}\")), or, if it is called only in a way that {CONFIG_RS} does not show (a service binding), name it on the Worker: .unrouted_paths([\"{path}\"])", path.split_once('{').map_or(path.to_string(), |(fixed, _)| format!("{fixed}*")));
+    let other = format!("add a route that covers it, such as triggers::fetch(\"{host}{}\"). A path that only another Worker calls through a service binding can be in a Worker of its own, with .workers_dev(false) and no route", path.split_once('{').map_or(path.to_string(), |(fixed, _)| format!("{fixed}*")));
     match meant.is_empty() {
         true => format!("{}{}", other[..1].to_uppercase(), &other[1..]),
         false => format!("Did you mean {}? Write the full path in the manifest. Otherwise {other}", meant.join(" or ")),
@@ -490,9 +490,9 @@ mod tests {
 
     #[test]
     fn every_path_is_under_a_route() {
-        let check = |routes: &[&str], unrouted: &[&str], endpoints: &[&str], rendered: &[&str], generated: &[&str]| {
+        let check = |routes: &[&str], endpoints: &[&str], rendered: &[&str], generated: &[&str]| {
             let generated: Vec<(String, String)> = generated.iter().map(|url| (url.to_string(), String::new())).collect();
-            unreachable(&list(routes), &list(unrouted), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &[] })
+            unreachable(&list(routes), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &[] })
         };
         const API: &str = "example.com/api/*";
         for (routes, path, covered) in [
@@ -507,26 +507,21 @@ mod tests {
             (&[API, "example.org/hooks/*"], "/hooks/payment", true),
         ] {
             for method in ["GET", "POST"] {
-                let found = check(routes, &[], &[&format!("{method}:{path}")], &[], &[]);
+                let found = check(routes, &[&format!("{method}:{path}")], &[], &[]);
                 assert_eq!(found.is_empty(), covered, "{routes:?} {path}: {found:?}");
                 assert!(found.iter().all(|d| (d.severity, d.code) == (Severity::Error, "deploy.unreachable_route") && d.message.starts_with(&format!("{method} {path} is not covered by any route"))), "{found:?}");
             }
         }
         // One that is covered does not speak for the others: each path is a problem of its own, with all its methods
-        let found = check(&[API], &[], &["GET:/api/users", "GET:/orders", "POST:/orders", "POST:/hook"], &["/", "/orders"], &["/docs/", "/about"]);
+        let found = check(&[API], &["GET:/api/users", "GET:/orders", "POST:/orders", "POST:/hook"], &["/", "/orders"], &["/docs/", "/about"]);
         let said: Vec<&str> = found.iter().map(|d| d.message.split(" not covered").next().unwrap()).collect();
         assert_eq!(said, ["GET / is", "POST /hook is", "GET and POST /orders is", "the generated pages /docs/, /about are"]);
         // The likely mistake is named, and only where it makes sense
-        let fix = |routes: &[&str], path: &str| check(routes, &[], &[&format!("GET:{path}")], &[], &[])[0].fix.clone().unwrap();
+        let fix = |routes: &[&str], path: &str| check(routes, &[&format!("GET:{path}")], &[], &[])[0].fix.clone().unwrap();
         assert!(fix(&[API], "/users").starts_with("Did you mean /api/users? "));
         assert!(fix(&[API, "example.com/v2/*", "example.org/api/*", "example.com/assets/*", "example.com/hook"], "/users/{id}").starts_with("Did you mean /api/users/{id} or /v2/users/{id}? "));
         assert!(fix(&[API], "/users/{id}").contains("triggers::fetch(\"example.com/users/*\")"));
-        assert!(fix(&[API], "/api").starts_with("Add a route that covers it (such as triggers::fetch(\"example.com/api\"))"));
-        // Outside the routes on purpose
-        for unrouted in ["/internal/*", "/internal/{id}"] {
-            assert!(check(&[API], &[unrouted], &["POST:/internal/{id}"], &[], &[]).is_empty());
-            assert_eq!(check(&[API], &[unrouted], &["POST:/internals"], &[], &[]).len(), 1);
-        }
+        assert!(fix(&[API], "/api").starts_with("Add a route that covers it, such as triggers::fetch(\"example.com/api\")"));
     }
 
     #[test]

@@ -806,7 +806,7 @@ fn what_a_route_needs_is_read_from_the_built_worker() {
 
 /// A path the Worker answers that none of its routes covers (#88): no request would arrive there, so neither a build nor
 /// a deploy goes on, however many other paths are covered. Where the Worker has another public address the path is
-/// reached there, and what is outside the routes on purpose is named in `cloudflare.rs`.
+/// reached there.
 #[test]
 fn a_path_no_route_covers_stops_the_build() {
     let site = Site::new("unreachable", "");
@@ -827,7 +827,7 @@ fn a_path_no_route_covers_stops_the_build() {
         assert!(code == Some(1) && out.contains("error [deploy.unreachable_route] cloudflare.rs: GET and POST /users is not covered by any route of this Worker (example.com/api/*)") && !record.exists(), "{args:?}: {out}");
         assert!(out.contains("Did you mean /api/users?") && out.contains("Problems: 1.") && !out.contains("/api/items"), "{args:?}: {out}");
     }
-    for more in [".workers_dev(true)", ".preview_urls(true)", ".domains([\"api.example.com\"])", ".unrouted_paths([\"/users\"])"] {
+    for more in [".workers_dev(true)", ".preview_urls(true)", ".domains([\"api.example.com\"])"] {
         config(more);
         let (code, out) = run(&["build"], false);
         assert!(code == Some(0) && !out.contains("deploy.unreachable_route") && record.exists(), "{more}: {out}");
