@@ -38,6 +38,14 @@ pub fn accepted(text: &str) -> Option<String> {
 pub struct Input<'a> {
     messages: [Message<'a>; 2],
     max_completion_tokens: u32,
+    chat_template_kwargs: Thinking,
+}
+
+/// This model writes its reasoning before the answer unless it is told not to. The reasoning is billed as output and
+/// counts toward `max_completion_tokens`, and a summary does not need it
+#[derive(Serialize)]
+struct Thinking {
+    enable_thinking: bool,
 }
 
 #[derive(Serialize)]
@@ -55,6 +63,7 @@ pub fn input(post: &str) -> Input<'_> {
             Message { role: "user", content: post },
         ],
         max_completion_tokens: MOST_TOKENS,
+        chat_template_kwargs: Thinking { enable_thinking: false },
     }
 }
 

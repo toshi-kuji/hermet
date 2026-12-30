@@ -3395,6 +3395,8 @@ pub async fn summarize(ctx: context::Queue, post: Post) -> Result<(), Retry> {
     let input = serde_json::json!({
         "messages": [{ "role": "user", "content": format!("Summarize this in one sentence:\n{text}") }],
         "max_completion_tokens": 1000,
+        // This model reasons before it answers unless it is told not to, and the reasoning is billed as output
+        "chat_template_kwargs": { "enable_thinking": false },
     });
     let answer: Answer = ctx.ai(bindings::AI)?.run("@cf/google/gemma-4-26b-a4b-it", input).await?;
     /* … save the text of the first choice … */
@@ -3406,7 +3408,7 @@ pub async fn summarize(ctx: context::Queue, post: Post) -> Result<(), Retry> {
 - **Where a site can call a model: forms, `Api::post`, webhooks, program APIs, scheduled jobs and a queue's consumers** (`ctx.ai` in each). Pages, Server Islands and `Api::get` cannot: what they receive has no `ai`, so a call there does not compile (`scripts/check-get-deps.cjs`). A call costs money, and a GET arrives when someone merely follows a link or a crawler comes by. Save the answer, and let the page read it.
   - A [Durable Object](#durable-objects-state-in-one-place) class is outside that check. It receives the Worker's whole `Env`, the AI binding included, and an `Api::get` or a Server Island can call a class. That such a call does not reach a model is yours to keep.
 - **Call the model from a queue's consumer when the visitor does not have to wait for the answer.** The form answers at once, and a call that fails is made again by the [queue](#queues-background-jobs-and-retries). Set `retry_delay`, because a model that is out of capacity now is likely to be so a moment later. A message can be delivered more than once, so check first whether the answer is saved already: a second call is billed too.
-- **Each call is billed** by what is sent and what is answered, over a daily free allowance ([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)). For a form or an API anyone can use, limit the requests ([Limiting requests](#limiting-requests)), the length of the text and the length of the answer (`max_completion_tokens` for the model above; the name differs per model).
+- **Each call is billed** by what is sent and what is answered, over a daily free allowance ([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)). For a form or an API anyone can use, limit the requests ([Limiting requests](#limiting-requests)), the length of the text and the length of the answer (`max_completion_tokens` for the model above; the name differs per model). A model that reasons before it answers uses part of that limit for the reasoning, and may be stopped before it writes the answer: turn the reasoning off where the task does not need it.
 - **What a model answers is text from outside.** Someone who writes the text a model reads can steer the answer. A template escapes it as it does any value. Do not let an answer alone decide what a person may do or see.
 - **An error is a `worker::Error` with Cloudflare's code in its text**, such as `3040` (out of capacity) or `3036` (the daily free allowance is used up). [Cloudflare's list](https://developers.cloudflare.com/workers-ai/platform/errors/) has them all. Cloudflare also retires models: a call to one that is gone fails, so keep the name in one place.
 - **A Worker has one AI binding** at most, as at Cloudflare. A second one is refused by `hermet check`. There is nothing to create at Cloudflare for it, and `hermet deploy` sends it with the Worker.
@@ -4190,7 +4192,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 #### `examples/summaries`: a model of Workers AI, called from a queue
 
-[examples/summaries/README.md](examples/summaries/README.md). Not deployed, and the real model was not called: CI answers from `dev/ai.json`.
+[examples/summaries/README.md](examples/summaries/README.md). Not deployed. Its input was sent to the real model by hand (2026-12-30, through the REST API); CI answers from `dev/ai.json`.
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|

@@ -67,5 +67,6 @@ in [Cloudflare's list](https://developers.cloudflare.com/workers-ai/models/), th
 The brake's namespace (`"1013"` in `cloudflare.rs`) is a number of the site's choosing. If the account already uses that
 number for another binding, change it, or the two share their counts.
 
-This sample has not been deployed, and the real model has not been called with it. The input and the answer follow
-Cloudflare's documentation.
+This sample has not been deployed. Its input was sent to the real model by hand on 2026-12-30, through Cloudflare's REST
+API and not through a Worker: the model answered with one sentence, in the shape `Answer` reads. The model writes its
+reasoning first unless it is told not to, so the input turns that off (`enable_thinking`): the reasoning is billed too.
