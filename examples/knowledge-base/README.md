@@ -86,7 +86,9 @@ author's text and the reasons; the editor reads the submission and decides wheth
   The Island receives `?page=` and shows the full body of each submission as escaped text. Only the page shell is
   cached. Both forms return to the selected page. An empty page offers a link back to the first page.
   **Reject and delete** removes a submitted row permanently, including its entry in the writer's CSV, and frees
-  one place under both storage limits. Repeating the rejection or rejecting a published post changes nothing.
+  one place under both storage limits. It needs the confirmation checkbox of that post, which has `autocomplete="off"`
+  so that the browser's Back button cannot leave it ticked on another post. Repeating the
+  rejection or rejecting a published post changes nothing.
   **Approve** writes the article and marks the post `published` in one transaction. The slug is the title's ASCII
   words and the post's ID (`post::slug`). Then it purges the `articles` tag, which the list, the tag pages and the
   article pages carry (a 404 cached for the new slug too).

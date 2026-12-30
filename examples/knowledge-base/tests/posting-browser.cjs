@@ -1,9 +1,10 @@
 // The posting form in Chromium, on the sample served by hermet dev with local storage (run it with
 // `sh tests/local.sh`; not for the public demo: it saves a post). Needs Playwright.
 // Usage: node tests/posting-browser.cjs [base URL] [folder for screenshots]
-// It logs in as a new writer and saves one post.
+// It logs in as a new writer and saves one post. Then, as the editor (KB_EDITOR, set by tests/local.sh), it rejects one.
 // The sequence, once with JS off and once with JS on: a title of spaces with a 3,000-character body -> the form's own
 // answer (422) is the posting page again, with the body and the reason -> the title fixed -> the post is saved.
+// Then on /review: a post rejected with its confirmation ticked -> the browser's Back button -> no other post is ticked.
 const { chromium } = require("playwright");
 const fs = require("fs"), os = require("os"), path = require("path");
 const B = (process.argv[2] || "http://127.0.0.1:8790").replace(/\/$/, "");
@@ -50,6 +51,30 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-posting
     await Promise.all([page.waitForURL(B + "/posts/saved"), page.click(".post-form button")]);
     check(`${label}: with the title fixed, the saved page`, (await page.textContent("h1")) === "Sent for review");
     check(`${label}: no JS errors (CSP, Trusted Types)`, errors.length === 0, errors.join(" / "));
+  }
+  // Chromium restores a checkbox by its place in the list, so after Back the tick could move to the next post
+  {
+    const page = await (await browser.newContext()).newPage();
+    await page.goto(B + "/login");
+    await page.fill("#login-name", process.env.KB_EDITOR || "local-editor");
+    await Promise.all([page.waitForURL(B + "/"), page.click(".login button")]);
+    const ids = async () => {
+      await page.waitForSelector(".reject-form");
+      return page.locator('.reject-form input[name="id"]').evaluateAll((inputs) => inputs.map((i) => i.value));
+    };
+    await page.goto(B + "/review");
+    const before = await ids();
+    await page.locator(".reject-confirm").first().click();
+    await Promise.all([page.waitForNavigation(), page.locator(".reject").first().click()]);
+    const after = await ids();
+    await page.goBack();
+    const back = await ids();
+    // The browser restores the form after the page has loaded
+    await page.waitForTimeout(500);
+    const ticked = await page.locator('.reject-form input[name="confirm"]:checked').count();
+    check("review: a confirmed rejection deletes that post, and after Back no other post is confirmed",
+      before.length > 1 && !after.includes(before[0]) && after.includes(before[1]) && back[0] === before[1] && ticked === 0,
+      JSON.stringify({ rejected: before[0], next: before[1], firstAfterBack: back[0], ticked }));
   }
   console.log("screenshots:", out);
   await browser.close();
