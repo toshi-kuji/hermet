@@ -39,6 +39,7 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
     const loginHint = await page.evaluate(() => {
       const input = document.querySelector("#login-name");
       const hint = document.querySelector("#login-name-hint");
+      const logoutOthers = document.querySelector('input[name="logout_others"]');
       return {
         describedBy: input?.getAttribute("aria-describedby"),
         title: input?.getAttribute("title") || "",
@@ -46,19 +47,21 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
         hintVisible: Boolean(hint && hint.offsetParent !== null),
         hintText: hint?.textContent?.trim() || "",
         hasError: Boolean(document.querySelector("#login-name-error")),
+        logoutOthersChecked: Boolean(logoutOthers?.checked),
         mainText: document.querySelector("main")?.textContent || "",
       };
     });
     check(
-      "login page: #login-name exposes aria-describedby, title, visible #login-name-hint, and no 'any name' copy",
+      "login page: #login-name exposes aria-describedby, title, visible #login-name-hint, unchecked logout_others, and no 'any name' copy",
       loginHint.describedBy === "login-name-hint"
         && loginHint.title.includes("ASCII")
         && loginHint.invalid === "false"
         && loginHint.hintVisible
         && loginHint.hintText.includes("1 to 32 ASCII")
         && !loginHint.hasError
+        && !loginHint.logoutOthersChecked
         && !loginHint.mainText.includes("any name"),
-      { describedBy: loginHint.describedBy, title: loginHint.title, hintVisible: loginHint.hintVisible },
+      { describedBy: loginHint.describedBy, title: loginHint.title, hintVisible: loginHint.hintVisible, logoutOthersChecked: loginHint.logoutOthersChecked },
     );
     for (const bad of ["alice smith", "太郎"]) {
       const res = await page.context().request.post(base + "/login", {
@@ -68,32 +71,35 @@ const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
       });
       const body = await res.text();
       check(
-        `POST /login invalid name (${bad}): 422 with format guidance, preserved next, and no session cookie`,
+        `POST /login invalid name (${bad}): 422 with format guidance, preserved next, unchecked logout_others, and no session cookie`,
         res.status() === 422
           && !res.headers()["set-cookie"]
           && body.includes('aria-invalid="true"')
           && body.includes('aria-describedby="login-name-error login-name-hint"')
           && body.includes('id="login-name-error"')
           && body.includes("1 to 32 ASCII")
-          && body.includes('name="next" value="/products?sort=price"'),
+          && body.includes('name="next" value="/products?sort=price"')
+          && body.includes('<input type="checkbox" name="logout_others" value="1">'),
         { status: res.status() },
       );
     }
-    // Bypass client pattern once to verify the 422 page preserves next through a real browser resubmit
+    // Bypass client pattern once to verify the 422 page preserves next and logout_others through a real browser resubmit
     await page.evaluate(() => document.querySelector('form[action="/login"]').setAttribute("novalidate", ""));
     await page.fill("#login-name", "bad name");
+    await page.check('input[name="logout_others"]');
     const [errRes] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith("/login") && r.request().method() === "POST"),
       page.click('form[action="/login"] button[type="submit"]'),
     ]);
     await page.waitForSelector("#login-name-error");
     check(
-      "Browser resubmit after HTTP 422 shows inline error and preserves next",
+      "Browser resubmit after HTTP 422 shows inline error and preserves next and logout_others",
       errRes.status() === 422
         && (await page.getAttribute("#login-name", "aria-invalid")) === "true"
         && (await page.getAttribute("#login-name", "aria-describedby")) === "login-name-error login-name-hint"
-        && (await page.inputValue('input[name="next"]')) === "/products?sort=price",
-      { status: errRes.status(), next: await page.inputValue('input[name="next"]') },
+        && (await page.inputValue('input[name="next"]')) === "/products?sort=price"
+        && (await page.isChecked('input[name="logout_others"]')),
+      { status: errRes.status(), next: await page.inputValue('input[name="next"]'), logoutOthers: await page.isChecked('input[name="logout_others"]') },
     );
     const after = await login(page);
     check("Logging in from that link returns to /products?sort=price, not the default /members", after.pathname + after.search === "/products?sort=price", { url: after.pathname + after.search });

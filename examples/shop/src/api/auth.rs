@@ -9,11 +9,12 @@ use crate::session::{member_for, valid_name};
 /// next can be tampered with from outside, so only same-site paths are accepted.
 pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
     let next_param = form.get("next").and_then(LocalUrl::new);
+    let logout_others = form.get("logout_others") == Some("1");
     let raw_name = form.get("name").unwrap_or_default();
     let name = raw_name.trim();
     if !valid_name(name) {
         return Err(Reject::Invalid(InvalidPage::in_layout(
-            crate::pages::login::LoginView::invalid(raw_name, next_param.as_ref()),
+            crate::pages::login::LoginView::invalid(raw_name, next_param.as_ref(), logout_others),
             crate::components::layout,
         )));
     }
@@ -24,7 +25,7 @@ pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
     let user = User { id: if is_admin { crate::api::admin::ADMIN_ID.to_string() } else { name.to_string() } };
     // "Log out of other devices": revoke all of the user's sessions, then log in again (plan 7.3, D37).
     // Calling start right after revoke_user in the same handler does not revoke the new session (Hermet creates it with a time after the marker)
-    if form.get("logout_others") == Some("1") {
+    if logout_others {
         ctx.sessions().revoke_user(&user).await?;
     }
     let cookie = ctx.sessions().start(user, member_for(name), &[]).await?;
