@@ -1574,7 +1574,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     admin::check_previous(&folder.join(ADMIN_FILE))?;
     // Kept open until workerd has it: a port released in between could go to another process. Opened after the check above,
     // which takes a listener on the port the previous run left for that run
-    let (admin_listener, admin_port) = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr().map(|a| (l, a.port()))).map_err(|e| format!("cannot open a local port ({e})"))?;
+    let (admin_listener, admin_port) = admin::listen(port).map_err(|e| format!("cannot open a local port ({e})"))?;
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }

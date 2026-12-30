@@ -82,6 +82,23 @@ pub(super) fn check_previous(file: &Path) -> Result<(), String> {
     fs::remove_file(file).map_err(|e| format!("cannot remove {} ({e})", file.display()))
 }
 
+/// The admin socket, on a port the system chooses, and that port. It is not the site's (`site`), which is free until workerd
+/// opens it, so the system can choose it too.
+pub(super) fn listen(site: u16) -> io::Result<(TcpListener, u16)> {
+    not_on(site, TcpListener::bind((LOCAL, 0))?)
+}
+
+fn not_on(site: u16, first: TcpListener) -> io::Result<(TcpListener, u16)> {
+    let port = first.local_addr()?.port();
+    if port != site {
+        return Ok((first, port));
+    }
+    // `first` is open until this returns, so the system chooses another port
+    let other = TcpListener::bind((LOCAL, 0))?;
+    let port = other.local_addr()?.port();
+    Ok((other, port))
+}
+
 /// Only workerd needs the private key. It reads these two files while parsing its
 /// configuration; remove them as soon as the admin socket is ready, or on error.
 pub(super) struct StartupFiles {
@@ -158,6 +175,17 @@ mod tests {
         drop(first);
         drop(lock_mode(&site, "default").unwrap());
         fs::remove_dir_all(site).unwrap();
+    }
+
+    #[test]
+    fn the_admin_port_is_not_the_port_of_the_site() {
+        let first = TcpListener::bind((LOCAL, 0)).unwrap();
+        let given = first.local_addr().unwrap().port();
+        let (listener, port) = not_on(given, first).unwrap();
+        assert_ne!(port, given);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+        // Any other port is kept
+        assert_eq!(not_on(given, listener).unwrap().1, port);
     }
 
     #[test]
