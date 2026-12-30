@@ -70,8 +70,11 @@ tag = f"check-{mark}"
 def search(words):
     s, h, b = req("/api/search?" + urlencode({"q": words}), headers=SAME)
     return [r["title"] for r in json.loads(b)["results"]] if s == 200 else None
-def reject(jar, post_id, page=1):
-    return req("/review/reject", "POST", FORM, urlencode({"id": post_id, "page": page}), jar)
+def reject(jar, post_id, page=1, confirm="yes"):
+    data = {"id": post_id, "page": page}
+    if confirm is not None:
+        data["confirm"] = confirm
+    return req("/review/reject", "POST", FORM, urlencode(data), jar)
 def approve(jar, post_id):
     return req("/review/approve", "POST", FORM, urlencode({"id": post_id}), jar)
 
@@ -140,6 +143,15 @@ if local and os.path.isfile(admin_file):
     stored_values = dict(stored.get("values", []))
     check("the editor session stored in KV holds (editor) and never EDITOR_NAME", stored_values.get("name") == "(editor)" and EDITOR not in json.dumps(stored), str(stored))
 post_id = found.group(1) if found else "0"
+check("the review fragment renders the confirmation checkbox and post-specific button labels",
+      f'id="reject-confirm-{post_id}"' in fragment and 'name="confirm"' in fragment and 'value="yes"' in fragment and
+      "required" in fragment and f'for="reject-confirm-{post_id}"' in fragment and
+      f'aria-label="Approve {html.escape(title)}"' in fragment and
+      f'aria-label="Reject and delete {html.escape(title)}"' in fragment,
+      "")
+check("rejecting without confirm=yes returns 400 and leaves the submission in /review and the writer CSV",
+      reject(editor, post_id, confirm=None)[0] == 400 and reject(editor, post_id, confirm="no")[0] == 400 and
+      mark in split(req("/review", jar=editor)[2])[1].get("review", "") and csv_rows(writer) == rows)
 check("the editor cannot send a post (the posting form is for writers)", post(editor, "By the editor", "x")[0] == 403, "")
 
 # 4. Approval publishes at once
@@ -170,6 +182,7 @@ check("an ID that is not one: 400", approve(editor, "abc")[0] == 400 and approve
 
 # 6. A stale rejection must leave published posts and drafts alone.
 check("rejecting an invalid ID returns 400", reject(editor, "abc")[0] == 400)
+check("an unconfirmed stale rejection returns 400", reject(editor, post_id, confirm=None)[0] == 400)
 check("a published post stays in the CSV and on the site", reject(editor, post_id)[0] == 303 and csv_rows(writer) == rows and search(mark) == [title])
 if fresh:
     before = csv_rows(alice)
