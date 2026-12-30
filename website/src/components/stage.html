@@ -5,6 +5,13 @@
 // The clock runs only while playing, so the same button plays, pauses and resumes, and a time shown by the demo
 // does not count a pause. The demo plays once, the first time it is on screen; with reduced motion it only plays
 // when asked. data-state on the button and data-paused on the stage are what the CSS reads.
+const LABELS = document.documentElement.lang === "ja" ? {
+  demo: "デモ", play: (demo) => `${demo}を再生`, pause: (demo) => `${demo}を一時停止`,
+  resume: (demo) => `${demo}を再開`, again: (demo) => `${demo}をもう一度再生`,
+} : {
+  demo: "demo", play: (demo) => `Play ${demo}`, pause: (demo) => `Pause ${demo}`,
+  resume: (demo) => `Resume ${demo}`, again: (demo) => `Play ${demo} again`,
+};
 customElements.define("x-stage", class extends HTMLElement {
   #build = null; #steps = []; #frame = null; #end = 0; #t = 0; #last = 0; #next = 0; #state = "idle"; #raf = 0; #seen = false; #played = false;
 
@@ -57,18 +64,10 @@ customElements.define("x-stage", class extends HTMLElement {
   };
 
   #show() {
-    const demo = this.button.dataset.label || "demo";
+    const demo = this.button.dataset.label || LABELS.demo;
+    const label = this.#state === "playing" ? LABELS.pause : this.#state === "paused" ? LABELS.resume : this.#played ? LABELS.again : LABELS.play;
     this.button.dataset.state = this.#state;
-    this.button.setAttribute(
-      "aria-label",
-      this.#state === "playing"
-        ? `Pause ${demo}`
-        : this.#state === "paused"
-          ? `Resume ${demo}`
-          : this.#played
-            ? `Play ${demo} again`
-            : `Play ${demo}`,
-    );
+    this.button.setAttribute("aria-label", label(demo));
     this.toggleAttribute("data-paused", this.#state === "paused");
   }
 });

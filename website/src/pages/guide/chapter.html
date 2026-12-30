@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="{hermet:lang}" dir="{hermet:dir}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>{title} · Hermet guide</title>
+<title>{title} · {guide}</title>
 <meta name="description" content="{description}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Hermet">
-<meta property="og:title" content="{title} · Hermet guide">
+<meta property="og:title" content="{title} · {guide}">
 <meta property="og:description" content="{description}">
-<meta property="og:url" content="https://hermet.build/guide/{slug}">
+<meta property="og:url" content="https://hermet.build{path}">
 <meta property="og:image" content="https://hermet.build/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -29,17 +29,17 @@
       <h1>{title}</h1>
       {body}
     </main>
-    <nav class="pagers hm-doc-pagination" aria-label="Chapters">{previous}{next}</nav>
+    <nav class="pagers hm-doc-pagination" aria-label="{chapters}">{previous}{next}</nav>
   </div>
   <!-- After the chapter in the HTML, so the keyboard and a screen reader reach the chapter first at every width. A wide
        screen draws it in the left column -->
-  <nav class="toc" aria-label="Getting started">
-    <a class="up" href="/guide">Getting started</a>
+  <nav class="toc" aria-label="{start}">
+    <a class="up" href="{guide_url}">{start}</a>
     {toc}
   </nav>
   {outline}
 </div>
-<footer class="wrap foot">Hermet: Getting started · The sources are the README and samples of <code>toshi-kuji/hermet</code> (version 0.14.4).</footer>
+<footer class="wrap foot">{foot}<code>toshi-kuji/hermet</code> (version 0.14.4){foot_end}</footer>
 </body>
 </html>
 <style>

@@ -1,12 +1,12 @@
 <x-guide-search hidden>
-  <button class="open" type="button" aria-label="Search the guide" aria-haspopup="dialog">
+  <button class="open" type="button" aria-label="{search}" aria-haspopup="dialog">
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
   </button>
-  <dialog class="hm-search" aria-label="Search the guide">
+  <dialog class="hm-search" aria-label="{search}">
     <div class="hm-search__field" role="search">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
-      <input class="hm-search__input" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
-      <button class="hm-search__close" type="button">Close</button>
+      <input class="hm-search__input" type="search" placeholder="{search}" aria-label="{search}" autocomplete="off">
+      <button class="hm-search__close" type="button">{close}</button>
     </div>
     <ul class="hm-search__results" hidden></ul>
     <p class="hm-search__empty" hidden></p>
@@ -20,6 +20,13 @@
 .open:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 </style>
 <script type="module" for="x-guide-search">
+const WORDS = document.documentElement.lang === "ja" ? {
+  none: (query) => `「${query}」に一致するページはありません。`,
+  found: (n, query) => `「${query}」の検索結果: ${n}件`,
+} : {
+  none: (query) => `No pages match "${query}".`,
+  found: (n, query) => `${n} ${n === 1 ? "result" : "results"} for "${query}".`,
+};
 customElements.define("x-guide-search", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.ready) return;
@@ -31,7 +38,7 @@ customElements.define("x-guide-search", class extends HTMLElement {
       const raw = input.value.trim();
       const query = raw.toLowerCase();
       const matches = query ? chapters.filter(a => a.textContent.toLowerCase().includes(query)).slice(0, 8) : [];
-      const noMatch = 'No pages match "' + raw + '".';
+      const noMatch = WORDS.none(raw);
       list.replaceChildren();
       list.hidden = !matches.length;
       empty.hidden = !query || matches.length > 0;
@@ -39,7 +46,7 @@ customElements.define("x-guide-search", class extends HTMLElement {
       status.textContent = !query
         ? ""
         : matches.length
-          ? `${matches.length} ${matches.length === 1 ? "result" : "results"} for "${raw}".`
+          ? WORDS.found(matches.length, raw)
           : noMatch;
       for (const chapter of matches) {
         const li = document.createElement("li"), link = document.createElement("a");

@@ -40,6 +40,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/pages/faq.rs`, `faq.html` | Questions and answers: the questions, their answers and the list of links at the top are the page's HTML |
 | `src/pages/security.rs`, `security.html` | The security page: its text is the page's HTML |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
+| `src/manifest.rs` | The pages, and the languages of the site (`Lang`) with the links between them |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
 | `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
@@ -80,7 +81,7 @@ For example, `chapter-01/01-01.md` becomes `/book/chapter-01/01-01/` and `/ja/bo
 The render program prepares a temporary Markdown folder in `.hermet/book/` with titles and ordering from the
 manuscripts. Hermet’s Markdown renderer converts it at build time. The page function in `src/pages/book.rs`
 uses the language of the page for the contents and navigation, and `url_in` for the other edition.
-The landing page, guide, FAQ and security page use `.unlocalized()` and keep their original URLs.
+For the pages outside the book, see [Languages](#languages).
 
 The book keeps the text diagrams in the manuscripts so readers can also follow them on GitHub.
 For the website, the render program draws the diagrams listed in `src/pages/book/diagrams.txt` as SVG.
@@ -105,6 +106,29 @@ from `website/`. In a temporary directory it builds the manual of Chapter 33 and
 Then it follows Section 2-7, checks and builds the site, requests `/` and `/about` on
 `hermet dev`, then checks the diagnostic for a missing component.
 It needs no Cloudflare account and does not run the later exercises.
+
+## Languages
+
+The site is in English (the default, with no prefix) and Japanese (`/ja/…`), declared as `Lang` in `src/manifest.rs`.
+The book is in both. The text of the other pages is in English only so far, and they have no URL in Japanese. The parts
+around the text (the header, the guide's contents, search and page links, the Copy button, the controls of the demos)
+have their words in both languages.
+
+- **Words in Rust** are written with `lang.pick("English", "日本語")`, where `lang` is `ctx.locale()`. A Client Island
+  that writes words itself chooses them by `<html lang>`, which `{hermet:lang}` writes.
+- **Links between pages** in shared parts are made with `lang.link("/path")`: the Japanese page where there is one, else
+  the English page with `（英語）` after the words. The header links to the same page in the other language when there is
+  one.
+- **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
+  URL, the contents, the previous and next links and the link in the header follow from that.
+- **To publish another page in Japanese**, choose its text, title, description and sharing metadata by language, then
+  take `.unlocalized()` away in the manifest and add its path to `TRANSLATED` there. The landing page also has English
+  sentences in `island_demo.html` and `code_check.html`.
+- Keep the `id` of each heading and the code samples as they are in English. Hermet writes the `hreflang` links and the
+  sitemap entries.
+
+Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
+the pages outside the book, and the links from Japanese pages to English ones.
 
 ## The guide
 
