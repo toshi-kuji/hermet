@@ -140,7 +140,7 @@ Redeploying does not delete secrets. In code, read them from `ctx.bindings()` wi
 デプロイし直しても、シークレットは消えません。コードでは、`ctx.bindings()`の`secret`で読みます。
 
 For local runs with `hermet dev`, write the values in `.dev.vars` in the site folder, one `NAME=value` per line. Do not commit this file to Git (`hermet new` lists it in the `.gitignore` it creates).
-`hermet dev`でローカルで動かすときは、サイトのフォルダの`.dev.vars`に、1行に1つずつ`NAME=value`と書きます。このファイルはGitにコミットしないでください（`hermet new`が作る`.gitignore`には、あらかじめ入っています）。
+`hermet dev`でローカル環境を起動するときは、サイトのフォルダの`.dev.vars`に、1行に1つずつ`NAME=value`と書きます。このファイルはGitにコミットしないでください（`hermet new`が作る`.gitignore`には、あらかじめ入っています）。
 
 The session key
 セッションキー

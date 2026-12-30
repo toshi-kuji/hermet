@@ -671,7 +671,7 @@ Component (src/components/)
 コンポーネント（src/components/）
 
 plain component
-ふつうのもの
+ふつうのコンポーネント
 
 Server Island
 Server Island

@@ -95,7 +95,7 @@ With an entrance limit on the forms, add `.send_limits(20, 30)` to `EmailLogin` 
 フォームの入り口に制限を付けたうえで、`EmailLogin`に`.send_limits(20, 30)`を加えると、1つのアドレスにUTCの1日あたり20通、1つの接続元に、毎時0分からの1時間あたり、コードを求める有効なリクエストを30回まで許可できます。接続元は、IPv4ならアドレスごと、IPv6なら/64ごとに数えます。1つのアドレスで10回間違えると、次の1時間になるまで新しい送信が止まります。すでに送ったコードの確認方法は変わりません。会員のアドレスを知っている人は、その許可された回数を使い切ることができます。その場合、会員が新しいコードを要求できるのは、間違いが多すぎたときは次の1時間になってから、1日の上限に達したときは00:00 UTCを過ぎてからになります。
 
 **People sharing an IP share the client limit.** After 10 wrong answers from that IP in a clock hour, the browser shows only `Too Many Requests` (429 with `Retry-After`). Hermet counts each full IPv4 or IPv6 address separately. This uses no try. After waiting, ask for a new code if yours has expired.
-**同じIPを使う人は、接続元の上限も共有します。** 1つのIPから、毎時0分からの1時間に10回間違えると、ブラウザには`Too Many Requests`とだけ表示されます（`Retry-After`付きの429）。Hermetは、IPv4もIPv6も、アドレスの全体ごとに数えます。これで答えの回数が減ることはありません。待ったあとでコードの期限が切れていたら、新しいコードを要求してください。
+**同じIPを使う人は、接続元の上限も共有します。** 1つのIPから、毎時0分からの1時間に10回間違えると、ブラウザには`Too Many Requests`とだけ表示されます（`Retry-After`付きの429）。Hermetは、IPv4もIPv6も、アドレスの全体ごとに数えます。このとき、コードの残り試行回数は減りません。待ったあとでコードの期限が切れていたら、新しいコードを要求してください。
 
 **At most 5 codes go to one address in each hour.** The next request gets 429 with `Retry-After`. Someone who knows a member's address can use these up; the member then logs in in the next hour.
 **1つのアドレスに送るコードは、1時間に5通までです。** 次の要求には、`Retry-After`付きの429を返します。会員のアドレスを知っている人は、これを使い切ることができます。その場合、会員がログインできるのは、次の1時間になってからです。
