@@ -8,6 +8,9 @@
 //! - `/timed`: `.cache(Cache::Ttl(3600))`. Ends at the deploy;
 //! - `/fixed`: `.until_deploy()`. Ends at the deploy;
 //! - `/stamp.txt`: a public text with `Cache::Ttl(3600)`. Ends at the deploy;
+//! - `/stamp.csv`: the same as a public file, which answers a Range. Ends at the deploy;
+//! - `/answer/page/{how}`, `/answer/islands/{how}` (with the Server Island `who`), `/answer/text/{how}` and
+//!   `/answer/file/{how}`: the site's own 404 (`none`) and 500 (`error`). Each load writes a line to the log;
 //! - `GET /build`: which build answers (not cached);
 //! - `POST /purge`: `Purge::Page("/kept")`.
 //!
@@ -22,7 +25,8 @@
 //! The fifth change is a template: `src/pages/stamp.html`. Changed, the build's value is another, and `/kept` is rendered again.
 //!
 //! `tests/local.cjs` runs the site on `hermet dev` (one run stands for one deploy); `tests/deploys.cjs` deploys it to
-//! Cloudflare several times and looks at the same data center before and after each.
+//! Cloudflare several times and looks at the same data center before and after each. `tests/versions.mjs` runs the build as
+//! two versions of the Worker at once, as while a deploy spreads: the Gate of one reaches the Shared Renderer of the other.
 
 /// The two layouts of `/framed` and the Server Islands. Each layout has an Island of its own name.
 pub mod components {
@@ -106,6 +110,35 @@ pub mod pages {
     pub async fn text(_ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::Text>> {
         Ok(Some(hermet::Text::plain(format!("text {}\n", worker::Date::now().as_millis()))))
     }
+
+    pub async fn file(_ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::File>> {
+        Ok(Some(hermet::File::bytes(hermet::FileKind::Csv, format!("made,{}\n", worker::Date::now().as_millis()).into_bytes())))
+    }
+
+    /// A load that finds nothing (`none`), or fails (anything else). The line in the log is how a test counts the calls.
+    fn answer<T>(what: &str, how: &str) -> hermet::Result<Option<T>> {
+        worker::console_log!("load of {what}/{how}");
+        if how == "none" {
+            return Ok(None);
+        }
+        Err(worker::Error::RustError("this load fails, for the test".into()))
+    }
+
+    pub async fn answer_page(ctx: hermet::context::Page) -> hermet::Result<Option<StampView>> {
+        answer("page", ctx.params().require("how")?)
+    }
+
+    pub async fn answer_islands(ctx: hermet::context::Page) -> hermet::Result<Option<FramedView>> {
+        answer("islands", ctx.params().require("how")?)
+    }
+
+    pub async fn answer_text(ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::Text>> {
+        answer("text", ctx.params().require("how")?)
+    }
+
+    pub async fn answer_file(ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::File>> {
+        answer("file", ctx.params().require("how")?)
+    }
 }
 
 mod gate {
@@ -154,6 +187,11 @@ mod manifest {
             .page(Page::at("/timed", pages::timed).cache(Cache::Ttl(3600)))
             .page(Page::at("/fixed", pages::fixed).until_deploy())
             .api(Api::get(shared("/stamp.txt"), pages::text).cache(Cache::Ttl(3600)))
+            .api(Api::get(shared("/stamp.csv"), pages::file).cache(Cache::Ttl(3600)))
+            .page(Page::at("/answer/page/{how}", pages::answer_page).cache(Cache::None))
+            .page(Page::at("/answer/islands/{how}", pages::answer_islands).layout(components::layout_a).cache(Cache::None))
+            .api(Api::get(shared("/answer/text/{how}"), pages::answer_text).cache(Cache::None))
+            .api(Api::get(shared("/answer/file/{how}"), pages::answer_file).cache(Cache::None))
             .api(Api::get("/build", gate::build))
             .api(Api::post("/purge", gate::purge))
     }
