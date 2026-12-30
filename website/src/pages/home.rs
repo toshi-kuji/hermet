@@ -201,7 +201,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
             title: "Hermet — Cloudflare Workers向けのRust製Webフレームワーク",
             description: "HermetはCloudflare Workers向けのRust製Webフレームワークです。共有HTMLをエッジでキャッシュし、個人データはServer Islandとして分離・ストリーミングします。その境界を型・ビルド・CIで守ります。",
             shared_line: "共有表示はCache",
-            shared_mark: "個人表示はIsland",
+            shared_mark: "個別表示はIsland",
             rust_before: "開発からデプロイまで、",
             rust_mark: "Rustで完結",
             rust_after: "",
