@@ -1,12 +1,20 @@
 //! The example login and logout. Not real authentication (you only enter a name). Hermet creates the session.
-use hermet::{context, FormData, LocalUrl, Redirect, Reject, User};
+use hermet::{context, FormData, InvalidPage, LocalUrl, Redirect, Reject, User};
 
 use crate::{members::READER, session::valid_name};
 
 /// `POST /login` (name, next) → starts a session and redirects 303 to the original page (next). next must be a same-site path.
 pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
-    let name = form.get("name").map(str::trim).filter(|n| valid_name(n)).ok_or(Reject::BadRequest)?;
-    let next = form.get("next").and_then(LocalUrl::new).unwrap_or_else(|| LocalUrl::new("/laws").expect("a same-site path"));
+    let next_param = form.get("next").and_then(LocalUrl::new);
+    let raw_name = form.get("name").unwrap_or_default();
+    let name = raw_name.trim();
+    if !valid_name(name) {
+        return Err(Reject::Invalid(InvalidPage::in_layout(
+            crate::pages::login::LoginView::invalid(raw_name, next_param.as_ref()),
+            crate::components::layout,
+        )));
+    }
+    let next = next_param.unwrap_or_else(|| LocalUrl::new("/laws").expect("a same-site path"));
     let cookie = ctx.sessions().start(User { id: name.to_string() }, READER, &[]).await?;
     Ok(Redirect::to(next).set_cookie(cookie))
 }

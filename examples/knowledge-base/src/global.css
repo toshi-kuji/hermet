@@ -120,6 +120,7 @@ label { font-weight: 600; }
 .tag { font-size: 0.85rem; padding: 2px 10px; border: 1px solid var(--control-border); border-radius: 999px; color: var(--muted); }
 
 .login { display: grid; gap: 8px; max-width: 360px; }
+.login small { font-weight: 400; color: var(--muted); }
 .login button { justify-self: start; }
 
 .tag { text-decoration: none; display: inline-block; }

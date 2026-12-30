@@ -20,7 +20,7 @@ pub trait PageView: Template {
 
 /// `.layout` gives the view as a `PageMain`: its title is read from it, and `into_markup` renders it as the main content
 /// (`Markup::of` refuses a view with Server Island placeholders, such as the article's favorite).
-fn layout<V: PageView>(main: PageMain<V>) -> Layout {
+pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
     Layout { title: main.view().title(), main: main.into_markup(), mark: hermet::static_url!("img/mark.png") }
 }
 
@@ -45,5 +45,7 @@ pub mod favorite;
 pub mod my_favorites;
 
 /// Client Island: puts the page to return to after login into the form.
-pub struct NextField;
+pub struct NextField {
+    pub value: String,
+}
 hermet::template!(NextField, "components/next_field.html");

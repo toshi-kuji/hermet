@@ -26,10 +26,10 @@ pub trait PageView: Template {
     fn title(&self) -> String;
 }
 
-/// Puts a view in the common frame. The frame contains the header Island's placeholder, so this function is not used on its own (private).
+/// Puts a view in the common frame: for pages (`framed`), and for the page a form shows again (`InvalidPage::in_layout`).
 /// `.layout` gives the view as a `PageMain`: its title is read from it, and `into_markup` renders it as the main content
 /// (`Markup::of` refuses a view with Server Island placeholders, such as the product page's).
-fn layout<V: PageView>(main: PageMain<V>) -> Layout {
+pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
     Layout { title: main.view().title(), main: main.into_markup() }
 }
 
@@ -79,7 +79,9 @@ pub struct CounterView {
 hermet::template!(CounterView, "components/counter.html");
 
 /// Client Island: puts the page to return to after login into the form.
-pub struct NextField;
+pub struct NextField {
+    pub value: String,
+}
 hermet::template!(NextField, "components/next_field.html");
 
 /// Client Island: builds a table of contents from the headings of the product details. Light DOM (no DSD; plan chapter 9, D35).

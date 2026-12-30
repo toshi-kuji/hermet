@@ -128,5 +128,22 @@ refused = [b for s, h, b in answers if s == 422]
 check("8 forms at once: exactly 5 drafts (303 to /posts/saved), the other 3 answered 422",
       rows is not None and len(rows) == 5 and where.count((303, "/posts/saved")) == 5 and len(refused) == 3, f"drafts={len(rows or [])} {where}")
 check("each of the 3 shows the limit as the reason, with the text that was not saved", len(refused) == 3 and all("already have 5 drafts" in b and 'value="Race ' in b for b in refused), "")
+
+# 7. Login format hints and inline 422 feedback on invalid names
+s, h, b = req("/login")
+login_shared, _ = split(b)
+check("GET /login exposes format hint, title, aria-describedby, and no error markup",
+      s == 200 and 'id="login-name-hint"' in login_shared and 'aria-describedby="login-name-hint"' in login_shared
+      and 'aria-invalid="false"' in login_shared and 'title="Use 1 to 32 ASCII' in login_shared
+      and 'id="login-name-error"' not in login_shared, f"{s}")
+for bad, next_in, next_out in [("alice smith", "/tags/cache", "/tags/cache"), ("太郎", "/posts/new", "/posts/new"), ("<script>x</script>", "//evil.example/x", "")]:
+    s, h, b = req("/login", "POST", FORM, urlencode({"name": bad, "next": next_in}))
+    page_422, _ = split(b)
+    check(f"POST /login invalid name ({bad}): 422 with format guidance, preserved safe next, and no session cookie",
+          s == 422 and h.get("cache-control") == "private, no-store" and "set-cookie" not in h
+          and 'aria-invalid="true"' in page_422 and 'aria-describedby="login-name-error login-name-hint"' in page_422
+          and 'id="login-name-error"' in page_422 and "1 to 32 ASCII" in page_422
+          and f'name="next" value="{next_out}"' in page_422 and "<script>x</script>" not in page_422, f"{s}")
+
 for jar in (a, b2, alice, c): os.remove(jar)
 sys.exit(1 if ng else 0)
