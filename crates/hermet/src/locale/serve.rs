@@ -54,43 +54,55 @@ impl<L: Locale> TakesUnlocalized for L {}
 pub struct Here<L> {
     pub(crate) locale: L,
     pub(crate) url: Url,
-    available: std::rc::Rc<Available>,
+    available: std::sync::Arc<Available>,
 }
 
 impl<L: Locale> Here<L> {
     /// What `ctx.set_available_languages` keeps for the Shared Renderer. The last call wins.
     pub(crate) fn set_available(&self, languages: &[L]) {
-        let languages = languages.iter().map(|l| (L::ALL.iter().position(|of_site| of_site == l).unwrap_or(usize::MAX), l.tag())).collect();
-        self.available.0.replace(Some((languages, crate::runtime::name_languages as NameLanguages)));
+        self.available.set(Said {
+            languages: languages.iter().map(|l| (L::ALL.iter().position(|of_site| of_site == l).unwrap_or(usize::MAX), l.tag())).collect(),
+            path_refused: |path| L::path(path).err().map(|why| why.to_string()),
+            write: crate::runtime::name_languages,
+        });
     }
 }
 
-/// The languages a page's `load` said the page is available in ([`Here::set_available`]): the index in [`Locale::ALL`]
-/// and the tag of each, as the site gave them. The `load` and the Shared Renderer each hold it, one per call of a `load`.
-///
-/// With them, the function that writes them into the page: only a site that calls `set_available_languages` names it, so
-/// the Worker of a site that does not is without that code.
-#[doc(hidden)]
+/// Where a page's `load` says the languages the page is available in ([`Here::set_available`]). The `load` and the Shared
+/// Renderer each hold it, one per call of a `load`. A `Mutex`, and in an `Arc`, so that the contexts of a page that reads
+/// no store stay `Send` and `Sync`; nothing ever waits for it.
 #[derive(Default)]
-pub struct Available(std::cell::RefCell<Option<(Languages, NameLanguages)>>);
+pub(crate) struct Available(std::sync::Mutex<Option<Said>>);
 
-type Languages = Vec<(usize, &'static str)>;
-
-type NameLanguages = for<'a> fn(crate::runtime::RenderedPage<'a>, &[(usize, &'static str)], String) -> std::result::Result<String, String>;
+/// What a `load` said, with the code that uses it: only a site that calls `set_available_languages` names that code, so
+/// the Worker of a site that does not is without it.
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct Said {
+    /// The index in [`Locale::ALL`] and the tag of each language, as the site gave them
+    pub(crate) languages: Vec<(usize, &'static str)>,
+    /// Why a path without a language is none ([`Locale::path`])
+    pub(crate) path_refused: fn(&str) -> Option<String>,
+    write: for<'a> fn(crate::runtime::RenderedPage<'a>, &Said, String) -> std::result::Result<String, String>,
+}
 
 impl Available {
+    fn set(&self, said: Said) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said);
+    }
+
     /// Writes the languages into the page's HTML; as it is for a page whose `load` said none.
     pub(crate) fn write(&self, page: crate::runtime::RenderedPage, html: String) -> std::result::Result<String, String> {
-        match self.0.take() {
-            Some((languages, name_languages)) => name_languages(page, &languages, html),
+        let said = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        match said {
+            Some(said) => (said.write)(page, &said, html),
             None => Ok(html),
         }
     }
 
-    /// The languages the `load` said, for the tests
+    /// What the `load` said, for the tests
     #[cfg(test)]
-    pub(crate) fn said(&self) -> Option<Languages> {
-        self.0.borrow().as_ref().map(|(languages, _)| languages.clone())
+    pub(crate) fn said(&self) -> Option<Said> {
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -160,7 +172,7 @@ std::thread_local! {
     /// The language and the path of the page whose `load` is being called, and where it says the languages the page is
     /// available in. Set by the Shared Renderer just before it calls the
     /// `load` and put back just after (no `await` between the two): the call reads it before it returns its future.
-    static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>, std::rc::Rc<Available>)>> = const { std::cell::RefCell::new(None) };
+    static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>, std::sync::Arc<Available>)>> = const { std::cell::RefCell::new(None) };
     /// The language of the page whose template is being written: `{hermet:lang}` and `{hermet:dir}` read it. Set around
     /// the writing alone, which does not wait for anything.
     static RENDERING: std::cell::Cell<Option<PageLocale>> = const { std::cell::Cell::new(None) };
@@ -180,8 +192,8 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
 }
 
 /// [`with_page`], with where the `load` says the languages the page is available in.
-pub(crate) fn with_page_saying(locale: PageLocale, path: &str, available: &std::rc::Rc<Available>, f: &mut dyn FnMut()) {
-    struct Restore(Option<(PageLocale, std::rc::Rc<str>, std::rc::Rc<Available>)>);
+pub(crate) fn with_page_saying(locale: PageLocale, path: &str, available: &std::sync::Arc<Available>, f: &mut dyn FnMut()) {
+    struct Restore(Option<(PageLocale, std::rc::Rc<str>, std::sync::Arc<Available>)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();

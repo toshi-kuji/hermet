@@ -4820,10 +4820,11 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   | Two languages or more, without the default one | Each language, no `x-default` | |
   | The page's own language alone | None | |
   | Empty; a language twice; without the page's own language; with a language the page is not in (`.only_in(…)`) | None | A warning that says why |
+  | Two languages or more, on a page whose path without its language starts with a language's prefix (`/ja/ja` of the route `/{slug}`): `/ja` is the Japanese top page, and `Lang::path` refuses it | None | A warning that says why |
 
   The page itself is served in every case.
 - **The URLs differ only in the language's prefix**: `/articles/apple` and `/ja/articles/apple`. For a page whose path is another one in another language (`/articles/apple` and `/ja/articles/ringo`), a list of languages does not say which pages belong together. Do not call `set_available_languages` there, and write the `<link rel="alternate" hreflang="…">` tags in the template, with absolute URLs.
-- **The links are in the cached HTML of every language of the page.** When a translation is added or removed, purge them all with `Lang::purges` ([Languages of a site](#languages-of-a-site)). Without that purge, a cached copy keeps its old links until its TTL ends.
+- **The links are in the cached HTML of every language of the page.** Hermet does not purge them by itself: when a translation is added or removed, the site purges them all with `Lang::purges` ([Languages of a site](#languages-of-a-site)). Without that purge, a cached copy keeps its old links until its TTL ends.
 - A page generated at build time names the languages it was generated in, whatever its `load` gives here.
 - Checked on `hermet dev` in the test site `examples/languages-checks`: a page in English alone has no link, a Japanese text added and purged gives both pages the links to each other, and once it is removed and purged the English page has none again.
 
