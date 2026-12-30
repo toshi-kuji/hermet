@@ -48,7 +48,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
 | `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
 
 The Client Islands:
@@ -107,6 +107,15 @@ from `website/`. In a temporary directory it builds the manual of Chapter 33 and
 Then it follows Section 2-7, checks and builds the site, requests `/` and `/about` on
 `hermet dev`, then checks the diagnostic for a missing component.
 It needs no Cloudflare account and does not run the later exercises.
+
+### Installing the book as an app
+
+`public/book.webmanifest` lets a reader install the book, in both languages, as one app. It opens on the English cover.
+Only the pages of the book link to it (`src/pages/book.html`). Its scope is `/`, because `/book/` and `/ja/book/` have
+no other folder in common: with a narrower one, one of the languages would be outside the app. The site has no Service
+Worker: the app shows pages from the network, as a browser tab does, and does not work offline.
+
+Run `node tests/book-app.cjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
 
 ## Languages
 
