@@ -76,8 +76,8 @@ Before deploying to production, review the safeguards and limits described in th
 Deploy settings not supported yet
 まだ対応していないデプロイの設定
 
-`hermet deploy` sets custom domains (`Worker::domains`), and not routes with a path. It also cannot upload a new version without changing the version that is live.
-`hermet deploy`が設定するのはカスタムドメイン（`Worker::domains`）で、パスの付いたルートは設定しません。公開中のバージョンを変えずに、新しいバージョンをアップロードすることもできません。
+`hermet deploy` cannot upload a new version without changing the version that is live.
+`hermet deploy`では、公開中のバージョンを変えずに、新しいバージョンだけをアップロードすることはできません。
 
 Experimental features
 実験的な機能

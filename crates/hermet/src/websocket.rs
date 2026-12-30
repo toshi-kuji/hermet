@@ -1452,6 +1452,8 @@ pub(crate) struct WebSocketHooks {
     /// Stops the manifest (a panic, as the other checks of its routes) when a route of it has the shape of
     /// `pattern`, the path of something that answers GET and is registered after the route.
     pub(crate) refuse_same_shape: fn(&crate::route::RouteTrie, &str, &Pattern),
+    /// The paths of a manifest's routes (`App::websockets`), as they are written, for the check of the manifest.
+    pub(crate) paths: fn(u64) -> Vec<String>,
     /// The end of a session (its tag, its ID, its expiry, whether the session store did not show it, and whether the
     /// expiry is the one its cookie carried under the site's MAC): told to
     /// the user's record, which closes the session's connections and gives no later permission for it. Answers the
@@ -1468,7 +1470,7 @@ pub(crate) struct WebSocketHooks {
 }
 
 static HOOKS: WebSocketHooks =
-    WebSocketHooks { rooms: true, answer, refuse_same_shape, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
+    WebSocketHooks { rooms: true, answer, refuse_same_shape, paths, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
 
 /// What the build gives a manifest whose mode has Hermet's two classes in its Worker (`Generated::websocket_classes`).
 /// With it the end of a session is told to the record of the user's connections whether or not the manifest
@@ -1487,6 +1489,7 @@ static RECORD_HOOKS: WebSocketHooks = WebSocketHooks {
     rooms: false,
     answer: |_, _, _, _, _| None,
     refuse_same_shape: |_, _, _| {},
+    paths: |_| Vec::new(),
     session_ended: members::session_ended,
     session_retry: members::session_retry,
     user_revoked: members::user_revoked,
@@ -1550,6 +1553,10 @@ where
 /// The routes of a manifest.
 fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
     ROUTES.with(|all| all.borrow().iter().enumerate().filter(|(i, _)| own & (1 << i) != 0).map(|(_, e)| e.clone()).collect())
+}
+
+fn paths(own: u64) -> Vec<String> {
+    routes_of(own).iter().map(|entry| entry.pattern.source()).collect()
 }
 
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
@@ -2884,6 +2891,8 @@ mod tests {
         fn app() -> App {
             App::new(&GENERATED)
         }
+        // What `hermet build` compares the site's routes with (#88): the GETs that are not pages
+        assert_eq!(app().websocket(route("/live/{room}/ws")).api(crate::Api::get(crate::shared("/feed.txt"), text).cache(crate::Cache::Ttl(60))).endpoints(), "GET:/feed.txt GET:/live/{room}/ws");
         let stopped = |build: fn() -> App| {
             let why = std::panic::catch_unwind(build).err().expect("the manifest was built");
             why.downcast_ref::<String>().cloned().unwrap()

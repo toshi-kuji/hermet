@@ -118,7 +118,13 @@ impl Resolved {
             Some(Json::Str(word)) => Some(WebSockets::parse(word).ok_or("the resolved configuration's websockets is not a state Hermet knows")?),
             Some(_) => return Err("the resolved configuration's websockets is not a string".to_string()),
         };
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker, websockets })
+        let list = |key: &str| match json.get(key) {
+            None => Ok(Vec::new()),
+            Some(Json::Arr(items)) => items.iter().map(|item| item.str().map(str::to_string)).collect::<Option<Vec<_>>>().ok_or(format!("the resolved configuration's {key} holds something other than text")),
+            Some(_) => Err(format!("the resolved configuration's {key} is not a list")),
+        };
+        let (routes_detached, shared_session_hosts) = (list("routes_detached")?, list("shared_session_hosts")?);
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker, websockets, routes_detached, shared_session_hosts })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -226,6 +232,10 @@ pub struct Resolved {
     /// `Config::public_origin(…)`: the address the pages' canonical URLs and the sitemap are written with
     /// (`https://example.com`). Hermet's own, like `web_analytics`
     pub public_origin: Option<String>,
+    /// `triggers::fetch_detached(…)`: the routes a deploy removes when they are this Worker's
+    pub routes_detached: Vec<String>,
+    /// `Worker::shared_session_hosts(…)`: the hosts of routes where the session cookie may be shared
+    pub shared_session_hosts: Vec<String>,
     /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
     pub service_worker: Option<ServiceWorker>,
     /// `Worker::websockets(…)`: what the mode does with the site's WebSocket routes. `None` when it does not say.
@@ -285,19 +295,22 @@ impl Resolved {
     }
 }
 
-/// The custom domains in `routes`: `Some` when every entry is `{ pattern = "<host>", custom_domain = true }` and nothing
-/// else (the shape `Worker::domains` is written in). Empty when `routes` is unset or empty.
-fn domains_of(table: &toml::Table) -> Option<Vec<String>> {
-    let Some(routes) = table.get("routes") else { return Some(Vec::new()) };
-    routes
-        .as_array()?
-        .iter()
-        .map(|r| {
-            let r = r.as_table()?;
-            let only = r.len() == 2 && r.get("custom_domain").and_then(|v| v.as_bool()) == Some(true);
-            r.get("pattern").and_then(|p| p.as_str()).filter(|_| only).map(str::to_string)
-        })
-        .collect()
+/// What is in `routes`, as (custom domains, routes with a path): `Some` when every entry is
+/// `{ pattern = "<host>", custom_domain = true }` and nothing else (the shape `Worker::domains` is written in), or a
+/// pattern with a path as text (`triggers::fetch`). Both are empty when `routes` is unset or empty.
+fn routes_of(table: &toml::Table) -> Option<(Vec<String>, Vec<String>)> {
+    let (mut domains, mut routes) = (Vec::new(), Vec::new());
+    let Some(entries) = table.get("routes") else { return Some((domains, routes)) };
+    for entry in entries.as_array()? {
+        if let Some(pattern) = entry.as_str() {
+            pattern.contains('/').then(|| routes.push(pattern.to_string()))?;
+            continue;
+        }
+        let entry = entry.as_table()?;
+        let only = entry.len() == 2 && entry.get("custom_domain").and_then(|v| v.as_bool()) == Some(true);
+        domains.push(entry.get("pattern").and_then(|p| p.as_str()).filter(|_| only)?.to_string());
+    }
+    Some((domains, routes))
 }
 
 /// Whether there is an active route (an empty array and an empty string count as none).
@@ -422,15 +435,15 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
         out.push(mine(w("deploy.cron_invalid", "triggers.crons", problem)));
     }
 
-    // Routes: only custom domains (`Worker::domains`, written as { pattern, custom_domain = true }). A route with a path
-    // is another setting at Cloudflare, which hermet deploy does not send, so it stops
+    // Routes: custom domains (`Worker::domains`, written as { pattern, custom_domain = true }) and patterns with a path
+    // (`triggers::fetch`, written as text). Any other shape has something hermet deploy does not send, so it stops
     for key in ["routes", "route"] {
         let Some(value) = me.table.get(key) else { continue };
         let empty = matches!(value, toml::Value::Array(a) if a.is_empty()) || matches!(value, toml::Value::String(s) if s.is_empty());
-        if empty || (key == "routes" && domains_of(&me.table).is_some()) {
+        if empty || (key == "routes" && routes_of(&me.table).is_some()) {
             continue;
         }
-        out.push(mine(w("deploy.routes_unsupported", key, format!("{key} holds a route. hermet deploy sends custom domains only (Worker::domains)")).fix("Give the Worker a custom domain with Worker::domains, or deploy with Wrangler")));
+        out.push(mine(w("deploy.routes_unsupported", key, format!("{key} holds a route with settings hermet deploy does not send. It sends custom domains (Worker::domains) and patterns with a path (triggers::fetch)")).fix("Give the Worker a custom domain with Worker::domains or a route with triggers::fetch, or deploy with Wrangler")));
     }
 
     // Unsupported keys
@@ -650,7 +663,12 @@ impl Resolved {
 
     /// The custom domains (`Worker::domains`). Empty if there are none.
     pub fn domains(&self) -> Vec<String> {
-        domains_of(&self.table).unwrap_or_default()
+        routes_of(&self.table).unwrap_or_default().0
+    }
+
+    /// The routes with a path (`triggers::fetch`), as patterns: `example.com/api/*`. Empty if there are none.
+    pub fn routes(&self) -> Vec<String> {
+        routes_of(&self.table).unwrap_or_default().1
     }
 
     /// The custom domains as the domains API takes them: `[{"hostname":"…"}]`.
@@ -1109,7 +1127,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None, websockets: None }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None, websockets: None, routes_detached: Vec::new(), shared_session_hosts: Vec::new() }
     }
 
     /// The error codes in order (warnings excluded)
@@ -1165,22 +1183,26 @@ id = "kv-alice"
     }
 
     #[test]
-    fn routes_pass_only_as_custom_domains() {
+    fn routes_pass_as_custom_domains_and_as_patterns() {
         assert_eq!(codes(&with("routes = [{ pattern = \"example.com/*\", zone_name = \"example.com\" }]")), ["deploy.routes_unsupported"]);
-        assert_eq!(codes(&with("routes = [\"example.com/*\"]")), ["deploy.routes_unsupported"]);
         assert_eq!(codes(&with("route = \"example.com/*\"")), ["deploy.routes_unsupported"]);
         assert_eq!(codes(&with("routes = []\nroute = \"\"")), [] as [&str; 0]);
         // A custom domain beside a route, or with a setting Hermet does not send, stops too
         for bad in [
-            "routes = [{ pattern = \"example.com\", custom_domain = true }, \"example.com/*\"]",
+            "routes = [{ pattern = \"example.com\", custom_domain = true }, \"example.org\"]",
             "routes = [{ pattern = \"example.com\", custom_domain = false }]",
             "routes = [{ pattern = \"example.com\", custom_domain = true, zone_name = \"example.com\" }]",
             "routes = [{ pattern = \"example.com\", custom_domain = true, previews_enabled = true }]",
             "routes = \"example.com\"",
         ] {
             assert_eq!(codes(&with(bad)), ["deploy.routes_unsupported"], "{bad}");
-            assert!(resolved(&with(bad)).domains().is_empty(), "{bad}");
+            assert!(resolved(&with(bad)).domains().is_empty() && resolved(&with(bad)).routes().is_empty(), "{bad}");
         }
+        // Patterns with a path, beside a custom domain. workers.dev is off with one, as with a domain
+        let w = with("routes = [{ pattern = \"shop.example.com\", custom_domain = true }, \"example.com/api/*\"]");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        assert_eq!((resolved(&w).domains(), resolved(&w).routes()), (vec!["shop.example.com".to_string()], vec!["example.com/api/*".to_string()]));
+        assert!(!resolved(&with("routes = [\"example.com/api/*\"]")).workers_dev());
         let w = with("routes = [{ pattern = \"example.com\", custom_domain = true }, { pattern = \"www.example.com\", custom_domain = true }]");
         assert_eq!(codes(&w), [] as [&str; 0]);
         let r = resolved(&w);

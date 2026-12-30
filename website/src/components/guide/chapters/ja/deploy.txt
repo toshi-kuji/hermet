@@ -100,6 +100,9 @@ Attaches the Worker to the queues the mode receives from (`triggers::queue`), wi
 Sets the custom domains, when `cloudflare.rs` lists any
 `cloudflare.rs`にカスタムドメインがあれば、設定します
 
+Adds the routes that are missing (`triggers::fetch`), then removes the ones the mode declares as detached (`triggers::fetch_detached`), and no other
+足りないルート（`triggers::fetch`）を追加し、そのあとで、モードが外すと宣言したルート（`triggers::fetch_detached`）だけを削除します
+
 Sets up workers.dev and the preview URLs
 workers.devとプレビューURLを設定します
 
@@ -250,6 +253,9 @@ What the token needs
 `Workers Scripts: Edit` on the account you deploy to. By Cloudflare's documentation, bindings to D1, KV and R2 need no permission of their own for a deploy. `hermet d1 migrate` needs D1 edit permission.
 デプロイ先のアカウントの`Workers Scripts: Edit`です。Cloudflareのドキュメントによると、D1、KV、R2へのバインディングは、デプロイのための専用の権限を必要としません。`hermet d1 migrate`には、D1の編集権限が必要です。
 
+`Workers Routes: Edit` and `Zone: Read` on the zone of each route (`triggers::fetch`), when the mode has any.
+モードにルート（`triggers::fetch`）があるときは、それぞれのルートのゾーンの`Workers Routes: Edit`と`Zone: Read`です。
+
 `Workers Routes: Edit` on the zone, when a deploy adds or removes a custom domain. If the token cannot read the Workers routes of that zone, the deploy prints a line that starts with `Token:` and goes on.
 デプロイでカスタムドメインを加えたり外したりするときは、そのゾーンの`Workers Routes: Edit`も必要です。トークンがそのゾーンのWorkersルートを読めないときは、`Token:`で始まる行を表示して続けます。
 
@@ -280,8 +286,44 @@ If a name is another Worker's custom domain, or already has a DNS record, the de
 The deploy also stops in the same way, and changes no domain, when a name in the list is the Worker's own domain with other settings, such as preview traffic turned on in the dashboard. Set the domain back to production traffic only in the dashboard, then deploy again. The site stays up while you do this.
 一覧の名前が、このWorker自身のドメインでも、設定が違うとき（ダッシュボードでプレビューのトラフィックを有効にしたときなど）は、同じようにデプロイが止まり、ドメインは変わりません。ダッシュボードで、本番のトラフィックだけに戻してから、もう一度デプロイしてください。その間も、サイトは動き続けます。
 
-Write the host name alone: no `https://`, no path and no `*`. A Worker on part of a domain (a route such as `example.com/shop/*`) is another setting at Cloudflare, and `hermet deploy` does not send it.
-書くのはホスト名だけです。`https://`、パス、`*`は付けません。ドメインの一部だけでWorkerを動かすもの（`example.com/shop/*`のようなルート）は、Cloudflareでは別の設定で、`hermet deploy`は送りません。
+Write the host name alone: no `https://`, no path and no `*`. To put a Worker on part of a domain, use [a route](#a-path-of-an-existing-host).
+書くのはホスト名だけです。`https://`、パス、`*`は付けません。ドメインの一部だけでWorkerを動かすには、[ルート](#a-path-of-an-existing-host)を使います。
+
+A path of an existing host
+既存のホストのパス
+
+A Worker can receive only the requests under a path of a host, such as `example.com/api/*`, while the rest of the host stays the site it is. Use it to add an API or a webhook to an existing site. Cloudflare calls this a route.
+Workerは、`example.com/api/*`のように、ホストの特定のパスへのリクエストだけを受け取れます。ホストのほかの部分は、今のサイトのままです。既存のサイトにAPIやWebhookを足すときに使います。Cloudflareでは、これをルートと呼びます。
+
+Write the full path in the manifest (`/api/users`). Cloudflare does not take the path off before your Worker runs.
+マニフェストには、パス全体を書きます（`/api/users`）。Cloudflareは、パスを取り除かずにWorkerへ渡します。
+
+Every page, API, form and webhook must be under a route. If you write `/users`, the build stops, names it and suggests `/api/users`. The Worker also answers at its own domains, its `workers.dev` address and its preview URLs, so with any of these the build does not stop.
+ページ、API、フォーム、Webhookは、どれもルートの対象に入っていなければなりません。`/users`と書くと、ビルドが止まり、そのパスを示して、`/api/users`ではないかと提案します。Workerは、自分のドメイン、`workers.dev`のアドレス、プレビューURLでも応答するので、このどれかがあれば、ビルドは止まりません。
+
+The pattern is a host name and a path, and a `*` may stand only at the end. `example.com/api/*` does not match `/api` itself. A pattern without `*` does not match a request with a query: `example.com/api` matches `/api` and not `/api?page=2`. The host must be in a zone of the same Cloudflare account and have a DNS record that Cloudflare proxies.
+パターンは、ホスト名とパスです。`*`を置けるのは末尾だけです。`example.com/api/*`は、`/api`そのものには一致しません。`*`のないパターンは、クエリの付いたリクエストに一致しません。`example.com/api`は`/api`に一致し、`/api?page=2`には一致しません。ホストは、同じCloudflareアカウントのゾーンにあり、CloudflareがプロキシするDNSレコードを持っていなければなりません。
+
+If a page is under a route, its files must be too. Client Islands, CSS files, fonts and images are at `/assets/` and `/static/` of the host, where the other site answers. The build stops when no route or custom domain of that host covers them. APIs and webhooks need no such file. A whole site under a path is not supported yet.
+ページがルートの対象なら、そのページのファイルも対象に入れる必要があります。Client Island、CSSファイル、フォント、画像は、ホストの`/assets/`と`/static/`にあり、そこではもう一方のサイトが応答します。そのホストのルートもカスタムドメインも、これらを対象にしていなければ、ビルドが止まります。APIとWebhookには、こうしたファイルは要りません。サイト全体をパスの下に置くことには、まだ対応していません。
+
+If another Worker has the same pattern, the deploy stops before writing anything. If your route shares paths with a pattern of another Worker, the deploy says so when it adds the route. Cloudflare gives each request to the most specific pattern.
+別のWorkerが同じパターンを持っていれば、デプロイは何も書き込まずに止まります。別のWorkerのパターンとパスが重なるルートを追加するときは、デプロイがそのことを知らせます。Cloudflareは、それぞれのリクエストを、いちばん具体的なパターンに渡します。
+
+To take the Worker off a route, put `triggers::fetch_detached("example.com/api/*")` in the place of its `triggers::fetch(…)`, and deploy. Only a route of this Worker is removed. If it is already gone, nothing happens. This Worker's other routes in the same zone stay, and the deploy names those that `cloudflare.rs` does not have. `fetch_detached` is Hermet's own; Cloudflare's configuration has no such trigger.
+Workerをルートから外すには、`triggers::fetch(…)`を`triggers::fetch_detached("example.com/api/*")`に置き換えて、デプロイします。削除するのは、このWorkerのルートだけです。すでになければ、何も起こりません。同じゾーンにある、このWorkerのほかのルートは残ります。そのうち`cloudflare.rs`にないものは、デプロイが名前を示します。`fetch_detached`はHermet独自のもので、Cloudflareの設定に、このようなトリガーはありません。
+
+With a route, the `workers.dev` address and the preview URLs are off. To keep them, add `.workers_dev(true)`.
+ルートがあると、`workers.dev`のアドレスとプレビューURLは無効になります。残すには、`.workers_dev(true)`を付けます。
+
+Sessions and a route
+セッションとルート
+
+The session cookie belongs to the whole host, not to the route's path. Every server behind the host receives it, and pages of the other site can send requests to yours as the visitor. If the other site is a Hermet site too, a login on one ends the login on the other. If you trust everything that is served at the host, name it in `cloudflare.rs`:
+セッションのCookieは、ルートのパスではなく、ホスト全体のものです。そのホストのすべてのサーバーがCookieを受け取り、もう一方のサイトのページは、訪問者としてこちらのサイトにリクエストを送れます。もう一方もHermetのサイトなら、片方でログインすると、もう片方のログインが切れます。そのホストで配信しているものをすべて信頼できるなら、`cloudflare.rs`にホスト名を書きます。
+
+Without it, a site with sessions stops at `hermet check --deploy`, `hermet build` and `hermet deploy`, also when you add sessions after the route. This setting is Hermet's own.
+書かなければ、セッションのあるサイトは、`hermet check --deploy`、`hermet build`、`hermet deploy`で止まります。ルートのあとからセッションを足したときも同じです。これはHermet独自の設定です。
 
 Canonical URLs and sitemap.xml
 正規URLとsitemap.xml
@@ -310,8 +352,8 @@ A page with `only_for` or `cloudflare_access` gets no canonical URL. For one pag
 Do not write `<link rel="canonical">` in a template when you declare the origin. The page would name two, and rendering it fails with that reason.
 オリジンを宣言したら、テンプレートに`<link rel="canonical">`を書かないでください。1つのページに2つ入ることになり、その理由で描画が失敗します。
 
-Write the origin as `https://` and the host name, with nothing after it. If the Worker lists `domains`, the host must be one of them. A mode for development usually declares none, and then nothing is written.
-オリジンは、`https://`とホスト名だけを書き、そのあとには何も付けません。Workerに`domains`があるときは、そのどれかのホストでなければなりません。開発用のモードでは、ふつう宣言しません。その場合は何も書き出されません。
+Write the origin as `https://` and the host name, with nothing after it. If the Worker lists `domains` or has routes, the host must be one of theirs. A mode for development usually declares none, and then nothing is written.
+オリジンは、`https://`とホスト名だけを書き、そのあとには何も付けません。Workerに`domains`かルートがあるときは、そのどれかのホストでなければなりません。開発用のモードでは、ふつう宣言しません。その場合は何も書き出されません。
 
 Hermet does not write `robots.txt`. Put it in `public/`, with a line `Sitemap: https://example.com/sitemap.xml` so that crawlers find the sitemap.
 Hermetは`robots.txt`を書きません。クローラーがサイトマップを見つけられるように、`Sitemap: https://example.com/sitemap.xml`という行を入れて、`public/`に置いてください。

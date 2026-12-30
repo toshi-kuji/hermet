@@ -1622,7 +1622,7 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
 /// Read candidate URLs without interpreting density or width descriptors. A comma may
 /// be part of a URL (including a data URL). Only trailing commas or commas after
 /// descriptors separate candidates. Keep commas inside parenthesized descriptors.
-fn srcset_urls(mut remaining: &str) -> impl Iterator<Item = &str> {
+pub fn srcset_urls(mut remaining: &str) -> impl Iterator<Item = &str> {
     let space = |c: char| c.is_ascii_whitespace();
     std::iter::from_fn(move || {
         remaining = remaining.trim_start_matches(|c| c == ',' || space(c));

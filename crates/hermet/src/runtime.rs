@@ -7146,6 +7146,51 @@ impl<L: SiteLocale> App<L> {
         self.listed(page) && self.prefix_on_every_language()
     }
 
+    /// The pages rendered in the Worker, for [`hermet_syntax::MANIFEST_CHECK_PAGES_HEADER`]. A path that is not ASCII is
+    /// left out: no request has one, and a header cannot hold it.
+    fn rendered_pages(&self) -> String {
+        let mut list = String::new();
+        for page in self.core.pages.iter().filter(|page| page.prerender.is_none()) {
+            let path = page.pattern.source();
+            if !path.is_ascii() || path.contains(' ') {
+                continue;
+            }
+            #[cfg(feature = "locales")]
+            if let Some(hooks) = self.core.locales.filter(|_| page.langs != PageLangs::UNLOCALIZED) {
+                for index in (0..(hooks.count)()).filter(|index| page.langs.has(*index)) {
+                    list.push_str(&url_in_language(hooks, index, &path));
+                    list.push(' ');
+                }
+                continue;
+            }
+            list.push_str(&path);
+            list.push(' ');
+        }
+        list.truncate(list.trim_end().len());
+        list
+    }
+
+    /// What else the manifest has at a path, for [`hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER`]. None of it is in a
+    /// language: such a path is as it is written.
+    pub(crate) fn endpoints(&self) -> String {
+        let core = &self.core;
+        let mut list = String::new();
+        let mut add = |method: &str, path: &str| {
+            if path.is_ascii() && !path.contains(' ') {
+                for part in [if list.is_empty() { "" } else { " " }, method, ":", path] {
+                    list.push_str(part);
+                }
+            }
+        };
+        core.apis.iter().for_each(|api| add(if api.is_get() { "GET" } else { "POST" }, &api.pattern.source()));
+        core.cached.iter().map(|api| &api.pattern).chain(core.logged_in.iter().map(|api| &api.pattern)).for_each(|pattern| add("GET", &pattern.source()));
+        core.forms.iter().map(|form| &form.pattern).chain(core.services.iter().map(|service| &service.pattern)).for_each(|pattern| add("POST", &pattern.source()));
+        if let Some(hooks) = core.websocket_hooks {
+            (hooks.paths)(core.websockets).iter().for_each(|path| add("GET", path));
+        }
+        list
+    }
+
     /// Whether the site has languages and a prefix on every one of them (on the default one too)
     #[cfg(feature = "locales")]
     fn prefix_on_every_language(&self) -> bool {
@@ -10482,6 +10527,8 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
         if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
             let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
             response.headers().set(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER, if app.core.sessions.is_some() { "1" } else { "0" })?;
+            response.headers().set(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER, &app.rendered_pages())?;
+            response.headers().set(hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER, &app.endpoints())?;
             if !app.core.access_apps.is_empty() {
                 response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
             }
@@ -15106,6 +15153,27 @@ mod tests {
             assert!(crate::locale::site_default_is_empty());
         }
 
+        /// What `hermet build` compares the site's routes with (#88): the URLs that are rendered, and no other
+        #[test]
+        fn rendered_pages_are_listed_in_the_languages_they_are_in() {
+            let list = |app: App| app.rendered_pages();
+            let app = App::new(&GENERATED)
+                .locales::<Lang>()
+                .page(Page::at("/", campaign).until_deploy())
+                .page(Page::at("/articles/{id}", article).until_deploy())
+                .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                .page(Page::at("/plans", campaign).until_deploy().only_in([Lang::En]))
+                .page(Page::at("/api/status", fixed).until_deploy().unlocalized())
+                .page(Page::at("/about", campaign).prerender());
+            assert_eq!(list(__erase_app(app)), "/ /ja /ar /articles/{id} /ja/articles/{id} /ar/articles/{id} /ja/campaign /plans /api/status");
+            // A prefix on every language: no page is rendered without one
+            let app = App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/", status).until_deploy()).page(Page::at("/docs/{slug}", status).until_deploy().only_in([Prefixed::Ja])).page(Page::at("/api/status", fixed).until_deploy().unlocalized());
+            assert_eq!(list(__erase_app(app)), "/en /ja /ja/docs/{slug} /api/status");
+            // No languages, and no page
+            assert_eq!(list(App::new(&GENERATED).page(Page::at("/status", fixed).until_deploy())), "/status");
+            assert_eq!(list(App::new(&GENERATED)), "");
+        }
+
         #[test]
         fn a_site_without_languages_has_no_language_to_write() {
             let page = Page::at("/about", campaign).until_deploy();
@@ -15435,6 +15503,9 @@ mod tests {
             .api(Api::post("/api/only-post", post_api))
             .form(Form::at("/contact", form_handle))
             .webhook(Webhook::at("/hooks/stripe", Verify::hmac_sha256("x-sig", "SECRET"), hook_handle));
+        // What `hermet build` compares the site's routes with (#88)
+        assert_eq!(app.endpoints(), "GET:/api/ping POST:/api/ping POST:/api/only-post POST:/contact POST:/hooks/stripe");
+        assert_eq!(app.rendered_pages(), "/ /docs/{slug} /docs/search");
 
         // Precedence: fixed beats param regardless of registration order
         let (page, _) = app.find("/docs/search").unwrap();

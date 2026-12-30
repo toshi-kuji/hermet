@@ -493,7 +493,7 @@ pub mod bindings {
 }
 
 /// What starts a Worker other than a request: the values given to [`Worker::triggers`]. As `triggers` in Cloudflare's
-/// `cloudflare.config.ts`; of its kinds, Hermet has the schedule and the queue.
+/// `cloudflare.config.ts`; of its kinds, Hermet has the schedule, the queue and the route.
 pub mod triggers {
     /// One trigger of a Worker.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,6 +505,10 @@ pub mod triggers {
         Queue(QueueTrigger),
         /// A queue the Worker stops receiving from, and the queue settings written on it by mistake
         Detached(String, Vec<&'static str>),
+        /// A route with a path, and the queue settings written on it by mistake
+        Fetch(String, Vec<&'static str>),
+        /// A route the Worker gives up, and the queue settings written on it by mistake
+        FetchDetached(String, Vec<&'static str>),
     }
     /// A queue the Worker receives from, with the settings of its consumer.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -542,11 +546,38 @@ pub mod triggers {
     pub fn queue_detached(queue: impl Into<String>) -> Trigger {
         Trigger(Kind::Detached(queue.into(), Vec::new()))
     }
+    /// A route: the requests of an existing host whose path the pattern matches go to this Worker, and the rest of the
+    /// host stays what it is. `triggers::fetch("example.com/api/*")`; `triggers.fetch({ pattern })` at Cloudflare.
+    ///
+    /// The pattern is a host name of a zone in the same Cloudflare account and a path. A `*` at the end matches the
+    /// rest of the path; nothing else is a wildcard, so `example.com/api/*` does not match `/api`, and `example.com/api`
+    /// does not match `/api?page=2`. For a whole host, use [`Worker::domains`](crate::Worker::domains).
+    ///
+    /// - **Cloudflare does not take the path off**: the manifest writes the full path (`/api/users`).
+    /// - The host needs a DNS record that is proxied by Cloudflare. A deploy does not make one.
+    /// - A deploy adds the routes that are missing. A route of this Worker that is written nowhere stays, and the deploy
+    ///   names it: to remove one, write [`fetch_detached`]. A pattern that another Worker has stops the deploy.
+    /// - A site with sessions names the hosts of its routes in
+    ///   [`Worker::shared_session_hosts`](crate::Worker::shared_session_hosts), or it does not build.
+    /// - With a route, `workers.dev` is off unless [`Worker::workers_dev`](crate::Worker::workers_dev) says `true`.
+    pub fn fetch(pattern: impl Into<String>) -> Trigger {
+        Trigger(Kind::Fetch(pattern.into(), Vec::new()))
+    }
+    /// A route this Worker gives up, by its pattern: the next deploy removes it. `triggers::fetch_detached("example.com/old-api/*")`.
+    ///
+    /// Hermet's own, as [`queue_detached`]: Cloudflare's `cloudflare.config.ts` has no such trigger. To take a route out,
+    /// put this in the place of its `triggers::fetch(…)` and deploy. The route is removed only when it is this Worker's.
+    /// When another Worker has it, the deploy stops before it writes anything. When it is not there, nothing happens, so
+    /// the line can stay or go. With no `triggers::fetch(…)` and no domain left, `workers.dev` is on again unless
+    /// [`Worker::workers_dev`](crate::Worker::workers_dev) says `false`.
+    pub fn fetch_detached(pattern: impl Into<String>) -> Trigger {
+        Trigger(Kind::FetchDetached(pattern.into(), Vec::new()))
+    }
     impl Trigger {
         fn queue_setting(mut self, setting: &'static str, set: impl FnOnce(&mut QueueTrigger)) -> Self {
             match &mut self.0 {
                 Kind::Queue(q) => set(q),
-                Kind::Scheduled(_, misplaced) | Kind::Detached(_, misplaced) => misplaced.push(setting),
+                Kind::Scheduled(_, misplaced) | Kind::Detached(_, misplaced) | Kind::Fetch(_, misplaced) | Kind::FetchDetached(_, misplaced) => misplaced.push(setting),
             }
             self
         }
@@ -1036,6 +1067,12 @@ pub struct Worker {
     consumers: Vec<triggers::QueueTrigger>,
     /// The queues the Worker stops receiving from (`triggers::queue_detached`)
     detached: Vec<String>,
+    /// The routes with a path (`triggers::fetch`)
+    routes: Vec<String>,
+    /// The routes the Worker gives up (`triggers::fetch_detached`)
+    routes_detached: Vec<String>,
+    /// The hosts of its routes that may share the session cookie (`Worker::shared_session_hosts`)
+    shared_session_hosts: Vec<String>,
     /// A queue setting written on a trigger that is not a queue, in words
     trigger_misuse: Vec<String>,
     /// The Durable Object classes, and what became of earlier ones (`Worker::exports`)
@@ -1065,6 +1102,9 @@ impl Worker {
             crons: Vec::new(),
             consumers: Vec::new(),
             detached: Vec::new(),
+            routes: Vec::new(),
+            routes_detached: Vec::new(),
+            shared_session_hosts: Vec::new(),
             trigger_misuse: Vec::new(),
             classes: Vec::new(),
             websockets: None,
@@ -1106,6 +1146,7 @@ impl Worker {
     /// queue the Worker receives from that the list does not name stops the deploy.
     pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
         (self.crons, self.consumers, self.detached, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        (self.routes, self.routes_detached) = (Vec::new(), Vec::new());
         for trigger in triggers {
             match trigger.0 {
                 triggers::Kind::Scheduled(schedule, misplaced) => {
@@ -1120,6 +1161,18 @@ impl Worker {
                         self.trigger_misuse.push(format!("triggers::queue_detached({queue:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
                     }
                     self.detached.push(queue);
+                }
+                triggers::Kind::Fetch(pattern, misplaced) => {
+                    if let Some(setting) = misplaced.first() {
+                        self.trigger_misuse.push(format!("triggers::fetch({pattern:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
+                    }
+                    self.routes.push(pattern);
+                }
+                triggers::Kind::FetchDetached(pattern, misplaced) => {
+                    if let Some(setting) = misplaced.first() {
+                        self.trigger_misuse.push(format!("triggers::fetch_detached({pattern:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
+                    }
+                    self.routes_detached.push(pattern);
                 }
             }
         }
@@ -1193,6 +1246,21 @@ impl Worker {
     /// - With a domain in the list, `workers.dev` is off unless [`Worker::workers_dev`] says `true`.
     pub fn domains<S: Into<String>>(mut self, domains: impl IntoIterator<Item = S>) -> Self {
         self.domains = domains.into_iter().map(Into::into).collect();
+        self
+    }
+    /// For a site with sessions and a route ([`triggers::fetch`]): the hosts of its routes where the session cookie may be
+    /// shared, by name (`["example.com"]`). Hermet's own setting; Cloudflare has none like it.
+    ///
+    /// The cookie (`__Host-hermet-session`, `Path=/`) belongs to the whole host and not to the route's path. By naming a
+    /// host you say that you trust everything that is served there:
+    ///
+    /// - every server behind the host receives the cookie, and its pages can send requests to this site as the visitor;
+    /// - another Hermet site at the host has a cookie of the same name, so a login on one ends the login on the other.
+    ///
+    /// Without it, a site with sessions stops at `hermet check --deploy`, `hermet build` and `hermet deploy`, also when
+    /// the sessions were added long after the route. A host in [`Worker::domains`] is this Worker's alone and is not named.
+    pub fn shared_session_hosts<S: Into<String>>(mut self, hosts: impl IntoIterator<Item = S>) -> Self {
+        self.shared_session_hosts = hosts.into_iter().map(Into::into).collect();
         self
     }
     pub fn workers_dev(mut self, on: bool) -> Self {
@@ -1748,7 +1816,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("{what} ({value:?}) starts or ends with whitespace")));
         }
     }
-    // Custom domains: host names only. A scheme, a path, a port or a `*` would be a route, which is another setting at Cloudflare
+    // Custom domains: host names only. A scheme, a path, a port or a `*` would be a route (`triggers::fetch`)
     for (i, domain) in worker.domains.iter().enumerate() {
         if is_placeholder(domain) {
             return Err(ConfigError::Placeholder(format!("the domain \"{domain}\" is still a placeholder (<…>)")));
@@ -1762,6 +1830,41 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("the domain {domain:?} is listed twice")));
         }
     }
+    // Routes: a host name and a path. The whole host is a custom domain's (`Worker::domains`)
+    for (i, pattern) in worker.routes.iter().enumerate() {
+        if is_placeholder(pattern) {
+            return Err(ConfigError::Placeholder(format!("the route \"{pattern}\" is still a placeholder (<…>)")));
+        }
+        if let Some(problem) = route_problem(pattern) {
+            return Err(ConfigError::Invalid(format!("the route {pattern:?} {problem}")));
+        }
+        if worker.routes[..i].contains(pattern) {
+            return Err(ConfigError::Invalid(format!("the route {pattern:?} is listed twice")));
+        }
+    }
+    for (i, pattern) in worker.routes_detached.iter().enumerate() {
+        if is_placeholder(pattern) {
+            return Err(ConfigError::Placeholder(format!("the route of triggers::fetch_detached(\"{pattern}\") is still a placeholder (<…>)")));
+        }
+        if let Some(problem) = route_problem(pattern) {
+            return Err(ConfigError::Invalid(format!("the route of triggers::fetch_detached({pattern:?}) {problem}")));
+        }
+        if worker.routes_detached[..i].contains(pattern) {
+            return Err(ConfigError::Invalid(format!("triggers::fetch_detached({pattern:?}) is written twice")));
+        }
+        if worker.routes.contains(pattern) {
+            return Err(ConfigError::Invalid(format!("the route {pattern} is both added (triggers::fetch) and removed (triggers::fetch_detached). Keep one of the two")));
+        }
+    }
+    // A host with no route shares nothing: a mistyped name, or a route that is gone
+    for (i, host) in worker.shared_session_hosts.iter().enumerate() {
+        if !worker.routes.iter().any(|r| r.split('/').next() == Some(host.as_str())) {
+            return Err(ConfigError::Invalid(format!("Worker::shared_session_hosts names {host:?}, which is not the host of a route (triggers::fetch). Write the host name of a route alone (\"example.com\"), or take it out")));
+        }
+        if worker.shared_session_hosts[..i].contains(host) {
+            return Err(ConfigError::Invalid(format!("Worker::shared_session_hosts names {host:?} twice")));
+        }
+    }
     // The public origin: https:// and a host name, nothing else. It is written into every page as it is
     if let Some(origin) = &config.public_origin {
         if is_placeholder(origin) {
@@ -1772,10 +1875,13 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 "the public origin {origin:?} is not https:// and a host name. Write the origin alone, in lower case (\"https://shop.example.com\"): no path, no port and no / at the end"
             )));
         };
-        if !worker.domains.is_empty() && !worker.domains.iter().any(|d| d == host) {
+        // The hosts of its routes count beside its domains: the pages under a route are at that host
+        let hosts = || worker.domains.iter().map(String::as_str).chain(worker.routes.iter().filter_map(|r| r.split('/').next()));
+        if hosts().next().is_some() && !hosts().any(|h| h == host) {
+            let (what, listed) = if worker.routes.is_empty() { ("domains", worker.domains.clone()) } else { ("domains and routes", worker.domains.iter().chain(&worker.routes).cloned().collect()) };
             return Err(ConfigError::Invalid(format!(
-                "the public origin {origin:?} is not one of the Worker's domains ({}). The pages would name an address this Worker is not published at",
-                worker.domains.join(", ")
+                "the public origin {origin:?} is not one of the Worker's {what} ({}). The pages would name an address this Worker is not published at",
+                listed.join(", ")
             )));
         }
     }
@@ -1904,6 +2010,24 @@ fn host_name_ok(name: &str) -> bool {
     let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     let last_is_number = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
     name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(label_ok) && !last_is_number
+}
+
+/// Why a pattern is not a route [`triggers::fetch`] takes, in words that follow it; `None` when it is one: a host name
+/// and a path, whose only wildcard is one `*` at the end. Cloudflare refuses any other wildcard and a query string too
+/// (seen on its API, 2026-12-30).
+fn route_problem(pattern: &str) -> Option<&'static str> {
+    const SHAPE: &str = "is not a host name and a path. Write both, the host in lower case (\"example.com/api/*\"): no https://, no port, no * in the host and no ? or #";
+    let Some((host, path)) = pattern.split_once('/') else {
+        return Some(if host_name_ok(pattern) { "has no path. For a whole host, use Worker::domains" } else { SHAPE });
+    };
+    if !host_name_ok(host) || !path.bytes().all(|b| b.is_ascii_graphic() && !b"?#\"<>\\^`{|}".contains(&b)) {
+        return Some(SHAPE);
+    }
+    match path.strip_suffix('*').unwrap_or(path) {
+        rest if rest.contains('*') => Some("has a * that is not at the end of the path, and Cloudflare takes one only there"),
+        "" if !path.is_empty() => Some("is every path of the host. For a whole host, use Worker::domains"),
+        _ => None,
+    }
 }
 
 /// Still the sample placeholder (a spot to replace, such as `<your-name>`). The same test as today's `deploy.placeholder`.
@@ -2087,6 +2211,21 @@ impl Resolved {
         &self.worker.domains
     }
 
+    /// The routes with a path, as written in [`triggers::fetch`].
+    pub fn routes(&self) -> &[String] {
+        &self.worker.routes
+    }
+
+    /// The routes the Worker gives up, as written in [`triggers::fetch_detached`].
+    pub fn routes_detached(&self) -> &[String] {
+        &self.worker.routes_detached
+    }
+
+    /// The hosts that may share the session cookie, as written in [`Worker::shared_session_hosts`].
+    pub fn shared_session_hosts(&self) -> &[String] {
+        &self.worker.shared_session_hosts
+    }
+
     /// The site's public origin (`https://example.com`), as written in [`Config::public_origin`].
     pub fn public_origin(&self) -> Option<&str> {
         self.config.public_origin.as_deref()
@@ -2111,10 +2250,10 @@ impl Resolved {
         self.worker.websockets
     }
 
-    /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain (Wrangler's rule: on when
-    /// there are no routes, and a custom domain is a route).
+    /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain or a route (Wrangler's rule:
+    /// on when there are no routes, and a custom domain is a route).
     pub fn workers_dev(&self) -> bool {
-        self.worker.workers_dev.unwrap_or(self.worker.domains.is_empty())
+        self.worker.workers_dev.unwrap_or(self.worker.domains.is_empty() && self.worker.routes.is_empty())
     }
 
     /// Preview URLs follow `workers_dev` unless set (Wrangler's rule).
@@ -2157,8 +2296,10 @@ impl Resolved {
             top.push(("preview_urls", Json::Bool(on)));
         }
         // Custom domains in Wrangler's shape, as Cloudflare's own conversion of `domains` writes them
-        if !self.worker.domains.is_empty() {
-            top.push(("routes", Json::Arr(self.worker.domains.iter().map(|d| obj(vec![("pattern", text(d)), ("custom_domain", Json::Bool(true))])).collect())));
+        // A route with a path is the pattern alone
+        if !self.worker.domains.is_empty() || !self.worker.routes.is_empty() {
+            let domains = self.worker.domains.iter().map(|d| obj(vec![("pattern", text(d)), ("custom_domain", Json::Bool(true))]));
+            top.push(("routes", Json::Arr(domains.chain(self.worker.routes.iter().map(|r| text(r))).collect())));
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
         top.push(("cache", shared_cache));
@@ -2314,8 +2455,11 @@ impl Resolved {
         };
         // "websockets" likewise: the state the mode wrote, in the words of `WebSockets::as_str`
         let websockets = self.worker.websockets.map(|state| format!(",\"websockets\":{}", json_string(state.as_str()))).unwrap_or_default();
+        // "routes_detached" and "shared_session_hosts" likewise: only when the mode names any. Wrangler has neither
+        let list = |key: &str, items: &[String]| if items.is_empty() { String::new() } else { format!(",\"{key}\":[{}]", items.iter().map(|item| json_string(item)).collect::<Vec<_>>().join(",")) };
+        let routes = format!("{}{}", list("routes_detached", &self.worker.routes_detached), list("shared_session_hosts", &self.worker.shared_session_hosts));
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -3623,6 +3767,82 @@ mod tests {
         let e = eval(&["<your-domain>"]).unwrap_err();
         assert_eq!((e.code(), e.to_string().as_str()), ("deploy.placeholder", "the domain \"<your-domain>\" is still a placeholder (<…>)"));
         assert_eq!(eval(&["a.example.com", "b.example.com", "a.example.com"]).unwrap_err().to_string(), "the domain \"a.example.com\" is listed twice");
+    }
+
+    #[test]
+    fn routes_with_a_path() {
+        thread_local! { static CASE: RefCell<(Option<&'static str>, Vec<&'static str>, Vec<&'static str>)> = const { RefCell::new((None, Vec::new(), Vec::new())) }; }
+        fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
+            let (origin, domains, routes) = CASE.with(|c| c.borrow().clone());
+            let config = base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(domains).triggers(routes.into_iter().map(triggers::fetch)));
+            Ok(match origin {
+                Some(origin) => config.public_origin(origin),
+                None => config,
+            })
+        }
+        let eval = |origin: Option<&'static str>, domains: &[&'static str], routes: &[&'static str]| {
+            CASE.with(|c| *c.borrow_mut() = (origin, domains.to_vec(), routes.to_vec()));
+            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+        };
+        // After the custom domains, as the pattern alone; workers.dev is off with a route, as with a domain
+        let r = eval(None, &["shop.example.com"], &["example.com/api/*", "example.com/hook"]).unwrap();
+        assert!(r.wrangler_json().contains(r#""routes":[{"pattern":"shop.example.com","custom_domain":true},"example.com/api/*","example.com/hook"]"#), "{}", r.wrangler_json());
+        let r = eval(None, &[], &["example.com/api/*"]).unwrap();
+        assert!(r.wrangler_json().contains(r#""routes":["example.com/api/*"]"#) && !r.workers_dev() && !r.preview_urls(), "{}", r.wrangler_json());
+        assert_eq!((r.routes(), r.domains().len()), (&["example.com/api/*".to_string()][..], 0));
+        for ok in ["example.com/", "example.com/api*", "example.com/a/b.c-d_e~f/%E3%81%82/*", "example.com/a//b", "xn--r8jz45g.example.co.jp/api/*"] {
+            assert!(eval(None, &[], &[ok]).is_ok(), "{ok}");
+        }
+        for (bad, said) in [
+            ("example.com", "has no path"),
+            ("example.com/*", "is every path of the host"),
+            ("example.com/a*b/*", "has a * that is not at the end"),
+            ("example.com/**", "has a * that is not at the end"),
+            ("", "is not a host name and a path"),
+            ("/api/*", "is not a host name and a path"),
+            ("https://example.com/api/*", "is not a host name and a path"),
+            ("*.example.com/api/*", "is not a host name and a path"),
+            ("example.com:443/api/*", "is not a host name and a path"),
+            ("Example.com/api/*", "is not a host name and a path"),
+            ("example.com/api?x=1", "is not a host name and a path"),
+            ("example.com/{id}", "is not a host name and a path"),
+            ("example.com/a b", "is not a host name and a path"),
+            ("example.com/日本", "is not a host name and a path"),
+        ] {
+            let e = eval(None, &[], &[bad]).unwrap_err();
+            assert_eq!(e.code(), "config.invalid", "{bad:?}");
+            assert!(e.to_string().starts_with(&format!("the route {bad:?} {said}")), "{e}");
+        }
+        assert_eq!(eval(None, &[], &["<your-domain>/api/*"]).unwrap_err().code(), "deploy.placeholder");
+        assert_eq!(eval(None, &[], &["example.com/a", "example.com/a"]).unwrap_err().to_string(), "the route \"example.com/a\" is listed twice");
+        // The public origin may be a route's host
+        assert!(eval(Some("https://example.com"), &["shop.example.com"], &["example.com/api/*"]).is_ok());
+        let e = eval(Some("https://example.org"), &["shop.example.com"], &["example.com/api/*"]).unwrap_err();
+        assert!(e.to_string().contains("is not one of the Worker's domains and routes (shop.example.com, example.com/api/*)"), "{e}");
+        // Routes given up, and the hosts that may share the session cookie: beside Wrangler's settings, not among them
+        thread_local! { static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) }; }
+        let worker = |of: fn(Worker) -> Worker| {
+            WORKER.with(|w| *w.borrow_mut() = Some(of(Worker::new("w").compatibility_date("2026-11-13"))));
+            evaluate(&Ctx::with_env("default", []), &Site::new(|_| Ok(base().worker(WORKER.with(|w| w.borrow().clone().unwrap())))))
+        };
+        let r = worker(|w| w.triggers([triggers::fetch("example.com/api/*"), triggers::fetch_detached("example.com/old/*")]).shared_session_hosts(["example.com"])).unwrap();
+        assert!(r.to_json().ends_with(",\"routes_detached\":[\"example.com/old/*\"],\"shared_session_hosts\":[\"example.com\"]}") && !r.wrangler_json().contains("old"), "{}", r.to_json());
+        assert!(worker(|w| w.triggers([triggers::fetch_detached("example.com/api/*")])).unwrap().workers_dev(), "no route is left");
+        for (of, said) in [
+            ((|w| w.triggers([triggers::fetch("example.com/a"), triggers::fetch_detached("example.com/a")])) as fn(Worker) -> Worker, "is both added (triggers::fetch) and removed (triggers::fetch_detached)"),
+            (|w| w.triggers([triggers::fetch_detached("example.com/a"), triggers::fetch_detached("example.com/a")]), "is written twice"),
+            (|w| w.triggers([triggers::fetch_detached("example.com")]), "has no path"),
+            (|w| w.shared_session_hosts(["example.com"]), "is not the host of a route"),
+            (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com/a"]), "is not the host of a route"),
+            (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com", "example.com"]), "twice"),
+        ] {
+            let e = worker(of).unwrap_err();
+            assert!(e.code() == "config.invalid" && e.to_string().contains(said), "{e}");
+        }
+        // A queue's setting on a route is said, as on a schedule
+        let misplaced = |_: &Ctx| Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").triggers([triggers::fetch("example.com/api/*").max_retries(3)])));
+        let e = evaluate(&Ctx::with_env("default", []), &Site::new(misplaced)).unwrap_err();
+        assert_eq!(e.to_string(), "triggers::fetch(\"example.com/api/*\") has .max_retries(…), which is a setting of triggers::queue(…)");
     }
 
     #[test]
