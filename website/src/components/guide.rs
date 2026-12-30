@@ -1,5 +1,9 @@
 //! The parts of the getting-started guide (`/guide`, `/guide/{chapter}`): its contents, the links between chapters, and
-//! one template per chapter. A chapter's text is the HTML file itself; none of them takes a value.
+//! one template per chapter. A chapter's text in English is the HTML file itself; none of them takes a value. Its Japanese
+//! is made from that file (`translation.rs`).
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod translation;
 
 use hermet::{Markup, Url};
 

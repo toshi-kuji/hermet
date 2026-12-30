@@ -1,0 +1,29 @@
+About this guide
+このガイドについて
+
+Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.
+対象の読者、前提とする知識、ライブラリの入手元、章を読む順番。
+
+**Who it is for**: people who use Hermet and Cloudflare Workers for the first time.
+**対象の読者**: HermetやCloudflare Workersを初めて使う方。
+
+**What you should know**: the basics of Rust (types, functions, `Result`, how to use Cargo) and the basics of HTML. The places where you write JavaScript are covered in the chapter on parts that run in the browser.
+**前提とする知識**: Rustの基本（型、関数、`Result`、Cargoの使い方）と、HTMLの基本です。JavaScriptを書く場面は、ブラウザで動くパーツの章で説明します。
+
+**Sources**: the README and samples of `toshi-kuji/hermet` (version 0.14.4). For the detailed limits of each feature, see the README in the repository.
+**もとにしたもの**: `toshi-kuji/hermet`のREADMEとサンプル（バージョン0.14.4）です。各機能の細かい制限は、リポジトリのREADME（英語）をご覧ください。
+
+**Version**: Hermet is under active development and the API will change. In this guide, you install the `hermet` command with Cargo from crates.io, the registry for Rust libraries. The library that your site uses is not released there yet (the crates named `hermet` and `hermet-macros` there are placeholders that hold the names and have no code). Your site gets it from the GitHub repository, at the tag of a release. `hermet new` writes this for you.
+**バージョン**: Hermetは活発に開発中で、APIはこれからも変わります。このガイドでは、`hermet`コマンドを、Rustのライブラリの登録サイトであるcrates.ioから、Cargoでインストールします。サイトが使うライブラリは、まだcrates.ioで公開していません（crates.ioにある`hermet`と`hermet-macros`は名前を確保するためのもので、コードは入っていません）。サイトは、GitHubのリポジトリから、リリースのタグを指定してライブラリを取得します。この指定は`hermet new`が書きます。
+
+Reading order
+読む順番
+
+Read "What Hermet is" and "How it works" to understand the steps a site takes to return a response.
+「Hermetとは」と「Hermetの仕組み」を読んで、サイトがレスポンスを返すまでの流れをつかみます。
+
+Work through "What you need" and "Your first site", and run the commands as you go.
+「準備するもの」と「最初のサイトを作る」を、コマンドを実行しながら進めます。
+
+Choose the next chapter by what you want to do next, such as adding pages or adding login. If you find a word you do not know, see the [Glossary](/guide/words).
+その先は、ページを増やす、ログインを付けるなど、次にやりたいことに合わせて章を選んでください。わからない言葉があったら、[用語集](/guide/words)をご覧ください。

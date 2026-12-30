@@ -46,12 +46,7 @@ impl Lang {
     /// The URL a page in this language links to for `path` (written without a language): the page in this language where
     /// there is one, else the English page.
     pub fn link(self, path: &str) -> Url {
-        self.link_if(path, TRANSLATED.contains(&path))
-    }
-
-    /// As [`Lang::link`], for a page that says itself whether it is written in this language (a chapter of the guide).
-    pub fn link_if(self, path: &str, translated: bool) -> Url {
-        if translated { self.at(path) } else { Lang::En.at(path) }
+        if TRANSLATED.contains(&path) { self.at(path) } else { Lang::En.at(path) }
     }
 
     /// The URL of the page at `path` in the other language, if it is written in both.
@@ -60,7 +55,7 @@ impl Lang {
     }
 }
 
-/// The pages that are in Japanese too. The chapters of the guide have a list of their own (`pages::guide::JAPANESE`).
+/// The pages that are in Japanese too. The chapters of the guide are not here: each is in both languages (`pages::guide`).
 /// `tests/languages.cjs` compares the links of the built pages with the files that were written.
 const TRANSLATED: &[&str] = &["/", "/guide", "/faq", "/security", "/book/"];
 
@@ -72,7 +67,7 @@ pub fn app() -> App<Lang> {
         // Each page is in both languages. A new page that is in English only takes .unlocalized(), and is not in TRANSLATED
         .page(Page::at("/", pages::home::load).prerender())
         .page(Page::at("/guide", pages::guide::index).prerender())
-        // The list has each chapter in the languages it is written in
+        // The list has each chapter in each language
         .page(Page::at("/guide/{chapter}", pages::guide::chapter).prerender_each(pages::guide::chapter_paths))
         .page(Page::at("/faq", pages::faq::load).prerender())
         .page(Page::at("/security", pages::security::load).prerender())

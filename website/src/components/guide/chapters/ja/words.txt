@@ -1,0 +1,191 @@
+Glossary
+用語集
+
+The words the guide uses, each with a short definition.
+このガイドで使う用語と、短い説明。
+
+This is a list of the words used in this guide. If you find a word you do not understand while you read, check it here.
+このガイドで使う言葉の一覧です。読んでいてわからない言葉があったら、ここで確認してください。
+
+Glossary of Hermet terms
+Hermetの用語集
+
+Term
+用語
+
+Meaning
+意味
+
+Gate
+Gate
+
+The Worker's public entry point. It receives the requests that reach the Worker, checks login and so on, and then passes them on to the code for pages, forms and so on.
+Workerの公開エントリーポイントです。Workerに届いたリクエストを受け取り、ログインなどを確認してから、ページやフォームなどのコードに渡します。
+
+Shared Renderer
+Shared Renderer
+
+A part of the Worker that only the Gate calls. It renders the shared HTML. When the response cannot come from the cache, the page's code runs here. No outside URL can call it directly.
+Gateだけが呼び出す、Workerの一部です。共有HTMLを描画します。キャッシュからレスポンスを返せないとき、ページのコードはここで動きます。外部のURLから直接呼び出すことはできません。
+
+hermet-patch
+hermet-patch
+
+About 1 KB of JavaScript that runs in the browser. It puts the Server Island HTML that arrives later into the placeholders on the page.
+ブラウザで動く、約1KBのJavaScriptです。あとから届くServer IslandのHTMLを、ページのプレースホルダーに入れます。
+
+SSR
+SSR
+
+Short for server-side rendering. When a request comes in, the server renders the HTML and sends it.
+サーバーサイドレンダリングの略です。リクエストが来たときに、サーバーがHTMLを描画して送ります。
+
+Server Island
+Server Island
+
+A component that shows per-user content. The Gate renders it and sends it in the same response, after the shared HTML.
+ユーザーごとの内容を表示するコンポーネントです。Gateが描画し、同じレスポンスで、共有HTMLのあとに送ります。
+
+Client Island
+Client Island
+
+A component that runs in the browser. You write it as Custom Elements (HTML tags of your own).
+ブラウザで動くコンポーネントです。カスタム要素（独自のHTMLタグ）として書きます。
+
+manifest
+マニフェスト（manifest）
+
+The list of pages, forms and APIs, written in `src/manifest.rs`. It sets how each URL is handled and when it is cached.
+`src/manifest.rs`に書く、ページ、フォーム、APIの一覧です。それぞれのURLをどう処理し、いつキャッシュするかを決めます。
+
+Load
+Load
+
+A function that prepares the data for a page. It receives values from the URL path. Depending on the kind of page, it can also use shared data and the member type.
+ページのデータを用意する関数です。URLのパスの値を受け取ります。ページの種類によっては、共有のデータと会員種別も使えます。
+
+Shared
+Shared
+
+A type for reading data that is the same for all users, such as the product list.
+商品一覧など、すべてのユーザーに同じデータを読むための型です。
+
+PageBody
+PageBody
+
+A type that groups the code that makes a page's content, such as Load and Server Islands.
+LoadやServer Islandなど、ページの内容を作るコードをまとめる型です。
+
+Template
+テンプレート
+
+An HTML file with places like `{name}` where you can put values. `hermet::template!` connects it to a Rust type.
+`{name}`のように、値を入れる場所があるHTMLファイルです。`hermet::template!`でRustの型と結び付けます。
+
+Component
+コンポーネント
+
+HTML other than pages, placed in `src/components/`. There are plain components, Server Islands and Client Islands.
+`src/components/`に置く、ページ以外のHTMLです。ふつうのコンポーネント、Server Island、Client Islandがあります。
+
+Placeholder
+プレースホルダー
+
+A marker in the HTML that shows where a Server Island goes. It is an element with `data-island="name"`. When the Island arrives, the element's content is replaced.
+Server Islandが入る場所を示す、HTMLの目印です。`data-island="name"`が付いた要素で、Islandが届くと、要素の中身が置き換わります。
+
+Workers Cache
+Workers Cache
+
+The cache in each Cloudflare data center. It stores the shared HTML that can be cached.
+Cloudflareの各データセンターにあるキャッシュです。キャッシュできる共有HTMLを保存します。
+
+Shared HTML
+共有HTML
+
+The HTML that is the same for everyone who views the same page. On a statute page, it includes the outer frame, the table of contents and the articles.
+同じページを見るすべての人に共通のHTMLです。法令のページなら、外側の枠、目次、条文が入ります。
+
+Static generation
+プリレンダリング
+
+A way to make HTML files in the build before you deploy, and serve them from Static Assets.
+デプロイ前のビルドでHTMLファイルを作り、Static Assetsから配信する方法です。
+
+HIT / MISS
+HIT / MISS
+
+If the cache has a response that can be reused, it is a HIT. If not, it is a MISS.
+キャッシュに再利用できるレスポンスがあればHIT、なければMISSです。
+
+Static Assets
+Static Assets
+
+The Cloudflare feature that serves public files directly.
+公開ファイルを直接配信する、Cloudflareの機能です。
+
+Worker
+Worker
+
+A program that runs on Cloudflare Workers. In a Hermet site, one Worker defines both the Gate and the Shared Renderer.
+Cloudflare Workersで動くプログラムです。Hermetのサイトでは、1つのWorkerがGateとShared Rendererの両方を定義します。
+
+workers.dev
+workers.dev
+
+The public URL for Workers that Cloudflare provides. If you enable it in a Worker's settings, you can open that Worker at a URL on this domain.
+Cloudflareが用意する、Workers用の公開URLです。Workerの設定で有効にすると、このドメインのURLでそのWorkerを開けます。
+
+D1 / KV / R2
+D1 / KV / R2
+
+Cloudflare's storage services. D1 is for data you work with in SQL. KV is for pairs of a name and a value. R2 is for storing files.
+Cloudflareのストレージサービスです。D1はSQLで扱うデータ、KVは名前と値の組、R2はファイルの保存に使います。
+
+Binding
+バインディング
+
+The name that a Worker uses to reach storage. For example, the name `SESSIONS` connects the Worker to the KV for sessions.
+Workerがストレージなどを使うときの名前です。たとえば`SESSIONS`という名前で、Workerをセッション用のKVにつなぎます。
+
+CSP
+CSP
+
+Short for Content Security Policy. It tells the browser what the page may run, such as which scripts. Hermet creates it automatically.
+Content Security Policyの略です。どのスクリプトを動かしてよいかなど、ページが実行できるものをブラウザに伝えます。Hermetが自動で作ります。
+
+Wrangler
+Wrangler
+
+Cloudflare's official command-line tool. You can create a Hermet site, check it locally and deploy it without Wrangler. You need it, together with Node.js, only when you want to run the site locally with `wrangler dev`.
+Cloudflare公式のコマンドラインツールです。Hermetのサイトの作成、手元での確認、デプロイは、Wranglerなしでできます。`wrangler dev`で手元のサイトを動かしたいときだけ、Node.jsと一緒に必要になります。
+
+workerd
+workerd
+
+The runtime that Cloudflare runs Workers on. It is one executable, and `hermet dev` runs your Worker locally with it alone.
+CloudflareがWorkersを動かしているランタイムです。1つの実行ファイルになっていて、`hermet dev`は、これだけを使ってWorkerを手元で動かします。
+
+worker-build
+worker-build
+
+A tool that turns Rust code into WebAssembly (Wasm) that runs in a Worker.
+Rustのコードを、Workerで動くWebAssembly（Wasm）に変換するツールです。
+
+hermet CLI
+hermet CLI
+
+The `hermet` command that you use in a terminal. With `new`, `check`, `check-public`, `build`, `dev`, `deploy`, `secret put`, `session-key` and `d1 migrate`, it covers everything from creating a site to checking it locally, deploying it and preparing D1 tables.
+ターミナルで使う`hermet`コマンドです。`new`、`check`、`check-public`、`build`、`dev`、`deploy`、`secret put`、`session-key`、`d1 migrate`があり、サイトの作成から、手元での確認、デプロイ、D1のテーブルの準備までできます。
+
+cloudflare.rs
+cloudflare.rs
+
+The configuration file where you set, in Rust, the Worker's name, storage, environment variables, scheduled jobs and so on.
+Workerの名前、ストレージ、環境変数、定期実行のジョブなどを、Rustで設定するファイルです。
+
+mode
+モード（mode）
+
+A set of settings that you can switch to (production, development and so on). You write one function per mode in `cloudflare.rs` and choose one with `--mode <name>`. If you leave it out when you build or deploy, `default` is used.
+切り替えて使える設定のまとまりです（本番、開発など）。`cloudflare.rs`にモードごとの関数を1つずつ書き、`--mode <name>`で選びます。ビルドやデプロイで省くと、`default`が使われます。

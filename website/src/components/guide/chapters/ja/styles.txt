@@ -1,0 +1,323 @@
+Styles (CSS)
+スタイル（CSS）
+
+The CSS written in a component or a page is scoped to that file; site-wide CSS goes in `global.css`. Where CSS goes, what scoped means, which rule wins (the layers), styling a state with an attribute, what a file's CSS can have, and what the build stops.
+コンポーネントやページに書いたCSSは、そのファイルだけに効きます。サイト全体のCSSは`global.css`に書きます。CSSの置き場所、効く範囲の意味、どの規則が優先されるか（レイヤー）、属性を使った状態のスタイル、ファイルのCSSに書けるもの、ビルドが止めるもの。
+
+**The CSS that you write in a component or a page is scoped to that file.** You write a `<style>` in the HTML file, with plain class names, and the build makes those classes apply to that file only. What is scoped is the class names: it is not the isolation of Shadow DOM. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, `src/global.css`.
+**コンポーネントやページに書いたCSSは、そのファイルの中だけで有効です。** HTMLファイルの`<style>`にふつうのクラス名で書けば、ビルドが、そのクラスをそのファイルだけに効くようにします。範囲が限られるのはクラス名で、Shadow DOMのような隔離ではありません。そのための指定を書く必要も、守るべき命名規則もありません。サイト全体のCSSは、`src/global.css`という1つのファイルに書きます。
+
+This chapter covers where CSS goes, what "scoped" means here, which rule wins, how to style a state, and what the build stops.
+この章では、CSSを書く場所、ここでの「有効範囲」の意味、どの規則が優先されるか、状態に合わせたスタイルの付け方、ビルドが止まる場合を説明します。
+
+Where CSS goes
+CSSを書く場所
+
+CSS
+CSS
+
+Where
+書く場所
+
+Class names
+クラス名
+
+For one component or one page
+1つのコンポーネント、または1つのページのもの
+
+A `<style>` in its HTML file
+HTMLファイルの`<style>`
+
+Scoped to the file
+そのファイルの中だけで有効
+
+For the whole site: element rules (`body`, `a`), color variables, a class that two or more files use, `@font-face`
+サイト全体のもの: 要素の規則（`body`、`a`）、色の変数、2つ以上のファイルで使うクラス、`@font-face`
+
+Kept as written
+書いたまま
+
+This example is on the site that `hermet new` makes. The page gets a class of its own (`note`), and uses a class of the whole site (`wide`). The site has a `src/global.css` already, with the look of its first page.
+この例は、`hermet new`で作ったサイトに加えるものです。ページに独自のクラス（`note`）を加え、サイト全体のクラス（`wide`）も使います。サイトには、最初のページの見た目を決める`src/global.css`がすでにあります。
+
+src/pages/home.html (added at the end)
+src/pages/home.html（末尾に追加）
+
+src/global.css (added at the end)
+src/global.css（末尾に追加）
+
+Run `hermet dev` and open the page. Its HTML has this (the rules the site had already are left out here):
+`hermet dev`を実行してページを開くと、HTMLは次のようになっています（もとからサイトにある規則は省いています）。
+
+The page that the browser gets (excerpt)
+ブラウザに届くページ（抜粋）
+
+The build took the `<style>` out of the file, and merged the CSS of every file and `global.css` into one stylesheet, without the spaces and line breaks it does not need. It is in the page where the template has `{hermet:head}`.
+ビルドは、ファイルから`<style>`を取り出し、すべてのファイルのCSSと`global.css`を1つのスタイルシートにまとめて、不要な空白と改行を取り除きました。ページでは、テンプレートに`{hermet:head}`と書いた場所に入ります。
+
+`note` became `note_772446`, in the CSS and in the `class` attribute. `wide` is from `global.css`, so it kept its name.
+`note`は、CSSでも`class`属性でも`note_772446`になりました。`wide`は`global.css`のものなので、名前は変わりません。
+
+`TrustedHtml` keeps the class names in the fragment. For example, if an imported article contains `<p class="wide">`, the `.wide` rule above applies to it too. For the local rule above, the article would have to use the name the build generated (`note_772446`). To avoid accidental matches, give the classes your converter writes a distinct prefix, for example `article-wide` instead of `wide`.
+`TrustedHtml`では、断片の中のクラス名は変わりません。たとえば、取り込んだ記事に`<p class="wide">`があると、上の`.wide`の規則は記事にも効きます。ファイルの中だけで有効な上の規則が記事に効くのは、ビルドが作った名前（`note_772446`）を記事が使った場合だけです。意図せず一致するのを避けるには、変換プログラムが書くクラスに、ほかと重ならない接頭辞を付けてください。たとえば、`wide`ではなく`article-wide`にします。
+
+However many times a component is rendered in a page, its CSS is in the stylesheet once.
+1つのページでコンポーネントを何回描画しても、そのCSSがスタイルシートに入るのは1回だけです。
+
+What "scoped" means here
+ここでの「有効範囲」の意味
+
+A class that a file's own `<style>` defines is a **local class**. The build renames it with a few characters made from the file's path, in the CSS and in every `class` attribute of that file.
+ファイルの`<style>`で定義したクラスを、**ローカルクラス**と呼びます。ビルドは、ファイルのパスから作った数文字を付けて、CSSと、そのファイルのすべての`class`属性で名前を変えます。
+
+Two files can both have `.title` or `.row`. They become two different classes, so the two local classes never collide. (A rule can still match elements that another component renders inside: see below.)
+2つのファイルに、どちらも`.title`や`.row`があってもかまいません。別々のクラスになるので、2つのローカルクラスがぶつかることはありません（ただし、中に描画した別のコンポーネントの要素に規則が効くことはあります。下で説明します）。
+
+This is true for every file with a `<style>`: a page, a plain component, a Client Island, the template of a Server Island, a layout.
+`<style>`のあるファイルなら、ページ、ふつうのコンポーネント、Client Island、Server Islandのテンプレート、レイアウトのどれでも同じです。
+
+The name is made from the path, so it is the same in every build, until you move or rename the file.
+名前はパスから作るので、ファイルを移動したり名前を変えたりしない限り、どのビルドでも同じです。
+
+`global.css` is not scoped. Its classes keep their names and apply everywhere.
+`global.css`のクラスは、名前が変わらず、どこでも有効です。
+
+Every class that a file's CSS names is a local class of that file. A file uses a class of `global.css` in its `class` attributes (`class="note wide"`), and its CSS does not name that class: the rules for `.wide` are in `global.css`.
+ファイルのCSSに書いたクラスは、すべてそのファイルのローカルクラスです。`global.css`のクラスは、`class`属性で使い（`class="note wide"`）、ファイルのCSSには書きません。`.wide`の規則は`global.css`にあります。
+
+What the scope is, exactly, is the class names. Two things follow from that.
+正確に言うと、範囲が限られるのはクラス名です。ここから、次のことが決まります。
+
+**The first part of each selector has a local class.** The first part is what comes before the first space or `>`. `.note b { … }`, `p.note { … }` and `.note[data-kind="warn"] { … }` are accepted. `b { … }`, `p .note { … }` and `[data-kind="warn"] { … }` on its own are not: each could match elements of other files. Element rules go in `global.css`.
+**セレクターの最初の部分には、ローカルクラスが必要です。** 最初の部分とは、最初の空白か`>`の前までのことです。`.note b { … }`、`p.note { … }`、`.note[data-kind="warn"] { … }`は書けます。`b { … }`、`p .note { … }`、単独の`[data-kind="warn"] { … }`は書けません。どれも、ほかのファイルの要素に一致することがあるからです。要素の規則は`global.css`に書きます。
+
+**The element after `+` or `~` has a local class too.** An element inside `.note` is in this file, or in a component this file holds. The element beside `.note` can belong to the template around the component. So `.row + .row { … }` is accepted, and `.note + p { … }` is not.
+**`+`や`~`のあとの要素にも、ローカルクラスが必要です。** `.note`の中にある要素は、このファイルのものか、このファイルに入っているコンポーネントのものです。`.note`の隣の要素は、コンポーネントを囲むテンプレートのものかもしれません。そのため、`.row + .row { … }`は書けて、`.note + p { … }`は書けません。
+
+**A rule can reach inside a component that is rendered inside.** `.card p { … }` in `card.html` also applies to a `<p>` of another component that the card holds. To style only the card's own elements, give them a class (`.card-text`), or select a child with `>`.
+**規則は、中に描画したコンポーネントにも届きます。** `card.html`の`.card p { … }`は、カードに入れた別のコンポーネントの`<p>`にも効きます。カード自身の要素だけに効かせるには、その要素にクラス（`.card-text`）を付けるか、`>`で子要素を選びます。
+
+Which rule wins
+どの規則が優先されるか
+
+The stylesheet has four layers, in this order: `global`, `layout`, `components`, `pages`. When normal declarations (without `!important`) set the same property on the same element, the one in the later layer wins, whatever the selectors are.
+スタイルシートには、`global`、`layout`、`components`、`pages`の順に4つのレイヤーがあります。ふつうの宣言（`!important`のないもの）が、同じ要素の同じプロパティを指定しているときは、セレクターに関係なく、後ろのレイヤーのものが優先されます。
+
+CSS cascade layers
+CSSのカスケードレイヤー
+
+Layer
+レイヤー
+
+Files
+ファイル
+
+A file directly in `src/components/` with a name that starts with `layout` (`layout.html`)
+`src/components/`の直下で、名前が`layout`で始まるファイル（`layout.html`）
+
+Every other file under `src/components/`
+`src/components/`の下の、それ以外のファイル
+
+Files under `src/pages/`
+`src/pages/`の下のファイル
+
+A component's rule wins over `global.css`, and a page's rule wins over a component's. You do not have to make a selector longer to win.
+コンポーネントの規則は`global.css`より、ページの規則はコンポーネントより優先されます。優先させるためにセレクターを長くする必要はありません。
+
+Inside one layer, CSS works as usual: the more specific selector wins, and then the later rule.
+同じレイヤーの中では、ふつうのCSSと同じです。詳細度の高いセレクターが優先され、同じなら後ろの規則が優先されます。
+
+`!important` is allowed only in `global.css`. With layers, `!important` turns the order around: an `!important` rule in `global.css` wins over every component and page. Use it for what must hold everywhere, such as a rule for `[hidden]`.
+`!important`を書けるのは`global.css`だけです。レイヤーがあると、`!important`では順番が逆になります。`global.css`の`!important`の規則は、すべてのコンポーネントとページより優先されます。`[hidden]`の規則のように、どこでも成り立たなければならないものに使ってください。
+
+A state or a kind: use an attribute
+状態や種類には属性を使う
+
+For a state (open, selected) or a kind (new, sold out), put an attribute on the element and select on it.
+状態（開いている、選択中）や種類（新着、売り切れ）は、要素に属性を付け、その属性で選びます。
+
+JavaScript adds and removes the attribute: `menu.toggleAttribute("data-open")`.
+属性は、JavaScriptで付け外しします: `menu.toggleAttribute("data-open")`。
+
+Do not add or remove a class from JavaScript. The build has renamed the class, so the name in your JavaScript would not be the name in the CSS.
+JavaScriptでクラスを付け外ししないでください。ビルドがクラスの名前を変えているので、JavaScriptに書いた名前は、CSSの名前と一致しません。
+
+For the same reason, a local class that no `class` attribute of the file uses stops the build: it is a typo, or a class that was meant to be added from JavaScript.
+同じ理由で、ファイルのどの`class`属性も使っていないローカルクラスがあると、ビルドが止まります。綴りの間違いか、JavaScriptから付けるつもりだったクラスだからです。
+
+The opposite of a state is `:not()`: `.menu:not([data-open]) { display: none; }`.
+状態の逆は、`:not()`で書きます: `.menu:not([data-open]) { display: none; }`。
+
+`aria-*` attributes work the same way (`[aria-expanded="true"]`), and they tell assistive technology the state as well.
+`aria-*`属性も同じように使えます（`[aria-expanded="true"]`）。支援技術にも状態が伝わります。
+
+What a file's CSS can have
+ファイルのCSSに書けるもの
+
+The CSS of a component or a page is a subset of CSS that the build can check and rename.
+コンポーネントやページのCSSに書けるのは、ビルドが検査して名前を変えられる範囲のCSSです。
+
+**Allowed**
+**書けるもの**
+
+A selector whose first part has a local class: `.note`, `p.note`, `.note b`, `.note > b`, `.note.big`
+最初の部分にローカルクラスがあるセレクター: `.note`、`p.note`、`.note b`、`.note > b`、`.note.big`
+
+`+` and `~` before an element with a local class: `.row + .row`, `.field:checked + .label`
+ローカルクラスのある要素の前の`+`と`~`: `.row + .row`、`.field:checked + .label`
+
+Attribute selectors: `[data-kind="new"]`, `[aria-expanded="true"]`
+属性セレクター: `[data-kind="new"]`、`[aria-expanded="true"]`
+
+Pseudo-classes such as `:hover`, `:focus-visible`, `:checked`, `:user-invalid`, `:popover-open`, `:first-child`, `:nth-child(2n+1)`, `:state(open)`
+擬似クラス: `:hover`、`:focus-visible`、`:checked`、`:user-invalid`、`:popover-open`、`:first-child`、`:nth-child(2n+1)`、`:state(open)`など
+
+`:not(…)` and `:has(…)`: `.menu:not([data-open])`, `.row:not(:first-child)`, `.card:has(> img)`
+`:not(…)`と`:has(…)`: `.menu:not([data-open])`、`.row:not(:first-child)`、`.card:has(> img)`
+
+`:is(…)` and `:where(…)`: `.card:is(.big, .small)`, `.card :is(h2, h3)`, `.row:where([data-open], :hover)`
+`:is(…)`と`:where(…)`: `.card:is(.big, .small)`、`.card :is(h2, h3)`、`.row:where([data-open], :hover)`
+
+A condition on the page, such as a theme: `html.dark .card`, `:where(html.dark, body.dark) .card`
+テーマなど、ページの条件: `html.dark .card`、`:where(html.dark, body.dark) .card`
+
+Pseudo-elements such as `::before`, `::after`, `::placeholder`, `::file-selector-button`, `::part(name)`, `::highlight(name)`
+擬似要素: `::before`、`::after`、`::placeholder`、`::file-selector-button`、`::part(name)`、`::highlight(name)`など
+
+`@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`
+`@media`、`@supports`、`@container`、`@starting-style`、`@keyframes`
+
+`url("…")` for an image in `static/`: `background: url("img/pattern.png")`
+`static/`の画像を指定する`url("…")`: `background: url("img/pattern.png")`
+
+**Not allowed (the build stops)**
+**書けないもの（ビルドが止まります）**
+
+A selector whose first part has no local class: `p`, `*`, `p .note`, `[data-kind="warn"]`
+最初の部分にローカルクラスがないセレクター: `p`、`*`、`p .note`、`[data-kind="warn"]`
+
+An attribute selector on `class`: `[class~="x"]`
+`class`を選ぶ属性セレクター: `[class~="x"]`
+
+ID selectors (`#main`)
+IDセレクター（`#main`）
+
+`+` or `~` before an element without a local class: `.note + p`
+ローカルクラスのない要素の前の`+`と`~`: `.note + p`
+
+Other at-rules (`@font-face`, `@property`): write them in `global.css`. They are for the whole site
+そのほかのアットルール（`@font-face`、`@property`）: サイト全体のものなので、`global.css`に書きます
+
+CSS nesting, `!important`
+CSSのネスト、`!important`
+
+`url(…)` for anything but an image in `static/`: another site, `data:`, a path that starts with `/`, a URL without quotes
+`static/`の画像以外を指定する`url(…)`: 別のサイト、`data:`、`/`で始まるパス、引用符のないURL
+
+**Also**
+**細かい規則**
+
+The rules inside `@media`, `@supports`, `@container` and `@starting-style` are read as the rules outside them: the same selectors, and the local classes are renamed. A component can change with the size of its container: `@container (min-width: 30em) { .card b { … } }`.
+`@media`、`@supports`、`@container`、`@starting-style`の中の規則も、外の規則と同じように扱われます。書けるセレクターは同じで、ローカルクラスの名前も変わります。コンポーネントは、コンテナの大きさに合わせて変えられます: `@container (min-width: 30em) { .card b { … } }`。
+
+`@supports` tests a property (`@supports (display: grid)`), not a selector: a class inside `selector(…)` would not be renamed.
+`@supports`で調べられるのは、セレクターではなくプロパティです（`@supports (display: grid)`）。`selector(…)`の中のクラスは、名前が変わらないからです。
+
+`@starting-style` has rules inside it. The form inside a rule is nesting.
+`@starting-style`は、中に規則を書く形で使います。規則の中に書く形は、ネストにあたります。
+
+`:not()` and `:has()` only narrow what a rule matches, so they do not count as the local class of the first part: `:not(.note)` on its own is refused. A class inside them is a local class. Inside `:not()` write one part without a space or `>`; neither takes another `:not()` or `:has()` inside. `:has()` can start with `>`, `+` or `~` (`.field:has(+ .error)`).
+`:not()`と`:has()`は、規則が一致する範囲を狭めるだけなので、最初の部分のローカルクラスには数えません。単独の`:not(.note)`は書けません。この中のクラスは、ローカルクラスです。`:not()`の中には、空白や`>`のない1つの部分だけを書きます。どちらの中にも、別の`:not()`や`:has()`は書けません。`:has()`は、`>`、`+`、`~`で始められます（`.field:has(+ .error)`）。
+
+`:is()` and `:where()` on a part of the file work the same way: they only narrow, a class inside is a local class, and each alternative is one part without a space or `>`, and without a pseudo-element (write `.card:is(.big)::before`). They do not go inside `:not()`, `:has()` or each other.
+ファイルの要素に付ける`:is()`と`:where()`も同じです。範囲を狭めるだけで、中のクラスはローカルクラスです。それぞれの候補は、空白や`>`のない1つの部分で、擬似要素も含められません（`.card:is(.big)::before`と書いてください）。`:not()`、`:has()`の中や、お互いの中には書けません。
+
+**A condition on the page.** A rule can start with `html`, `body` or `:root`, with classes and attributes: `html.dark .card { … }`, `body[data-wide] > .card { … }`. Several at once go in one `:is()` or `:where()`: `:where(html.dark, body.dark) .card { … }`. This is how a component's styles for a dark theme stay in the component.
+**ページの条件。** 規則は、クラスや属性の付いた`html`、`body`、`:root`で始められます: `html.dark .card { … }`、`body[data-wide] > .card { … }`。複数の条件は、1つの`:is()`か`:where()`にまとめます: `:where(html.dark, body.dark) .card { … }`。こうすると、ダークテーマ用のスタイルも、コンポーネントの中に書いておけます。
+
+The classes there are the page's (`dark` is set on `<html>`), so they are not renamed. One name cannot be both the page's and the file's own: `html.dark .card` beside `.dark { … }` stops the build.
+ここに書くクラスはページのもの（`dark`は`<html>`に付きます）なので、名前は変わりません。1つの名前を、ページとファイルの両方のクラスにすることはできません。`html.dark .card`と`.dark { … }`が両方あると、ビルドが止まります。
+
+The part after the condition is the rule's first part and needs a local class: `html.dark p` is refused.
+条件のあとの部分が、規則の最初の部分になるので、ローカルクラスが必要です。`html.dark p`は書けません。
+
+Any other element in the condition is refused (`main .card`, `:where(main) .card`): for an element inside the page, a file's CSS starts from its own class. A pseudo-class there is refused too (`html:hover`).
+条件に、ほかの要素は書けません（`main .card`、`:where(main) .card`）。ページの中の要素については、ファイルのCSSは自分のクラスから始めます。条件に擬似クラスを付けることもできません（`html:hover`）。
+
+In a file that is a whole document, such as the layout, a class that the file puts on its own `<html>` or `<body>` is the file's own class: with `<html class="shell">`, `html.shell .card` starts from a local class, and `shell` is renamed like any other.
+レイアウトのように文書全体のファイルでは、そのファイルが`<html>`や`<body>`に付けたクラスは、ファイル自身のクラスです。`<html class="shell">`があれば、`html.shell .card`はローカルクラスで始まる規則になり、`shell`の名前も、ほかのクラスと同じように変わります。
+
+A pseudo-class or pseudo-element that the build does not know stops the build, so a typo (`:hovr`) is found. A browser would drop the whole rule without a word.
+ビルドが知らない擬似クラスや擬似要素があるとビルドが止まるので、綴りの間違い（`:hovr`）が見つかります。ブラウザなら、何も言わずに規則全体を捨てるところです。
+
+An `@keyframes` name is not renamed, so it is unique in the site. Two files with `@keyframes spin` stop the build. A container name (`@container card (…)`) is not renamed either.
+`@keyframes`の名前は変わらないので、サイトの中で重ならないようにします。2つのファイルに`@keyframes spin`があると、ビルドが止まります。コンテナの名前（`@container card (…)`）も変わりません。
+
+A local class cannot have the name of a class in `global.css`. Rename one of them, or take the rule out of the file if you meant the class of `global.css`.
+ローカルクラスには、`global.css`にあるクラスと同じ名前を付けられません。どちらかの名前を変えるか、`global.css`のクラスを使うつもりだったなら、ファイルから規則を取り除いてください。
+
+Quote the `class` attribute (`class="note"`). The build does not rename an unquoted one, so it stops.
+`class`属性は引用符で囲んでください（`class="note"`）。引用符のないものは名前を変えられないので、ビルドが止まります。
+
+`global.css` is not checked this way: it can have any selector and any other at-rule (`@font-face`, `@property`). `@import`, `@charset` and `@namespace` are allowed nowhere. A `url(…)` in `global.css` is a file in `static/` too: a font inside `@font-face`, an image anywhere else.
+`global.css`には、この検査はありません。どのセレクターも、ほかのアットルール（`@font-face`、`@property`）も書けます。`@import`、`@charset`、`@namespace`は、どこにも書けません。`global.css`の`url(…)`も、`static/`のファイルです。`@font-face`の中ではフォント、それ以外では画像を指定します。
+
+Mistakes the build stops
+ビルドが止まる間違い
+
+`hermet check` finds all of these without compiling the site. The messages below are for a file `src/pages/home.html`.
+`hermet check`は、サイトをコンパイルせずに、これをすべて見つけます。下のメッセージは、`src/pages/home.html`というファイルの場合です。
+
+CSS build errors
+CSSのビルドエラー
+
+Mistake
+間違い
+
+Message
+メッセージ
+
+A selector whose first part has no local class (`p { … }`)
+最初の部分にローカルクラスがないセレクター（`p { … }`）
+
+A class in the CSS that no `class` attribute of the file uses
+ファイルのどの`class`属性も使っていない、CSSのクラス
+
+A local class with the name of a class in `global.css`
+`global.css`のクラスと同じ名前のローカルクラス
+
+`!important` in a file's CSS
+ファイルのCSSに書いた`!important`
+
+`+` or `~` before an element without a local class (`.note + p`)
+ローカルクラスのない要素の前の`+`か`~`（`.note + p`）
+
+CSS nesting
+CSSのネスト
+
+`@font-face` in a file's CSS
+ファイルのCSSに書いた`@font-face`
+
+An image in `url(…)` that is not in `static/`
+`static/`にない画像を指定した`url(…)`
+
+A `url(…)` of another site
+別のサイトの`url(…)`
+
+Other settings and cases
+そのほかの設定と場合
+
+**The stylesheet as one file, or split per template.** By default the stylesheet is a `<style>` in every page. On a site with many pages generated at build time, write `css = "external"` under `[package.metadata.hermet]` in `Cargo.toml`: the stylesheet becomes one file, `/assets/site.<hash>.css`, and every page links to it. For sites with large per-page or per-component CSS, opt-in `css = "split"` keeps `global.css` and all `@keyframes` in `/assets/site.<hash>.css` and splits each template's scoped rules into its own file linked only on pages that use its classes (trading extra render-blocking requests and cross-page fetches for smaller per-page CSS). See [Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css) in the README.
+**スタイルシートを1つのファイルにする、またはテンプレートごとに分ける。** 既定では、スタイルシートは、すべてのページに`<style>`として入ります。ビルド時に生成するページが多いサイトでは、`Cargo.toml`の`[package.metadata.hermet]`の下に`css = "external"`と書くと、スタイルシートは`/assets/site.<hash>.css`という1つのファイルになり、すべてのページがそれにリンクします。ページごと、コンポーネントごとのCSSが大きいサイトでは、`css = "split"`を選べます。`global.css`とすべての`@keyframes`は`/assets/site.<hash>.css`に入り、各テンプレートの規則は別々のファイルになって、そのクラスを使うページだけがリンクします（ページごとのCSSが小さくなる代わりに、描画を待たせるリクエストと、ページを移ったときの取得が増えます）。READMEの[Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css)（英語）をご覧ください。
+
+**Fonts.** `@font-face` goes in `global.css`, and the font files in `static/`. See [Static files](/guide/static).
+**フォント。** `@font-face`は`global.css`に、フォントのファイルは`static/`に置きます。[静的ファイル](/guide/static)をご覧ください。
+
+**Images in CSS.** Put the image in `static/` and name it by its path from there, in quotes: `url("img/pattern.png")` for `static/img/pattern.png`. The build checks that the file is there and writes its served path (`/static/img/pattern.<hash>.png`). It works in a file's CSS and in `global.css`. An image of another site and `data:` are refused: the site's CSP allows images of the same site only.
+**CSSの画像。** 画像を`static/`に置き、そこからのパスを引用符で囲んで指定します。`static/img/pattern.png`なら`url("img/pattern.png")`です。ビルドは、ファイルがあることを確認し、配信用のパス（`/static/img/pattern.<hash>.png`）に書き換えます。ファイルのCSSでも`global.css`でも使えます。別のサイトの画像と`data:`は使えません。サイトのCSPが、同じサイトの画像だけを許可しているからです。
+
+**A Client Island with Shadow DOM.** A `<style>` inside `<template shadowrootmode="open">` is left as it is: the browser already keeps those styles inside the shadow root, and the styles of the page do not reach in. See [Components that run in the browser](/guide/client).
+**Shadow DOMを使うClient Island。** `<template shadowrootmode="open">`の中の`<style>`は、そのまま残ります。そのスタイルは、ブラウザがもともとshadow rootの中だけに効かせていて、ページのスタイルも中には届きません。[ブラウザで動くパーツ](/guide/client)をご覧ください。
+
+**A Client Island without Shadow DOM.** Its `<style>` is scoped as in any other file. An element that its JavaScript creates has no local class, so select it from the Island's own class: `.toc a { … }`.
+**Shadow DOMを使わないClient Island。** `<style>`は、ほかのファイルと同じく、そのファイルの中だけで有効です。JavaScriptが作った要素にはローカルクラスがないので、Island自身のクラスから選びます: `.toc a { … }`。

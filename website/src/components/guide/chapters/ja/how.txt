@@ -1,0 +1,152 @@
+How it works
+Hermetの仕組み
+
+The path of one request, step by step: the Gate, the Shared Renderer and its cache, and how a Server Island is added to the cached page.
+1つのリクエストの流れを順に説明します。Gate、Shared Rendererとそのキャッシュ、キャッシュされたページにServer Islandを加える仕組み。
+
+Take the product page from [What Hermet is](/guide/what). It shows the product name and price, and the number of items in your cart. When your browser opens it, three things happen.
+[Hermetとは](/guide/what)で見た商品ページを使います。商品名と価格、カートに入っている商品の数が表示されるページです。ブラウザで開くと、次の3つのことが起こります。
+
+The browser asks for the page.
+ブラウザがページをリクエストします。
+
+The part that is the same for everyone (the product name and price) is prepared. If it was saved earlier, the saved copy is reused.
+誰が見ても同じ部分（商品名と価格）を用意します。前に保存したものがあれば、それを再利用します。
+
+Your cart count is added to it.
+そこに、あなたのカートの商品数を加えます。
+
+The steps below are the same flow in more detail, with the name of each part that does the work.
+次の手順は、同じ流れを、それぞれの仕事をする部分の名前と一緒に詳しく書いたものです。
+
+The request for the page goes to the Worker's entrypoint called the **Gate**. The Gate checks the login state and whether the user may view the page. When it needs the shared HTML, it uses the URL path (for example `/products/mug`) to ask the **Shared Renderer** for it.
+ページへのリクエストは、Workerの**Gate**というエントリーポイントに届きます。Gateは、ログイン状態と、そのユーザーがページを見てよいかを確認します。共有HTMLが必要なときは、URLのパス（たとえば`/products/mug`）を使って**Shared Renderer**に依頼します。
+
+If Cloudflare's **Workers Cache** has a response that can be reused, that response goes back to the Gate (a cache hit). If caching is enabled for the page but there is no saved response yet, the Shared Renderer runs the page's code, and the HTML with the layout and the body together is stored in the cache.
+Cloudflareの**Workers Cache**に再利用できるレスポンスがあれば、それがGateに返ります（キャッシュヒット）。ページのキャッシュが有効でも、保存されたレスポンスがまだなければ、Shared Rendererがページのコードを実行し、レイアウトと本文を合わせたHTMLがキャッシュに保存されます。
+
+On a page with registered Server Islands, the Gate starts rendering the per-user parts (here, the cart count) while the shared HTML is being prepared.
+Server Islandが登録されているページでは、共有HTMLを用意している間に、Gateがユーザーごとの部分（ここではカートの商品数）の描画を始めます。
+
+The Gate sends the shared HTML, and then the HTML of each finished Server Island, in the same response. In the browser, Hermet's JavaScript shows each part in its place.
+Gateは、まず共有HTMLを送り、続けて、できあがったServer IslandのHTMLを順に、同じレスポンスで送ります。ブラウザでは、HermetのJavaScriptが、それぞれのパーツを決まった場所に表示します。
+
+Requests for images, JavaScript and other files in the public directory do not go through this flow. Cloudflare's **Static Assets** returns the file directly, and the Worker does not run.
+公開ディレクトリにある画像やJavaScriptなどのファイルへのリクエストは、この流れを通りません。Cloudflareの**Static Assets**がファイルを直接返し、Workerは動きません。
+
+This is the flow for a page that has caching enabled and a Server Island.
+これは、キャッシュが有効で、Server Islandがあるページの流れです。
+
+__The Gate and the Shared Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.__
+__GateとShared Rendererは、1つのWorkerの2つのエントリーポイントです。外からアクセスできるのはGateだけです。__
+
+The Gate is the Worker's public entrypoint, which receives requests from browsers. The Shared Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.
+Gateは、ブラウザからのリクエストを受け取る、Workerの公開エントリーポイントです。Shared Rendererを呼び出すのはGateだけで、キャッシュに使えるレスポンスがないときに共有HTMLを描画します。Shared Rendererに直接届く公開URLはありません。
+
+In the Worker's configuration, the cache is off for the Gate (`exports.default`), which receives public requests, and on for the Shared Renderer (`exports.SharedRenderer`), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (`main`) and, when needed, the location of the public directory.
+Workerの設定では、公開リクエストを受け取るGate（`exports.default`）のキャッシュは無効、共有レスポンスを返すShared Renderer（`exports.SharedRenderer`）のキャッシュは有効です。この設定はHermetが生成します。Workerの起点になるファイルの場所（`main`）と、必要なときは公開ディレクトリの場所も生成します。
+
+A Server Island that finishes early still waits until the shared HTML has been sent. If the Shared Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Shared Renderer's response as it is.
+早く終わったServer Islandも、共有HTMLを送り終わるまで待ちます。Shared Rendererが404など200以外を返したときは、GateはServer IslandのHTMLを送らず、Shared Rendererのレスポンスをそのまま返します。
+
+Where each part of Hermet runs
+Hermetの各部分が動く場所
+
+Hermet's work is split into four parts, by when and where each one runs. Server Islands and Client Islands are what your site adds: the Gate renders the first, and the browser runs the second.
+Hermetの仕事は、いつ、どこで動くかによって4つの部分に分かれています。Server IslandとClient Islandは、サイトが加えるものです。前者はGateが描画し、後者はブラウザが動かします。
+
+Part
+部分
+
+Where and when it runs
+動く場所とタイミング
+
+What it does
+すること
+
+Builder (`hermet build`)
+ビルダー（`hermet build`）
+
+At build time, before you deploy (locally or in CI)
+デプロイ前のビルド時（手元かCI）
+
+Checks the HTML, CSS, JavaScript and configuration, collects the CSS, extracts the Client Island JavaScript, and builds the CSP. Static generation also happens here.
+HTML、CSS、JavaScript、設定を検査し、CSSをまとめ、Client IslandのJavaScriptを取り出し、CSPを組み立てます。プリレンダリングもここで行います。
+
+Gate
+Gate
+
+In the Worker, on every request handled by the Worker (cache off)
+Workerの中。Workerが処理するすべてのリクエストで動く（キャッシュは無効）
+
+Checks login and who may view the page; handles redirects, forms, APIs, webhooks and APIs for programs; calls the Shared Renderer; renders and sends Server Islands.
+ログインと、ページを見てよい人かどうかを確認します。リダイレクト、フォーム、API、Webhook、プログラム向けのAPIを処理します。Shared Rendererを呼び出し、Server Islandを描画して送ります。
+
+Shared Renderer
+Shared Renderer
+
+In the Worker, behind Workers Cache. Does not run on a cache hit
+Workerの中で、Workers Cacheの後ろ。キャッシュヒットのときは動かない
+
+Renders the shared HTML. Also checks that the Server Island placeholders match the registrations and that `{hermet:head}` is present. If not, it returns 500 and stores nothing. Purges the cache when the Gate asks.
+共有HTMLを描画します。Server Islandのプレースホルダーが登録と一致しているか、`{hermet:head}`があるかも確認し、問題があれば500を返して何も保存しません。Gateから依頼されたときは、キャッシュをパージします。
+
+Patcher (`hermet-patch`)
+パッチャー（`hermet-patch`）
+
+In the user's browser
+ユーザーのブラウザ
+
+Puts the Server Island HTML that arrives later into its placeholder on the page (`data-island`).
+あとから届くServer IslandのHTMLを、ページのプレースホルダー（`data-island`）に入れます。
+
+This table compares the Gate and the Shared Renderer.
+次の表は、GateとShared Rendererを比べたものです。
+
+Gate and Shared Renderer comparison
+GateとShared Rendererの比較
+
+Aspect
+項目
+
+How it is called
+呼び出され方
+
+Receives requests from browsers (except files that Static Assets returns directly)
+ブラウザからのリクエストを受け取る（Static Assetsが直接返すファイルを除く）
+
+Called only by the Gate. No public URL reaches it directly.
+呼び出すのはGateだけです。直接届く公開URLはありません。
+
+Cache
+キャッシュ
+
+Not used (runs every time)
+使わない（毎回動く）
+
+Used (on a cache hit, its code does not run)
+使う（キャッシュヒットのとき、コードは動かない）
+
+What it receives
+受け取るもの
+
+Cookies, the session, the URL query string, form and API input, and so on
+Cookie、セッション、URLのクエリ文字列、フォームやAPIの入力など
+
+Only the URL path. When a page has separate HTML for each member type, it also receives the name of that member type.
+URLのパスだけです。会員種別ごとに別のHTMLを持つページでは、その会員種別の名前も受け取ります。
+
+The session and cookies never reach the Shared Renderer. This makes it hard for personal data to get into the HTML in the shared cache.
+セッションとCookieがShared Rendererに届くことはありません。そのため、個人のデータが共有キャッシュのHTMLに入りにくくなっています。
+
+__Why a small piece of JavaScript puts Server Islands in place__
+__Server Islandを小さなJavaScriptで入れる理由__
+
+The Gate sends the shared HTML first, and the Server Island HTML after it. `hermet-patch`, about 1 KB of JavaScript, moves the HTML that arrives later into its placeholder. `{hermet:head}` writes it directly into `<head>` (the CSP allows it by its hash).
+Gateは、共有HTMLを先に送り、そのあとでServer IslandのHTMLを送ります。あとから届いたHTMLをプレースホルダーに移すのが、約1KBのJavaScriptである`hermet-patch`です。`{hermet:head}`が、これを`<head>`に直接書き込みます（CSPでは、ハッシュで許可しています）。
+
+There are ways without JavaScript, but each one has its own problem. If the Gate embeds each Island at its placeholder, in page order, before it sends the page, a slow Island makes the rest of the page after it wait too. If the Islands go in through `<slot>` elements of Shadow DOM, the whole page sits inside a Shadow DOM. Then site-wide CSS, links within the page (`#id`) and other features do not work as you expect.
+JavaScriptを使わない方法もありますが、どれにも別の問題があります。Gateがページを送る前に、各Islandをページの順にプレースホルダーへ埋め込むと、遅いIslandがあれば、ページのそれより後ろの部分もすべて待たされます。Shadow DOMの`<slot>`要素を使ってIslandを入れると、ページ全体がShadow DOMの中に入ります。すると、サイト共通のCSSやページ内リンク（`#id`）などが期待どおりに働きません。
+
+`hermet new` creates `src/lib.rs`, which defines both the Gate and the Shared Renderer. `src/manifest.rs` declares what happens for each URL, and both entrypoints pass its `app` to Hermet. `hermet::cached_app!` builds it once in a running copy of the Worker and gives the same one to the requests that follow.
+`hermet new`は、GateとShared Rendererの両方を定義する`src/lib.rs`を作ります。URLごとの動作は`src/manifest.rs`で宣言し、どちらのエントリーポイントも、その`app`をHermetに渡します。`hermet::cached_app!`は、動いているWorkerのコピーの中で一度だけ`app`を組み立て、続くリクエストにも同じものを使います。

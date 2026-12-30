@@ -1,0 +1,68 @@
+Design philosophy
+設計の考え方
+
+Why we designed Hermet this way and the questions we ask ourselves when considering a change.
+Hermetをこのように設計した理由と、変更を検討するときに自分たちに問いかけること。
+
+Two people open the same product page. They see the same description and price, but each sees a different cart. How much of the page can we safely reuse?
+2人が同じ商品ページを開いています。見えている説明と価格は同じですが、カートの中身はそれぞれ違います。このページのどこまでを、安全に再利用できるでしょうか。
+
+Code that is easy to follow
+追いやすいコード
+
+When we open a site for the first time, we want to see which pages it caches and for how long. That's why we put the caching choice next to the route, even when a default would save a few words.
+初めて開いたサイトでは、どのページをどれくらいの時間キャッシュするのかを知りたくなります。だから、既定値にすれば数語減らせる場合でも、キャッシュの指定はルートの隣に書くようにしました。
+
+Whether a person or an AI agent wrote the code, we'd like the next person who reads it to be able to follow the data from the request to the page.
+コードを書いたのが人でもAIエージェントでも、次に読む人が、リクエストからページまでのデータの流れを追えるようにしたいと考えています。
+
+Shared pages and personal content
+共有するページと個人の内容
+
+We wanted to make it harder to put someone's cart in a shared cache by mistake. The code that renders the [shared page](/guide/what) never receives the visitor's session. A [Server Island](/guide/server) uses the session to render the cart separately. Both arrive in the [same response](/guide/how).
+誰かのカートを、うっかり共有キャッシュに入れてしまうことを起こりにくくしたいと考えました。[共有するページ](/guide/what)を描画するコードは、訪問者のセッションを受け取りません。カートは、[Server Island](/guide/server)がセッションを使って別に描画します。どちらも[同じレスポンス](/guide/how)で届きます。
+
+That separation is one of the [security measures](/security) built into Hermet. The site still decides which data is safe to share.
+この分離は、Hermetに組み込まれた[セキュリティ対策](/security)の1つです。どのデータを共有しても安全かは、これまでどおりサイトが決めます。
+
+Finding mistakes early
+間違いを早く見つける
+
+When we rename a heading on a Markdown page, it's easy to miss a link to it on another page. We [check those links at build time](https://github.com/toshi-kuji/hermet#mistakes-the-build-catches) so we can fix them while the edit is fresh in our minds.
+Markdownのページの見出しを変えると、別のページからその見出しへのリンクを見落としがちです。変更の内容をまだよく覚えているうちに直せるように、[こうしたリンクはビルド時に確認](https://github.com/toshi-kuji/hermet#mistakes-the-build-catches)（英語）します。
+
+Building on the web
+Webの仕組みの上に作る
+
+We use ordinary [HTML forms](/guide/forms) for actions like adding a product to a cart. The server saves the change and the browser follows a redirect. With the [cart on the server](/guide/state), we have one copy to keep up to date.
+商品をカートに入れるような操作には、ふつうの[HTMLフォーム](/guide/forms)を使います。サーバーが変更を保存し、ブラウザはリダイレクトに従います。[カートをサーバーに置く](/guide/state)と、最新に保つべきものは1つだけになります。
+
+For interactions like opening a cart preview, we can add a little JavaScript in a [Client Island](/guide/client).
+カートのプレビューを開くような操作には、[Client Island](/guide/client)で少しだけJavaScriptを加えられます。
+
+Keeping small sites small
+小さなサイトは小さなままに
+
+A site with a single contact form may never need a cart or a second language. When we add a feature, we look at what it adds to a site that leaves it off, from extra setup to the size of the Worker.
+お問い合わせフォームが1つあるだけのサイトなら、カートも2つ目の言語も、ずっと必要ないかもしれません。機能を足すときは、その機能を使わないサイトに何が増えるかを、余分な設定からWorkerのサイズまで確認します。
+
+Questions we keep in mind
+心に留めている問い
+
+When we consider a change to Hermet, we try to ask ourselves a few questions.
+Hermetの変更を考えるとき、私たちは次のことを自分に問いかけるようにしています。
+
+Would the code make sense to someone new to Hermet?
+Hermetを初めて使う人にも、わかるコードだろうか。
+
+Does each part have access only to what it needs?
+それぞれの部分は、必要なものだけにアクセスできるだろうか。
+
+Could a mistake be caught earlier?
+間違いを、もっと早く見つけられないだろうか。
+
+What does this cost a site that doesn't use it?
+使わないサイトには、どんな負担がかかるだろうか。
+
+Is the added complexity worth the benefit?
+増える複雑さに見合う良さがあるだろうか。

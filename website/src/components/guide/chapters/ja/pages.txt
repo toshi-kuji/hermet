@@ -1,0 +1,593 @@
+Writing pages
+ページを作る
+
+Add a page: the template, its Rust type and its Load function, the route in the manifest, where files go, choosing the cache, shared data, template rules and layouts.
+ページの加え方。テンプレート、そのRustの型とLoad関数、マニフェストのルート、ファイルの置き場所、キャッシュの選び方、共有のデータ、テンプレートの規則、レイアウト。
+
+As in your first site, you write how the page looks in HTML and the data you pass to it in Rust. To add a page, follow these steps.
+最初のサイトと同じように、ページの見た目はHTMLに、ページに渡すデータはRustに書きます。ページを加えるには、次の手順で進めます。
+
+Create an HTML template and a Rust type with the fields that you pass to it.
+HTMLテンプレートと、テンプレートに渡すフィールドを持つRustの型を作ります。
+
+Write a function that prepares the values to show. This guide calls this function **Load**.
+表示する値を用意する関数を書きます。このガイドでは、この関数を**Load**と呼びます。
+
+Include the new page's Rust file from `src/pages/mod.rs`, and register the URL and the page in `src/manifest.rs`. This pairing of a URL and what handles it is called a **route**.
+新しいページのRustのファイルを`src/pages/mod.rs`から取り込み、URLとページを`src/manifest.rs`に登録します。URLと、それを処理するものの組を**ルート**と呼びます。
+
+A page whose HTML takes no value, such as an about page, needs only the first step, without the type: see [A page made of an HTML file alone](#html-page).
+サイトの紹介ページのように、HTMLに値を入れないページなら、必要なのは最初の手順だけで、型も要りません。[HTMLファイルだけで作るページ](#html-page)をご覧ください。
+
+Where files go
+ファイルの置き場所
+
+The folder that you put a file in gives the file its role. File names are plain, such as `product.rs` and `product.html` (names in lowercase letters and `_` are recommended).
+ファイルの役割は、置いたフォルダーで決まります。ファイル名は、`product.rs`や`product.html`のような単純な名前にします（英小文字と`_`を使った名前をおすすめします）。
+
+Page and component folders
+ページとコンポーネントのフォルダー
+
+Folder
+フォルダー
+
+What goes there
+置くもの
+
+Pages and their parts. Pair `product.rs` (the type and Load) with `product.html`.
+ページと、そのパーツ。`product.rs`（型とLoad）と`product.html`を組にします。
+
+<script>
+<script>
+
+Not allowed
+書けません
+
+Everything else. Put the shared layout (`layout.html`), components that you embed in pages, Server Islands and Client Islands here.
+それ以外のすべて。共通のレイアウト（`layout.html`）、ページに埋め込むコンポーネント、Server Island、Client Islandを置きます。
+
+At most one per file
+1ファイルに1つまで
+
+If you put HTML outside these two folders, the build stops and tells you where HTML goes.
+この2つのフォルダーの外にHTMLを置くと、ビルドが止まり、HTMLを置く場所が表示されます。
+
+**The file name does not decide whether a component shows per-user data (a Server Island).** A component is a Server Island when a page's or a layout's template wires it in `islands { … }` ([Server Islands](/guide/server)). Only the function wired there receives the session (who is viewing). Every other component goes into the HTML of whatever calls it. When a page's Load calls it, it becomes part of the shared HTML. When a Server Island's function calls it, it becomes part of that Island's fragment. You can use the same component from both.
+**ユーザーごとのデータを表示するコンポーネント（Server Island）かどうかは、ファイル名では決まりません。** ページやレイアウトのテンプレートが`islands { … }`で結び付けたコンポーネントが、Server Islandになります（[Server Island](/guide/server)）。セッション（誰が見ているか）を受け取るのは、そこで結び付けた関数だけです。それ以外のコンポーネントは、呼び出した側のHTMLに入ります。ページのLoadが呼び出せば共有HTMLの一部になり、Server Islandの関数が呼び出せばそのIslandの断片の一部になります。同じコンポーネントを両方から使えます。
+
+Everything that you put in `src/components/` is a component. Components come in three kinds, by role.
+`src/components/`に置くものは、すべてコンポーネントです。役割によって3種類あります。
+
+How to write a plain component and put it into a page is the next chapter, [Writing a component](/guide/components).
+ふつうのコンポーネントの書き方と、ページへの入れ方は、次の章の[コンポーネントを作る](/guide/components)で説明します。
+
+A part that only this page uses
+1つのページだけで使うパーツ
+
+A small piece of HTML, such as one row of a list or a message shown only on an error, is also a template of its own ([Template rules](#template-rules)). When only one page uses it, **put its HTML in a folder named after the page, and write its type in the page's `.rs`**.
+一覧の1行や、エラーのときだけ表示するメッセージのような小さなHTMLも、独立したテンプレートです（[テンプレートの規則](#template-rules)）。使うページが1つだけなら、**HTMLはページと同じ名前のフォルダーに置き、型はページの`.rs`に書きます**。
+
+src/pages/article.rs (excerpt)
+src/pages/article.rs（抜粋）
+
+**A part's type goes in the `.rs` of its owner. Only a shared part, which has no single owner, goes in `mod.rs`.** Here the owner is the page.
+**パーツの型は、持ち主の`.rs`に書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。** ここでの持ち主はページです。
+
+Why not `src/pages/mod.rs`? In the page's `.rs` the type stays private (no `pub`), so the compiler keeps another page from using it; it is beside the Load that fills it; and deleting the page deletes its parts with it.
+なぜ`src/pages/mod.rs`ではないのでしょうか。ページの`.rs`に書けば、型は非公開（`pub`なし）のままなので、別のページから使えないことをコンパイラが保証します。型に値を入れるLoadの隣にも置けます。ページを消せば、パーツも一緒に消えます。
+
+Why under `src/pages/`, and not in `src/components/`? Two reasons. `src/components/` then holds only what is shared, so the two are easy to tell apart. And a page and a component may have the same name (a `cart` page, and a `cart` component that shows the count): with both under `src/components/`, the parts of the two would be in one folder, `components/cart/`.
+なぜ`src/components/`ではなく`src/pages/`の下なのでしょうか。理由は2つあります。まず、`src/components/`には共有するものだけが入るので、2つを見分けやすくなります。次に、ページとコンポーネントは同じ名前になることがあります（`cart`ページと、商品数を表示する`cart`コンポーネントなど）。両方を`src/components/`の下に置くと、2つのパーツが`components/cart/`という同じフォルダーに入ってしまいます。
+
+The part gets no `.rs` of its own. `hermet::template!` works in any `.rs` of the site, so the build does not check this. Hermet recommends it for what the list of files then says: a `.rs` beside an HTML file means work of its own (reading data, a function that a template wires), and an HTML file alone means a part that only fills values. You see which is which without opening them.
+このパーツには、専用の`.rs`を作りません。`hermet::template!`はサイトのどの`.rs`でも使えるので、ビルドではこの点を確認しません。それでもこの書き方をすすめるのは、ファイルの一覧から意味が読み取れるようになるからです。HTMLファイルの隣に`.rs`があれば、独自の仕事（データの読み取りや、テンプレートが結び付ける関数）があるパーツです。HTMLファイルだけなら、値を入れるだけのパーツです。ファイルを開かなくても、どちらなのかがわかります。
+
+Looking directly inside `pages/` then shows the pages of the site, and nothing else.
+こうしておくと、`pages/`の直下に見えるのは、サイトのページだけになります。
+
+A file under `src/pages/` cannot have a `<script>`. A part that needs one is a Client Island, and goes in `src/components/`.
+`src/pages/`の下のファイルには、`<script>`を書けません。`<script>`が必要なパーツはClient Islandなので、`src/components/`に置きます。
+
+When a second page needs the part, move it to `src/components/`: that is the next chapter, [Writing a component](/guide/components).
+2つ目のページでもそのパーツが必要になったら、`src/components/`に移します。これは次の章の[コンポーネントを作る](/guide/components)で説明します。
+
+The other kinds of parts come in their own chapters: a part that several pages use ([Writing a component](/guide/components)), a part per user ([Showing per-user content](/guide/server)), and a part that runs in the browser ([Components that run in the browser](/guide/client)). [The kinds of parts, side by side](/guide/parts) puts them in one table.
+ほかの種類のパーツは、それぞれの章で説明します。複数のページで使うパーツ（[コンポーネントを作る](/guide/components)）、ユーザーごとのパーツ（[ユーザーごとの内容を表示する](/guide/server)）、ブラウザで動くパーツ（[ブラウザで動くパーツ](/guide/client)）です。[パーツの種類を比べる](/guide/parts)では、1つの表にまとめています。
+
+Three layers
+3つの層
+
+Three layers of a page
+ページの3つの層
+
+Where
+場所
+
+What you write
+書くこと
+
+The site's list of URLs (`src/manifest.rs`)
+サイトのURLの一覧（`src/manifest.rs`）
+
+You state what each URL returns, who may view it, and how long it is cached.
+それぞれのURLが何を返し、誰が見てよく、どれくらいキャッシュするかを書きます。
+
+Pages and handlers (functions that handle requests)
+ページとハンドラー（リクエストを処理する関数）
+
+They prepare the data that a page shows, and handle form submissions.
+ページに表示するデータを用意し、フォームの送信を処理します。
+
+Middleware (only for sites that need it)
+ミドルウェア（必要なサイトだけ）
+
+It blocks a request, or redirects it to another URL, before the request reaches a page. You can also use it to add headers to the response.
+リクエストがページに届く前に、止めたり、別のURLにリダイレクトしたりします。レスポンスにヘッダーを加えることもできます。
+
+The shape of a page
+ページの形
+
+Take a product page as an example. For the URL `/products/42`, Load takes out `42`, finds the product, and passes its name and price to the template. In this excerpt, `catalog` finds the product and `cart` shows the cart. Both are components that your site provides.
+商品ページを例にします。URLが`/products/42`なら、Loadは`42`を取り出して商品を探し、名前と価格をテンプレートに渡します。この抜粋では、`catalog`が商品を探し、`cart`がカートを表示します。どちらもサイト側で用意するコンポーネントです。
+
+`product.html` is a whole HTML document with `<head>` (with `{hermet:head}` inside) and `<body>`. A `load` that returns a whole document can go to `Page::at` as it is. Server Islands are written in the template's `islands { … }`, so they come with the view. In the manifest, write only the route, who may view the page, and how long it is cached.
+`product.html`は、`<head>`（中に`{hermet:head}`があります）と`<body>`を持つ、HTML文書の全体です。文書全体を返す`load`は、そのまま`Page::at`に渡せます。Server Islandはテンプレートの`islands { … }`に書いてあるので、ビューに付いてきます。マニフェストには、ルート、ページを見てよい人、キャッシュする時間だけを書きます。
+
+If the template is a fragment with only the main content (meant to go into the site's shared layout), make it a document on the page side with `.layout(layout)` (the samples' `framed(…)` does this). `layout` must be a function that returns a whole document. `.layout` wires both the Islands of the page's template and the Islands of the layout's template ([the law article example](#layout-example)). Compilation stops if you pass a fragment's `PageBody` to `Page::at` as it is, return a fragment from `.map()`, or return rendered `Markup` from Load.
+テンプレートが本文だけの断片（サイト共通のレイアウトに入れるもの）なら、ページの側で`.layout(layout)`を付けて文書にします（サンプルの`framed(…)`がこれをしています）。`layout`は、文書全体を返す関数でなければなりません。`.layout`は、ページのテンプレートのIslandと、レイアウトのテンプレートのIslandの両方を結び付けます（[法令の条文ページの例](#layout-example)）。断片の`PageBody`をそのまま`Page::at`に渡したり、`.map()`から断片を返したり、描画済みの`Markup`をLoadから返したりすると、コンパイルが止まります。
+
+A part of the path in curly braces, such as `{id}`, can be read in Load with `ctx.params().require("id")?`. If the name differs from the one in the manifest, the result is an error, not a 404, and the log shows the name that was asked for and the names that the route has. For a value that may or may not be there, use `ctx.params().get("id")`.
+`{id}`のように波かっこで書いたパスの部分は、Loadの中で`ctx.params().require("id")?`で読み取れます。名前がマニフェストと違うと、404ではなくエラーになり、ログに、読み取ろうとした名前と、ルートにある名前が出ます。あるかどうかわからない値には、`ctx.params().get("id")`を使います。
+
+If Load returns `Ok(None)`, the response is a 404.
+Loadが`Ok(None)`を返すと、レスポンスは404になります。
+
+**A page's Load does not receive the query string (`?q=…`).** The shared HTML is the same whatever the query is. To change the content by a value, put the value in the path, such as `/search/{q}`, call an API from a Client Island, or pass the query names that you declared to a Server Island ([Receiving the query](/guide/server#island-query)).
+**ページのLoadは、クエリ文字列（`?q=…`）を受け取りません。** 共有HTMLは、クエリが何であっても同じです。値によって内容を変えるには、`/search/{q}`のようにパスに値を入れるか、Client IslandからAPIを呼び出すか、宣言した名前のクエリをServer Islandに渡します（[クエリを受け取る](/guide/server#island-query)）。
+
+When several routes match one path, the path is compared from the left, and the route whose fixed text comes first wins (`/docs/search` wins over `/docs/{slug}`). The order in the manifest does not matter.
+1つのパスに複数のルートが当てはまるときは、パスを左から比べ、固定の文字列が先に現れるルートが優先されます（`/docs/search`は`/docs/{slug}`より優先）。マニフェストに書いた順番は関係ありません。
+
+The context that Load takes
+Loadが受け取るコンテキスト
+
+Load takes one value, a **context** (`use hermet::context;`). The type of the context says what kind of page it is, and the editor completes `ctx.` to what that page may read.
+Loadは、**コンテキスト**（`use hermet::context;`）という値を1つ受け取ります。コンテキストの型が、どの種類のページかを表します。エディターで`ctx.`と入力すると、そのページで読めるものが補完されます。
+
+The contexts of a page's Load
+ページのLoadのコンテキスト
+
+Context
+コンテキスト
+
+The page
+ページ
+
+Methods
+メソッド
+
+The same for everyone
+誰が見ても同じ
+
+The same for everyone, from what is in the Worker alone
+誰が見ても同じで、Workerの中にあるものだけから作る
+
+Once per member type
+会員種別ごとに1つ
+
+Once per member type, from what is in the Worker alone
+会員種別ごとに1つで、Workerの中にあるものだけから作る
+
+"Bundled" means what is built into the Worker. Such a page reads no store at a request. A page that reads `Shared` cannot be kept until the next deploy (`.until_deploy()`). A page per member type cannot be made at build time (`.prerender()`), because the Gate has to see the member type of each request. The table below shows which cache each context can choose.
+「Bundled」は、Workerに組み込まれたもの、という意味です。このページは、リクエストのときにストレージを読みません。`Shared`を読むページは、次のデプロイまで保存する設定（`.until_deploy()`）にできません。会員種別ごとのページは、Gateがリクエストごとに会員種別を確認する必要があるので、ビルド時には作れません（`.prerender()`）。それぞれのコンテキストでどのキャッシュを選べるかは、下の表のとおりです。
+
+A method that the page cannot use does not exist on its context, and compilation stops. For example, `shared()` on `context::BundledPage`, or `member()` on `context::Page`. No context has the session, a cookie or the query: what is per visitor goes in a Server Island.
+ページで使えないメソッドは、コンテキストに存在せず、使おうとするとコンパイルが止まります。たとえば、`context::BundledPage`の`shared()`や、`context::Page`の`member()`です。どのコンテキストにも、セッション、Cookie、クエリはありません。訪問者ごとのものは、Server Islandに入れます。
+
+A page per member type (`context::MemberPage` and `context::BundledMemberPage`) needs `.only_for(…)` in the manifest.
+会員種別ごとのページ（`context::MemberPage`と`context::BundledMemberPage`）には、マニフェストで`.only_for(…)`が必要です。
+
+A page that needs none of these is written without an argument: `async fn load() -> Result<View>`. Pass it to `Page::at`. It is a bundled page, and can choose every cache in the table below.
+どれも必要ないページは、引数なしで書きます: `async fn load() -> Result<View>`。これを`Page::at`に渡します。Bundledのページとして扱われ、下の表のどのキャッシュも選べます。
+
+The caches each context can choose
+コンテキストごとに選べるキャッシュ
+
+.cache(…)
+.cache(…)
+
+Yes
+はい
+
+.until_deploy()
+.until_deploy()
+
+No
+いいえ
+
+.prerender()
+.prerender()
+
+A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)` works with all four. A `PageBody` takes the same contexts: `PageBody::new` takes `context::Page`, `PageBody::bundled` takes `context::BundledPage`, `PageBody::per_member` takes `context::MemberPage`, and `PageBody::per_member_bundled` takes `context::BundledMemberPage`.
+サイトのレイアウトに入れるページも、同じようにコンテキストを受け取ります。`Page::at(pattern, load).layout(layout)`は、4つのどれでも使えます。`PageBody`も同じコンテキストを受け取ります。`PageBody::new`は`context::Page`、`PageBody::bundled`は`context::BundledPage`、`PageBody::per_member`は`context::MemberPage`、`PageBody::per_member_bundled`は`context::BundledMemberPage`です。
+
+A page written as a closure
+クロージャで書くページ
+
+A short page can be a closure in the manifest. Write the kind of page on the path, as the first argument of `Page::at`. The kind says what `ctx` is, so you write no type for it.
+短いページは、マニフェストの中にクロージャで書けます。ページの種類は、`Page::at`の最初の引数で、パスに付けて書きます。この種類で`ctx`が何かが決まるので、型を書く必要はありません。
+
+The kinds of page on a path
+パスに付けるページの種類
+
+On the path
+パスの書き方
+
+ctx
+ctx
+
+What the page may read and which caches it can choose are the same as for a function that takes that context.
+ページで読めるものと、選べるキャッシュは、そのコンテキストを受け取る関数と同じです。
+
+`per_member(…)` says that the HTML is made once per member type. Who may open the page is `.only_for(…)`, as for every page.
+`per_member(…)`は、会員種別ごとにHTMLを1回ずつ作ることを表します。誰がページを開けるかは、ほかのページと同じく`.only_for(…)`で決めます。
+
+A named function goes with the path alone, as above: `Page::at("/products/{id}", product::load)`. Its argument says the kind.
+名前のある関数には、上で見たように、パスだけを付けます: `Page::at("/products/{id}", product::load)`。種類は、関数の引数でわかります。
+
+If the compiler says `type annotations needed` at `|ctx|`, the kind is missing on the path.
+`|ctx|`の場所でコンパイラが`type annotations needed`と表示したら、パスにページの種類が付いていません。
+
+`site.routes()` gives the same four kinds for the whole site. With it, adding [languages](/guide/languages) requires no changes to closure parameter types. Pages are available in every declared language by default. Use `.only_in(…)` or `.unlocalized()` to control language availability per route.
+`site.routes()`を使うと、同じ4つの種類をサイト全体に付けられます。こう書いておけば、[言語](/guide/languages)を加えるときに、クロージャの引数の型を変える必要がありません。ページは、既定では、宣言したすべての言語で配信されます。ルートごとに言語を決めるには、`.only_in(…)`か`.unlocalized()`を使います。
+
+__Three ways to write a page__
+__ページの3つの書き方__
+
+**A whole document**: you can pass the `load` function to `Page::at` as it is (for example, `.page(Page::at("/about", about::load).until_deploy())`). If the page has a Server Island, write it in the template's `islands { … }`, and it comes along (the shape of the product page above). `load` takes one context, or nothing ([The context that Load takes](#load-context)). It returns `Result<View>` or `Result<Option<View>>`, where `None` is a 404.
+**文書全体**: `load`関数を、そのまま`Page::at`に渡せます（例: `.page(Page::at("/about", about::load).until_deploy())`）。ページにServer Islandがあれば、テンプレートの`islands { … }`に書くと、一緒に付いてきます（上の商品ページの形）。`load`は、コンテキストを1つ受け取るか、何も受け取りません（[Loadが受け取るコンテキスト](#load-context)）。戻り値は`Result<View>`か`Result<Option<View>>`で、`None`は404になります。
+
+**A fragment with only the main content**: put it in the shared layout on the page side with `.layout(layout)` (the shape of both pages of your first site; the samples' `framed(…)`). The Islands of both the page and the layout are wired. If you pass the fragment to `Page::at` as it is, compilation stops.
+**本文だけの断片**: ページの側で`.layout(layout)`を付けて、共通のレイアウトに入れます（最初のサイトのページの形。サンプルの`framed(…)`）。ページとレイアウト、両方のIslandが結び付けられます。断片をそのまま`Page::at`に渡すと、コンパイルが止まります。
+
+**Load returns a plain struct (data that is not a template)**: in `PageBody::new(load).map(f)`, `f` turns it into a whole-document template. The Islands that are wired are those of the document template that `f` returns.
+**Loadがふつうの構造体（テンプレートではないデータ）を返す**: `PageBody::new(load).map(f)`の`f`が、それを文書全体のテンプレートに変えます。結び付けられるのは、`f`が返す文書のテンプレートのIslandです。
+
+Choosing the cache
+キャッシュを選ぶ
+
+For a page whose HTML is made when it is requested, state on the route how long an old response may be reused. For a page that uses static generation, write `.prerender()` instead (or `.prerender_each(paths)` for a path with a `{…}`: see [Static files and static generation](/guide/static)).
+リクエストされたときにHTMLを作るページでは、古いレスポンスをどれくらい再利用してよいかを、ルートに書きます。プリレンダリングするページには、代わりに`.prerender()`と書きます（パスに`{…}`があれば`.prerender_each(paths)`。[静的ファイルとプリレンダリング](/guide/static)をご覧ください）。
+
+Cache settings
+キャッシュの設定
+
+Setting
+設定
+
+When to use it
+使う場面
+
+A page that can keep the same content until the next deploy. You can choose it for a page whose Load cannot read shared data (`Shared`): one that takes `context::BundledPage` or `context::BundledMemberPage`, or no argument.
+次のデプロイまで同じ内容でよいページ。共有のデータ（`Shared`）を読めないLoadのページで選べます。`context::BundledPage`か`context::BundledMemberPage`を受け取るもの、または引数のないものです。
+
+A page that may show older content for a set time. For example, `Ttl(300)` is 5 minutes. TTL is how long a cached copy may be reused.
+決めた時間、古い内容を表示してもよいページ。たとえば`Ttl(300)`は5分です。TTLは、キャッシュしたコピーを再利用してよい時間です。
+
+The same, for a page that a deploy should not make again when the deploy did not change it. See [Keeping a page across deploys](#keep-across-deploys).
+同じ設定で、さらに、ページを変えていないデプロイでは作り直したくないページ。[デプロイをまたいでページを保存する](#keep-across-deploys)をご覧ください。
+
+A page whose shared HTML is made again on every request.
+リクエストのたびに共有HTMLを作り直すページ。
+
+A deploy starts from an empty cache. A new version of the Worker does not reuse the HTML that the version before cached, and this is true for every setting in the table except a page that chose `.keep_across_deploys(version)`. So a page with `Cache::Ttl` is also made again at its first request after a deploy, even if its time has not passed, and a change to a template shows at once.
+デプロイすると、キャッシュは空の状態から始まります。新しい版のWorkerは、前の版がキャッシュしたHTMLを再利用しません。`.keep_across_deploys(version)`を選んだページを除いて、表のどの設定でも同じです。そのため、`Cache::Ttl`のページも、時間が過ぎていなくても、デプロイ後の最初のリクエストで作り直されます。テンプレートの変更はすぐに反映されます。
+
+Even with `.until_deploy()`, the HTML is made in each data center when the first request arrives there. So that every data center has the same content, made from the data at deploy time, a page that uses `Shared` to read data that can change after the deploy cannot use this setting.
+`.until_deploy()`でも、HTMLは、各データセンターに最初のリクエストが届いたときに作られます。どのデータセンターでも、デプロイ時点のデータから作った同じ内容になるように、デプロイ後に変わりうるデータを`Shared`で読むページでは、この設定を使えません。
+
+Keeping a page across deploys
+デプロイをまたいでページを保存する
+
+A site with many pages made from data (articles, statutes, a catalog) makes each of them again after every deploy, in every data center, even when the deploy did not change them (for example, a fix to a form's handler). Such a page can keep its cached HTML across deploys. Write `.keep_across_deploys(version)` after `.cache(Cache::Ttl(seconds))`.
+データから多くのページ（記事、法令、カタログなど）を作るサイトは、デプロイのたびに、すべてのデータセンターでそれぞれのページを作り直します。フォームのハンドラーの修正のように、ページを変えていないデプロイでも同じです。このようなページは、キャッシュしたHTMLをデプロイをまたいで保存できます。`.cache(Cache::Ttl(seconds))`のあとに、`.keep_across_deploys(version)`と書きます。
+
+**The number is the page's version.** If you use the same value, the HTML that the deploy before made can still be served. For a change after which you do not want the older HTML to be shown any longer, raise it to a new value.
+**この数は、ページのバージョンです。** 同じ値のままなら、前のデプロイが作ったHTMLが、引き続き配信されることがあります。変更のあと、古いHTMLをもう表示したくないときは、新しい値に上げます。
+
+The HTML that was cached before a deploy is used after it when all of these are true:
+デプロイ前にキャッシュされたHTMLが、デプロイ後も使われるのは、次のすべてを満たすときです。
+
+**The page chose it.** Nothing changes for a page that did not.
+**ページがこの設定を選んでいる。** 選んでいないページでは、何も変わりません。
+
+**The new build is the same in what the page's HTML depends on.** These are the files that the site serves (`static/`, `public/`, and the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet (its release number, not a commit). The build makes one value from them for the whole site. So a deploy that changes a `<style>`, the JS of a Client Island, a file in `static/` or a template makes the page again, even when the page does not use the file that changed.
+**新しいビルドで、ページのHTMLのもとになるものが同じ。** サイトが配信するファイル（`static/`、`public/`、`/assets/`にあるJSとCSS）、Content-Security-Policy、テンプレート（`src/`の下のすべてのHTMLファイル）、公開オリジン、Hermetのバージョン（コミットではなく、リリースの番号）です。ビルドは、これらからサイト全体で1つの値を作ります。そのため、`<style>`、Client IslandのJS、`static/`のファイル、テンプレートのどれかを変えたデプロイでは、変えたファイルを使っていないページも作り直されます。
+
+**The page's version is the same.** This is the number that you pass. The build does not see what your Rust does, so this part is yours: see the table below.
+**ページのバージョンが同じ。** 自分で渡す数です。Rustのコードが何をするかは、ビルドにはわかりません。この部分は自分で管理します。下の表をご覧ください。
+
+**The page's seconds are the same** (`Cache::Ttl` and `not_found_ttl`). After a deploy that changes one hour to five minutes, the HTML that was cached under the hour is not used.
+**ページの秒数が同じ**（`Cache::Ttl`と`not_found_ttl`）。1時間を5分に変えるデプロイのあとでは、1時間の設定でキャッシュされたHTMLは使われません。
+
+**The page's Server Islands have the same names.** The cached HTML has the placeholders of the Islands, and the build that answers fills them. So the HTML is used only by a build that has placeholders of the same names, in the page and in its layout. After a deploy that changes the names (you add, remove or rename an Island, or you put the page in a layout whose Islands have other names), the page is made again. You do not raise the version for this. Hermet compares the names only. If you move the page to another layout that the site already had, and the Islands have the same names, the cached HTML is still used, and visitors see the older layout until the seconds pass. Raise the version for this change: see the table below.
+**ページのServer Islandの名前が同じ。** キャッシュされたHTMLにはIslandのプレースホルダーがあり、応答するビルドがそこに中身を入れます。そのため、このHTMLを使うのは、ページとレイアウトに同じ名前のプレースホルダーがあるビルドだけです。名前が変わるデプロイ（Islandの追加、削除、名前の変更や、Islandの名前が違うレイアウトへの変更）のあとでは、ページは作り直されます。このためにバージョンを上げる必要はありません。Hermetが比べるのは名前だけです。サイトに前からあった別のレイアウトにページを移し、Islandの名前が同じなら、キャッシュされたHTMLが引き続き使われ、秒数が過ぎるまで、訪問者には古いレイアウトが表示されます。この変更ではバージョンを上げてください。下の表をご覧ください。
+
+**The seconds have not passed, and nothing purged the page.** `Purge` removes the cached HTML, whichever deploy made it.
+**秒数が過ぎていなくて、パージもされていない。** `Purge`は、どのデプロイが作ったかに関係なく、キャッシュされたHTMLを消します。
+
+Page version changes across deploys
+デプロイごとのページのバージョンの扱い
+
+The deploy changes
+デプロイで変えるもの
+
+The page's version
+ページのバージョン
+
+The Rust that makes the page (`load`, the view, a function that they call), so that its HTML changes
+ページを作るRust（`load`、ビュー、そこから呼び出す関数）で、HTMLが変わるもの
+
+Raise it
+上げる
+
+The layout that the page is in, when the names of the Server Islands stay the same (also for a page without Server Islands)
+ページが入っているレイアウトで、Server Islandの名前が同じままのとき（Server Islandがないページも同じ）
+
+Where the page's data comes from (another table, another database)
+ページのデータの読み取り元（別のテーブル、別のデータベース）
+
+A dependency whose output is in the HTML (a Markdown converter)
+出力がHTMLに入るライブラリ（Markdownの変換など）
+
+The page's tags (`.tags`) or its canonical URL (`.canonical`): the older HTML carries the older ones
+ページのタグ（`.tags`）や正規URL（`.canonical`）。古いHTMLには古いものが入っています
+
+Hermet itself at another commit under the same release number (a site that names Hermet by a path, a branch or a commit, not at a tag)
+リリースの番号が同じまま、別のコミットにしたHermet（タグではなく、パス、ブランチ、コミットでHermetを指定しているサイト）
+
+A form's handler, an API, a scheduled job, another page
+フォームのハンドラー、API、定期実行のジョブ、別のページ
+
+Leave it
+そのまま
+
+A Server Island of the page (its Rust, the data that it reads)
+ページのServer Island（そのRustと、読み取るデータ）
+
+Leave it: the Islands are not kept
+そのまま。Islandは保存されません
+
+A template, the CSS, the JS of a Client Island, a file in `static/` or `public/`, the public origin, the release of Hermet (another release number)
+テンプレート、CSS、Client IslandのJS、`static/`や`public/`のファイル、公開オリジン、Hermetのリリース（リリースの番号が違うもの）
+
+Leave it: Hermet sees these
+そのまま。Hermetが見分けます
+
+The names of the page's Server Islands (an Island added, removed or renamed, or a layout whose Islands have other names)
+ページのServer Islandの名前（Islandの追加、削除、名前の変更や、Islandの名前が違うレイアウト）
+
+**This setting does not make the TTL longer.** The seconds count from the time when the page was made, and a deploy does not extend them or shorten them. What the setting removes is the deploy as a second reason for cached HTML to end. For example, with a TTL of one month and deploys in weeks 1, 2 and 5, the HTML made on day 0 is used through the first two deploys and ends after one month. The HTML that is made then is used through the third deploy. So the seconds are, as before, how old a page may be when it is shown. To show changed data at once, purge the page, as you do without this setting.
+**この設定で、TTLが長くなることはありません。** 秒数はページを作った時点から数え、デプロイで延びたり縮んだりしません。この設定でなくなるのは、キャッシュしたHTMLが終わる2つ目の理由だったデプロイです。たとえば、TTLが1か月で、1週目、2週目、5週目にデプロイする場合、0日目に作ったHTMLは、最初の2回のデプロイのあとも使われ、1か月で終わります。そこで作られたHTMLは、3回目のデプロイのあとも使われます。つまり秒数は、これまでと同じく、表示するときにどれくらい古くてよいかを表します。変わったデータをすぐに表示するには、この設定がないときと同じように、ページをパージします。
+
+**Which pages can choose it.** A public page that is cached with `.cache(Cache::Ttl(seconds))`. The page can have Server Islands, in the page or in its layout. If the manifest has this setting on a page with `only_for` or `cloudflare_access`, with `.until_deploy()` or `Cache::None`, or on a page generated at build time, the Worker stops when it starts and gives the reason. For a site that uses static generation, the build stops too.
+**選べるページ。** `.cache(Cache::Ttl(seconds))`でキャッシュする、公開ページです。ページやレイアウトに、Server Islandがあってもかまいません。`only_for`や`cloudflare_access`のあるページ、`.until_deploy()`や`Cache::None`のページ、ビルド時に生成するページにこの設定があると、Workerは起動時に止まり、理由を示します。プリレンダリングを使うサイトでは、ビルドも止まります。
+
+**The Server Islands of a kept page are never kept.** The cache has the shared HTML of the page only: the HTML that is the same for everyone, with the placeholders of the Islands and without their content. The Islands run at each request, in the build that answers, with the visitor's session, as on any other page. So a change to an Island shows at the deploy, and no data of a visitor enters the cache. The content that a placeholder has before its Island arrives, and that stays when the Island returns `Ok(None)`, is part of the shared HTML. It is the same for everyone, and it can be from an earlier deploy.
+**保存したページのServer Islandが保存されることはありません。** キャッシュに入るのは、ページの共有HTMLだけです。誰が見ても同じHTMLで、Islandのプレースホルダーはありますが、中身はありません。Islandは、ほかのページと同じように、リクエストのたびに、応答するビルドで、訪問者のセッションを使って動きます。そのため、Islandの変更はデプロイですぐに反映され、訪問者のデータがキャッシュに入ることはありません。Islandが届く前にプレースホルダーに入っている内容は、Islandが`Ok(None)`を返すとそのまま残ります。これは共有HTMLの一部なので、誰が見ても同じで、前のデプロイのものであることもあります。
+
+The `load` and the templates of a kept page run in the new build only when the page is made again. So do not choose this setting for a page that must change at the deploy itself.
+保存したページの`load`とテンプレートが新しいビルドで動くのは、ページが作り直されるときだけです。デプロイと同時に変わらなければならないページには、この設定を選ばないでください。
+
+**If you do not raise the version** for such a change, there is no error, and the HTML that is already cached can be used until its original end. The seconds count from the time when each page was made, not from the deploy. There are two ways to put it right. If you raise the version and deploy again, the page moves to a new cache key. `Purge` removes the HTML that is cached now.
+このような変更で**バージョンを上げなかった場合**は、エラーにはならず、すでにキャッシュされたHTMLが、もとの期限まで使われることがあります。秒数は、デプロイからではなく、それぞれのページを作った時点から数えます。直す方法は2つあります。バージョンを上げてデプロイし直すと、ページは新しいキャッシュキーに移ります。`Purge`は、今キャッシュされているHTMLを消します。
+
+Reading data that everyone shares (Shared), and typed names
+共有のデータを読む（Shared）と、型の付いた名前
+
+Cloudflare has **D1**, which handles data with SQL, **KV**, which stores pairs of names and values, and **R2**, which stores files. To use them from a Worker, give each one that you connect to a name in `cloudflare.rs`. Such a named connection is called a **binding**.
+Cloudflareには、SQLでデータを扱う**D1**、名前と値の組を保存する**KV**、ファイルを保存する**R2**があります。Workerから使うには、つなぐものそれぞれに、`cloudflare.rs`で名前を付けます。この名前付きの接続を**バインディング**と呼びます。
+
+`Shared` is the way in for a page's Load to read shared data. The build makes a Rust constant for each binding, which holds the binding's name and kind (`hermet::D1`, `hermet::Kv`, `hermet::R2`). In `src/lib.rs`, put `pub mod bindings { hermet::bindings!(); }`. Then you can pass the constants as they are to the manifest, to queries and to R2 files.
+`Shared`は、ページのLoadが共有のデータを読むための入り口です。ビルドは、バインディングごとに、名前と種類を持つRustの定数（`hermet::D1`、`hermet::Kv`、`hermet::R2`）を作ります。`src/lib.rs`に`pub mod bindings { hermet::bindings!(); }`と書くと、この定数を、マニフェスト、クエリ、R2のファイルにそのまま渡せます。
+
+src/manifest.rs and Load
+src/manifest.rsとLoad
+
+If you pass a constant of the wrong kind (a KV constant where a D1 goes, for example), compilation stops with an error. You can also write the name as a string (`"DB"`), but then the kind cannot be checked.
+違う種類の定数を渡すと（D1の場所にKVの定数を渡すなど）、エラーでコンパイルが止まります。名前を文字列（`"DB"`）で書くこともできますが、その場合、種類は確認できません。
+
+Give one name the same kind in every mode. To check that no name has different kinds, run `hermet check` without a mode. It compares the modes that it could evaluate. What a binding connects to (a database ID, for example) can change per mode.
+1つの名前には、すべてのモードで同じ種類を割り当てます。種類の違う名前がないかを確認するには、モードを付けずに`hermet check`を実行します。評価できたモードどうしを比べます。バインディングのつなぎ先（データベースのIDなど）は、モードごとに変えられます。
+
+`Shared` is read-only. It accepts a single statement that starts with `SELECT`.
+`Shared`は読み取り専用です。`SELECT`で始まる、1つの文だけを受け付けます。
+
+Use `shared.first` for one row and `shared.all` for several. `Row` is a `serde::Deserialize` type that you define.
+1行だけなら`shared.first`、複数行なら`shared.all`を使います。`Row`は、自分で定義する`serde::Deserialize`の型です。
+
+A site normally has one D1. Give each kind of data, such as articles or posts, its own table, and declare that D1 with `App::shared_d1`. A page's Load reads it through `Shared`. Forms, APIs and Server Islands read and write the same D1 through `ctx.bindings().d1(…)`. When a form changes an article, clear that page's cache with `ctx.purge(…)`.
+ふつう、サイトのD1は1つです。記事や投稿など、データの種類ごとにテーブルを分け、そのD1を`App::shared_d1`で宣言します。ページのLoadは、`Shared`を通して読み取ります。フォーム、API、Server Islandは、`ctx.bindings().d1(…)`で同じD1を読み書きします。フォームで記事を変更したら、`ctx.purge(…)`でそのページのキャッシュを消します。
+
+A page's Load has read-only access to shared data and does not receive the visitor's session. The data included in the shared HTML depends on the queries the page makes.
+ページのLoadは、共有のデータを読むことしかできず、訪問者のセッションも受け取りません。共有HTMLに入るデータは、ページが実行するクエリで決まります。
+
+Putting data that everyone shares in KV
+共有のデータをKVに置く
+
+Data for which pairs of names and values are enough, such as notices or settings, can also go in KV. Declare the KV with `App::shared_kv` in the manifest, and a Load can read it through `Shared`. `Shared` only reads it.
+お知らせや設定のように、名前と値の組で足りるデータは、KVにも置けます。マニフェストでKVを`App::shared_kv`で宣言すると、Loadが`Shared`で読めるようになります。`Shared`は読み取り専用です。
+
+There are four ways to read: `kv_text` for text, `kv_json` to turn JSON into your own type, `kv_bytes` for bytes, and `kv_html` for HTML that is already converted (only HTML that passes the check for safe HTML).
+読み取り方は4つあります。文字列なら`kv_text`、JSONを自分の型に変えるなら`kv_json`、バイト列なら`kv_bytes`、変換済みのHTMLなら`kv_html`（安全なHTMLかどうかの検査に通ったものだけ）です。
+
+A key that is not there gives `Ok(None)` (a normal case: there is just no value). A KV that is not declared, JSON that does not fit the type, and HTML that fails the check give `Err`, and the page answers 500 (it is not cached either).
+キーがなければ`Ok(None)`になります（値がないだけの、ふつうの場合です）。宣言していないKV、型に合わないJSON、検査に通らないHTMLは`Err`になり、ページは500を返します（キャッシュもされません）。
+
+You cannot write through `Shared`. Forms, APIs, scheduled jobs and the like do the writing (they use the same KV through `ctx.bindings().kv(…)`, or `ctx.shared_kv(…)` in a scheduled job).
+`Shared`では書き込めません。書き込みは、フォーム、API、定期実行のジョブなどで行います（同じKVを、`ctx.bindings().kv(…)`で使います。定期実行のジョブでは`ctx.shared_kv(…)`です）。
+
+The KV that stores login sessions (`App::sessions`) cannot be declared as shared data. If you declare it, the Worker stops at startup.
+ログインのセッションを保存するKV（`App::sessions`）は、共有のデータとして宣言できません。宣言すると、Workerが起動時に止まります。
+
+**D1 or KV**: in production, a value written to KV can take a little time before it can be read everywhere (eventual consistency). So even if you clear the cache right after a write, a page may be made with the old value and be cached again. Keep data that must change at once (stock, status) in D1, and data that may lag a little (guidance text, settings) in KV.
+**D1とKVのどちらを使うか**: 本番環境では、KVに書き込んだ値がすべての場所で読めるようになるまで、少し時間がかかることがあります（結果整合性）。そのため、書き込みの直後にキャッシュを消しても、古い値でページが作られ、もう一度キャッシュされることがあります。すぐに変わらなければならないデータ（在庫、状態）はD1に、少し遅れてもよいデータ（案内文、設定）はKVに置いてください。
+
+Template rules
+テンプレートの規則
+
+Values are escaped automatically to fit the place they go into (escaping replaces characters such as `<` with a safe form). For safety, there are rules like these:
+値は、入る場所に合わせて自動でエスケープされます（エスケープは、`<`などの文字を安全な形に置き換えることです）。安全のために、次のような規則があります。
+
+You can put values only into element content and quoted attribute values.
+値を入れられるのは、要素の内容と、引用符で囲んだ属性値だけです。
+
+`href` and `src` accept only the validated `Url` type. The whole attribute value must be a single `{field}`.
+`href`と`src`に入れられるのは、検査済みの`Url`型だけです。属性値の全体を、1つの`{field}`にします。
+
+A `Url` is made three ways: `Url::local("/products/1")` (a path on the same site), `Url::https("https://example.com/")` (another site), and `Url::fragment("install")` (`#install`, a place on the same page, for a table of contents or a link to a footnote).
+`Url`を作る方法は3つあります。`Url::local("/products/1")`（同じサイトのパス）、`Url::https("https://example.com/")`（別のサイト）、`Url::fragment("install")`（`#install`。目次や脚注へのリンクに使う、同じページの中の場所）です。
+
+Event attributes such as `onclick`, and the `style` attribute, are not allowed.
+`onclick`などのイベント属性と、`style`属性は使えません。
+
+Templates have no if or for. The HTML only fills in values, and you write branches and loops in Rust. This is because the server makes the HTML either way, and Rust already has `match` and `if / else` (the compiler finds a case that you forgot). Use `Markup::each` for loops and `Markup::of` for embedding. [Writing a component](/guide/components) shows both. "Show only when there is one" can be written as a list of zero or one item (`Markup::each(reason.map(|message| FieldError { message }))`). A template with a Server Island placeholder (`data-island`) cannot be passed to either of them (write placeholders in a page's or a layout's template).
+テンプレートにifやforはありません。HTMLには値を入れるだけで、分岐や繰り返しはRustで書きます。どちらにしてもHTMLを作るのはサーバーで、Rustにはすでに`match`と`if / else`があるからです（書き忘れた場合は、コンパイラが見つけます）。繰り返しには`Markup::each`、埋め込みには`Markup::of`を使います。[コンポーネントを作る](/guide/components)で両方を説明します。「あるときだけ表示する」は、0個か1個のリストとして書けます（`Markup::each(reason.map(|message| FieldError { message }))`）。Server Islandのプレースホルダー（`data-island`）があるテンプレートは、どちらにも渡せません（プレースホルダーは、ページかレイアウトのテンプレートに書きます）。
+
+Hermet decides which types you can put in. Convert your own types to `String` or a number first.
+入れられる型は、Hermetが決めています。自分で作った型は、先に`String`か数値に変えてください。
+
+You cannot use markup that browsers and Hermet read differently (`<iframe>`, `<noscript>` and others). If you make a mistake, the build stops, so you do not need to memorize these.
+ブラウザとHermetで解釈が違うマークアップ（`<iframe>`、`<noscript>`など）は使えません。間違えるとビルドが止まるので、覚えておく必要はありません。
+
+Why templates are HTML files bound with `hermet::template!`
+テンプレートを、`hermet::template!`で結び付けるHTMLファイルにしている理由
+
+They are ordinary `.html` files, so editor highlighting, completion and display on GitHub work as they are.
+ふつうの`.html`ファイルなので、エディターの色分けや補完、GitHubでの表示がそのまま使えます。
+
+The template is an HTML file with `{field}` and `{hermet:head}` placeholders.
+テンプレートは、`{field}`と`{hermet:head}`というプレースホルダーが入ったHTMLファイルです。
+
+`hermet::template!` turns the HTML into Rust code at compile time. A misspelled field name or a wrong type is a compile error, and the Worker needs no template engine.
+`hermet::template!`は、コンパイル時にHTMLをRustのコードに変えます。フィールド名の綴りや型を間違えるとコンパイルエラーになり、Workerにテンプレートエンジンは必要ありません。
+
+A template with `<head>` and `<body>` is treated as a whole page document. If you forget to put a fragment in the layout, compilation stops where the page is registered.
+`<head>`と`<body>`があるテンプレートは、ページの文書全体として扱われます。断片をレイアウトに入れ忘れると、ページを登録した場所でコンパイルが止まります。
+
+Structured data (JSON-LD)
+構造化データ（JSON-LD）
+
+Search engines read structured data (schema.org) to show a page as a rich result: a product with its price, an article with its date, a list of breadcrumbs. You write it as JSON-LD, in a `<script type="application/ld+json">` element. A template does not accept a `<script>` that you write yourself, so you make the element in Rust with `Markup::json_ld`, from the data of the page, and put it in the template as a value.
+検索エンジンは、構造化データ（schema.org）を読んで、ページをリッチリザルトとして表示します。価格の付いた商品、日付の付いた記事、パンくずリストなどです。構造化データは、`<script type="application/ld+json">`要素にJSON-LDで書きます。テンプレートに`<script>`を直接書くことはできないので、ページのデータから、Rustの`Markup::json_ld`でこの要素を作り、値としてテンプレートに入れます。
+
+`Markup::json_ld(&value)` takes any value that serializes (`serde::Serialize`): a `serde_json::json!` value, or a type of your own with `#[derive(Serialize)]`. Add `serde_json` or `serde` to your `Cargo.toml`. Hermet has no types for schema.org and does not check your value against it.
+`Markup::json_ld(&value)`には、シリアライズできる（`serde::Serialize`）値なら何でも渡せます。`serde_json::json!`の値でも、`#[derive(Serialize)]`を付けた自分の型でもかまいません。`Cargo.toml`に`serde_json`か`serde`を加えてください。Hermetにはschema.orgの型がなく、値がschema.orgに合っているかどうかは確認しません。
+
+A value cannot end the element. Hermet writes `<`, `>` and `&` as `\u003c`, `\u003e` and `\u0026` inside the JSON. So a name that contains `</script>` stays inside the block, and a program that reads the JSON gets the same name back.
+値によって要素が閉じてしまうことはありません。Hermetは、JSONの中の`<`、`>`、`&`を`\u003c`、`\u003e`、`\u0026`と書きます。`</script>`を含む名前があっても、ブロックの中に収まり、JSONを読むプログラムには同じ名前が届きます。
+
+The Content-Security-Policy of the page does not change. A browser does not run this kind of `<script>`.
+ページのContent-Security-Policyは変わりません。この種類の`<script>`を、ブラウザは実行しません。
+
+You choose where the block goes: in the body, as above, or in `<head>` (in a layout, or in a page that is a whole document). A page can have more than one block. Each `Markup::json_ld` makes one.
+ブロックを置く場所は選べます。上の例のように本文でも、`<head>`の中でもかまいません（レイアウトか、文書全体のページの場合）。1つのページに複数のブロックを置けます。`Markup::json_ld`ごとに、1つできます。
+
+It works the same in a page that the Worker renders and in a page generated at build time.
+Workerが描画するページでも、ビルド時に生成するページでも、同じように使えます。
+
+**Everything that you serialize is in the HTML of the page, for everyone who gets the page.** This includes data that the page does not show on screen. Name the fields to publish, as in the example. Do not pass a database row or a user's record as it is: a field that someone adds to that type later would be published too.
+**シリアライズしたものは、すべてページのHTMLに入り、ページを受け取る全員に届きます。** 画面に表示していないデータも含みます。例のように、公開するフィールドを1つずつ書いてください。データベースの行やユーザーのレコードを、そのまま渡さないでください。あとで誰かがその型にフィールドを加えると、それも公開されてしまいます。
+
+**Put the block in the shared HTML of the page** (the page's view, its layout or a component), and make it from the same data as the content that it describes. A Server Island can also place a block, and Hermet does not stop it, but do not use it for this. The content of an Island is added to the page by a script after the HTML was read, so a search engine may not see it, and the data of an Island belongs to one visitor.
+**ブロックはページの共有HTMLに置いてください**（ページのビュー、レイアウト、コンポーネント）。説明する内容と同じデータから作ります。Server Islandにもブロックを置くことはでき、Hermetは止めませんが、この用途には使わないでください。Islandの内容は、HTMLが読まれたあとでスクリプトがページに加えるので、検索エンジンには見えないことがあります。また、Islandのデータは、1人の訪問者のものです。
+
+A shared layout (header, footer)
+共通のレイアウト（ヘッダー、フッター）
+
+When several pages use the same header and footer, your site provides a layout. Load passes each page's data, and `.layout(layout)` combines the page's content with the shared layout. Write the layout's Islands (such as the header) in the `islands { … }` of the layout's template. For a page that is rendered on request, the HTML of the frame and the main content together is cached per URL.
+複数のページで同じヘッダーとフッターを使うときは、サイトがレイアウトを用意します。Loadがページごとのデータを渡し、`.layout(layout)`が、ページの内容を共通のレイアウトに入れます。ヘッダーなど、レイアウトのIslandは、レイアウトのテンプレートの`islands { … }`に書きます。リクエストされたときに描画するページでは、枠と本文を合わせたHTMLが、URLごとにキャッシュされます。
+
+Example: a law article (the page's Island and the layout's Island)
+例: 法令の条文ページ（ページのIslandとレイアウトのIsland）
+
+In the law sample, the article page has "Favorites" (favorite), and the shared layout has a header (header). List each Island in the declaration of the template that has its placeholder.
+法令のサンプルでは、条文のページに「お気に入り」（favorite）があり、共通のレイアウトにヘッダー（header）があります。それぞれのIslandは、プレースホルダーがあるテンプレートの宣言に書きます。
+
+src/components/mod.rs (excerpt)
+src/components/mod.rs（抜粋）
+
+src/manifest.rs (excerpt)
+src/manifest.rs（抜粋）
+
+When you open an article, the header and favorite Islands arrive once each. The law sample's `tests/islands.cjs` counts them to check this.
+条文を開くと、headerとfavoriteのIslandが1つずつ届きます。法令のサンプルの`tests/islands.cjs`は、その数を数えて確認します。
+
+The layout in the manifest
+マニフェストに書くレイアウト
+
+A page given as a `load` function can take its layout in the manifest, after `Page::at(…)`. The page's file then has only its view and its `load`.
+`load`関数で書いたページでは、マニフェストの`Page::at(…)`のあとにレイアウトを付けられます。こうすると、ページのファイルに書くのは、ビューと`load`だけになります。
+
+`layout` is the same function as above, and the Islands of the page and of the layout are wired the same way.
+`layout`は上と同じ関数で、ページとレイアウトのIslandも同じように結び付けられます。
+
+Choose the cache after it: `.cache(…)`, `.until_deploy()`, `.prerender()` or `.prerender_each(paths)`.
+そのあとで、キャッシュを選びます: `.cache(…)`、`.until_deploy()`、`.prerender()`、`.prerender_each(paths)`のどれかです。
+
+For a page generated at build time, write it this way: the Worker then does not carry the page (see [Static files and static generation](/guide/static)).
+ビルド時に生成するページは、この書き方にしてください。そうすると、そのページはWorkerに入りません（[静的ファイルとプリレンダリング](/guide/static)をご覧ください）。
+
+A page per member type (`context::MemberPage` or `context::BundledMemberPage`) goes in the layout the same way. Write `.layout(layout)` before or after `.only_for(…)`: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`. The page and its layout are rendered once per member type.
+会員種別ごとのページ（`context::MemberPage`か`context::BundledMemberPage`）も、同じようにレイアウトに入れます。`.layout(layout)`は、`.only_for(…)`の前と後ろのどちらに書いてもかまいません: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`。ページとレイアウトは、会員種別ごとに1回ずつ描画されます。
+
+__Put a page that has Islands in the layout with `.layout`__
+__Islandのあるページは、`.layout`でレイアウトに入れる__
+
+`.map(f)` wires only the Islands of the document that `f` returns (here, the layout). Suppose that you write `framed` above with `.map` and try to embed the article with `Markup::of(&view)`. The article's template has a placeholder (favorite), so `hermet check --full` points to that line and stops compilation (`` `ArticleView` has Server Island placeholders ``). With `.layout`, the layout function receives a `PageMain`, and its `into_markup()` makes the article the main content. The article's Islands are wired too. Then add a test that checks that the page's Islands arrived by counting the Island fragments that arrived, not by an HTTP 200.
+`.map(f)`が結び付けるのは、`f`が返す文書（ここではレイアウト）のIslandだけです。上の`framed`を`.map`で書き、`Markup::of(&view)`で条文を埋め込もうとしたとします。条文のテンプレートにはプレースホルダー（favorite）があるので、`hermet check --full`がその行を示し、コンパイルを止めます（`` `ArticleView` has Server Island placeholders ``）。`.layout`なら、レイアウトの関数が`PageMain`を受け取り、その`into_markup()`で条文が本文になります。条文のIslandも結び付けられます。そのうえで、ページのIslandが届いたことを、HTTPの200ではなく、届いたIslandの断片の数で確認するテストを加えてください。
+
+A page made of an HTML file alone
+HTMLファイルだけで作るページ
+
+A page whose HTML takes no value, such as an about page or the terms, needs no Rust file. Name the HTML file in the manifest with `hermet::html!`, as the second argument of `Page::at`.
+サイトの紹介や利用規約のように、HTMLに値を入れないページには、Rustのファイルは必要ありません。マニフェストで、`Page::at`の2つ目の引数に、`hermet::html!`でHTMLファイルを指定します。
+
+The path is relative to `src/`, as for `hermet::template!`, and the build checks the file the same way. Its `<style>` is scoped to the file, and `{hermet:head}` gets the tags that load the site's CSS and JS.
+パスは、`hermet::template!`と同じく`src/`からの相対パスで、ビルドでのチェックも同じです。
+
+A file that has only the content goes in the layout with `.layout(layout)`; without it, the build stops. A file that is a whole document takes no layout.
+内容だけのファイルは、`.layout(layout)`でレイアウトに入れます。付けないとビルドが止まります。文書全体のファイルには、レイアウトを付けません。
+
+Choose the cache after it, as for any page: `.cache(…)`, `.until_deploy()`, `.prerender()` or `.prerender_each(paths)`. A page generated at build time is not in the Worker.
+そのあとで、ほかのページと同じようにキャッシュを選びます: `.cache(…)`、`.until_deploy()`、`.prerender()`、`.prerender_each(paths)`のどれかです。ビルド時に生成するページは、Workerに入りません。
+
+The file takes no value. A `{field}` or a Server Island's placeholder (`data-island`) stops the build, and the message tells you to write a type and a `load` for the page.
+このファイルに値は入れられません。`{field}`やServer Islandのプレースホルダー（`data-island`）があるとビルドが止まり、ページの型と`load`を書くようにというメッセージが出ます。
+
+A component goes into a page through a field, so the file cannot hold one. Put what every page shares, such as the header and the footer, in the layout.
+コンポーネントはフィールドを通してページに入るので、このファイルには入れられません。ヘッダーやフッターのように、すべてのページで共有するものは、レイアウトに入れてください。
+
+You can name the same file at two paths.
+同じファイルを、2つのパスに指定できます。
+
+The layout function receives a view that has no type of your site's. If your layout asks the view for something, such as the title (`PageView` above), give it from the manifest instead, with a function that returns the layout function.
+レイアウトの関数が受け取るビューには、サイトで定義した型がありません。レイアウトが、タイトルなど何かをビューから受け取っている場合（上の`PageView`）は、レイアウトの関数を返す関数を使って、マニフェストから渡してください。
+
+Styles (CSS)
+スタイル（CSS）
+
+The CSS that you write in a page or a component is scoped to that file.
+ページやコンポーネントに書いたCSSは、そのファイルの中だけで有効です。
+
+Write the CSS of a page or component in a `<style>` in its HTML, with plain class names. The build renames the classes per file (`counter` → `counter_1a2b3c`), so they never collide with classes in other files.
+ページやコンポーネントのCSSは、HTMLの中の`<style>`に、ふつうのクラス名で書きます。ビルドがファイルごとにクラス名を変えるので（`counter` → `counter_1a2b3c`）、ほかのファイルのクラスとぶつかることはありません。
+
+Write site-wide CSS in `src/global.css`: rules for elements such as `button { … }`, color variables, and a class that two or more files use. Its classes keep their names.
+サイト全体のCSSは、`src/global.css`に書きます。`button { … }`のような要素の規則、色の変数、2つ以上のファイルで使うクラスなどです。ここのクラス名は変わりません。
+
+The build merges all of it into one stylesheet and puts it in `{hermet:head}`.
+ビルドは、これらをすべて1つのスタイルシートにまとめ、`{hermet:head}`に入れます。
+
+The whole of it is in [Styles (CSS)](/guide/styles): which rule wins, how to style a state, what a file's CSS can have, and what the build stops.
+くわしくは[スタイル（CSS）](/guide/styles)をご覧ください。どの規則が優先されるか、状態に合わせたスタイルの付け方、ファイルのCSSに書けるもの、ビルドが止まる場合を説明しています。

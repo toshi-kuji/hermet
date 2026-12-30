@@ -21,24 +21,60 @@ struct Chapter {
     body: fn() -> Markup,
 }
 
-/// What a chapter says in one language, as in [`Chapter`].
+/// The names of a chapter in one language, as in [`Chapter`].
 #[derive(Clone, Copy)]
 struct Text {
     nav: &'static str,
     title: &'static str,
     summary: &'static str,
-    body: fn() -> Markup,
 }
 
-/// The chapters written in Japanese, by slug. A chapter that is not here has no URL in Japanese, and a Japanese page
-/// links to it in English.
-const JAPANESE: &[(&str, Text)] = &[];
+/// The Japanese of each chapter, by slug: the words that replace the English in its HTML (`components/guide/translation.rs`).
+/// The pages are generated at build time, so the Worker does not have them.
+#[cfg(not(target_arch = "wasm32"))]
+const JAPANESE: [(&str, &str); 22] = {
+    macro_rules! words {
+        ($($slug:literal)*) => { [$(($slug, include_str!(concat!("../components/guide/chapters/ja/", $slug, ".txt")))),*] };
+    }
+    words!("about" "what" "how" "state" "philosophy" "setup" "first" "pages" "components" "styles" "server" "client" "parts" "forms" "members" "static" "languages" "deploy" "trouble" "changes" "more" "words")
+};
 
 impl Chapter {
-    fn text(&self, lang: Lang) -> Option<Text> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> &'static guide::translation::Words {
+        use guide::translation::Words;
+        static WORDS: std::sync::OnceLock<Vec<(&str, Words)>> = std::sync::OnceLock::new();
+        let words = WORDS.get_or_init(|| JAPANESE.iter().map(|(slug, file)| (*slug, Words::read(file).unwrap_or_else(|why| panic!("chapters/ja/{slug}.txt: {why}")))).collect());
+        &words.iter().find(|(slug, _)| *slug == self.slug).unwrap_or_else(|| panic!("{} has no Japanese in JAPANESE", self.slug)).1
+    }
+
+    fn text(&self, lang: Lang) -> Text {
+        let english = Text { nav: self.nav, title: self.title, summary: self.summary };
         match lang {
-            Lang::En => Some(Text { nav: self.nav, title: self.title, summary: self.summary, body: self.body }),
-            Lang::Ja => JAPANESE.iter().find(|(slug, _)| *slug == self.slug).map(|(_, text)| *text),
+            Lang::En => english,
+            #[cfg(not(target_arch = "wasm32"))]
+            Lang::Ja => {
+                let japanese = |text| self.words().get(text).unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
+                Text { nav: japanese(self.nav), title: japanese(self.title), summary: japanese(self.summary) }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Lang::Ja => english,
+        }
+    }
+
+    /// The chapter's text. A text that has no Japanese, or a Japanese text the chapter no longer has, stops the build.
+    fn body(&self, lang: Lang) -> Markup {
+        let english = (self.body)();
+        match lang {
+            Lang::En => english,
+            #[cfg(not(target_arch = "wasm32"))]
+            Lang::Ja => {
+                use hermet::Template;
+                let page = self.words().fill(&english.to_html(), &[self.nav, self.title, self.summary]);
+                page.unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug))
+            }
+            #[cfg(target_arch = "wasm32")]
+            Lang::Ja => english,
         }
     }
 
@@ -48,8 +84,7 @@ impl Chapter {
 
     /// The link to this chapter from a page in `lang`, and its name there.
     fn link(&self, lang: Lang) -> (Url, &'static str) {
-        let text = self.text(lang);
-        (lang.link_if(&self.path(), text.is_some()), text.map_or(self.nav, |text| text.nav))
+        (lang.at(&self.path()), self.text(lang).nav)
     }
 }
 
@@ -235,9 +270,9 @@ pub struct ChapterPage {
 }
 hermet::template!(ChapterPage, "pages/guide/chapter.html");
 
-/// The URLs to generate: each chapter in the languages it is written in
+/// The URLs to generate: each chapter in each language
 pub fn chapter_paths() -> Vec<String> {
-    CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().filter(|lang| c.text(**lang).is_some()).map(|lang| lang.at(&c.path()).as_str().to_string())).collect()
+    CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().map(|lang| lang.at(&c.path()).as_str().to_string())).collect()
 }
 
 pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPage>> {
@@ -245,7 +280,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
     let slug = ctx.params().require("chapter")?;
     let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else { return Ok(None) }; // 404
     let here = &CHAPTERS[at];
-    let Some(text) = here.text(lang) else { return Ok(None) }; // not written in this language
+    let text = here.text(lang);
     // The first chapter has nothing before it and the last nothing after it
     let pager = |to: &'static str, label: &'static str, other: Option<&Chapter>| match other {
         Some(c) => {
@@ -254,7 +289,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         }
         None => Markup::empty(),
     };
-    let body = (text.body)();
+    let body = here.body(lang);
     // Static generation runs natively. Keep the chapter parser out of the Worker.
     #[cfg(not(target_arch = "wasm32"))]
     let outline = {
@@ -277,7 +312,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
     let index = lang.link("/guide");
     Ok(Some(ChapterPage {
         font_preload: FontPreload::markup(),
-        header: SiteHeader::with_search(lang, here.text(other).map(|_| other.at(&here.path())), Markup::of(&guide::Search::new(lang))),
+        header: SiteHeader::with_search(lang, Some(other.at(&here.path())), Markup::of(&guide::Search::new(lang))),
         title: text.title,
         og_locale: lang.og_locale(),
         og_alt: lang.og_alt(),
@@ -329,25 +364,51 @@ pub fn llms_full() -> std::result::Result<String, String> {
 mod tests {
     use super::*;
 
-    /// Every chapter in each language it is written in, with a name for a message.
-    fn texts() -> impl Iterator<Item = (String, Text)> {
-        CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().filter_map(|lang| c.text(*lang).map(|text| (format!("{} ({lang:?})", c.slug), text))))
+    /// The text of every chapter in each language, with a name for a message.
+    fn texts() -> impl Iterator<Item = (String, String)> {
+        use hermet::Template;
+        CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().map(|lang| (format!("{} ({lang:?})", c.slug), c.body(*lang).to_html())))
     }
 
-    /// A Japanese text is for a chapter of the guide, and there is one for each at most.
+    /// The Japanese page is the English one with other words: the same elements with the same ids and links (a link to a
+    /// page of the site goes to its Japanese version), and the same code.
     #[test]
-    fn japanese_texts_name_a_chapter() {
-        for (slug, _) in JAPANESE {
-            assert!(CHAPTERS.iter().any(|c| c.slug == *slug), "{slug}: no such chapter");
-            assert_eq!(JAPANESE.iter().filter(|(other, _)| other == slug).count(), 1, "{slug}: twice");
+    fn japanese_chapters_have_the_same_parts() {
+        use hermet::Template;
+        fn parts(nodes: &[crate::llms::Node], blocks: &mut Vec<String>, inline: &mut Vec<String>) {
+            for node in nodes {
+                let crate::llms::Node::Element { tag, attrs, children } = node else { continue };
+                let attrs: String = attrs.iter().filter(|(name, _)| name != "data-label" && name != "aria-label").map(|(name, value)| match name.as_str() {
+                    "data-file" => " data-file".to_string(), // the CSS reads that it is there, not its value
+                    _ => format!(" {name}={}", value.strip_prefix("/ja").unwrap_or(value)),
+                }).collect();
+                match (tag.as_str(), children.as_slice()) {
+                    ("code" | "span", [crate::llms::Node::Text(code)]) if !attrs.contains("doc-file") => inline.push(format!("{tag}{attrs} {code}")),
+                    ("a" | "strong" | "b", _) => inline.push(format!("{tag}{attrs}")),
+                    _ => blocks.push(format!("{tag}{attrs}")),
+                }
+                parts(children, blocks, inline);
+            }
+        }
+        for c in &CHAPTERS {
+            let [(en, mut en_inline), (ja, mut ja_inline)] = [Lang::En, Lang::Ja].map(|lang| {
+                let (mut blocks, mut inline) = (Vec::new(), Vec::new());
+                parts(&crate::llms::parse(&c.body(lang).to_html()).unwrap(), &mut blocks, &mut inline);
+                (blocks, inline)
+            });
+            assert_eq!(en, ja, "{}", c.slug);
+            // The words of a sentence come in another order, and a name can be written twice
+            en_inline.sort();
+            en_inline.dedup();
+            ja_inline.sort();
+            ja_inline.dedup();
+            assert_eq!(en_inline, ja_inline, "{}", c.slug);
         }
     }
 
     #[test]
     fn chapter_navigation_has_targets_and_mobile_table_labels() {
-        use hermet::Template;
-        for (name, chapter) in texts() {
-            let html = (chapter.body)().to_html();
+        for (name, html) in texts() {
             let headings = crate::llms::headings(&html).unwrap();
             if headings.len() >= 4 {
                 for (_, id, title) in headings {
@@ -362,9 +423,7 @@ mod tests {
     /// A chapter's title is the page's `<h1>`, so its first heading must be `<h2>` and no `<h3>` may precede an `<h2>`.
     #[test]
     fn chapter_headings_do_not_skip_h2() {
-        use hermet::Template;
-        for (name, chapter) in texts() {
-            let html = (chapter.body)().to_html();
+        for (name, html) in texts() {
             let mut seen_h2 = false;
             for (level, _, title) in crate::llms::headings(&html).unwrap() {
                 match level {

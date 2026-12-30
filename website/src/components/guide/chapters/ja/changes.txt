@@ -1,0 +1,221 @@
+What will change
+今後変わること
+
+What in Hermet may still change, and how to move a site to a newer version (hermet update): where things stand for the configuration file, the file layout, static generation, the build tool, the API (names may change), security checks before deployment, deploy settings not supported yet, and experimental features.
+Hermetでこれから変わる可能性があるものと、サイトを新しいバージョンに移す方法（hermet update）。設定ファイル、ファイルの配置、プリレンダリング、ビルドツール、API（名前が変わることがあります）、デプロイ前のセキュリティの確認、まだ対応していないデプロイの設定、実験的な機能の現状。
+
+This is where things stand now.
+現在の状況は、次のとおりです。
+
+Current version status
+現在のバージョンの状況
+
+Item
+項目
+
+Status
+状況
+
+Configuration file
+設定ファイル
+
+You write a Hermet site's configuration in `cloudflare.rs`. Its settings follow Cloudflare's own `cloudflare.config.ts` as far as Rust allows (`env` with `bindings`, `triggers`, `domains`); the README lists how each one corresponds, and how to move a file written for 0.2.1. All the samples use `cloudflare.rs` too. A test Worker confirmed that a deploy from it gives the same configuration as a deploy with Wrangler. The samples that are deployed run an earlier version of Hermet than this one.
+Hermetのサイトの設定は`cloudflare.rs`に書きます。設定は、Rustでできる範囲で、Cloudflare自身の`cloudflare.config.ts`に合わせています（`env`と`bindings`、`triggers`、`domains`）。それぞれの対応と、0.2.1用に書いたファイルの移し方は、README（英語）にあります。サンプルも、すべて`cloudflare.rs`を使っています。ここからデプロイした設定が、Wranglerでデプロイした設定と同じになることは、テスト用のWorkerで確認しました。デプロイしてあるサンプルは、この版より前のHermetで動いています。
+
+Where files go
+ファイルの置き場所
+
+A file's folder (`src/pages/` or `src/components/`) decides its role. For files with the old names (`.page.html`, `.server.html`, `.client.html`, `src/islands/`), the build stops and shows where HTML files belong.
+ファイルの役割は、フォルダー（`src/pages/`か`src/components/`）で決まります。古い名前のファイル（`.page.html`、`.server.html`、`.client.html`、`src/islands/`）があると、ビルドが止まり、HTMLファイルを置く場所が表示されます。
+
+Page types in 0.13.0
+0.13.0のページの型
+
+Language support is opt-in. If a test builds a page on its own and Rust cannot infer its language type, write `let page: Page = Page::at("/", load).until_deploy();`. Passing the page to `App::page` normally supplies the type.
+言語の機能は、有効にしたときだけ使えます。テストでページを単独で作り、Rustが言語の型を推論できないときは、`let page: Page = Page::at("/", load).until_deploy();`と書いてください。ふつうは、ページを`App::page`に渡すことで型が決まります。
+
+Static generation
+プリレンダリング
+
+Your Rust render program runs at build time. Node.js and Wrangler are not needed.
+Rustの描画プログラムが、ビルド時に動きます。Node.jsとWranglerは必要ありません。
+
+The HTML of `{nav}` and `{pagination}`
+`{nav}`と`{pagination}`のHTML
+
+On a non-English Markdown page using `hermet::markdown::page` without `.labels(…)` (a site with languages, or a `layout.html` with a non-English `<html lang>`), `{nav}` and `{pagination}` add `lang="en"` on `<nav>` and on the `<span>` of `Previous` and `Next`, and restore the page's `lang` on the top-level `<ul>` and each pagination `<a>`. English pages and folders that provide `.labels(…)` keep the same HTML as before.
+`.labels(…)`なしで`hermet::markdown::page`を使った、英語以外のMarkdownのページ（言語のあるサイトや、`layout.html`の`<html lang>`が英語以外のもの）では、`{nav}`と`{pagination}`が、`<nav>`と、`Previous`、`Next`の`<span>`に`lang="en"`を付けます。いちばん外側の`<ul>`と、前後のページへのそれぞれの`<a>`では、ページの`lang`に戻します。英語のページと、`.labels(…)`を指定したフォルダーのHTMLは、これまでと同じです。
+
+Markdown HTML
+MarkdownのHTML
+
+The body HTML of every Markdown folder (also with a `layout.html` or a page function of your own) wraps each table in `<div class="md-table" role="region" aria-label="…" tabindex="0">` and adds `tabindex="0"` to `<pre>`. A direct-child CSS selector such as `.article > table` stops matching (use `.article table` or `.article > .md-table`), and a post-processing command in `assemble` that looks for `<pre><code` literally should allow attributes on `<pre>`.
+すべてのMarkdownのフォルダーの本文で（`layout.html`や自分のページ関数を使うものも同じです）、表は`<div class="md-table" role="region" aria-label="…" tabindex="0">`で囲まれ、`<pre>`には`tabindex="0"`が付きます。`.article > table`のように直接の子を選ぶCSSのセレクターは、一致しなくなります（`.article table`か`.article > .md-table`にしてください）。`assemble`の後処理のコマンドで`<pre><code`という文字を探しているものは、`<pre>`に属性があっても動くようにしてください。
+
+The Worker's build tool
+Workerのビルドツール
+
+For now, Hermet depends on changes to workers-rs that are not merged yet (pull requests #1078 and #1079). So it uses the `worker-build` of a specific commit. Hermet installs it itself the first time you run `hermet build` or a similar command, so you do not need to install it by hand.
+今のところ、Hermetは、workers-rsのまだマージされていない変更（プルリクエスト#1078と#1079）に依存しています。そのため、特定のコミットの`worker-build`を使います。`hermet build`などを初めて実行したときにHermetがインストールするので、自分でインストールする必要はありません。
+
+API
+API
+
+Only the `hermet` command is released on crates.io. The library that a site uses is not released there yet (the crates named `hermet` and `hermet-macros` there are placeholders without code): a site gets it from `toshi-kuji/hermet` on GitHub, at the tag of a released version. Names of functions and types, diagnostics and other details may change in future versions.
+crates.ioで公開しているのは、`hermet`コマンドだけです。サイトが使うライブラリは、まだ公開していません（crates.ioにある`hermet`と`hermet-macros`は、名前を確保するためのもので、コードはありません）。サイトは、GitHubの`toshi-kuji/hermet`から、リリースした版のタグを指定して取得します。関数や型の名前、診断などの細かい部分は、これからの版で変わることがあります。
+
+Security review
+セキュリティの確認
+
+Before deploying to production, review the safeguards and limits described in the README. Check that your site keeps personal data out of shared HTML and restricts access to private pages.
+本番にデプロイする前に、READMEにある保護の仕組みと制限（英語）を確認してください。サイトが、個人のデータを共有HTMLに入れていないことと、非公開のページへのアクセスを制限していることを確認します。
+
+Deploy settings not supported yet
+まだ対応していないデプロイの設定
+
+`hermet deploy` sets custom domains (`Worker::domains`), and not routes with a path. It also cannot upload a new version without changing the version that is live.
+`hermet deploy`が設定するのはカスタムドメイン（`Worker::domains`）で、パスの付いたルートは設定しません。公開中のバージョンを変えずに、新しいバージョンをアップロードすることもできません。
+
+Experimental features
+実験的な機能
+
+`experimental-island-bundle` is a feature that bundles the JavaScript of Client Islands. How you use it may change in the future.
+`experimental-island-bundle`は、Client IslandのJavaScriptを1つにまとめる機能です。使い方は、これから変わることがあります。
+
+Moving a site to a newer version
+サイトを新しいバージョンに移す
+
+A site names the version of Hermet it builds with in its `Cargo.toml`, as `hermet new` wrote it. A new release does not change your site by itself. To move a site to it:
+サイトは、ビルドに使うHermetのバージョンを、`hermet new`が書いたとおり`Cargo.toml`で指定しています。新しいリリースが出ても、サイトが勝手に変わることはありません。移すには、次のようにします。
+
+Install the `hermet` command of the new version: `cargo install hermet-cli --version X.Y.Z --locked`. `hermet --version` shows the one installed.
+新しいバージョンの`hermet`コマンドをインストールします: `cargo install hermet-cli --version X.Y.Z --locked`。インストールされているバージョンは、`hermet --version`でわかります。
+
+In the site folder, run `hermet update`. It sets the site's dependencies on Hermet (`hermet`, `hermet-build`, `hermet-config` and `worker`) to that version, in every `Cargo.toml` of the site, and prints each line it changed.
+サイトのフォルダーで`hermet update`を実行します。サイトのすべての`Cargo.toml`で、Hermetへの依存（`hermet`、`hermet-build`、`hermet-config`、`worker`）をそのバージョンにそろえ、変えた行を表示します。
+
+Read the [release notes](https://github.com/toshi-kuji/hermet/releases) of each version after the one your site was at. When a version asks for a change in your code, its notes say so.
+サイトが使っていたバージョンより後の、それぞれのバージョンの[リリースノート](https://github.com/toshi-kuji/hermet/releases)（英語）を読みます。コードの変更が必要なバージョンでは、そのことが書いてあります。
+
+Run `hermet check --full`, then `hermet build`. `--full` compiles your Rust code with the new version, so code that the version no longer accepts is named here. `hermet check` without it does not compile the code. Cargo downloads the new crates the first time.
+`hermet check --full`、次に`hermet build`を実行します。`--full`は、Rustのコードを新しいバージョンでコンパイルするので、受け付けられなくなったコードがここでわかります。`--full`のない`hermet check`は、コードをコンパイルしません。初回は、Cargoが新しいクレートをダウンロードします。
+
+Commit `Cargo.toml` and the updated `Cargo.lock` together. Your [CI workflow](/guide/deploy#separate-build-and-deploy-in-ci) can then install the matching CLI.
+`Cargo.toml`と、更新された`Cargo.lock`を一緒にコミットします。そうすると、[CIのワークフロー](/guide/deploy#separate-build-and-deploy-in-ci)が、対応するCLIをインストールできます。
+
+__Upgrading from 0.14.4: a queue says the type of its messages__
+__0.14.4からの更新: キューにメッセージの型を書く__
+
+This is for a site with [queues](/guide/forms#queues-work-that-runs-after-the-answer). In `src/lib.rs`, `hermet::bindings!();` becomes `hermet::bindings! { JOBS: Queue<crate::jobs::Notify> }`, with one entry per queue: the binding that sends to it, or its consumer (`GIVEN_UP: Consumer<crate::jobs::Notify>`) where the site only receives. `hermet update` does not make this edit. Until it is made, `hermet check --full` and `hermet build` stop and show the line to add.
+[キュー](/guide/forms#queues-work-that-runs-after-the-answer)のあるサイトが対象です。`src/lib.rs`の`hermet::bindings!();`は、`hermet::bindings! { JOBS: Queue<crate::jobs::Notify> }`になります。キューごとに1つずつ書きます。送信するバインディングか、受信だけのサイトではコンシューマー（`GIVEN_UP: Consumer<crate::jobs::Notify>`）です。`hermet update`は、この変更をしません。変えるまでは、`hermet check --full`と`hermet build`が止まり、加える行を表示します。
+
+`ctx.queue(…)` takes the constant only, not a plain name, and sends the queue's type only. For the `Queue` of workers-rs, as before, write `ctx.queue(bindings::JOBS)?.untyped()`. The messages themselves do not change. The README has every step ("Moving a site to a newer version").
+`ctx.queue(…)`が受け取るのは定数だけで、ただの名前は渡せません。送れるのも、そのキューの型だけです。これまでどおりworkers-rsの`Queue`を使うには、`ctx.queue(bindings::JOBS)?.untyped()`と書きます。メッセージ自体は変わりません。すべての手順は、READMEの「Moving a site to a newer version」（英語）にあります。
+
+__Upgrading from 0.13.0: the Renderer is now the Shared Renderer__
+__0.13.0からの更新: RendererはShared Rendererになりました__
+
+In `src/lib.rs`, the entrypoint is `"SharedRenderer"`, and the function it calls is `hermet::shared_renderer`. `hermet update` changes the file when it is as `hermet new` wrote it. If you have changed the file, the command prints the lines to change. Until they are changed, the site does not build.
+`src/lib.rs`のエントリーポイントは`"SharedRenderer"`で、呼び出す関数は`hermet::shared_renderer`です。ファイルが`hermet new`の書いたままなら、`hermet update`が変えます。自分で変えたファイルなら、変える行を表示します。変えるまで、サイトはビルドできません。
+
+The response headers that begin with `x-hermet-renderer-` now begin with `x-hermet-shared-renderer-`, and `hermet-renderer` in `Server-Timing` is `hermet-shared-renderer`. Change them in tests or monitoring that read them.
+`x-hermet-renderer-`で始まるレスポンスヘッダーは、`x-hermet-shared-renderer-`で始まるようになりました。`Server-Timing`の`hermet-renderer`は、`hermet-shared-renderer`です。これらを読むテストや監視があれば、変えてください。
+
+The first deploy with the new name starts with an empty cache, also for pages with `keep_across_deploys()`. What was cached under the old name is no longer served and expires on its own, but it cannot be purged from the new version. If you roll back to the older version, it can be served again until it expires; purge it there if that matters.
+新しい名前での最初のデプロイは、空のキャッシュから始まります。`keep_across_deploys()`のあるページも同じです。古い名前でキャッシュされたものは配信されなくなり、やがて期限が切れますが、新しいバージョンからはパージできません。古いバージョンに戻すと、期限が切れるまで、また配信されることがあります。それが問題になる場合は、古いバージョンでパージしてください。
+
+__Upgrading from 0.13.0: pages, Server Islands and handlers take a context__
+__0.13.0からの更新: ページ、Server Island、ハンドラーはコンテキストを受け取る__
+
+A page's Load is `load(ctx: context::Page)` in place of `load(shared: Shared, params: RouteParams)`, and `load(ctx: context::BundledPage)` when it did not take `Shared`. For a page per member type, the two are `context::MemberPage` and `context::BundledMemberPage`. A `load()` without arguments that goes to `Page::at` stays as it is. A closure in `Page::at` is now `Page::at(shared("/products"), |ctx| …)`, with the kind of page on the path ([A page written as a closure](/guide/pages#closure-pages)). The function of a Server Island is `render(ctx: context::ServerIsland)`, and `render(ctx: context::ServerIslandWithQuery)` when it is registered `with query(…)`. The handler of `Form::at` is `add(ctx: context::Form, form: FormData)`, the one of `Api::get` is `list(ctx: context::ApiGet)`, and the one of `Api::post` is `add(ctx: context::ApiPost, body: ApiBody)`. An API for logged-in users has [contexts of its own](#api-routes). The function of a WebSocket route is `choose(ctx: context::WebSocket)`. The handler of a webhook is `stripe(ctx: context::Webhook, body: WebhookBody)`, the scheduled job is `import(ctx: context::Cron)`, and the callbacks of a room take `ctx: context::Room<Line>` first, where the room's name is `ctx.room_name()`. A queue's consumer is `notify(ctx: context::Queue, job: Notify)`, with the context before the message. The context is in place of `deps`, `session`, `query` and `params`: inside, `deps.` is `ctx.`, `session` is `ctx.session()`, `query` is `ctx.query()` and `params` is `ctx.params()`. `Form::with_context` is now `Form::at`. `SetRefused::NotSignedIn` is now `SetRefused::NotLoggedIn`. A closure in `Form::at` takes the context and the form, `|ctx, form|`; on a site with languages, it [says whether it reads the language](/guide/languages#form-closures). `hermet update` does not make this edit. `hermet check --full` names each handler to change. "Upgrading from 0.13.0" in the README has the steps.
+ページのLoadは、`load(shared: Shared, params: RouteParams)`の代わりに`load(ctx: context::Page)`になります。`Shared`を受け取っていなかったものは、`load(ctx: context::BundledPage)`です。会員種別ごとのページでは、この2つが`context::MemberPage`と`context::BundledMemberPage`になります。`Page::at`に渡す、引数のない`load()`は、そのままです。`Page::at`のクロージャは、`Page::at(shared("/products"), |ctx| …)`のように、パスにページの種類を付けます（[クロージャで書くページ](/guide/pages#closure-pages)）。Server Islandの関数は`render(ctx: context::ServerIsland)`で、`with query(…)`で登録したものは`render(ctx: context::ServerIslandWithQuery)`です。`Form::at`のハンドラーは`add(ctx: context::Form, form: FormData)`、`Api::get`のハンドラーは`list(ctx: context::ApiGet)`、`Api::post`のハンドラーは`add(ctx: context::ApiPost, body: ApiBody)`です。ログインしているユーザー向けのAPIには、[専用のコンテキスト](#api-routes)があります。WebSocketルートの関数は`choose(ctx: context::WebSocket)`です。Webhookのハンドラーは`stripe(ctx: context::Webhook, body: WebhookBody)`、定期実行のジョブは`import(ctx: context::Cron)`です。部屋のコールバックは、最初に`ctx: context::Room<Line>`を受け取り、部屋の名前は`ctx.room_name()`でわかります。キューのコンシューマーは`notify(ctx: context::Queue, job: Notify)`で、メッセージの前にコンテキストが入ります。コンテキストは、`deps`、`session`、`query`、`params`の代わりです。関数の中では、`deps.`は`ctx.`、`session`は`ctx.session()`、`query`は`ctx.query()`、`params`は`ctx.params()`になります。`Form::with_context`は`Form::at`に、`SetRefused::NotSignedIn`は`SetRefused::NotLoggedIn`になりました。`Form::at`のクロージャは、コンテキストとフォームを`|ctx, form|`で受け取ります。言語のあるサイトでは、[言語を読むかどうかを書きます](/guide/languages#form-closures)。`hermet update`は、この変更をしません。`hermet check --full`が、変えるハンドラーを1つずつ示します。手順は、READMEの「Upgrading from 0.13.0」（英語）にあります。
+
+__Upgrading from 0.13.0: a limit on a WebSocket route counts for the route__
+__0.13.0からの更新: WebSocketルートの制限は、ルート全体で数える__
+
+At a route with a `{name}` in its path, such as `/rooms/{room}/ws`, `.limit(…)` kept a count for each room. It now keeps one for the route: `per_route()` counts the handshakes into all the rooms together, and `per_client()` the handshakes of one client into all its rooms. The same number is reached sooner, and a handshake over it gets 429. A limit for each room cannot be declared. For routes with a path parameter, `Limit::exact` starts counting from zero after the upgrade, even within an existing window. Check the number of such a route before you deploy. A route without a `{name}` does not change.
+`/rooms/{room}/ws`のように、パスに`{name}`のあるルートでは、`.limit(…)`が部屋ごとに数えていました。今は、ルートで1つの数になります。`per_route()`はすべての部屋へのハンドシェイクを合わせて数え、`per_client()`は、1つの接続元からすべての部屋へのハンドシェイクを数えます。同じ数には早く達するようになり、超えたハンドシェイクには429を返します。部屋ごとの制限は宣言できません。パスに引数のあるルートの`Limit::exact`は、更新後、すでに始まっている時間枠の中でも、0から数え直します。デプロイの前に、このようなルートの数を確認してください。`{name}`のないルートは変わりません。
+
+Upgrading from 0.13.0: who may call an API is on its path
+0.13.0からの更新: APIを誰が呼び出せるかは、パスに書く
+
+`.only_for(…)` after an API, `App::download` and `Download` are gone. In the manifest, `.download(…)` becomes `.api(…)`, and:
+APIのあとの`.only_for(…)`、`App::download`、`Download`はなくなりました。マニフェストの`.download(…)`は`.api(…)`になり、次のように変わります。
+
+Who may call an API, in 0.13.0 and in 0.14.0
+APIを誰が呼び出せるか（0.13.0と0.14.0）
+
+In 0.13.0
+0.13.0での書き方
+
+In 0.14.0
+0.14.0での書き方
+
+The old forms do not compile, and the message of the compiler shows how the line is written now. `hermet check --full` finds them all.
+古い書き方はコンパイルできず、コンパイラのメッセージに今の書き方が出ます。`hermet check --full`で、すべて見つかります。
+
+**The session is always there** at `only_for(…)` and `logged_in(…)`. The handler takes `context::LoggedInApiGet` or `context::LoggedInApiPost`, and `ctx.session()` is a `&Session`. Remove the `.ok_or(Reject::Login)?`.
+**`only_for(…)`と`logged_in(…)`には、必ずセッションがあります。** ハンドラーは`context::LoggedInApiGet`か`context::LoggedInApiPost`を受け取り、`ctx.session()`は`&Session`になります。`.ok_or(Reject::Login)?`は消してください。
+
+**A GET API for some member types returns its JSON as `Text::json(&value)?`**, not as the value itself. Its handler returns a `Result<Text, Reject>`.
+**一部の会員種別向けのGETのAPIは、JSONを、値そのものではなく`Text::json(&value)?`で返します。** ハンドラーの戻り値は`Result<Text, Reject>`です。
+
+**`None` of an `Option<Text>` or an `Option<File>` is a 404.** If your API answered `null` with 200 for a value that is not there, give the `Option` itself to `Text::json` to keep that: `Ok(Text::json(&report)?)`, where `report` is an `Option<Report>`.
+**`Option<Text>`や`Option<File>`の`None`は404になります。** 値がないときに、200で`null`を返していたAPIでそれを続けるには、`Option`そのものを`Text::json`に渡します: `Ok(Text::json(&report)?)`。`report`は`Option<Report>`です。
+
+What was a `Download` keeps its URL, headers and cache. Its handler takes `context::SharedApiGet`, `context::BundledApiGet` or `context::LoggedInApiGet`.
+`Download`だったものは、URL、ヘッダー、キャッシュが変わりません。ハンドラーは、`context::SharedApiGet`、`context::BundledApiGet`、`context::LoggedInApiGet`のどれかを受け取ります。
+
+Pages and forms do not change: they have `.only_for([…])` after them, as before.
+ページとフォームは変わりません。これまでどおり、あとに`.only_for([…])`を付けます。
+
+See [JSON API](/guide/forms#json-api) and [Who gets the answer of a GET API](/guide/forms#get-api-who).
+[JSON API](/guide/forms#json-api)と[GETのAPIの応答を受け取る人](/guide/forms#get-api-who)をご覧ください。
+
+To see what `hermet update` would change without writing anything, run `hermet update --plan`.
+何も書き込まずに、`hermet update`が何を変えるかを見るには、`hermet update --plan`を実行します。
+
+What hermet update does
+hermet updateがすること
+
+What `hermet update` does
+`hermet update`がすること
+
+Details
+説明
+
+Changes every line, or none
+すべての行を変えるか、何も変えない
+
+If a dependency on Hermet is not as `hermet new` wrote it (a path, a branch, a commit, another repository), the command names the file and the line and writes nothing. Change that line by hand.
+Hermetへの依存に、`hermet new`が書いた形ではないもの（パス、ブランチ、コミット、別のリポジトリ）があると、ファイルと行を示し、何も書き込みません。その行は自分で変えてください。
+
+Keeps file permissions on Unix
+Unixでは、ファイルの権限を保つ
+
+Only your user account can access a temporary file while the command writes it. Before replacing the original, the command gives the new file the original's permissions.
+書き込んでいる間、一時ファイルにアクセスできるのは自分のユーザーアカウントだけです。もとのファイルを置き換える前に、新しいファイルに同じ権限を付けます。
+
+Replaces the notes for AI coding agents
+AIコーディングエージェント向けのメモを入れ替える
+
+The notes that `hermet new` wrote to `AGENTS.md`, and the ones you added to another file with `hermet agents`, are replaced with the notes of the new version, in any file under the site folder. Notes whose text you changed are named and kept as they are, and the update goes on. Write text of your own outside the two comment lines around the notes.
+`hermet new`が`AGENTS.md`に書いたメモと、`hermet agents`で別のファイルに加えたメモを、サイトのフォルダーのどのファイルにあっても、新しいバージョンのものに入れ替えます。文章を自分で変えたメモは、名前を示してそのまま残し、更新を続けます。自分の文章は、メモを囲む2つのコメント行の外に書いてください。
+
+Does not go back
+古いバージョンには戻さない
+
+A site at a newer version than the `hermet` command is left as it is. The message shows how to install the newer command.
+サイトが`hermet`コマンドより新しいバージョンなら、何も変えません。メッセージに、新しいコマンドのインストール方法が出ます。
+
+Leaves your code alone, with one exception
+1つの例外を除いて、サイトのコードは変えない
+
+It changes `Cargo.toml`, the notes for AI coding agents, and the entrypoint's old name in a `src/lib.rs` that is as `hermet new` wrote it. It does not use the network and does not build. `Cargo.lock` follows at the next build. If the site also depends on a crate that the new Hermet needs at a newer version, Cargo may keep the site's locked version and stop. For example, if Cargo reports a conflict with `serde_json` locked to `1.0.140`, run `cargo update -p serde_json@1.0.140` in the site folder, review the change to `Cargo.lock` and retry the check or build.
+変えるのは、`Cargo.toml`、AIコーディングエージェント向けのメモ、`hermet new`が書いたままの`src/lib.rs`にある、エントリーポイントの古い名前です。ネットワークは使わず、ビルドもしません。`Cargo.lock`は、次のビルドで変わります。新しいHermetが、サイトも依存しているクレートの、より新しい版を必要とすると、Cargoが、サイトでロックした版を保とうとして止まることがあります。たとえば、`serde_json`が`1.0.140`にロックされていて衝突するとCargoが報告したら、サイトのフォルダーで`cargo update -p serde_json@1.0.140`を実行し、`Cargo.lock`の変更を確認してから、チェックかビルドをやり直してください。
+
+__What a version number promises__
+__バージョン番号が約束すること__
+
+Hermet is at 0.x. A new version can change something your site uses. Until 1.0, a breaking change comes in a minor version (0.13 to 0.14), and always with how to change your site: the release notes list what to change, and this chapter has the steps. An API that no longer fits is not kept for compatibility alone. It is replaced, so that there is one natural way to write each thing.
+Hermetは0.xです。新しいバージョンで、サイトが使っているものが変わることがあります。1.0までは、互換性のない変更はマイナーバージョン（0.13から0.14）で入れ、必ずサイトの変え方を付けます。リリースノートに変えるものを並べ、この章に手順を書きます。合わなくなったAPIを、互換性のためだけに残すことはしません。置き換えて、それぞれのことを書く自然な方法が1つになるようにします。

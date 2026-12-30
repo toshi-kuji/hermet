@@ -1,0 +1,227 @@
+Your first site
+最初のサイトを作る
+
+Create a small site with `hermet new`, build it, view it locally or on Cloudflare, make your first change, and read the generated files.
+`hermet new`で小さなサイトを作ってビルドし、手元かCloudflareで表示します。最初の変更をして、生成されたファイルを読みます。
+
+You create a small site, build it, view it in a browser, and make your first change. The site is the smallest one that runs: one page that says "Hello, Hermet!", in a shared layout with a little CSS. It has no login and no database, and it is where a site of your own starts. You read the contents of the files after the site runs.
+小さなサイトを作り、ビルドしてブラウザで表示し、最初の変更をしてみます。作るのは、動くものとしていちばん小さなサイトです。「Hello, Hermet!」と表示するページが1つあり、少しのCSSが付いた共通のレイアウトに入っています。ログインもデータベースもなく、ここから自分のサイトを作り始めます。ファイルの中身は、サイトを動かしたあとで読みます。
+
+1. Create the site
+1. サイトを作る
+
+`hermet check` checks the configuration and the files. `hermet build` compiles the site's Rust code.
+`hermet check`は、設定とファイルをチェックします。`hermet build`は、サイトのRustのコードをコンパイルします。
+
+If there are no problems, the output includes `No problems`. If it shows a diagnostic, fix the file it names and run it again.
+問題がなければ、出力に`No problems`と表示されます。診断が表示されたら、そこに書かれたファイルを直して、もう一度実行します。
+
+The site's name (here, `my-site`) becomes the name of the Worker (one program that runs on Cloudflare Workers). The name must start with a lowercase letter and use only lowercase letters, digits and `-`. It must be 63 characters or fewer and must not end with `-`. It is also the name of the site's Rust crate, so it cannot be a word of the Rust language (such as `match` or `type`) or the name of a crate the site uses (`hermet`, `worker`, `std`).
+サイトの名前（ここでは`my-site`）は、Worker（Cloudflare Workersで動く1つのプログラム）の名前になります。英小文字で始め、英小文字、数字、`-`だけを使います。63文字以内で、最後を`-`にすることはできません。サイトのRustのクレート名にもなるので、Rustの予約語（`match`、`type`など）や、サイトが使うクレートの名前（`hermet`、`worker`、`std`）は使えません。
+
+To make the site in a folder you have already, such as one where you ran `git init`, go into the folder and run `hermet new .` instead. The site is named after the folder, and gets the same files. What is in the folder stays as it is. If a file of the site is there already (a `.gitignore`, for example), the command names it and writes nothing: move the file away and run the command again.
+`git init`を実行したフォルダーなど、すでにあるフォルダーにサイトを作るには、そのフォルダーに移動して、代わりに`hermet new .`を実行します。サイトの名前はフォルダーの名前になり、作られるファイルは同じです。フォルダーにあるものは、そのまま残ります。サイトのファイルと同じ名前のもの（`.gitignore`など）がすでにあると、コマンドはその名前を表示し、何も書き込みません。そのファイルを別の場所に移してから、もう一度実行してください。
+
+Choose a folder whose contents and parent you trust. If a symbolic link gets in the way while `hermet new` is writing files, the command stops and lists the files it has already written.
+中身と親フォルダーを信頼できるフォルダーを選んでください。`hermet new`がファイルを書き込んでいる途中でシンボリックリンクに当たると、コマンドは止まり、すでに書き込んだファイルの一覧を表示します。
+
+`hermet new` sets up the new site so that it gets Hermet from GitHub, at the same version as the `hermet` you use, and builds with it. It writes these settings in `Cargo.toml`. If you work in a clone of the repository, pass its location to `--hermet-path`. The site then uses the Hermet in that clone.
+`hermet new`は、お使いの`hermet`と同じバージョンのHermetをGitHubから取得してビルドするように、新しいサイトを設定します。この設定は`Cargo.toml`に書かれます。リポジトリのクローンで作業する場合は、その場所を`--hermet-path`で指定すると、サイトはそのクローンのHermetを使います。
+
+`hermet new` can also start from a template: another set of files, written once. For a documentation site that you write in Markdown, use `hermet new my-docs --template docs`. That site has two Markdown pages and no Rust for you to write, and its second page says how to change it. See [Pages from a folder of Markdown](/guide/static#pages-from-a-folder-of-markdown). For a site with a blog beside its home page, use `hermet new my-blog --template blog`: see [Add a blog to a site](/guide/static#add-a-blog-to-a-site). Two more templates are small examples of one feature each, to read and to change: `--template i18n` is a site in English and Japanese ([The i18n template](/guide/languages#the-i18n-template)), and `--template todo` is one page with a list of tasks that runs in the browser ([The todo template](/guide/client#the-todo-template)). `hermet new --help` lists the templates. The rest of this chapter is about the site without a template.
+`hermet new`は、テンプレートから始めることもできます。テンプレートは、最初に一度だけ書き込まれる、別のファイル一式です。Markdownで書くドキュメントサイトなら、`hermet new my-docs --template docs`を使います。このサイトにはMarkdownのページが2つあり、自分でRustを書く必要はありません。変更のしかたは2つ目のページに書いてあります。[Markdownのフォルダーから作るページ](/guide/static#pages-from-a-folder-of-markdown)をご覧ください。トップページのほかにブログがあるサイトなら、`hermet new my-blog --template blog`を使います。[サイトにブログを加える](/guide/static#add-a-blog-to-a-site)をご覧ください。ほかに、機能を1つずつ示す小さな例のテンプレートが2つあり、読んだり変えたりして使えます。`--template i18n`は英語と日本語のサイト（[i18nテンプレート](/guide/languages#the-i18n-template)）、`--template todo`はブラウザで動くタスク一覧の1ページ（[todoテンプレート](/guide/client#the-todo-template)）です。`hermet new --help`で、テンプレートの一覧が表示されます。この章の続きでは、テンプレートを使わないサイトを扱います。
+
+2. Build the site
+2. サイトをビルドする
+
+`hermet build` compiles the site's Rust code and creates the set of files that is sent to Cloudflare. It does not use a Cloudflare token. The first time, installing worker-build takes 1–2 minutes (only once), and the first site build takes about a minute on a 4-core Linux machine, excluding downloads.
+`hermet build`は、サイトのRustのコードをコンパイルし、Cloudflareに送るファイル一式を作ります。Cloudflareのトークンは使いません。初回は、worker-buildのインストールに1〜2分（一度だけ）、サイトの最初のビルドに、4コアのLinuxで約1分かかります（ダウンロードの時間を除く）。
+
+The main outputs are the Worker itself in `build/`, the files that are served as they are in `.hermet/public/`, the configuration that `wrangler dev` reads in `.hermet/wrangler/default.json` (`hermet dev` does not use it), and the build record in `.hermet/build-record.json`. The page of the new site is one of the files in `.hermet/public/`: it is rendered when the site is built (step 5). Images, JavaScript to serve, and files at a fixed URL (files you put in `public/`, such as `favicon.ico`) are written there too.
+主な出力は、`build/`に入るWorker本体、`.hermet/public/`に入るそのまま配信するファイル、`.hermet/wrangler/default.json`に入る`wrangler dev`用の設定（`hermet dev`は使いません）、`.hermet/build-record.json`に入るビルドの記録です。新しいサイトのページは、`.hermet/public/`のファイルの1つで、サイトのビルド時に描画されます（手順5）。画像、配信するJavaScript、固定のURLで配信するファイル（`favicon.ico`など、`public/`に置いたもの）も、ここに書き出されます。
+
+If the build stops with an error: a Rust compile error is shown with the file name and the line number. If a Hermet check stops the build, the error is shown in the same form as in `hermet check`. Fix the problem, then run `hermet build` again.
+ビルドがエラーで止まったとき: Rustのコンパイルエラーは、ファイル名と行番号付きで表示されます。Hermetのチェックで止まったときは、`hermet check`と同じ形でエラーが表示されます。問題を直してから、もう一度`hermet build`を実行してください。
+
+3. View it in a browser
+3. ブラウザで表示する
+
+If you have a Cloudflare account and an API token, and you want to deploy the site to try it, go to "Deploy to Cloudflare and view it" (you do not need Node.js). If you want to try it only on your machine, without an account, go to "Start the Worker locally and view it" (you do not need Node.js for this either).
+CloudflareのアカウントとAPIトークンがあり、デプロイして試したい場合は、「Cloudflareにデプロイして表示する」に進みます（Node.jsは不要です）。アカウントなしで、手元だけで試したい場合は、「手元でWorkerを起動して表示する」に進みます（こちらもNode.jsは不要です）。
+
+Either way, the step succeeds when the page you open shows the heading "Hello, Hermet!".
+どちらの場合も、開いたページに「Hello, Hermet!」という見出しが表示されれば成功です。
+
+Deploy to Cloudflare and view it
+Cloudflareにデプロイして表示する
+
+Prepare a Cloudflare account and an API token that is allowed to deploy Workers. Set the token in the environment variable `CLOUDFLARE_API_TOKEN` in the terminal where you run the commands. To keep the value out of shared files and the command history, see [Handling the API token](/guide/deploy#api-token). When you run these steps, a Worker is deployed on Cloudflare.
+Cloudflareのアカウントと、Workersのデプロイを許可したAPIトークンを用意します。コマンドを実行するターミナルの環境変数`CLOUDFLARE_API_TOKEN`に、トークンを設定してください。共有するファイルやコマンドの履歴に値を残さない方法は、[APIトークンの扱い](/guide/deploy#api-token)をご覧ください。この手順を実行すると、CloudflareにWorkerがデプロイされます。
+
+When the deploy succeeds, open the `workers.dev` URL that is printed. Anyone who knows the public URL can open the page in this example.
+デプロイが成功したら、表示された`workers.dev`のURLを開きます。この例のページは、公開URLを知っている人なら誰でも開けます。
+
+The Worker name is `my-site`. [Deploying](/guide/deploy) explains how to use separate Workers for production and for development.
+Workerの名前は`my-site`です。本番用と開発用でWorkerを分ける方法は、[デプロイ](/guide/deploy)で説明します。
+
+Start the Worker locally and view it
+手元でWorkerを起動して表示する
+
+To open this site on your machine, run `hermet dev`. It uses neither Node.js nor Wrangler. Nothing is deployed to Cloudflare.
+このサイトを手元で開くには、`hermet dev`を実行します。Node.jsもWranglerも使いません。Cloudflareには何もデプロイされません。
+
+It checks and builds the site as `hermet build` does, but without optimizing the Worker, so that a change appears sooner. Then it prints `Ready: http://127.0.0.1:8787`. Open that URL. To stop it, press Ctrl-C.
+`hermet build`と同じようにサイトをチェックしてビルドしますが、変更が早く反映されるように、Workerの最適化はしません。そのあと`Ready: http://127.0.0.1:8787`と表示されるので、そのURLを開きます。止めるには、Ctrl-Cを押します。
+
+That development build is slower and larger than the Worker you deploy, and an integer that overflows panics in it. It is never deployed: `hermet deploy` makes its own build. To run the Worker as it is deployed, run `hermet build` and then `hermet dev --no-build`.
+この開発用のビルドは、デプロイするWorkerより遅く、サイズも大きく、整数がオーバーフローするとパニックになります。これがデプロイされることはありません。`hermet deploy`は、自分でビルドし直します。デプロイするときと同じWorkerを動かすには、`hermet build`を実行してから`hermet dev --no-build`を実行します。
+
+The first time only, it downloads workerd, the runtime Cloudflare runs Workers on. It is about 45 MB. Before it uses the download, it checks that the file is not damaged. From the second time, it starts at once.
+初回だけ、CloudflareがWorkersを動かしているランタイムのworkerdをダウンロードします。約45MBです。使う前に、ファイルが壊れていないかを確認します。2回目からは、すぐに起動します。
+
+D1, KV and R2 use storage that exists only on your machine (`.hermet/dev/` in the site folder). At start, it applies the SQL files in `db/migrations/<binding name>/` that are not applied yet. With `--fresh`, it starts from empty storage.
+D1、KV、R2には、手元にだけある保存場所（サイトのフォルダーの`.hermet/dev/`）を使います。起動時に、`db/migrations/<binding name>/`のSQLファイルのうち、まだ適用していないものを適用します。`--fresh`を付けると、保存場所を空にしてから起動します。
+
+The page cache and Purge also work, with local stand-ins. If you open the same page twice, the second response comes from the cache. But this is not Cloudflare's cache itself. To check the Purge rate limit and the time a purge takes to reach every data center, deploy to a development Worker.
+ページのキャッシュとパージも、手元用の代わりの仕組みで動きます。同じページを2回開くと、2回目のレスポンスはキャッシュから届きます。ただし、これはCloudflareのキャッシュそのものではありません。パージの回数制限や、パージがすべてのデータセンターに届くまでの時間を確認するには、開発用のWorkerにデプロイしてください。
+
+Sites that use R2 and sites that use static generation also run on `hermet dev`. If a site uses a setting that `hermet dev` does not support (such as extra settings for public files), it says so and stops. In that case, install Node.js and use `npx wrangler@4.177.0 dev --config .hermet/wrangler/default.json`.
+R2を使うサイトも、プリレンダリングを使うサイトも、`hermet dev`で動きます。公開ファイルの追加設定など、`hermet dev`が対応していない設定を使っているサイトでは、そのことを表示して止まります。その場合は、Node.jsをインストールして`npx wrangler@4.177.0 dev --config .hermet/wrangler/default.json`を使ってください。
+
+4. Make your first change
+4. 最初の変更をする
+
+The page names the file to change. Open `src/pages/home.html`: this is the whole file.
+変更するファイルの名前は、ページに書いてあります。`src/pages/home.html`を開いてください。ファイルの中身はこれだけです。
+
+Change the first line to `<h1>Hello from {name}!</h1>`, and save the file.
+1行目を`<h1>Hello from {name}!</h1>`に変えて、ファイルを保存します。
+
+If you deployed the site: run `hermet deploy` again, then open the same URL again.
+サイトをデプロイした場合: もう一度`hermet deploy`を実行し、同じURLを開き直します。
+
+If you run the site locally: when you save a file, `hermet dev` prints the files that changed and builds again. When the build finishes and the new version takes over, reload the page in your browser. (During the switch, which takes about a second, you may get a 503.) If the build fails, the error is printed and the previous version keeps running. To turn off watching for changes, add `--no-watch`.
+サイトを手元で動かしている場合: ファイルを保存すると、`hermet dev`が、変わったファイルを表示してビルドし直します。ビルドが終わって新しい版に切り替わったら、ブラウザでページを再読み込みします（切り替わりには約1秒かかり、その間は503が返ることがあります）。ビルドに失敗したときは、エラーが表示され、前の版が動き続けます。変更の監視を止めるには、`--no-watch`を付けます。
+
+If the page shows "Hello from Hermet!", it works. This file has only the content of the page. The document around it (`<head>`, `<body>`) is the shared layout, `src/components/layout.html`, which every page goes into. In the layout, `{hermet:head}` is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside `<head>`.
+ページに「Hello from Hermet!」と表示されれば成功です。このファイルにあるのは、ページの内容だけです。それを囲む文書（`<head>`、`<body>`）は共通のレイアウトの`src/components/layout.html`で、すべてのページがこの中に入ります。レイアウトの`{hermet:head}`は、CSSやJavaScript（JS）を読み込むタグなどを、Hermetが入れる場所です。`<head>`の中に1つだけ書きます。
+
+`{name}` is a placeholder: a value from Rust goes there. The value comes from `src/pages/home.rs`, next to this file.
+`{name}`はプレースホルダーで、Rustの値がここに入ります。値は、このファイルの隣にある`src/pages/home.rs`から来ます。
+
+src/pages/home.rs (excerpt)
+src/pages/home.rs（抜粋）
+
+This file has two main parts: the type passed to the template (`HomeView`) and the function that makes its value (`load`). In this example, `load` returns a fixed name. Hermet inserts that name where `home.html` says `{name}`. Change `"Hermet"` to another name and save: the heading shows it.
+このファイルの主な部分は2つです。テンプレートに渡す型（`HomeView`）と、その値を作る関数（`load`）です。この例の`load`は、決まった名前を返します。Hermetは、`home.html`の`{name}`の場所にその名前を入れます。`"Hermet"`を別の名前に変えて保存すると、見出しに表示されます。
+
+__Try it__
+__試してみる__
+
+Add `<p>{name}</p>` to the HTML. Next, misspell it on purpose, as in `{nmae}`, and run `hermet build`. You see that a field that does not exist stops the build at compile time. `hermet check --full` also finds the same mistake. When you are done, change it back to `{name}` and build again.
+HTMLに`<p>{name}</p>`を加えてください。次に、`{nmae}`のようにわざと綴りを間違えて、`hermet build`を実行します。存在しないフィールドがあると、コンパイル時にビルドが止まることがわかります。`hermet check --full`でも、同じ間違いが見つかります。終わったら`{name}`に戻して、もう一度ビルドします。
+
+5. Look at the generated files
+5. 作られたファイルを見る
+
+Start with these three files.
+まず、次の3つのファイルから始めます。
+
+To change the data shown on the page → `src/pages/home.rs`
+ページに表示するデータを変える → `src/pages/home.rs`
+
+To change the page's HTML → `src/pages/home.html`
+ページのHTMLを変える → `src/pages/home.html`
+
+To add or change a URL → `src/manifest.rs`
+URLを加える、変える → `src/manifest.rs`
+
+The site has one page and nothing else yet. What a larger site is made of (a component, a part that runs in the browser, a part made for each visitor) is added when your site needs it: [The kinds of parts, side by side](/guide/parts) has them in one table, and [Writing a component](/guide/components) adds the first one to this site.
+このサイトにあるのは、まだ1つのページだけです。大きなサイトを形づくるもの（コンポーネント、ブラウザで動くパーツ、訪問者ごとに作るパーツ）は、サイトに必要になったときに加えます。[パーツの種類を比べる](/guide/parts)で1つの表にまとめています。[コンポーネントを作る](/guide/components)では、このサイトに最初のコンポーネントを加えます。
+
+Generated site files
+作られたサイトのファイル
+
+File
+ファイル
+
+Contents
+内容
+
+How often you edit it
+編集する頻度
+
+The settings of the Rust project. It depends on `hermet` and `worker`, and uses `hermet-build` and `hermet-config` only when building
+Rustのプロジェクトの設定です。`hermet`と`worker`に依存し、`hermet-build`と`hermet-config`はビルド時にだけ使います
+
+Sometimes
+ときどき
+
+Takes `cloudflare.rs` in and calls `hermet_build::run_site(&site::site())`. On every build, it reads the configuration, checks the templates and CSS, and collects them
+`cloudflare.rs`を取り込み、`hermet_build::run_site(&site::site())`を呼び出します。ビルドのたびに、設定を読み、テンプレートとCSSをチェックしてまとめます
+
+Rarely
+めったにない
+
+The Cloudflare configuration: the Worker name, the compatibility date, storage, cron, and so on. No `wrangler.toml` is created
+Cloudflareの設定です。Workerの名前、互換性の日付、ストレージ、cronなどを書きます。`wrangler.toml`は作られません
+
+When you add a mode or storage
+モードやストレージを加えるとき
+
+Defines the Gate and the Shared Renderer. Only the Gate can be reached from outside ([How it works](/guide/how)). It also names the folders of Rust files (`pub mod components;`, `pub mod manifest;`, `pub mod pages;`)
+GateとShared Rendererを定義します。外からアクセスできるのはGateだけです（[Hermetの仕組み](/guide/how)）。Rustのファイルのフォルダーもここに書きます（`pub mod components;`、`pub mod manifest;`、`pub mod pages;`）
+
+The render program: `hermet build` runs it to write the pages that are rendered at build time. It reads `src/lib.rs` as a module, and its last line is the program
+描画プログラムです。ビルド時に描画するページを書き出すために、`hermet build`が実行します。`src/lib.rs`をモジュールとして読み込み、最後の行がプログラムの本体です
+
+Never
+編集しない
+
+The list of pages, and for each one when its HTML is rendered. For now, one page: `/`
+ページの一覧と、それぞれのHTMLをいつ描画するかを書きます。今は`/`の1ページです
+
+Each time you add a page
+ページを加えるたび
+
+The type of the shared layout, and the function that puts a page into it. The types of the components that pages share go here too
+共通のレイアウトの型と、ページをそれに入れる関数です。ページで共有するコンポーネントの型も、ここに書きます
+
+Each time you add a shared component
+共有するコンポーネントを加えるたび
+
+The shared layout: the document that every page goes into ([A shared layout](/guide/pages#layout))
+共通のレイアウトです。すべてのページが入る文書です（[共通のレイアウト](/guide/pages#layout)）
+
+The CSS of the whole site: the look of the first page, in light and in dark ([Styles (CSS)](/guide/styles))
+サイト全体のCSSです。最初のページの見た目を、ライトとダークの両方で決めています（[スタイル（CSS）](/guide/styles)）
+
+When you change the look of the site
+サイトの見た目を変えるとき
+
+Includes the Rust files of the pages
+ページのRustのファイルを取り込みます
+
+The Rust of the first page. It prepares the data shown on the page
+最初のページのRustです。ページに表示するデータを用意します
+
+**Most often**
+**いちばん多い**
+
+The HTML of the first page
+最初のページのHTMLです
+
+What Git does not track (`target/`, `build/`, `.hermet/`, and so on)
+Gitで管理しないもの（`target/`、`build/`、`.hermet/`など）です
+
+Notes for AI coding agents that work on the site: the rules that differ from other frameworks, the commands, and where this guide is. `hermet agents` prints the same notes
+サイトの開発を手伝うAIコーディングエージェント向けのメモです。ほかのフレームワークと違う規則、コマンド、このガイドの場所が書いてあります。`hermet agents`を実行すると、同じメモが表示されます
+
+Never (add text of your own outside the two comment lines around the notes)
+編集しない（自分の文章は、メモを囲む2つのコメント行の外に加えます）
+
+`src/manifest.rs` says: "At `/`, build the page with the `home.rs` function `load`, put it into the shared layout with the title `my-site`, and render it when the site is built." With `.prerender()`, `hermet build` writes the page's HTML to a file, and Cloudflare serves the file: the Worker does not run for it. For a page that the Worker renders when it is requested, write `.until_deploy()` (cached until the next deploy) or `.cache(…)` (cached for a time) in its place: see [Writing pages](/guide/pages) and [Static files and static generation](/guide/static). The next page is one more `.page(…)` line.
+`src/manifest.rs`には、「`/`では、`home.rs`の関数`load`でページを作り、`my-site`というタイトルで共通のレイアウトに入れ、サイトのビルド時に描画する」と書いてあります。`.prerender()`を付けると、`hermet build`がページのHTMLをファイルに書き出し、Cloudflareがそのファイルを配信します。このページのためにWorkerは動きません。リクエストされたときにWorkerが描画するページにするには、代わりに`.until_deploy()`（次のデプロイまでキャッシュ）か`.cache(…)`（決めた時間だけキャッシュ）を書きます。[ページを作る](/guide/pages)と[静的ファイルとプリレンダリング](/guide/static)をご覧ください。次のページは、`.page(…)`の行を1つ加えて作ります。
+
+You write the Cloudflare configuration as ordinary Rust, in `cloudflare.rs` at the top of the site folder. This example sets the Worker name and the compatibility date, and `Build::prerender()` turns on rendering at build time for the pages that the manifest declares with `.prerender()`. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a **mode**. The new site has one, `default`. `hermet build` and `hermet deploy` use it when you leave out `--mode`.
+Cloudflareの設定は、サイトのフォルダーの直下にある`cloudflare.rs`に、ふつうのRustで書きます。この例では、Workerの名前と互換性の日付を設定しています。`Build::prerender()`は、マニフェストで`.prerender()`と宣言したページを、ビルド時に描画できるようにします。互換性の日付は、Cloudflare Workersのどの時点の動作を使うかを表します。切り替えて使う設定のまとまりを**モード**と呼びます。新しいサイトのモードは`default`の1つです。`--mode`を省くと、`hermet build`と`hermet deploy`はこれを使います。
