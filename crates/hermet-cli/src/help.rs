@@ -33,7 +33,7 @@ Exit codes: 0 no problems, 1 problems found, 2 invalid arguments and the like
 Run "hermet <command> --help" for the options of a command."#;
 
 /// The help of each command, by its words. A command comes before the longer ones that start with the same word.
-const TOPICS: [(&str, &str); 16] = [
+const TOPICS: [(&str, &str); 17] = [
     ("new", NEW),
     ("update", UPDATE),
     ("agents", AGENTS),
@@ -43,6 +43,7 @@ const TOPICS: [(&str, &str); 16] = [
     ("dev r2", DEV_DATA),
     ("dev cron", DEV_DATA),
     ("dev queue", DEV_DATA),
+    ("dev exec", DEV_EXEC),
     ("check", CHECK),
     ("check-public", CHECK_PUBLIC),
     ("build", BUILD),
@@ -195,12 +196,14 @@ the site folder:
 Wrangler rebuilds with the hermet build --mode <name> written in that file."#;
 
 const DEV: &str = r#"Usage: hermet dev [options]
+       hermet dev exec [options] -- <command> [args...]
        hermet dev d1|kv|r2|cron|queue ...
 
 Build one mode for development and serve it on this machine with workerd alone,
 at http://127.0.0.1:8787: no Node.js, no Wrangler, nothing sent to
 Cloudflare. While it runs, hermet dev d1, kv, r2, cron and queue work with its
-local data (hermet dev d1 --help).
+local data (hermet dev d1 --help). hermet dev exec runs one command, such as a
+test, against the site and stops it (hermet dev exec --help).
 
 Options:
   --mode <name>             Mode to build and serve (default: "default")
@@ -252,6 +255,39 @@ checks a real one.
 
 workerd: the pinned version, downloaded once to the cache folder and checked by
 SHA-256, or the executable named by HERMET_WORKERD_BIN."#;
+
+const DEV_EXEC: &str = r#"Usage: hermet dev exec [options] -- <command> [args...]
+
+Build and serve the site as hermet dev does, run the command once the site
+answers, stop the site, and end with the command's exit status. For a test that
+needs the site running:
+
+  hermet dev exec --mode local --fresh -- cargo test --test e2e -- --ignored
+
+Options:
+  --mode <name>             Mode to build and serve (default: "default")
+  --port <n>                Port to serve on (default: a free one)
+  --fresh                   Empty the local data first
+  --no-build                Use the build in place
+  --allow-host <name>       As in hermet dev
+  --access-email <address>  As in hermet dev
+  --dir <folder>            Site folder (default: the current folder)
+
+The command runs in the current folder, with these variables:
+  HERMET_DEV_URL            Address of the site (http://127.0.0.1:<port>)
+  HERMET_MODE               The mode
+hermet dev d1, kv, r2, cron and queue reach the site from it, with the same
+--mode.
+
+Exit status: the command's. If the site does not build or start, the command is
+not run and the status is 1. 127 when the command cannot be started, and 130 or
+143 when hermet dev exec is stopped by Ctrl-C or SIGTERM, which stops the
+command and the site.
+
+Log: what the site logs goes to .hermet/dev/<name>/exec.log. The end of it is
+printed when the command fails.
+
+Changes: files are not watched. The command sees one version of the site."#;
 
 const DEV_DATA: &str = r#"Usage: hermet dev d1 <BINDING> <SQL> [options]
        hermet dev d1 <BINDING> --file <file> [options]
@@ -460,8 +496,9 @@ mod tests {
         assert_eq!(asked(&args("secret --help")), Some(SECRET_PUT));
         assert_eq!(asked(&args("dev --help")), Some(DEV));
         assert_eq!(asked(&args("dev kv -h")), Some(DEV_DATA));
+        assert_eq!(asked(&args("dev exec --help")), Some(DEV_EXEC));
         // A value of the site's own
-        for line in ["dev kv SESSIONS put key -h", "dev kv SESSIONS put key -- --help", "deploy", "no-such --help"] {
+        for line in ["dev kv SESSIONS put key -h", "dev kv SESSIONS put key -- --help", "dev exec -- cargo test --help", "deploy", "no-such --help"] {
             assert_eq!(asked(&args(line)), None, "{line}");
         }
         assert_eq!(hint(&args("d1 apply")), "Run \"hermet d1 migrate --help\" for its options.");
