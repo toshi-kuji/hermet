@@ -1,7 +1,7 @@
 //! Typed binding names: which storage a name is, in its type.
 //!
 //! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
-//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, `BRAKE: RateLimit` for a Rate Limiting binding, `JOBS: Queue<Notify>` for a binding that sends to a queue, and `COUNTER: DurableObject` for a Durable Object binding
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, `BRAKE: RateLimit` for a Rate Limiting binding, `JOBS: Queue<Notify>` for a binding that sends to a queue, `COUNTER: DurableObject` for a Durable Object binding, and `AI: Ai` for the binding that calls a model of Workers AI
 //! (a queue the site receives from gets a `Consumer<Notify>` constant, which is not a binding). The places that take a binding of one kind
 //! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
 //! where a D1 is expected does not compile.
@@ -42,7 +42,7 @@ macro_rules! binding {
     };
 }
 
-/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`, `RateLimit`, `DurableObject`) where one is used at run time: the typed constant of that kind,
+/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`, `RateLimit`, `DurableObject`, `Ai`) where one is used at run time: the typed constant of that kind,
 /// or a plain string of any lifetime (`&str`, `&String`, `String`). A typed constant of another kind is not one, so it
 /// does not compile.
 pub trait BindingName<K> {
@@ -99,6 +99,13 @@ binding!(
     RateLimit
 );
 names!(RateLimit);
+binding!(
+    /// The name of the binding that calls a model (Cloudflare Workers AI).
+    ///
+    /// `ctx.ai(bindings::AI)?` returns the workers-rs `worker::Ai`, which has the same name.
+    Ai
+);
+names!(Ai);
 
 /// The name of a binding that sends to a queue (Cloudflare Queues), with the type `T` of the queue's messages.
 ///
@@ -201,7 +208,7 @@ impl<T> std::fmt::Debug for Consumer<T> {
     }
 }
 
-/// The typed constants of the site's storage, email, Rate Limiting, queue and Durable Object bindings and of the queues it receives from, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// The typed constants of the site's storage, email, Rate Limiting, queue, Durable Object and Workers AI bindings and of the queues it receives from, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
 /// Use it inside a module of the site:
 ///
 /// ```ignore

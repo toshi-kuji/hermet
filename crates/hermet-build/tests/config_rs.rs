@@ -26,6 +26,8 @@ mod sample_contact;
 mod sample_login;
 #[path = "../../../examples/queue/cloudflare.rs"]
 mod sample_queue;
+#[path = "../../../examples/summaries/cloudflare.rs"]
+mod sample_summaries;
 #[path = "../../../examples/counter/cloudflare.rs"]
 mod sample_counter;
 #[path = "../../../examples/rooms/cloudflare.rs"]
@@ -229,7 +231,7 @@ fn an_r2_jurisdiction_reaches_the_upload_metadata() {
 /// bindings as the other modes, and has its own Worker name.
 mod samples {
     use super::through_the_config;
-    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue, sample_counter as counter, sample_rooms as rooms};
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue, sample_summaries as summaries, sample_counter as counter, sample_rooms as rooms};
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
     fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
@@ -312,6 +314,21 @@ mod samples {
         for mode in ["default", "local"] {
             let json = evaluate(&Ctx::with_env(mode, env), &queue::site()).unwrap().wrangler_json();
             assert!(json.contains(r#""queues":{"producers":[{"binding":"JOBS","queue":"hermet-queue-jobs"}],"consumers":[{"consumer":"RUN","queue":"hermet-queue-jobs","max_retries":2,"dead_letter_queue":"hermet-queue-dead"},{"consumer":"GIVEN_UP","queue":"hermet-queue-dead"}]}"#), "{mode}: {json}");
+        }
+    }
+
+    #[test]
+    fn summaries() {
+        // The Workers AI binding beside the queue that calls it. A failed call waits a minute before it is made again
+        let env = [("SUMMARIES_POSTS_ID", "posts-id")];
+        modes("summaries", summaries::site(), env);
+        for mode in ["default", "local"] {
+            let ctx = Ctx::with_env(mode, env);
+            let json = evaluate(&ctx, &summaries::site()).unwrap().wrangler_json();
+            assert!(json.contains(r#""ai":{"binding":"AI"}"#), "{mode}: {json}");
+            assert!(json.contains(r#""retry_delay":60"#), "{mode}: {json}");
+            let metadata = through_the_config(&summaries::site(), &ctx, true).upload_metadata("index.js", None);
+            assert!(metadata.contains(r#"{"name":"AI","type":"ai"}"#), "{mode}: {metadata}");
         }
     }
 

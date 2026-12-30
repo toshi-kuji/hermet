@@ -1,0 +1,8 @@
+{
+  "@cf/text": [
+    { "when": "FAIL", "error": { "code": 3040, "message": "Capacity temporarily exceeded" } },
+    { "when": "null", "answer": null },
+    { "answer": { "response": "Hi", "score": 0.5 } }
+  ],
+  "@cf/bytes": [{ "when": "cat", "file": "img/cat.bin" }]
+}

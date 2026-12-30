@@ -257,6 +257,13 @@ impl Bindings {
         Ok(crate::QueueSender::new(self.env.queue(name.name())?))
     }
 
+    /// Reached through `Deps::ai`, `context::Webhook::ai`, `context::ProgramApi::ai`, `context::Cron::ai` and
+    /// `context::Queue::ai` only: a page or a Server Island must not start a call that is billed.
+    pub(crate) fn ai(&self, name: &str) -> Result<worker::Ai> {
+        self.check(name)?;
+        self.env.ai(name)
+    }
+
     pub fn var(&self, name: &str) -> Result<String> {
         self.check(name)?;
         Ok(self.env.var(name)?.to_string())
@@ -1440,6 +1447,22 @@ impl Deps {
     /// arrives when someone merely follows a link.
     pub fn queue<T>(&self, name: crate::Queue<T>) -> Result<crate::QueueSender<T>> {
         self.bindings.queue(name)
+    }
+
+    /// The binding that calls a model (Cloudflare Workers AI), declared in `cloudflare.rs` with `bindings::ai()`:
+    /// `deps.ai(bindings::AI)?.run("@cf/…", &input).await?`. `name`: the typed constant (`hermet::bindings!`) or a plain
+    /// name. A constant of another kind does not compile.
+    ///
+    /// What it returns is the workers-rs [`worker::Ai`] as it is: `run` (JSON in, a value of the caller's type out) and
+    /// `run_bytes` (a stream of bytes out). Hermet knows no model and no model's types. Cloudflare bills what a call
+    /// uses, and a refused call is an error with Cloudflare's code in its text. On `hermet dev` no model is called: the
+    /// answers are the ones the site wrote in `dev/ai.json`.
+    ///
+    /// Here, on `context::Webhook`, on `context::ProgramApi`, on `context::Queue` and on `context::Cron` only. What
+    /// pages, Server Islands and `Api::get` receive has no `ai`: a GET arrives when someone merely follows a link, and
+    /// the HTML served to everyone stays apart from inference.
+    pub fn ai(&self, name: impl crate::BindingName<crate::Ai>) -> Result<worker::Ai> {
+        self.bindings.ai(name.binding_name())
     }
 
     /// Counts this call against a Rate Limiting binding under `key`, and refuses with 429 (`Reject::TooManyRequests`)

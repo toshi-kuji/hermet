@@ -245,6 +245,9 @@ Queues: kept in memory. A queue the site receives from is delivered to it
 without waiting, a retry is delivered again at once, and each delivery is
 printed. hermet dev queue puts one message in by hand.
 
+Workers AI: no model is called and nothing is billed. A call is answered from
+the site's dev/ai.json, and fails when no answer there fits it.
+
 Durable Objects: the classes run in the same local Worker, and their objects are
 kept with the local storage. A class declared as renamed or deleted is not
 renamed or deleted here: that is done at Cloudflare, by hermet deploy.

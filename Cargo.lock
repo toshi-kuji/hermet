@@ -524,6 +524,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-summaries"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "serde_json",
+ "ureq",
+ "worker",
+]
+
+[[package]]
 name = "hermet-syntax"
 version = "0.14.4"
 
