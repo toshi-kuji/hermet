@@ -1,6 +1,9 @@
 Deploying
 デプロイ
 
+Deploying
+デプロイ
+
 `hermet deploy` and what it does, checks before a deploy, modes for production and development, secrets, the session key, D1 migrations, build and deploy as separate CI steps, a domain of your own, canonical URLs and sitemap.xml.
 `hermet deploy`とその動作、デプロイ前の確認、本番用と開発用のモード、シークレット、セッションキー、D1のマイグレーション、CIでビルドとデプロイを分ける方法、独自ドメイン、正規URLとsitemap.xml。
 
@@ -26,7 +29,7 @@ Builds the site's Rust code (`cargo build`, a debug build for the Worker) in add
 いつもの確認に加えて、サイトのRustのコードをビルドします（Worker用のデバッグビルドの`cargo build`）。テンプレートのフィールドの綴りの間違いなども見つかります。ページとレイアウトに同じ名前のServer Islandのプレースホルダーがある場合のように、コードを生成するときにだけわかるものも見つかります。いつもの確認で問題があってもビルドするので、1回の実行で両方が表示されます（`cloudflare.rs`を読めないときは、ビルドしません）。Rustにターゲット`wasm32-unknown-unknown`がないときは、そのことと、加えるためのコマンドを表示し、ビルドを始めません。
 
 In addition to the usual checks, checks what is needed to deploy a Worker that matches the configuration. The check runs on your machine.
-いつもの確認に加えて、設定に合ったWorkerをデプロイするために必要なものを確認します。確認は、手元のマシンで行います。
+いつもの確認に加えて、設定に合ったWorkerをデプロイするために必要なものを確認します。確認は、ローカルのマシンで行います。
 
 Checks the configuration of the given mode, and also runs the checks before a deploy. If you leave out the mode, it evaluates the registered modes.
 指定したモードの設定を確認し、デプロイ前の確認も行います。モードを省くと、登録されているモードを評価します。
@@ -41,13 +44,13 @@ Test the running site
 動いているサイトをテストする
 
 `hermet dev exec` runs a command, such as a test, against your site on your machine. It builds and starts the site as `hermet dev` does, runs the command after `--` once the site answers, stops the site, and ends with the command's exit status, so it can be a step in CI as it is.
-`hermet dev exec`は、手元で動かしたサイトに対して、テストなどのコマンドを実行します。`hermet dev`と同じようにサイトをビルドして起動し、サイトが応答したら、`--`のあとのコマンドを実行し、サイトを止めます。終了ステータスはコマンドのものになるので、そのままCIの手順にできます。
+`hermet dev exec`は、ローカルで動かしたサイトに対して、テストなどのコマンドを実行します。`hermet dev`と同じようにサイトをビルドして起動し、サイトが応答したら、`--`のあとのコマンドを実行し、サイトを止めます。終了ステータスはコマンドのものになるので、そのままCIの手順にできます。
 
 **The command finds the site in the environment variable `HERMET_DEV_URL`** (`http://127.0.0.1:…`, on a free port unless you give `--port`). It can be anything: `cargo test`, a Python script, a Node.js script.
 **コマンドは、環境変数`HERMET_DEV_URL`でサイトの場所を知ります**（`http://127.0.0.1:…`。`--port`を指定しなければ、空いているポートを使います）。`cargo test`、Pythonのスクリプト、Node.jsのスクリプトなど、何でも実行できます。
 
 **`--fresh` starts from empty local data**, with the migrations applied. `hermet dev d1`, `kv`, `r2`, `cron` and `queue` reach the site from the test, so it can read a table or run the scheduled job. With `--mode <name>`, give them the same mode.
-**`--fresh`は、手元のデータを空にして始めます。** マイグレーションは適用されます。テストからは、`hermet dev d1`、`kv`、`r2`、`cron`、`queue`でサイトを操作できるので、テーブルを読んだり、定期実行のジョブを動かしたりできます。`--mode <name>`を使うときは、これらにも同じモードを指定してください。
+**`--fresh`は、ローカルのデータを空にして始めます。** マイグレーションは適用されます。テストからは、`hermet dev d1`、`kv`、`r2`、`cron`、`queue`でサイトを操作できるので、テーブルを読んだり、定期実行のジョブを動かしたりできます。`--mode <name>`を使うときは、これらにも同じモードを指定してください。
 
 If the site does not build or start, the command is not run and the exit status is 1.
 サイトのビルドや起動に失敗すると、コマンドは実行されず、終了ステータスは1になります。
@@ -56,7 +59,7 @@ What the site logs goes to `.hermet/dev/<mode>/exec.log`. When the command fails
 サイトのログは、`.hermet/dev/<mode>/exec.log`に書かれます。コマンドが失敗すると、ログの最後の部分が表示されます。
 
 Files are not watched while the command runs. A test sees one version of the site.
-コマンドの実行中は、ファイルを監視しません。テストは、1つの版のサイトだけを見ます。
+コマンドの実行中は、ファイルを監視しません。テストは、1つのバージョンのサイトだけを見ます。
 
 **A Rust test goes in `tests/e2e.rs`.** It cannot `use` your site's code, so it checks what the site shows over HTTP and through the commands above. Mark it `#[ignore = "…"]` with the reason, so that a plain `cargo test` skips it and says why. The sample [`examples/queue/tests/e2e.rs`](https://github.com/toshi-kuji/hermet/blob/main/examples/queue/tests/e2e.rs) is one to copy: it sends a form, reads the table in D1, and waits for the consumers of a queue.
 **Rustのテストは`tests/e2e.rs`に書きます。** サイトのコードを`use`することはできないので、HTTPと上のコマンドを通して、サイトの表示や動作を確認します。`#[ignore = "…"]`に理由を書いて付けておくと、ふつうの`cargo test`では飛ばされ、その理由が表示されます。サンプルの[`examples/queue/tests/e2e.rs`](https://github.com/toshi-kuji/hermet/blob/main/examples/queue/tests/e2e.rs)は、コピーして使えます。フォームを送信し、D1のテーブルを読み、キューのコンシューマーを待ちます。
@@ -125,7 +128,7 @@ To take a value from an environment variable, use `ctx.require_env("NAME")?`. If
 モードを付けない`hermet check`は、すべてのモードを読みます。同じ名前のストレージが、モードによって違う種類になっていないかも確認します。環境変数がないだけで読めないモードがあると、読まなかったことを警告します。
 
 Each build writes `.hermet/wrangler/<mode>.json` for that mode. It is the file you pass to `wrangler dev` to run the site locally (`hermet dev` does not use it).
-ビルドのたびに、そのモードの`.hermet/wrangler/<mode>.json`が書き出されます。`wrangler dev`でサイトを手元で動かすときに渡すファイルです（`hermet dev`は使いません）。
+ビルドのたびに、そのモードの`.hermet/wrangler/<mode>.json`が書き出されます。`wrangler dev`でサイトをローカルで動かすときに渡すファイルです（`hermet dev`は使いません）。
 
 Secrets
 シークレット
@@ -137,7 +140,7 @@ Redeploying does not delete secrets. In code, read them from `ctx.bindings()` wi
 デプロイし直しても、シークレットは消えません。コードでは、`ctx.bindings()`の`secret`で読みます。
 
 For local runs with `hermet dev`, write the values in `.dev.vars` in the site folder, one `NAME=value` per line. Do not commit this file to Git (`hermet new` lists it in the `.gitignore` it creates).
-`hermet dev`で手元で動かすときは、サイトのフォルダーの`.dev.vars`に、1行に1つずつ`NAME=value`と書きます。このファイルはGitにコミットしないでください（`hermet new`が作る`.gitignore`には、あらかじめ入っています）。
+`hermet dev`でローカルで動かすときは、サイトのフォルダの`.dev.vars`に、1行に1つずつ`NAME=value`と書きます。このファイルはGitにコミットしないでください（`hermet new`が作る`.gitignore`には、あらかじめ入っています）。
 
 The session key
 セッションキー
@@ -155,7 +158,7 @@ When the upload includes a new session key, `hermet deploy` hides the API's resp
 アップロードに新しいセッションキーが入っているとき、`hermet deploy`は、成功しても、APIの応答の文面を表示しません。名前を表示するのは、`cloudflare.rs`のこのモードで宣言したDurable Objectのクラスと、Hermet自身のクラスだけです。そのうち、どれがデータと一緒に削除されたかはわかります。警告、注意、削除できる不明な項目は、件数だけを表示します。
 
 Each mode's Worker has its own key. `hermet dev` makes a local one (`.hermet/dev/<mode>/state/session-key`); it is never sent anywhere.
-モードごとのWorkerに、それぞれ別のキーがあります。`hermet dev`は手元用のキー（`.hermet/dev/<mode>/state/session-key`）を作り、どこにも送りません。
+モードごとのWorkerに、それぞれ別のキーがあります。`hermet dev`はローカル用のキー（`.hermet/dev/<mode>/state/session-key`）を作り、どこにも送りません。
 
 A name that starts with `HERMET_SESSION_KEY_` is refused in `cloudflare.rs`, in `.dev.vars` and by `hermet secret put`.
 `HERMET_SESSION_KEY_`で始まる名前は、`cloudflare.rs`でも、`.dev.vars`でも、`hermet secret put`でも使えません。
@@ -176,7 +179,7 @@ After removing a key, check that no version with that key still serves traffic t
 キーを削除したら、そのキーを持つバージョンが、デプロイやプレビューURLでまだトラフィックに応答していないかを確認してください。ロールバックする前や、プレビューを有効にする前にも、もう一度確認します。どちらのキーのコマンドも、プレビューURLの設定は変えません。
 
 Run the deploys and the key changes of one Worker one at a time, across CI and your own machine. Two runs that start together can both choose the same number for a new key, and the second key then replaces the first: the visitors who logged in under the first log in again. In GitHub Actions, give the job a concurrency group named after the Worker (`concurrency: { group: hermet-my-site-production, cancel-in-progress: false }`).
-1つのWorkerのデプロイとキーの変更は、CIと手元を合わせて、1つずつ順に実行してください。同時に始まった2つの実行が、新しいキーに同じ番号を選ぶことがあります。すると2つ目のキーが1つ目を置き換え、1つ目でログインした訪問者は、ログインし直すことになります。GitHub Actionsでは、Workerの名前を付けたconcurrency groupをジョブに設定します（`concurrency: { group: hermet-my-site-production, cancel-in-progress: false }`）。
+1つのWorkerのデプロイとキーの変更は、CIとローカルを合わせて、1つずつ順に実行してください。同時に始まった2つの実行が、新しいキーに同じ番号を選ぶことがあります。すると2つ目のキーが1つ目を置き換え、1つ目でログインした訪問者は、ログインし直すことになります。GitHub Actionsでは、Workerの名前を付けたconcurrency groupをジョブに設定します（`concurrency: { group: hermet-my-site-production, cancel-in-progress: false }`）。
 
 Create D1 tables (`hermet d1 migrate`)
 D1のテーブルを作る（`hermet d1 migrate`）
@@ -191,7 +194,7 @@ It uses neither Node.js nor Wrangler. It needs `CLOUDFLARE_API_TOKEN`.
 Node.jsもWranglerも使いません。`CLOUDFLARE_API_TOKEN`が必要です。
 
 Locally, `hermet dev` applies the same files to local storage when it starts, and when it detects a change and rebuilds (no token needed).
-手元では、`hermet dev`が、起動時と、変更に気づいてビルドし直すときに、同じファイルを手元のストレージに適用します（トークンは不要です）。
+ローカルでは、`hermet dev`が、起動時と、変更に気づいてビルドし直すときに、同じファイルをローカルのストレージに適用します（トークンは不要です）。
 
 Separate build and deploy in CI
 CIでビルドとデプロイを分ける
@@ -203,10 +206,10 @@ CI (continuous integration) runs builds and checks automatically, for example wi
 CI（継続的インテグレーション）は、GitHub Actionsなどで、ビルドと確認を自動で実行する仕組みです。ビルドとデプロイは、別々のジョブにしてください。ビルドのジョブにはCloudflareのAPIトークンを渡さず、デプロイの手順だけに渡します。デプロイのジョブは`--no-build`を使い、先にビルドしたものをデプロイします。下の例は`default`を使います。別のモードにするには、両方のジョブに同じ`--mode`を渡してください。
 
 `hermet build` writes the **build record** (`.hermet/build-record.json`) only when the checks, the build (static generation included), the checks of the output and the check of the manifest all pass. The checks of the output include that every JavaScript and CSS file the built Worker names is in `.hermet/public/`. For the check of the manifest, the built Worker is started once on your machine, as `hermet dev` runs it, and asked whether it completed its manifest ([Mistakes that stop the Worker when it starts](/guide/trouble#mistakes-that-stop-the-worker-when-it-starts)). It deletes the previous record when its checks have passed and the build begins, so a build that fails leaves no record. If the checks stop it first, nothing is built, and the previous record stays with the previous output.
-`hermet build`が**ビルドの記録**（`.hermet/build-record.json`）を書くのは、確認、ビルド（プリレンダリングを含む）、出力の確認、マニフェストの確認が、すべて通ったときだけです。出力の確認では、ビルドしたWorkerが参照するJavaScriptとCSSのファイルが、すべて`.hermet/public/`にあることも調べます。マニフェストの確認では、ビルドしたWorkerを、`hermet dev`と同じように手元で一度起動し、マニフェストを最後まで組み立てられたかを尋ねます（[起動時にWorkerが止まる間違い](/guide/trouble#mistakes-that-stop-the-worker-when-it-starts)）。前の記録は、確認が通ってビルドが始まるときに消すので、失敗したビルドの記録は残りません。先に確認で止まったときは、何もビルドされず、前の記録が前の出力と一緒に残ります。
+`hermet build`が**ビルドの記録**（`.hermet/build-record.json`）を書くのは、確認、ビルド（プリレンダリングを含む）、出力の確認、マニフェストの確認が、すべて通ったときだけです。出力の確認では、ビルドしたWorkerが参照するJavaScriptとCSSのファイルが、すべて`.hermet/public/`にあることも調べます。マニフェストの確認では、ビルドしたWorkerを、`hermet dev`と同じようにローカルで一度起動し、マニフェストを最後まで組み立てられたかを尋ねます（[起動時にWorkerが止まる間違い](/guide/trouble#mistakes-that-stop-the-worker-when-it-starts)）。前の記録は、確認が通ってビルドが始まるときに消すので、失敗したビルドの記録は残りません。先に確認で止まったときは、何もビルドされず、前の記録が前の出力と一緒に残ります。
 
 Before it sends anything to Cloudflare, `hermet deploy --no-build` compares what is on your machine with the record. If the mode, the configuration, the Worker files or the public files differ, it stops without sending anything. It also stops when the last build is a development build of `hermet dev`: run `hermet build` again. It sends exactly what it compared.
-`hermet deploy --no-build`は、Cloudflareに何かを送る前に、手元にあるものと記録を比べます。モード、設定、Workerのファイル、公開ファイルのどれかが違えば、何も送らずに止まります。最後のビルドが`hermet dev`の開発用ビルドだったときも止まるので、`hermet build`を実行し直してください。送るのは、比べたものそのものです。
+`hermet deploy --no-build`は、Cloudflareに何かを送る前に、ローカルにあるものと記録を比べます。モード、設定、Workerのファイル、公開ファイルのどれかが違えば、何も送らずに止まります。最後のビルドが`hermet dev`の開発用ビルドだったときも止まるので、`hermet build`を実行し直してください。送るのは、比べたものそのものです。
 
 Hand over `build/` and `.hermet/build-record.json` between the jobs. For a site with public files, also hand over `.hermet/public/`.
 ジョブの間では、`build/`と`.hermet/build-record.json`を受け渡します。公開ファイルのあるサイトでは、`.hermet/public/`も渡します。
@@ -215,7 +218,7 @@ Give the deploy job the same environment variables as the build (the ones that `
 デプロイのジョブには、ビルドと同じ環境変数（`cloudflare.rs`が`require_env`で読むもの）を渡してください。値が違うと設定が変わり、比べたときにデプロイが止まります。
 
 GitHub Actions `upload-artifact` skips folders whose names start with `.`, so set `include-hidden-files: true` and list the build outputs explicitly. Keep the rest of `.hermet/` out of the artifact.
-GitHub Actionsの`upload-artifact`は、`.`で始まる名前のフォルダーを飛ばします。`include-hidden-files: true`を設定し、ビルドの出力を1つずつ指定してください。`.hermet/`のほかの部分は、アーティファクトに入れないでください。
+GitHub Actionsの`upload-artifact`は、`.`で始まる名前のフォルダを飛ばします。`include-hidden-files: true`を設定し、ビルドの出力を1つずつ指定してください。`.hermet/`のほかの部分は、アーティファクトに入れないでください。
 
 __Handling the API token__
 __APIトークンの扱い__
@@ -227,7 +230,7 @@ In a separate deploy job, `hermet deploy --no-build --token-helper /absolute/pat
 デプロイを別のジョブにするときは、`hermet deploy --no-build --token-helper /absolute/path/to/helper`で、サイトの外にある信頼できる実行ファイルを動かせます。このヘルパーは引数を受け取らず、トークンだけを標準出力に1行で書きます。10秒以内に終了し、標準出力を閉じなければなりません。バックグラウンドのプロセスが、出力のパイプを開いたままにしないようにしてください。資格情報の取得元は、デプロイのジョブだけが使えるようにします。どちらのオプションでも、`CLOUDFLARE_API_TOKEN`と`CF_API_TOKEN`は設定しないでください。これらのオプションは、`d1 migrate`、`secret put`、`session-key`でも使えます。
 
 Alternatively, pass the token in the environment variable `CLOUDFLARE_API_TOKEN`. In GitHub Actions, restrict the `production` environment to the `main` branch. Store `PRODUCTION_CLOUDFLARE_API_TOKEN` only in that environment. Assign the environment to the deploy job and map the secret to `CLOUDFLARE_API_TOKEN` only in steps that call Cloudflare. In Bash on your machine, you can set the value without showing what you type, as below. Do not save the token in a file or in Git.
-または、環境変数`CLOUDFLARE_API_TOKEN`でトークンを渡します。GitHub Actionsでは、`production`のenvironmentを`main`ブランチだけに制限し、`PRODUCTION_CLOUDFLARE_API_TOKEN`をそのenvironmentにだけ保存します。デプロイのジョブにそのenvironmentを割り当て、Cloudflareを呼び出すステップでだけ、シークレットを`CLOUDFLARE_API_TOKEN`に渡します。手元のBashでは、下のように、入力を表示せずに値を設定できます。トークンを、ファイルやGitに保存しないでください。
+または、環境変数`CLOUDFLARE_API_TOKEN`でトークンを渡します。GitHub Actionsでは、`production`のenvironmentを`main`ブランチだけに制限し、`PRODUCTION_CLOUDFLARE_API_TOKEN`をそのenvironmentにだけ保存します。デプロイのジョブにそのenvironmentを割り当て、Cloudflareを呼び出すステップでだけ、シークレットを`CLOUDFLARE_API_TOKEN`に渡します。ローカルのBashでは、下のように、入力を表示せずに値を設定できます。トークンを、ファイルやGitに保存しないでください。
 
 On all platforms, `hermet` filters the environment it passes to child processes, including those that load `cloudflare.rs`, build the Worker or generate static pages. It removes names starting with `CLOUDFLARE_` and the names `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY` and `CF_EMAIL`, regardless of case.
 どのOSでも、`hermet`は、`cloudflare.rs`の読み込み、Workerのビルド、ページの生成などを行う子プロセスに渡す環境変数を絞り込みます。`CLOUDFLARE_`で始まる名前と、`CF_API_TOKEN`、`CF_ACCOUNT_ID`、`CF_API_KEY`、`CF_EMAIL`を、大文字と小文字を区別せずに取り除きます。
@@ -236,7 +239,7 @@ Only on Linux, `hermet` also asks the kernel to make the CLI process non-dumpabl
 Linuxでだけ、`hermet`は、起動時に、CLIのプロセスをnon-dumpableにするようカーネルにも依頼します。成功すると、同じユーザーで動くふつうのプロセスは、`/proc`からCLIの環境変数を読めなくなります。特権のあるプロセスからは、読めることがあります。依頼が失敗したときは、警告を出して続けます。環境変数の絞り込みは、その場合も有効です。Linuxでのこの保護は、CLIのプロセスだけのものです。CLIを起動したシェルやCIランナーには及びません。
 
 On macOS and Windows, `hermet deploy` warns once before it starts a build with the API token set in the CLI environment. To separate the two steps locally, run `hermet build` without the token. After the build succeeds, set the token and run `hermet deploy --no-build` for the same site and mode.
-macOSとWindowsでは、CLIの環境変数にAPIトークンがある状態で`hermet deploy`がビルドを始めるとき、その前に一度だけ警告を出します。手元で2つの手順を分けるには、トークンなしで`hermet build`を実行します。ビルドが成功したら、トークンを設定し、同じサイトとモードで`hermet deploy --no-build`を実行してください。
+macOSとWindowsでは、CLIの環境変数にAPIトークンがある状態で`hermet deploy`がビルドを始めるとき、その前に一度だけ警告を出します。ローカルで2つの手順を分けるには、トークンなしで`hermet build`を実行します。ビルドが成功したら、トークンを設定し、同じサイトとモードで`hermet deploy --no-build`を実行してください。
 
 Use site code and build tools you trust. Even with `--no-build`, Hermet evaluates your `cloudflare.rs` to check the configuration before deploying.
 サイトのコードとビルドツールは、信頼できるものを使ってください。`--no-build`でも、Hermetは、デプロイ前に設定を確認するために`cloudflare.rs`を評価します。
@@ -260,7 +263,7 @@ To serve the site on a domain of your own, list the host names with `.domains([.
 サイトを自分のドメインで配信するには、モードのWorkerに`.domains([...])`でホスト名を並べます。Cloudflareの`cloudflare.config.ts`の`domains`にあたる設定です。ドメインは、同じCloudflareアカウントのゾーンでなければなりません。
 
 A deploy makes the Worker's custom domains this list. It attaches each name in the list, and Cloudflare makes the DNS record and the certificate. It removes a name that the Worker had and the list does not have. The result of the deploy names both.
-デプロイすると、Workerのカスタムドメインは、この一覧のとおりになります。一覧の名前をそれぞれつなぎ、DNSレコードと証明書はCloudflareが作ります。Workerにあって一覧にない名前は外します。どちらも、デプロイの結果に表示されます。
+デプロイすると、Workerのカスタムドメインは、この一覧のとおりになります。一覧の名前をそれぞれWorkerに割り当て、DNSレコードと証明書はCloudflareが作ります。Workerにあって一覧にない名前は外します。どちらも、デプロイの結果に表示されます。
 
 If you do not write `.domains`, a deploy leaves the Worker's domains as they are. A domain that you attached in the Cloudflare dashboard stays.
 `.domains`を書かなければ、デプロイしてもWorkerのドメインは変わりません。Cloudflareのダッシュボードでつないだドメインは、そのまま残ります。
@@ -284,7 +287,7 @@ Canonical URLs and sitemap.xml
 正規URLとsitemap.xml
 
 Search engines want two things from a public site: each page says which address is its own (`<link rel="canonical">`), and a file lists the pages (`sitemap.xml`). Both use absolute URLs. Your Worker answers at its `workers.dev` address and at each domain of yours, so only you can say which address to show. Declare it once with `.public_origin(…)` in the mode's configuration.
-公開サイトには、検索エンジンのために2つのものが要ります。どのアドレスが自分のものかを各ページに書くこと（`<link rel="canonical">`）と、ページを並べたファイル（`sitemap.xml`）です。どちらも絶対URLを使います。Workerは、`workers.dev`のアドレスでも、自分のドメインのそれぞれでも応答するので、どのアドレスを示すかは自分で決めるしかありません。モードの設定で、`.public_origin(…)`を使って一度だけ宣言します。
+公開サイトには、検索エンジンのために2つのものが要ります。そのページの正規のアドレスを各ページに書くこと（`<link rel="canonical">`）と、ページを並べたファイル（`sitemap.xml`）です。どちらも絶対URLを使います。Workerは、`workers.dev`のアドレスでも、自分のドメインのそれぞれでも応答するので、どのアドレスを示すかは自分で決めるしかありません。モードの設定で、`.public_origin(…)`を使って一度だけ宣言します。
 
 Every page then has `<link rel="canonical" href="https://example.com/<path>">` at the end of its `<head>`. The URL has no query string, because a page does not receive the query.
 すると、すべてのページの`<head>`の最後に、`<link rel="canonical" href="https://example.com/<path>">`が入ります。ページはクエリを受け取らないので、URLにクエリ文字列は付きません。
@@ -332,7 +335,7 @@ It is off unless you write it. A site that does not ask for it loads no script f
 書かない限り、無効です。求めていないサイトが、ほかのホストからスクリプトを読み込むことはありません。
 
 It does not turn Web Analytics on or off. You do that in the Cloudflare dashboard, in the settings of the domain.
-これは、Web Analyticsを有効や無効にする設定ではありません。それは、Cloudflareのダッシュボードの、ドメインの設定で行います。
+これは、Web Analyticsの有効と無効を切り替える設定ではありません。切り替えは、Cloudflareのダッシュボードの、ドメインの設定で行います。
 
 # Set CLOUDFLARE_API_TOKEN first, then run
 # 先にCLOUDFLARE_API_TOKENを設定してから実行する

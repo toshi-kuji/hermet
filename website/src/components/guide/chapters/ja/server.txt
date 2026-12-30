@@ -47,7 +47,7 @@ What render receives
 描画の関数が受け取るもの
 
 A render function takes one argument, `ctx: context::ServerIsland` (`use hermet::context;`). Its methods are what the Island can use.
-描画の関数は、`ctx: context::ServerIsland`（`use hermet::context;`）という引数を1つ受け取ります。Islandが使えるものは、このメソッドになっています。
+描画の関数は、`ctx: context::ServerIsland`（`use hermet::context;`）という引数を1つ受け取ります。Islandで使えるものは、この引数のメソッドとして用意されています。
 
 What a Server Island's context offers
 Server Islandのコンテキストで使えるもの
@@ -59,7 +59,7 @@ Contents
 内容
 
 The logged-in user (who it is, and which member type), as `Option<&Session>`. `None` if no one is logged in
-ログイン中のユーザー（誰か、どの会員種別か）。`Option<&Session>`です。誰もログインしていなければ`None`です
+ログイン中のユーザー（誰か、どの会員の種類か）。`Option<&Session>`です。誰もログインしていなければ`None`です
 
 The person [Cloudflare Access](/guide/members#cloudflare-access) let in, on a page with `cloudflare_access`. `None` on any other page
 `cloudflare_access`のあるページで、[Cloudflare Access](/guide/members#cloudflare-access)が通した人。ほかのページでは`None`です
@@ -98,25 +98,25 @@ The shared HTML is the same whatever the query, so the cache is still used. Only
 クエリが何であっても共有HTMLは同じなので、キャッシュはそのまま使われます。変わるのはIslandの内容だけです。
 
 The function takes `ctx: context::ServerIslandWithQuery` and reads the values with `ctx.query()`. `ctx.query()` exists only on this type: an Island that is not registered `with query(…)` cannot call it, and compilation stops. If it returns `Ok(None)`, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.
-関数は`ctx: context::ServerIslandWithQuery`を受け取り、`ctx.query()`で値を読みます。`ctx.query()`があるのはこの型だけです。`with query(…)`を付けて登録していないIslandからは呼び出せず、コンパイルが止まります。`Ok(None)`を返すと、プレースホルダーにもとからある内容がそのまま残ります。くわしい書き方は、READMEの「Passing the page's query to a Server Island」（英語）をご覧ください。
+関数は`ctx: context::ServerIslandWithQuery`を受け取り、`ctx.query()`で値を読みます。`ctx.query()`があるのはこの型だけです。`with query(…)`を付けて登録していないIslandからは呼び出せず、コンパイルが止まります。描画の関数が`Ok(None)`を返すと、プレースホルダーにもとからある内容がそのまま残ります。くわしい書き方は、READMEの「Passing the page's query to a Server Island」（英語）をご覧ください。
 
 The files of a Server Island
 Server Islandのファイル
 
 A Server Island has work of its own (its `render` function), so it gets a `.rs` beside its HTML, **directly in `src/components/`**. Its type and its `hermet::template!` line are in that `.rs`.
-Server Islandには独自の仕事（`render`関数）があるので、**`src/components/`の直下**で、HTMLの隣に`.rs`を作ります。型と`hermet::template!`の行は、この`.rs`に書きます。
+Server Islandには独自の処理（`render`関数）があるので、**`src/components/`の直下**で、HTMLの隣に`.rs`を作ります。型と`hermet::template!`の行は、この`.rs`に書きます。
 
 Rust reads `review.rs` only when `src/components/mod.rs` names it: `pub mod review;`. The page then wires `crate::components::review::render`. (The files are those of the knowledge base sample.)
 Rustが`review.rs`を読むのは、`src/components/mod.rs`に名前があるときだけです: `pub mod review;`。ページは、`crate::components::review::render`を結び付けます（このファイルは、ナレッジベースのサンプルのものです）。
 
 The parts that only this Island uses (one row of its list, a note under it) go in a folder named after it, `src/components/review/`. They get no `.rs` of their own: their types are in `review.rs`, as a page's parts are in the page's `.rs` ([A part that only this page uses](/guide/pages#small-parts)).
-このIslandだけが使うパーツ（一覧の1行、その下の注意書きなど）は、Islandと同じ名前のフォルダー`src/components/review/`に置きます。専用の`.rs`は作りません。ページのパーツの型をページの`.rs`に書くのと同じように、型は`review.rs`に書きます（[1つのページだけで使うパーツ](/guide/pages#small-parts)）。
+このIslandだけが使うパーツ（一覧の1行、その下の注意書きなど）は、Islandと同じ名前のフォルダ`src/components/review/`に置きます。専用の`.rs`は作りません。ページのパーツの型をページの`.rs`に書くのと同じように、型は`review.rs`に書きます（[1つのページだけで使うパーツ](/guide/pages#small-parts)）。
 
 Use the function name `render` only for functions that you wire in `islands { … }`. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.
 `render`という関数名は、`islands { … }`で結び付ける関数だけに使います。ページのLoadからも呼び出す関数には、別の名前を付けてください。これはサンプルでの決まりごとで、ビルドでは確認しません。
 
 The file name does not make a component a Server Island. Being wired in `islands { … }` does.
-コンポーネントがServer Islandになるのは、ファイル名によってではなく、`islands { … }`で結び付けることによってです。
+コンポーネントがServer Islandになるかどうかは、ファイル名ではなく、`islands { … }`で結び付けているかどうかで決まります。
 
 All the kinds of parts are in one table in [The kinds of parts, side by side](/guide/parts).
 すべてのパーツの種類は、[パーツの種類を比べる](/guide/parts)で1つの表にまとめています。
@@ -168,3 +168,12 @@ It runs on every request. For heavy data that people rarely open, have a Client 
 
 // not logged in
 // ログインしていない
+
+names the file: pub mod review;
+ファイルの名前を書く: pub mod review;
+
+the type, render, and the types of the parts below
+型、render、下のパーツの型
+
+parts only review.rs uses
+review.rsだけが使うパーツ

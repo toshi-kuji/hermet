@@ -35,7 +35,7 @@ A Client Island is one HTML file **directly in `src/components/`**, such as `com
 Client Islandは、`components/buy.html`のように、**`src/components/`の直下**に置く1つのHTMLファイルです。`<script>`を書けない`src/pages/`の下には置けません。
 
 Its type and its `hermet::template!` line are in `src/components/mod.rs`, as `BuyForm` above. The work of a Client Island is in its `<script>`, and on the Rust side it only fills values, so it gets no `.rs` of its own (the reason is in [Write its type and bind it](/guide/components#type)).
-型と`hermet::template!`の行は、上の`BuyForm`のように`src/components/mod.rs`に書きます。Client Islandの仕事は`<script>`にあり、Rustの側では値を入れるだけなので、専用の`.rs`は作りません（理由は[型を書いて結び付ける](/guide/components#type)にあります）。
+型と`hermet::template!`の行は、上の`BuyForm`のように`src/components/mod.rs`に書きます。Client Islandの処理は`<script>`にあり、Rustの側では値を入れるだけなので、専用の`.rs`は作りません（理由は[型を書いて結び付ける](/guide/components#type)にあります）。
 
 A file that has only a `<script>` and no HTML needs no type and no `hermet::template!`: its element is rendered by another template.
 HTMLがなく`<script>`だけのファイルには、型も`hermet::template!`も要りません。その要素は、別のテンプレートが描画します。
@@ -74,7 +74,7 @@ Using a library
 ライブラリを使う
 
 A Client Island that needs a library (a chart, an editor, a map), or code that two Client Islands share, loads it from `src/modules/`. Each `.js` file directly in that folder is one ES module, and the file's name is the name you import it by.
-Client Islandでライブラリ（グラフ、エディター、地図など）を使うときや、2つのClient Islandでコードを共有するときは、`src/modules/`から読み込みます。このフォルダーの直下にある`.js`ファイルは、それぞれが1つのESモジュールです。ファイルの名前が、読み込むときの名前になります。
+Client Islandでライブラリ（グラフ、エディタ、地図など）を使うときや、2つのClient Islandでコードを共有するときは、`src/modules/`から読み込みます。このフォルダの直下にある`.js`ファイルは、それぞれが1つのESモジュールです。ファイルの名前が、読み込むときの名前になります。
 
 Inside the component's <script> (the library is src/modules/uplot.js)
 コンポーネントの<script>の中（ライブラリはsrc/modules/uplot.js）
@@ -110,7 +110,7 @@ When a Server Island returns the element, the JS is sent just before the Island'
 Server Islandがその要素を返すときは、IslandのHTMLの直前にJSが送られます。
 
 An element inside a `<template>` counts. An element that only JS creates does not count: put a `<template>` with the element in the page, or leave `for` out.
-`<template>`の中の要素も数に入ります。JSだけが作る要素は数に入りません。その要素を入れた`<template>`をページに置くか、`for`を付けないでください。
+`<template>`の中の要素も数に入ります。JSだけが作る要素は数に入りません。その要素を入れた`<template>`をページに置くか、`for`を省いてください。
 
 A `<script>` without `for` is loaded with every page, as before.
 `for`のない`<script>`は、これまでどおり、すべてのページで読み込まれます。
@@ -140,7 +140,7 @@ The first time the pointer comes over the element or the keyboard focus enters i
 ポインターが初めて要素の上に来たとき、またはキーボードのフォーカスが初めて要素に入ったとき。タッチ画面では、最初のタッチです。
 
 A menu, a dialog, an editor: what most visitors never touch
-メニュー、ダイアログ、エディターなど、ほとんどの訪問者が触らないもの
+メニュー、ダイアログ、エディタなど、ほとんどの訪問者が触らないもの
 
 The first time the element comes within 200 px of the part of the page on screen.
 要素が、画面に見えている範囲から200px以内に初めて入ったとき。
@@ -158,7 +158,7 @@ Each file is loaded once. Without `load`, the file is loaded with the page.
 どのファイルも、読み込むのは1回だけです。`load`がなければ、ページと一緒に読み込まれます。
 
 **Make the element work without the JS.** With `load="hover"`, the first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave `load` out.
-**JSがなくても使える要素にしてください。** `load="hover"`では、最初のクリックやタップがファイルの読み込みより先に届くことがあり、Hermetはそれをやり直しません。そのままで動くリンクやフォームを使い、JSで動作を加えます。最初のタップからJSで処理しなければならないClient Islandには、`load`を付けないでください。
+**JSがなくても使える要素にしてください。** `load="hover"`では、最初のクリックやタップがファイルの読み込みより先に届くことがあり、Hermetが、そのクリックやタップをあとから再現することはありません。そのままで動くリンクやフォームを使い、JSで動作を加えます。最初のタップからJSで処理しなければならないClient Islandには、`load`を付けないでください。
 
 With `load="visible"`, an element that is not rendered (`hidden`, `display: none`) is not near the screen. Its file is loaded when the element is shown.
 `load="visible"`では、描画されていない要素（`hidden`、`display: none`）は、画面の近くにあるとはみなしません。要素が表示されたときに、ファイルを読み込みます。
@@ -200,7 +200,7 @@ __A component's `<script>` becomes a public file that anyone can read__
 __コンポーネントの`<script>`は、誰でも読める公開ファイルになります__
 
 The build takes a component's `<script>` out of the file and turns it into a public JavaScript file. By default this file is loaded on every page. With `for` or `load` it is loaded on fewer pages or later, but it stays a public file: anyone can fetch it, logged in or not. The same is true when you write it in a Server Island's file (only the HTML part is per-user). Do not put secrets or members-only logic in it.
-ビルドは、コンポーネントの`<script>`をファイルから取り出し、公開のJavaScriptファイルにします。既定では、すべてのページで読み込まれます。`for`や`load`を付けると、読み込むページが減ったり、読み込みが遅くなったりしますが、公開ファイルであることは変わりません。ログインしていてもいなくても、誰でも取得できます。Server Islandのファイルに書いた場合も同じです（ユーザーごとになるのはHTMLの部分だけです）。秘密の情報や、会員限定の処理を書かないでください。
+ビルドは、コンポーネントの`<script>`をファイルから取り出し、公開のJavaScriptファイルにします。既定では、すべてのページで読み込まれます。`for`や`load`を付けると、読み込むページが減ったり、読み込むタイミングがあとになったりしますが、公開ファイルであることは変わりません。ログインしていてもいなくても、誰でも取得できます。Server Islandのファイルに書いた場合も同じです（ユーザーごとになるのはHTMLの部分だけです）。秘密の情報や、会員限定の処理を書かないでください。
 
 A render program in a separate package, such as [`examples/guide/render`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide/render), cannot write out this JavaScript yet (the build stops with `static_site.client_island`).
 [`examples/guide/render`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide/render)のように、独立したパッケージにした描画プログラムは、まだこのJavaScriptを書き出せません（ビルドが`static_site.client_island`で止まります）。

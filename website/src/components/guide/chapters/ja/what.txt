@@ -1,6 +1,9 @@
 What Hermet is
 Hermetとは
 
+What Hermet is
+Hermetとは
+
 What a Worker is, the four roles (Gate, Shared Renderer, Server Islands, Client Islands), and where each kind of data belongs: shared HTML, content per user, and state in the browser.
 Workerとは何か、4つの役割（Gate、Shared Renderer、Server Island、Client Island）、データの種類ごとの置き場所（共有HTML、ユーザーごとの内容、ブラウザの状態）。
 
@@ -83,7 +86,7 @@ Where does your data belong?
 **共有HTML: 誰とでも共有できるデータ。** 公開する内容を一度描画し、複数のリクエストで共有します。商品の説明、ブログの記事、ナビゲーション、公開情報など。
 
 **Server Islands: personal data and authoritative state.** Render personalized content and data that must reflect the server's source of truth. Stream it to the browser without putting it in shared HTML. Logged-in user information, shopping cart contents, account balances, order status.
-**Server Island: 個人のデータと、正とする状態。** ユーザーごとの内容や、サーバーにある正しい値を反映する必要があるデータを描画します。共有HTMLには入れずに、ブラウザへストリーミングします。ログイン中のユーザーの情報、カートの中身、口座の残高、注文の状況など。
+**Server Island: ユーザーごとの情報と、サーバーで管理するデータ。** ユーザーごとの内容や、サーバーにある正しい値を反映する必要があるデータを描画します。共有HTMLには入れずに、ブラウザへストリーミングします。ログイン中のユーザーの情報、カートの中身、口座の残高、注文の状況など。
 
 **Client Islands: local and ephemeral UI state.** Keep temporary UI state in `data-*` attributes on custom elements. Add JavaScript only where interaction requires it. Selected tabs, expanded menus, unsaved quantity changes, temporary filters, loading states.
 **Client Island: その場限りのUIの状態。** 一時的なUIの状態は、カスタム要素の`data-*`属性に置きます。JavaScriptは、操作に必要な場所にだけ加えます。選択中のタブ、開いたメニュー、保存前の数量の変更、一時的な絞り込み、読み込み中の表示など。
@@ -116,7 +119,7 @@ State of an interaction in progress (ephemeral)
 操作の途中の状態（一時的なもの）
 
 A page can also have one shared version per member type: that version is shared HTML too, for everyone of that type. See [Login and members-only pages](/guide/members).
-会員種別ごとに1つずつ、共有する版を持つページも作れます。その版も、同じ種別の会員全員に共通の共有HTMLです。[ログインと会員限定ページ](/guide/members)をご覧ください。
+会員の種類ごとに、別々の共有HTMLを持つページも作れます。それぞれのHTMLは、同じ種類の会員全員に共通です。[ログインと会員限定ページ](/guide/members)をご覧ください。
 
 A `data-*` attribute of a Client Island can be changed in the browser. Always check a value that a decision rests on (a price, a permission, a balance) on the server.
 Client Islandの`data-*`属性は、ブラウザで書き換えられます。判断のもとになる値（価格、権限、残高）は、必ずサーバーで確認してください。

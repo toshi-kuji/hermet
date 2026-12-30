@@ -5,7 +5,7 @@ Forms, APIs, and cache purge
 フォーム、API、キャッシュのパージ
 
 Receive a form (303 redirect, or the page again with 422), check its input with declared rules, write GET and POST JSON APIs, purge cached pages after data changes, send email, hand work to a queue, call a model of Workers AI, keep state in a Durable Object, hold connections open in rooms (WebSocket routes), and limit requests.
-フォームを受け取り（303のリダイレクトか、422で同じページ）、宣言した規則で入力を確認します。GETとPOSTのJSON API、データの変更後のキャッシュのパージ、メールの送信、キューに任せる処理、Workers AIのモデルの呼び出し、Durable Objectに置く状態、部屋で開いたままにする接続（WebSocketルート）、リクエストの制限。
+フォームを受け取り（303のリダイレクトか、422で同じページ）、宣言した規則で入力を確認します。GETとPOSTのJSON API、データの変更後のキャッシュのパージ、メールの送信、キューに任せる処理、Workers AIのモデルの呼び出し、Durable Objectに置く状態、ルームで開いたままにする接続（WebSocketルート）、リクエストの制限。
 
 Use an HTML form for a submission that moves to another page. To send and receive values from JavaScript in the browser, use an API that returns data as JSON (an entry point that programs call). The Q&A says [why the two are declared separately](/faq#form-and-api). This section also covers **Purge**, which deletes cached content after you update data.
 送信すると別のページに移動するものには、HTMLフォームを使います。ブラウザのJavaScriptから値を送受信するには、データをJSONで返すAPI（プログラムから呼び出す入り口）を使います。[2つを分けて宣言する理由](/faq#form-and-api)はQ&Aにあります。この章では、データを更新したあとでキャッシュを消す**パージ**についても説明します。
@@ -80,10 +80,10 @@ A `Text` or a `File`. A guest gets 401
 `Text`か`File`。ゲストには401
 
 Text or files for some member types
-一部の会員種別向けのテキストやファイル
+一部の種類の会員向けのテキストやファイル
 
 The same. Another member type gets 403
-同じです。ほかの会員種別には403
+同じです。ほかの種類の会員には403
 
 [An API or a form for people let in by Cloudflare Access](/guide/members#cloudflare-access)
 [Cloudflare Accessが通した人向けのAPIやフォーム](/guide/members#cloudflare-access)
@@ -113,7 +113,7 @@ When an input is not accepted (`Reject::Invalid`)
 入力を受け付けないとき（`Reject::Invalid`）
 
 The server checks the input and may not accept it, for example a name that is only spaces or a message that is too long. For such an input, **you can return the same page with the sent values and the reasons**. The status is 422. Nothing was saved, so a reload cannot send it twice, and there is no reason to redirect. A redirect would lose what the user typed.
-空白だけの名前や長すぎるメッセージなど、サーバーは入力を確認して、受け付けないことがあります。このような入力には、**送られた値と理由を付けて、同じページを返せます**。ステータスは422です。何も保存していないので、再読み込みしても二重の送信にはならず、リダイレクトする理由もありません。リダイレクトすると、ユーザーが入力したものが失われます。
+サーバーは入力を確認し、空白だけの名前や長すぎるメッセージなどを受け付けないことがあります。このような入力には、**送られた値と理由を付けて、同じページを返せます**。ステータスは422です。何も保存していないので、再読み込みしても二重の送信にはならず、リダイレクトする理由もありません。リダイレクトすると、ユーザーが入力したものが失われます。
 
 [src/contact.rs (examples/min-form)](https://github.com/toshi-kuji/hermet/blob/main/examples/min-form/src/contact.rs)
 [src/contact.rs (examples/min-form)](https://github.com/toshi-kuji/hermet/blob/main/examples/min-form/src/contact.rs)
@@ -122,7 +122,7 @@ It uses **the same template** as the page. The page's Load renders it with empty
 ページと**同じテンプレート**を使います。ページのLoadは空の値で描画し、ハンドラーは送られた値と理由を入れて描画します。送られた値は、ほかの値と同じようにエスケープされます。
 
 Use `InvalidPage::of(&document)` for a whole document written from `<head>`. Use `InvalidPage::in_layout(view, layout)` for a view that goes into the site's layout (pass the same function as in the page's `.layout(layout)`).
-`<head>`から書いた文書全体には、`InvalidPage::of(&document)`を使います。サイトのレイアウトに入れるビューには、`InvalidPage::in_layout(view, layout)`を使います（ページの`.layout(layout)`と同じ関数を渡します）。
+`<head>`から書いた完全なHTML文書には、`InvalidPage::of(&document)`を使います。サイトのレイアウトに入れるビューには、`InvalidPage::in_layout(view, layout)`を使います（ページの`.layout(layout)`と同じ関数を渡します）。
 
 This response is only for that person (`Cache-Control: private, no-store`). It does not go into the shared cache. This 422 response is the only place where the Gate renders a page.
 この応答は、その人だけのものです（`Cache-Control: private, no-store`）。共有キャッシュには入りません。Gateがページを描画するのは、この422の応答だけです。
@@ -242,7 +242,7 @@ A password is not shown again (`secret`)
 パスワードをもう一度表示しない（`secret`）
 
 The state keeps the values that were sent, so that the form can show them again. For a password this would put it into the HTML of the 422 response. Mark the field `secret`: the state does not keep its value, so `state.value("password")` is empty. The reason of the field is still shown.
-状態は、フォームにもう一度表示できるように、送られた値を保持しています。パスワードでは、422の応答のHTMLに入ってしまうことになります。フィールドに`secret`を付けてください。状態は値を保持しなくなり、`state.value("password")`は空になります。フィールドの理由は、これまでどおり表示されます。
+状態は、フォームにもう一度表示できるように、送られた値を保持しています。パスワードでは、422の応答のHTMLに入ってしまうことになります。フィールドに`secret`を付けてください。状態は値を保持しなくなり、`state.value("password")`は空になります。その場合も、フィールドの理由は表示されます。
 
 Also write the password's `<input>` without a `value` in the template.
 テンプレートでも、パスワードの`<input>`に`value`を書かないでください。
@@ -281,7 +281,7 @@ A visitor can send a file with an ordinary HTML form, and the site stores it in 
 **ファイルのフィールドは最後に書きます。** `{hermet:lang-field}`も含めて、ほかのフィールドはその前に置き、あとに置くボタンには`name`を付けません。ファイルのあとにフィールドがあるフォームは400になり、ログに理由が出て、何も保存されません。そのとき、ハンドラーがすでに動いていることもあります。上限の2倍を超えるファイルでは、Hermetは残りを読まず、ハンドラーの応答を送ります。
 
 The file is not held in memory. It goes to R2 as it arrives, when the handler calls `store`. Where the request came from, `only_for` and `limit` are checked before the body is read, and the handler can refuse a field before the file is stored.
-ファイルは、メモリに溜めません。ハンドラーが`store`を呼び出すと、届きながらR2に入ります。リクエストの送信元、`only_for`、`limit`は、本文を読む前に確認します。ファイルを保存する前に、ハンドラーがフィールドを見て拒否することもできます。
+ファイルは、メモリに溜めません。ハンドラーが`store`を呼び出すと、受信しながらR2に保存します。リクエストの送信元、`only_for`、`limit`は、本文を読む前に確認します。ファイルを保存する前に、ハンドラーがフィールドを見て拒否することもできます。
 
 The limit is of the file, from 1 KiB to 1 GiB. Cloudflare has [a limit of its own for a request](https://developers.cloudflare.com/workers/platform/limits/#request-and-response-limits), by the plan of the zone (100 MB on Free and Pro).
 上限は、ファイルの大きさに対するもので、1KiBから1GiBまでです。Cloudflareには、ゾーンのプランごとに[リクエストの上限](https://developers.cloudflare.com/workers/platform/limits/#request-and-response-limits)（英語）があります（FreeとProでは100MB）。
@@ -344,7 +344,7 @@ A logged-in user. A guest gets 401
 `context::LoggedInApiPost`。`session()`が必ずあります
 
 These member types. A guest gets 401 and another member type 403
-これらの会員種別。ゲストには401、ほかの会員種別には403
+これらの種類の会員。ゲストには401、ほかの種類の会員には403
 
 The same
 同じ
@@ -392,7 +392,7 @@ A logged-in user. A guest gets 401. Never cached
 `session()`（必ずあります）、`params()`、`query()`、`bindings()`、`shared()`
 
 These member types. A guest gets 401 and another member type 403. Never cached
-これらの会員種別。ゲストには401、ほかの会員種別には403。キャッシュしません
+これらの種類の会員。ゲストには401、ほかの種類の会員には403。キャッシュしません
 
 A person [Cloudflare Access](/guide/members#cloudflare-access) let in. Anyone else gets 403. Never cached
 [Cloudflare Access](/guide/members#cloudflare-access)が通した人。ほかの人には403。キャッシュしません
@@ -410,10 +410,10 @@ The handler returns a `Text` or a `File`. For JSON, return `Text::json(&value)?`
 **`None`の意味は2つあります。** `Text`や`File`では、`Ok(None)`は404です。パスだけのときの応答はJSONなので、`Ok(None)`は、200で`null`になります。`None`しか返さないハンドラーでは、どちらなのかを書きます: `Ok(None::<Text>)`。
 
 **Member types go on the path of an API**, for GET and POST alike. A page and a form have them after it: `Page::at(…).only_for([EDITOR])`.
-**APIの会員種別は、パスに書きます。** GETでもPOSTでも同じです。ページとフォームでは、あとに書きます: `Page::at(…).only_for([EDITOR])`。
+**APIの会員の種類は、パスに書きます。** GETでもPOSTでも同じです。ページとフォームでは、あとに書きます: `Page::at(…).only_for([EDITOR])`。
 
 An API that is not cached takes a limit, `.limit(…)`. It is applied after who may ask and before the handler. At a path with a `{name}`, the values share one count: `/audio/1` and `/audio/2` are counted together.
-キャッシュしないAPIには、`.limit(…)`で制限を付けられます。誰が呼び出せるかの確認のあと、ハンドラーの前に適用します。`{name}`のあるパスでは、値が違っても1つの数になります。`/audio/1`と`/audio/2`は、合わせて数えます。
+キャッシュしないAPIには、`.limit(…)`で制限を付けられます。誰が呼び出せるかの確認のあと、ハンドラーの前に適用します。`{name}`のあるパスでは、値が違ってもまとめて数えます。`/audio/1`と`/audio/2`は、合わせて1つの数です。
 
 An API for programs outside the browser
 ブラウザ以外のプログラム向けのAPI
@@ -485,7 +485,7 @@ Purge is limited to 5 calls per minute, with a burst allowance of 25. When you r
 パージは毎分5回までで、一時的に25回まで続けて行えます。上限に達すると、`ctx.purge`の結果で、制限されたことがわかります。
 
 A purge can take from a few seconds to over ten seconds to reach every data center. Locally, in `hermet dev`, a stand-in removes the entries at once (with no rate limit). Purge does nothing in `wrangler dev`.
-パージがすべてのデータセンターに届くまで、数秒から10秒以上かかることがあります。手元の`hermet dev`では、代わりの仕組みが項目をすぐに消します（回数の制限はありません）。`wrangler dev`では、パージは何もしません。
+パージがすべてのデータセンターに届くまで、数秒から10秒以上かかることがあります。ローカルの`hermet dev`では、代わりの仕組みが項目をすぐに消します（回数の制限はありません）。`wrangler dev`では、パージは何もしません。
 
 Forms (`context::Form` and `context::AccessForm`), POST APIs (`context::ApiPost`, `context::LoggedInApiPost` and `context::AccessApiPost`), webhooks (`context::Webhook`), APIs for programs (`context::ProgramApi`), queue consumers (`context::Queue`) and the handler of incoming email (`context::IncomingEmail`) can purge the cache. A scheduled job (`context::Cron`) records what to purge with `ctx.purge_later`, and the purge happens later in the same run. Server Islands and GET APIs cannot purge, so following a link never purges the cache.
 パージできるのは、フォーム（`context::Form`、`context::AccessForm`）、POSTのAPI（`context::ApiPost`、`context::LoggedInApiPost`、`context::AccessApiPost`）、Webhook（`context::Webhook`）、プログラム向けのAPI（`context::ProgramApi`）、キューのコンシューマー（`context::Queue`）、受信メールのハンドラー（`context::IncomingEmail`）です。定期実行のジョブ（`context::Cron`）は、パージするものを`ctx.purge_later`で記録し、同じ実行の中であとからパージします。Server IslandとGETのAPIはパージできないので、リンクをたどっただけでキャッシュが消えることはありません。
@@ -521,13 +521,13 @@ At Cloudflare, you verify the destination address and set up the sender's domain
 Cloudflareでは、宛先のアドレスを確認し、差出人のドメインをEmail Sendingで使えるように設定します（ダッシュボードのEmail Service）。Workers Freeプランのサイトが送れるのは、確認済みの宛先だけです。
 
 Locally, `hermet dev` sends nothing. The log displays control characters in the subject as escapes. The JSON file under `.hermet/dev/<mode>/mail/<BINDING>/` keeps the original subject. Hermet refuses what Cloudflare would refuse for any account (an address that is not one, a message with no text and no HTML, a recipient or sender outside the binding's restrictions) with the same `code`.
-手元の`hermet dev`は、何も送りません。ログでは、件名の制御文字をエスケープして表示します。`.hermet/dev/<mode>/mail/<BINDING>/`のJSONファイルには、もとの件名が残ります。どのアカウントでもCloudflareが拒否するもの（アドレスではない文字列、テキストもHTMLもないメッセージ、バインディングの制限の外にある宛先や差出人）は、Hermetも同じ`code`で拒否します。
+ローカルの`hermet dev`は、何も送りません。ログでは、件名の制御文字をエスケープして表示します。`.hermet/dev/<mode>/mail/<BINDING>/`のJSONファイルには、もとの件名が残ります。どのアカウントでもCloudflareが拒否するもの（アドレスではない文字列、テキストもHTMLもないメッセージ、バインディングの制限の外にある宛先や差出人）は、Hermetも同じ`code`で拒否します。
 
 Receiving email
 メールを受け取る
 
 Email to an address of a domain on Cloudflare can go to your site: an inbox that stores what arrives, or a ticket opened by an email. Cloudflare's Email Routing hands each message to the Worker, and one function of yours decides what becomes of it.
-Cloudflareにあるドメインのアドレスへのメールを、サイトで受け取れます。届いたものを保存する受信箱や、メールで作る問い合わせの票などに使えます。CloudflareのEmail Routingがメッセージを1通ずつWorkerに渡し、それをどうするかは、自分で書く1つの関数が決めます。
+Cloudflareにあるドメインのアドレスへのメールを、サイトで受け取れます。届いたものを保存する受信箱や、メールで作る問い合わせのチケットなどに使えます。CloudflareのEmail Routingがメッセージを1通ずつWorkerに渡し、それをどうするかは、自分で書く1つの関数が決めます。
 
 **What the function returns is the answer to the sender's server.** `Ok(())` accepts the message. An `Err` (a `?`, or `Retry::because("…")`) is a temporary failure, and that server may send the message again. `message.set_reject("…")` and then `Ok(())` rejects it for good, with your reason.
 **関数が返すものが、差出人側のサーバーへの応答になります。** `Ok(())`は、メッセージを受け取ったことを表します。`Err`（`?`や`Retry::because("…")`）は一時的な失敗で、相手のサーバーはもう一度送ってくることがあります。`message.set_reject("…")`のあとで`Ok(())`を返すと、理由を付けて、最終的に拒否します。
@@ -551,7 +551,7 @@ Cloudflareが受け付けるメッセージは、25MiBまでです。関数は�
 **どのアドレスをWorkerに渡すかは、Cloudflareで設定します。** ドメインでEmail Routingを有効にし、そのアドレスのルールを加え、アクションに「Send to a Worker」を選びます。`hermet deploy`は、このルールを読むことも変えることもしません。
 
 Locally, no email arrives. From another terminal, `hermet dev email message.eml --from visitor@example.org --to inbox@example.com` hands one message to your function and says what became of it. Run it twice to see what a second delivery does.
-手元には、メールは届きません。別のターミナルで`hermet dev email message.eml --from visitor@example.org --to inbox@example.com`を実行すると、メッセージを1通、関数に渡し、結果を表示します。2回実行すると、2回届いたときの動作がわかります。
+ローカルには、メールは届きません。別のターミナルで`hermet dev email message.eml --from visitor@example.org --to inbox@example.com`を実行すると、メッセージを1通、関数に渡し、結果を表示します。2回実行すると、2回届いたときの動作がわかります。
 
 One real email has reached a deployed site. A second delivery, a failure, a rejection, `forward` and `reply` were run with `hermet dev` only.
 デプロイしたサイトで、本物のメールを1通受け取れることは確認しました。2回届く場合、失敗、拒否、`forward`、`reply`は、`hermet dev`だけで試しています。
@@ -608,10 +608,10 @@ Nobody is logged in where a message is handled: `context::Queue` has the binding
 **先にCloudflareでキューを作ってください**（ダッシュボードか、`wrangler queues create my-site-jobs`）。`hermet deploy`はキューを作りません。モードに書いたキューがアカウントにないと、何も書き込まずに止まります。そろっていれば、モードが受信するキューにWorkerをつなぎます。
 
 **To stop receiving from a queue, say so.** Put `triggers::queue_detached("my-site-jobs")` in the place of its `triggers::queue(…)`, take its `.consumer(…)` out of the manifest, and deploy: that deploy removes the Worker as the queue's consumer. Taking the trigger out alone stops the next deploy before it sends anything: the Worker is still the queue's consumer and would have no function for its messages. `hermet deploy` does not remove a consumer that `cloudflare.rs` does not name, because it cannot tell who attached it. It names the queue and asks for one of the two lines.
-**キューからの受信をやめるには、そう書きます。** `triggers::queue(…)`の場所に`triggers::queue_detached("my-site-jobs")`と書き、マニフェストから`.consumer(…)`を外して、デプロイします。このデプロイで、Workerはキューのコンシューマーではなくなります。トリガーを外しただけでは、次のデプロイが、何も送らずに止まります。Workerはまだキューのコンシューマーなのに、メッセージを受け取る関数がなくなってしまうからです。`cloudflare.rs`にないコンシューマーを、`hermet deploy`が外すことはありません。誰がつないだのか、わからないからです。キューの名前を示し、2つの行のどちらかを書くように求めます。
+**キューからの受信をやめるときは、そのことを設定に書きます。** `triggers::queue(…)`の場所に`triggers::queue_detached("my-site-jobs")`と書き、マニフェストから`.consumer(…)`を外して、デプロイします。このデプロイで、Workerはキューのコンシューマーではなくなります。トリガーを外しただけでは、次のデプロイが、何も送らずに止まります。Workerはまだキューのコンシューマーなのに、メッセージを受け取る関数がなくなってしまうからです。`cloudflare.rs`にないコンシューマーを、`hermet deploy`が外すことはありません。誰がつないだのか、わからないからです。キューの名前を示し、2つの行のどちらかを書くように求めます。
 
 **Locally, `hermet dev` keeps the queues in memory** and delivers each message a moment after it is sent. It waits for nothing: a retry comes again at once, also with `.retry_delay(…)`, and batches are handled one at a time. It prints every delivery and how it ended. `hermet dev queue NOTIFY '{"post_id":7}'`, from another terminal, puts one message in and tells you whether the consumer finished it.
-**手元の`hermet dev`は、キューをメモリに置き**、送られたメッセージを、すぐあとに届けます。待ち時間はありません。`.retry_delay(…)`があっても、やり直しはすぐに届き、バッチは1つずつ処理します。届けるたびに、その結果を表示します。別のターミナルで`hermet dev queue NOTIFY '{"post_id":7}'`を実行すると、メッセージを1つ入れ、コンシューマーが完了したかどうかを表示します。
+**ローカルの`hermet dev`は、キューをメモリに置き**、送られたメッセージを、すぐあとに届けます。待ち時間はありません。`.retry_delay(…)`があっても、やり直しはすぐに届き、バッチは1つずつ処理します。届けるたびに、その結果を表示します。別のターミナルで`hermet dev queue NOTIFY '{"post_id":7}'`を実行すると、メッセージを1つ入れ、コンシューマーが完了したかどうかを表示します。
 
 The sample [`examples/queue`](https://github.com/toshi-kuji/hermet/tree/main/examples/queue) shows the whole flow: a form that queues jobs, a consumer that retries one of them, and a second consumer on the dead letter queue. The README has the full rules ("Queues").
 サンプルの[`examples/queue`](https://github.com/toshi-kuji/hermet/tree/main/examples/queue)に、流れの全体があります。ジョブをキューに入れるフォーム、そのうち1つをやり直すコンシューマー、デッドレターキューの2つ目のコンシューマーです。規則のすべては、READMEの「Queues」（英語）にあります。
@@ -638,13 +638,13 @@ What a model answers is text from outside. A template escapes it like any value.
 モデルの答えは、外から来た文章です。テンプレートは、ほかの値と同じようにエスケープします。人が何をしてよいか、何を見てよいかを、答えだけで決めないでください。
 
 **Locally you supply the answers.** `hermet dev` calls no model, and nothing is billed. It answers from `dev/ai.json` in the site folder, which you commit.
-**手元では、答えを自分で用意します。** `hermet dev`はモデルを呼び出さず、料金もかかりません。サイトのフォルダーの`dev/ai.json`をもとに答えます。このファイルはコミットします。
+**ローカルでは、答えを自分で用意します。** `hermet dev`はモデルを呼び出さず、料金もかかりません。サイトのフォルダの`dev/ai.json`をもとに答えます。このファイルはコミットします。
 
 The first entry that fits the call answers it. `when` fits a call with that text in its input. An entry without `when` fits every call.
 呼び出しに合う、最初の項目が答えになります。`when`は、入力にその文字がある呼び出しに合います。`when`のない項目は、すべての呼び出しに合います。
 
 An entry has an `answer` (JSON), a `file` in the folder `dev` (for `run_bytes`), or an `error`.
-項目には、`answer`（JSON）、`dev`フォルダーの`file`（`run_bytes`用）、`error`のどれかを書きます。
+項目には、`answer`（JSON）、`dev`フォルダの`file`（`run_bytes`用）、`error`のどれかを書きます。
 
 A call that no entry fits fails, and the output names the model.
 どの項目にも合わない呼び出しは失敗し、出力にモデルの名前が出ます。
@@ -659,7 +659,7 @@ Durable Objects: state in one place
 Durable Object: 1か所に置く状態
 
 A **Durable Object** is an instance of a class you write, found by a name, with storage of its own. Cloudflare runs one instance per name and hands it its requests one at a time. So the class reads and changes its state without a lock or a transaction: a counter that is exact, a room people post to, a document several people change at once.
-**Durable Object**は、自分で書いたクラスのインスタンスです。名前で見つけ、専用のストレージを持ちます。Cloudflareは、名前ごとに1つのインスタンスを動かし、リクエストを1つずつ渡します。そのため、クラスは、ロックやトランザクションなしで状態を読んで変えられます。正確なカウンター、みんなが書き込む部屋、数人が同時に変更する文書などに使えます。
+**Durable Object**は、自分で書いたクラスのインスタンスです。名前で見つけ、専用のストレージを持ちます。Cloudflareは、名前ごとに1つのインスタンスを動かし、リクエストを1つずつ渡します。そのため、クラスは、ロックやトランザクションなしで状態を読んで変えられます。正確なカウンター、みんなが書き込むルーム、数人が同時に変更する文書などに使えます。
 
 Declare the class and a binding for it in `cloudflare.rs`. Nothing is created at Cloudflare first: the deploy that declares the class creates it.
 `cloudflare.rs`で、クラスとそのバインディングを宣言します。Cloudflareで先に作るものはありません。クラスを宣言したデプロイが作ります。
@@ -683,7 +683,7 @@ The storage is `"sqlite"` for a new class. Every mode declares the same classes,
 新しいクラスのストレージは`"sqlite"`です。どのモードでも同じクラスを宣言します。オブジェクトは、Workerごとに別々です。
 
 **Locally, `hermet dev` runs the class in the same Worker.** Its objects are kept with the local storage: they are there at the next start, and `--fresh` empties them.
-**手元の`hermet dev`は、同じWorkerの中でクラスを動かします。** オブジェクトは手元のストレージと一緒に保存されるので、次に起動したときも残っています。`--fresh`で空になります。
+**ローカルの`hermet dev`は、同じWorkerの中でクラスを動かします。** オブジェクトはローカルのストレージと一緒に保存されるので、次に起動したときも残っています。`--fresh`で空になります。
 
 Where the site's crate is also compiled natively (its tests, a render program), put the class under `#[cfg(target_arch = "wasm32")]`.
 サイトのクレートをネイティブでもコンパイルする場合（テストや描画プログラム）は、クラスに`#[cfg(target_arch = "wasm32")]`を付けてください。
@@ -707,70 +707,70 @@ Once a rename or a deletion is done, the next deploy says that its entry can be 
 名前の変更や削除が終わると、次のデプロイで、その項目を`cloudflare.rs`から取り除いてよいと表示されます。
 
 A rename or a deletion is not carried out by `hermet dev`: local objects stay under the old name.
-`hermet dev`は、名前の変更も削除も実行しません。手元のオブジェクトは、古い名前のまま残ります。
+`hermet dev`は、名前の変更も削除も実行しません。ローカルのオブジェクトは、古い名前のまま残ります。
 
 A connection that stays open is a WebSocket route (the next section), whose rooms run on two classes of Hermet's. A WebSocket passed on to a class the site writes itself is not in Hermet yet.
-開いたままにする接続には、WebSocketルート（次の節）を使います。その部屋は、Hermetの2つのクラスで動きます。サイトが自分で書いたクラスにWebSocketを渡すことは、まだHermetではできません。
+開いたままにする接続には、WebSocketルート（次の節）を使います。そのルームは、Hermetの2つのクラスで動きます。サイトが自分で書いたクラスにWebSocketを渡すことは、まだHermetではできません。
 
 The sample [`examples/counter`](https://github.com/toshi-kuji/hermet/tree/main/examples/counter) is the whole of it: a form's handler that adds one, and a Server Island that shows the number. The README has the full rules ("Durable Objects").
 サンプルの[`examples/counter`](https://github.com/toshi-kuji/hermet/tree/main/examples/counter)に、この全体があります。1を足すフォームのハンドラーと、数を表示するServer Islandです。規則のすべては、READMEの「Durable Objects」（英語）にあります。
 
 WebSocket routes: rooms
-WebSocketルート: 部屋
+WebSocketルート: ルーム
 
 A WebSocket route is a path where the site accepts a connection that stays open: a room people post to, a page that shows a change as it happens. The Gate answers the handshake and decides who may connect, as it does for a form, and passes the connection to a room. A room is a Durable Object that Hermet runs. Hermet's code in it holds the connections; the site's code is told when one opens, sends a message or closes, and decides what is sent to whom.
-WebSocketルートは、開いたままの接続をサイトが受け付けるパスです。みんなが書き込む部屋や、変化をその場で表示するページに使います。Gateは、フォームと同じように、ハンドシェイクに応答し、誰が接続してよいかを判断して、接続を部屋に渡します。部屋は、Hermetが動かすDurable Objectです。その中のHermetのコードが接続を管理します。接続が開いたとき、メッセージが届いたとき、閉じたときに、サイトのコードが呼び出され、誰に何を送るかを決めます。
+WebSocketルートは、開いたままの接続をサイトが受け付けるパスです。みんなが書き込むルームや、変化をその場で表示するページに使います。Gateは、フォームと同じように、ハンドシェイクに応答し、誰が接続してよいかを判断して、接続をルームに渡します。ルームは、Hermetが動かすDurable Objectです。その中のHermetのコードが接続を管理します。接続が開いたとき、メッセージが届いたとき、閉じたときに、サイトのコードが呼び出され、誰に何を送るかを決めます。
 
 Two lines turn the routes on. `cloudflare.rs` says the state of the routes in each mode, and `src/lib.rs` has Hermet's two classes written beside the Gate and the Shared Renderer. Nothing is created at Cloudflare first.
 2行で有効になります。`cloudflare.rs`には、モードごとのルートの状態を書きます。`src/lib.rs`では、GateとShared Rendererの隣に、Hermetの2つのクラスを書きます。Cloudflareで先に作るものはありません。
 
 A route has an ID and three types: what it receives from a browser, what it receives from a handler, and what it sends to browsers. A message travels as JSON text, and a callback receives a value of the route's type, not the text. One function of the site's chooses the room at the handshake; the callbacks run in the room.
-ルートには、IDと3つの型があります。ブラウザから受け取るもの、ハンドラーから受け取るもの、ブラウザに送るものです。メッセージはJSONの文字として送られ、コールバックは、文字ではなくルートの型の値を受け取ります。ハンドシェイクのときに、サイトの1つの関数が部屋を選びます。コールバックは、部屋の中で動きます。
+ルートには、IDと3つの型があります。ブラウザから受け取るもの、ハンドラーから受け取るもの、ブラウザに送るものです。メッセージはJSON形式のテキストとして送信されます。コールバックには、テキストではなく、ルートで指定した型の値が渡されます。ハンドシェイクのときに、サイトの1つの関数がルームを選びます。コールバックは、ルームの中で動きます。
 
 A Client Island opens the connection from the page. The page's policy allows it as it is: `connect-src 'self'` lets a page connect to its own host.
 Client Islandが、ページから接続を開きます。ページのポリシーは、そのままで接続を許可します。`connect-src 'self'`があるので、ページは自分のホストに接続できます。
 
 A handler can send to a room as well: a form that has saved something, or a webhook that has received an update, tells the pages that are open. The message arrives at the route's `from_handler` callback.
-ハンドラーからも部屋に送れます。何かを保存したフォームや、更新を受け取ったWebhookが、開いているページに知らせることができます。メッセージは、ルートの`from_handler`コールバックに届きます。
+ハンドラーからもルームに送れます。何かを保存したフォームや、更新を受け取ったWebhookが、開いているページに知らせることができます。メッセージは、ルートの`from_handler`コールバックに届きます。
 
 **A room is named by the route's ID and the room's name.** A route whose URL changes keeps its rooms and what they stored as long as the ID stays.
-**部屋は、ルートのIDと部屋の名前で決まります。** ルートのURLを変えても、IDが同じなら、部屋と保存したものは残ります。
+**ルームは、ルートのIDとルーム名で決まります。** ルートのURLを変えても、IDが同じなら、ルームと保存したものは残ります。
 
 **The Gate checks the handshake before anything is passed on.** It must come from a page of the site (an `Origin` that is the site's own; another site's page gets 403), then the session, `only_for` and `limit` are checked, then the route's function is called. A plain GET of the route's URL gets 426.
 **Gateは、何かを渡す前にハンドシェイクを確認します。** サイトのページから来ていなければなりません（`Origin`がサイト自身のもの。別のサイトのページには403）。次にセッション、`only_for`、`limit`を確認し、それからルートの関数を呼び出します。ルートのURLへのふつうのGETには、426を返します。
 
 `.max_connections_per_room(8)` answers a new handshake with 429 while that room has eight connections. `.messages_per_connection(30, Per::Minute)` closes a connection with 1008 on the thirty-first text message in a clock minute. Both limits are optional. Reconnecting starts a fresh message count, so also limit handshakes.
-`.max_connections_per_room(8)`は、部屋に接続が8つある間、新しいハンドシェイクに429を返します。`.messages_per_connection(30, Per::Minute)`は、時計の1分のうちに31個目のテキストメッセージが届くと、1008で接続を閉じます。どちらの制限も、付けるかどうかは自由です。接続し直すとメッセージの数は最初からになるので、ハンドシェイクも制限してください。
+`.max_connections_per_room(8)`は、ルームに接続が8つある間、新しいハンドシェイクに429を返します。`.messages_per_connection(30, Per::Minute)`は、毎分0秒からの1分間に31個目のテキストメッセージが届くと、1008で接続を閉じます。どちらの制限も任意です。接続し直すとメッセージの数は最初からになるので、ハンドシェイクも制限してください。
 
 **A callback is given the room's context and the connection, and never a socket.** `connection.reply(…).await` answers the sender, `ctx.send_to_room(…).await` sends to everyone in the room, and `ctx.storage()` reads and writes the room's own data. A message leaves only through Hermet's send.
-**コールバックが受け取るのは、部屋のコンテキストと接続で、ソケットではありません。** `connection.reply(…).await`は送信者に答え、`ctx.send_to_room(…).await`は部屋の全員に送り、`ctx.storage()`は部屋自身のデータを読み書きします。メッセージは、必ずHermetの送信処理を通ります。
+**コールバックが受け取るのは、ルームのコンテキストと接続で、ソケットではありません。** `connection.reply(…).await`は送信者に答え、`ctx.send_to_room(…).await`はルームの全員に送り、`ctx.storage()`はルーム自身のデータを読み書きします。メッセージは、必ずHermetの送信処理を通ります。
 
 **`closed` reports a close or a terminal error once.** `Closing::Complete` means the room has stopped sending and accepting messages for the affected connections. A socket can still be waiting for its peer to answer the Close, so the callback can come later.
-**`closed`は、接続が閉じたことや、続けられないエラーを、1回だけ知らせます。** `Closing::Complete`は、対象の接続で、部屋が送受信をやめたことを表します。ソケットは、相手がCloseに応答するのをまだ待っていることがあるので、コールバックはあとで呼び出されることがあります。
+**`closed`は、接続が閉じたことや、続けられないエラーを、1回だけ知らせます。** `Closing::Complete`は、対象の接続で、ルームが送受信をやめたことを表します。ソケットは、相手がCloseに応答するのをまだ待っていることがあるので、コールバックはあとで呼び出されることがあります。
 
 **A message is at most 65,536 bytes of JSON.** One from a browser that does not fit closes the connection, and no callback is called: 1009 for one that is too large, 1003 for a binary one, 1008 for text that is not a value of the route's type.
-**メッセージは、最大で65,536バイトのJSONです。** ブラウザから条件に合わないものが届くと、コールバックを呼び出さずに接続を閉じます。大きすぎれば1009、バイナリなら1003、ルートの型の値ではない文字なら1008です。
+**メッセージは、最大で65,536バイトのJSONです。** ブラウザから条件に合わないものが届くと、コールバックを呼び出さずに接続を閉じます。大きすぎれば1009、バイナリなら1003、ルートの型の値として読めないテキストなら1008です。
 
 **A handler that sends a value of another type does not compile**: the route's constant carries the types. A send with a constant the manifest does not register is answered `NotRegistered`.
 **ハンドラーから別の型の値を送ると、コンパイルできません。** ルートの定数が、型を持っているからです。マニフェストに登録していない定数で送ると、`NotRegistered`が返ります。
 
 **A deploy can close the connections of a room in use.** The page connects again, and asks the room for what it missed.
-**デプロイで、使用中の部屋の接続が閉じることがあります。** ページは接続し直し、その間に受け取れなかったものを部屋に尋ねます。
+**デプロイで、使用中のルームの接続が閉じることがあります。** ページは接続し直し、その間に受け取れなかったものをルームに尋ねます。
 
 **On `hermet dev`** the two classes run in the same local Worker as the site, with the same handshake and the same refusals. What the rooms store is kept with the other local storage, and `--fresh` empties it.
-**`hermet dev`では**、2つのクラスがサイトと同じ手元のWorkerで動き、ハンドシェイクも拒否の条件も同じです。部屋が保存したものは、手元のほかのストレージと一緒に残り、`--fresh`で空になります。
+**`hermet dev`では**、2つのクラスがサイトと同じローカルのWorkerで動き、ハンドシェイクも拒否の条件も同じです。ルームが保存したものは、ローカルのほかのストレージと一緒に残り、`--fresh`で空になります。
 
 Three things are the site's to get right; types and structure do not stop them.
 次の3つは、サイトが正しく書かなければならないことです。型や構造では止まりません。
 
 **Who may enter which room** is decided by the route's function. A room named by a value of the path alone lets everyone who may connect to the route enter every room.
-**誰がどの部屋に入れるか**は、ルートの関数が決めます。パスの値だけで部屋を選ぶと、ルートに接続できる人は誰でも、すべての部屋に入れます。
+**誰がどのルームに入れるか**は、ルートの関数が決めます。パスの値だけでルームを選ぶと、ルートに接続できる人は誰でも、すべてのルームに入れます。
 
 **A message to the whole room reaches everyone in it.** Nothing that belongs to one person goes there; that goes with `connection.reply(…)`.
-**部屋全体へのメッセージは、部屋の全員に届きます。** 1人だけのものは、ここで送らないでください。`connection.reply(…)`で送ります。
+**ルーム全体へのメッセージは、ルームの全員に届きます。** 1人だけのものは、ここで送らないでください。`connection.reply(…)`で送ります。
 
 **Taking a user out of a room has an order**: the site first updates who may enter, in a store that answers with what was written (D1, not Workers KV), then calls `disconnect_member`, and lets the member in again only after `Complete` or `Pending` came back under the same operation ID.
-**ユーザーを部屋から外すには、順番があります。** まず、誰が入れるかの情報を、書き込んだものがすぐに読めるストア（Workers KVではなくD1）で更新します。次に`disconnect_member`を呼び出します。もう一度入れるようにするのは、同じ操作IDで`Complete`か`Pending`が返ったあとだけにしてください。
+**ユーザーをルームから外すには、順番があります。** まず、誰が入れるかの情報を、書き込んだものがすぐに読めるストア（Workers KVではなくD1）で更新します。次に`disconnect_member`を呼び出します。もう一度入れるようにするのは、同じ操作IDで`Complete`か`Pending`が返ったあとだけにしてください。
 
 Members
 会員
@@ -782,16 +782,16 @@ A route for members is the same route with `only_for`. What it promises holds fo
 **セッションのある接続は、すべてその会員のものです。** `only_for`のないルートでも同じです。コールバックは`connection.user()`と`connection.member()`を読め、接続はセッションと一緒に終わります。
 
 **At the time a session expires**, the room closes its connections. From that time nothing is sent to them, and a message from them reaches no callback. Before sending or handling a message, the room checks the current `only_for` rule and closes connections that no longer qualify (4403). Removing a session key closes connections that used it (4401). Members connected before 0.14.1 must reconnect once because those connections lack a key number. A room still waiting for a newer key answers a new handshake with 503. A room running a new deployment also applies a shorter session TTL before sending or handling messages. A deploy alone does not wake an idle room, so the socket may stay open until the previously scheduled alarm. A longer TTL does not extend an existing connection past the expiry set at its handshake.
-**セッションの期限が来ると**、部屋がその接続を閉じます。その時点から、接続には何も送られず、届いたメッセージもコールバックに渡りません。部屋は、メッセージを送る前と処理する前に、今の`only_for`の規則を確認し、条件に合わなくなった接続を閉じます（4403）。セッションキーを削除すると、そのキーを使った接続が閉じます（4401）。0.14.1より前に接続した会員は、接続にキーの番号がないので、一度接続し直す必要があります。新しいキーをまだ待っている部屋は、新しいハンドシェイクに503を返します。新しいデプロイで動いている部屋は、メッセージを送る前と処理する前に、短くなったセッションのTTLも適用します。デプロイだけでは、休んでいる部屋は動き出さないので、前に予定したアラームの時刻まで、ソケットが開いたままのことがあります。TTLを長くしても、すでにある接続の期限は、ハンドシェイクのときに決まった時刻より延びません。
+**セッションの期限が来ると**、ルームがその接続を閉じます。その時点から、接続には何も送られず、届いたメッセージもコールバックに渡りません。ルームは、メッセージを送る前と処理する前に、今の`only_for`の規則を確認し、条件に合わなくなった接続を閉じます（4403）。セッションキーを削除すると、そのキーを使った接続が閉じます（4401）。0.14.1より前に接続した会員は、接続にキーの番号がないので、一度接続し直す必要があります。新しいキーをまだ待っているルームは、新しいハンドシェイクに503を返します。新しいデプロイで動いているルームは、メッセージを送る前と処理する前に、短くなったセッションのTTLも適用します。デプロイだけでは、休んでいるルームは動き出さないので、前に予定したアラームの時刻まで、ソケットが開いたままのことがあります。TTLを長くしても、すでにある接続の期限は、ハンドシェイクのときに決まった時刻より延びません。
 
 **A logout, a login that ends the earlier session, and `revoke_user` close the session's connections.** No new connection is permitted for an ended session, also when the handshake and the end overlap. The browser sees the Close code 4401.
 **ログアウト、前のセッションを終わらせるログイン、`revoke_user`は、そのセッションの接続を閉じます。** 終わったセッションでは、ハンドシェイクと終了が重なった場合も含めて、新しい接続はできません。ブラウザには、Closeコード4401が届きます。
 
 **The end of a session tells the rooms the session is in now**, not every room it was ever in. When the session's last connection in a room closes, the room tells the record of the user's connections, which takes the room out of the session's list: one request and one row written. A room stays in the list while another connection of the session is open there or a handshake of it is being accepted there. A room the record was not told of (a call that failed, a room or record of 0.11.0 or earlier, a connection cut by a deploy) stays, and the end of the session tells it as before: until the session connects to that room again and leaves it, or else until the session expires.
-**セッションの終了を伝えるのは、そのセッションが今いる部屋で**、これまでにいたすべての部屋ではありません。部屋にあるセッションの最後の接続が閉じると、部屋がユーザーの接続の記録に知らせ、記録がセッションの一覧から部屋を外します。リクエスト1回と、1行の書き込みです。同じセッションの別の接続がそこに開いているときや、ハンドシェイクを受け付けている途中のときは、部屋は一覧に残ります。記録に伝わらなかった部屋（呼び出しの失敗、0.11.0以前の部屋や記録、デプロイで切れた接続）も残り、これまでどおり、セッションの終了が伝えられます。残るのは、セッションがその部屋にもう一度接続して離れるまでか、セッションの期限が切れるまでです。
+**セッションの終了が伝わるのは、そのセッションが今いるルームだけで**、これまでにいたすべてのルームではありません。ルームにあるセッションの最後の接続が閉じると、ルームがユーザーの接続の記録に知らせ、記録がセッションの一覧からルームを外します。リクエスト1回と、1行の書き込みです。同じセッションの別の接続がそこに開いているときや、ハンドシェイクを受け付けている途中のときは、ルームは一覧に残ります。記録に伝わらなかったルーム（呼び出しの失敗、0.11.0以前のルームや記録、デプロイで切れた接続）も残り、これまでどおり、セッションの終了が伝えられます。残るのは、セッションがそのルームにもう一度接続して離れるまでか、セッションの期限が切れるまでです。
 
 **The end of the session and the closing of its connections are answered apart.** `end_with_disconnect` and `revoke_user_with_disconnect` answer `Complete` once every room has confirmed, and `Pending` when one has not: the session is ended all the same, and Hermet goes on trying the closing by itself. A login answers the same for the session it replaced, with `start_with_disconnect` (`Complete` when it replaced none).
-**セッションの終了と、接続を閉じることは、別々に結果を返します。** `end_with_disconnect`と`revoke_user_with_disconnect`は、すべての部屋が確認すると`Complete`、まだの部屋があると`Pending`を返します。`Pending`でもセッションは終わっていて、Hermetが、接続を閉じる処理を自分で続けます。ログインで置き換えたセッションについては、`start_with_disconnect`が同じ結果を返します（置き換えたものがなければ`Complete`）。
+**セッションの終了と、接続を閉じることは、別々に結果を返します。** `end_with_disconnect`と`revoke_user_with_disconnect`は、すべてのルームが確認すると`Complete`、まだのルームがあると`Pending`を返します。`Pending`でもセッションは終わっていて、Hermetが、接続を閉じる処理を自分で続けます。ログインで置き換えたセッションについては、`start_with_disconnect`が同じ結果を返します（置き換えたものがなければ`Complete`）。
 
 **`Unrecorded` means that the site calls again.** A call that closes connections tells the record of the user's connections up to three times. When the record answers none of them, `end_with_disconnect` (and `start_with_disconnect`, for the session a login replaced) answers `Unrecorded` with the value for `retry_session_disconnect`: the session is ended, it is not known whether the record has the end, and it is not guaranteed that anything tries again. `revoke_user_with_disconnect` and `disconnect_member` answer an error in this case, and are called again under the same operation ID. `revoke_user` answers an error too: the record is what writes the user's revocation time.
 **`Unrecorded`は、サイトがもう一度呼び出す必要があることを表します。** 接続を閉じる呼び出しは、ユーザーの接続の記録に、最大で3回伝えようとします。どれにも応答がないと、`end_with_disconnect`（と、ログインで置き換えたセッションについては`start_with_disconnect`）は、`retry_session_disconnect`に渡す値を付けて`Unrecorded`を返します。セッションは終わっていますが、記録に伝わったかどうかはわからず、何かが自動でやり直すことも保証されません。この場合、`revoke_user_with_disconnect`と`disconnect_member`はエラーを返すので、同じ操作IDでもう一度呼び出します。`revoke_user`もエラーを返します。ユーザーを無効にした時刻を書き込むのは、記録だからです。
@@ -800,22 +800,22 @@ The record keeps up to 256 operation IDs per user for 24 hours, shared by `revok
 記録は、ユーザーごとに256個までの操作IDを、24時間保持します。`revoke_user_with_disconnect`と`disconnect_member`で共有します。いっぱいのときは、すでにある操作を、もとのIDでやり直せます。新しいIDは、空きができるまで待つ必要があります。ふつうの`revoke_user`は、この枠を使いません。
 
 **A logout sent again asks the record too.** When the session has ended already (an earlier logout of the same cookie got as far as its markers), the logout writes nothing in the session KV, tells the record of the end, and answers what the record says: `Complete` means the same whichever attempt answered it. A logout that was cut short before it told the record is finished this way. The answer is the record's, as for a first logout: `Pending` with the value for `retry_session_disconnect` while a room has not confirmed, and `Unrecorded` while the record does not answer.
-**もう一度送られたログアウトも、記録に尋ねます。** セッションがすでに終わっているとき（同じCookieの前のログアウトが、マーカーを書くところまで進んだとき）、ログアウトは、セッションのKVに何も書かず、終了を記録に伝え、記録の応答を返します。どの試行に対する応答でも、`Complete`の意味は同じです。記録に伝える前に途切れたログアウトは、これで完了します。最初のログアウトと同じく、応答は記録のものです。確認していない部屋がある間は、`retry_session_disconnect`に渡す値の付いた`Pending`、記録が応答しない間は`Unrecorded`になります。
+**もう一度送られたログアウトも、記録に尋ねます。** セッションがすでに終わっているとき（同じCookieの前のログアウトが、マーカーを書くところまで進んだとき）、ログアウトは、セッションのKVに何も書かず、終了を記録に伝え、記録の応答を返します。どの試行に対する応答でも、`Complete`の意味は同じです。記録に伝える前に途切れたログアウトは、これで完了します。最初のログアウトと同じく、応答は記録のものです。確認していないルームがある間は、`retry_session_disconnect`に渡す値の付いた`Pending`、記録が応答しない間は`Unrecorded`になります。
 
 **A room also checks its members' sessions itself.** Before it sends to a member's connection, or passes on a message from one, a room reads the session's markers in the session KV if the session was last confirmed 60 seconds ago or more. It closes the connection of a session that has ended (4401). A connection whose markers could not be read stays open and receives nothing until a later check succeeds, and a message from it is dropped meanwhile. After a read that failed, the room reads nothing for 10 seconds: a member who becomes due in that time is held back too, and members confirmed in the last 60 seconds receive as usual. This is what ends a connection whose record was never told. It gives no fixed time: KV names no upper bound for a write to be seen everywhere. KV reads are billed per key: one for each session and one for each user that is due, so about two a minute for each connected member while the room keeps sending. While a check reads, the room handles nothing else: what reaches it waits for the read, 3 seconds at most for one check however many keys it reads.
-**部屋も、会員のセッションを自分で確認します。** 会員の接続に送る前と、会員からのメッセージを渡す前に、最後の確認から60秒以上たっていれば、セッションのKVでマーカーを読みます。終わったセッションの接続は閉じます（4401）。マーカーを読めなかった接続は開いたままですが、あとの確認が成功するまで何も届かず、その間に送ったメッセージは捨てられます。読み取りに失敗すると、部屋は10秒間、何も読みません。その間に確認の時期が来た会員にも送信を控え、直前の60秒に確認した会員には、いつもどおり届きます。記録に伝わらなかった接続は、この仕組みで終わります。決まった時間では終わりません。KVは、書き込みがすべての場所から見えるまでの上限を示していないからです。KVの読み取りの料金は、キーごとです。確認の時期が来たセッションとユーザーごとに1つずつなので、部屋が送信を続けている間、接続中の会員1人につき毎分約2回です。確認で読んでいる間、部屋はほかの処理をしません。届いたものは、読み終わるまで待ちます。キーがいくつあっても、1回の確認で最長3秒です。
+**ルームも、会員のセッションを自分で確認します。** 会員の接続に送る前と、会員からのメッセージを渡す前に、最後の確認から60秒以上たっていれば、セッションのKVでマーカーを読みます。終わったセッションの接続は閉じます（4401）。マーカーを読めなかった接続は開いたままですが、あとの確認が成功するまで何も届かず、その間に送ったメッセージは捨てられます。読み取りに失敗すると、ルームは10秒間、何も読みません。その間に確認の時期が来た会員にも送信を控え、直前の60秒に確認した会員には、いつもどおり届きます。記録に伝わらなかった接続は、この仕組みで終わります。決まった時間では終わりません。KVは、書き込みがすべての場所から見えるまでの上限を示していないからです。KVの読み取りの料金は、キーごとです。確認の時期が来たセッションとユーザーごとに1つずつなので、ルームが送信を続けている間、接続中の会員1人につき毎分約2回です。確認で読んでいる間、ルームはほかの処理をしません。届いたものは、読み終わるまで待ちます。キーがいくつあっても、1回の確認で最長3秒です。
 
 **The browser is not told that a message was dropped.** `WebSocket.send` has returned by then, and nothing comes back for a message the room did not pass on. A site that needs a message to arrive confirms it itself: the callback replies with the ID of the message it handled, and the page sends again what was not confirmed.
-**メッセージが捨てられたことは、ブラウザには伝わりません。** そのとき`WebSocket.send`はすでに終わっていて、部屋が渡さなかったメッセージについては何も返りません。必ず届けたいメッセージは、サイトが自分で確認します。コールバックが、処理したメッセージのIDを返信し、ページは、確認が来なかったものを送り直します。
+**メッセージが捨てられたことは、ブラウザには伝わりません。** そのとき`WebSocket.send`はすでに終わっていて、ルームが渡さなかったメッセージについては何も返りません。必ず届けたいメッセージは、サイトが自分で確認します。コールバックが、処理したメッセージのIDを返信し、ページは、確認が来なかったものを送り直します。
 
 **If logout fails, keep the cookie and retry.** For a stored session or a cookie with a verified expiry, Hermet must write both the room marker and the logout marker, even when the connection record answered. If KV does not yet show the session, a full record can return 429 (64 unseen ends per user). For a legacy cookie without an expiry in that case, deletion must succeed. If a newer session key has not reached this Worker, logout returns 503 until the key arrives. See [Login and members-only pages](/guide/members) for a form that tells visitors to retry.
-**ログアウトに失敗したら、Cookieを残して、もう一度送ってください。** 保存されているセッションと、期限を確認できたCookieでは、接続の記録が応答したときも、Hermetは、部屋のマーカーとログアウトのマーカーの両方を書き込む必要があります。KVにまだセッションが見えていないときは、記録がいっぱいだと429が返ることがあります（まだ見えていない終了は、ユーザーごとに64個まで）。この場合、期限のない古い形式のCookieでは、削除も成功しなければなりません。新しいセッションキーがこのWorkerにまだ届いていないと、届くまでログアウトは503を返します。もう一度送るよう訪問者に伝えるフォームは、[ログインと会員限定ページ](/guide/members)にあります。
+**ログアウトに失敗したら、Cookieを消さずに、もう一度ログアウトしてください。** 保存されているセッションと、期限を確認できたCookieでは、接続の記録が応答したときも、Hermetは、ルームのマーカーとログアウトのマーカーの両方を書き込む必要があります。KVにまだセッションが見えていないときは、記録がいっぱいだと429が返ることがあります（まだ見えていない終了は、ユーザーごとに64個まで）。この場合、期限のない古い形式のCookieでは、削除も成功しなければなりません。新しいセッションキーがこのWorkerにまだ届いていないと、届くまでログアウトは503を返します。もう一度試すよう訪問者に伝えるフォームは、[ログインと会員限定ページ](/guide/members)にあります。
 
 **A logout is recorded also where the session KV does not show the session yet** (a login made at another location a moment ago): a handshake with the same cookie that comes after the logout, or overlaps it, opens no connection.
 **セッションのKVにまだセッションが見えていない場所でも、ログアウトは記録されます**（少し前に別の場所でログインした場合）。同じCookieのハンドシェイクが、ログアウトのあとに来ても、重なっても、接続は開きません。
 
 **`disconnect_member` closes one user's connections in one room** (Close code 4403). The session is not ended, and the user's connections in other rooms stay.
-**`disconnect_member`は、1人のユーザーの、1つの部屋の接続を閉じます**（Closeコード4403）。セッションは終わらず、ほかの部屋にあるそのユーザーの接続も残ります。
+**`disconnect_member`は、1人のユーザーの、1つのルームの接続を閉じます**（Closeコード4403）。セッションは終わらず、ほかのルームにあるそのユーザーの接続も残ります。
 
 Stopping the routes
 ルートを止める
@@ -833,16 +833,16 @@ Hermet's two classes are declared, and the routes accept connections and message
 Hermetの2つのクラスを宣言し、ルートは接続とメッセージを受け付けます。
 
 The classes and what the rooms stored stay. A handshake is answered 503, and a handler's send is refused. What closes a member's connections goes on working. Going back to `Enabled` continues with the data.
-クラスと、部屋が保存したものは残ります。ハンドシェイクには503を返し、ハンドラーからの送信は拒否します。会員の接続を閉じる処理は、続けて動きます。`Enabled`に戻すと、データはそのままで再開します。
+クラスと、ルームが保存したものは残ります。ハンドシェイクには503を返し、ハンドラーからの送信は拒否します。会員の接続を閉じる処理は、続けて動きます。`Enabled`に戻すと、データはそのままで再開します。
 
 The two classes are deleted, with everything the rooms of every route stored. This cannot be undone. The build stops while the manifest still registers a route.
-2つのクラスを、すべてのルートの部屋が保存したものごと削除します。元には戻せません。マニフェストにルートが登録されている間は、ビルドが止まります。
+2つのクラスを、すべてのルートのルームが保存したものごと削除します。元には戻せません。マニフェストにルートが登録されている間は、ビルドが止まります。
 
 A manifest that registers a route in a mode that says nothing of them does not build: the build names the mode and the routes. Stopping takes effect where the new code runs, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it, and nothing is sent to them in between. The end of a session wakes it: in a stopped mode a logout, `revoke_user` and `disconnect_member` still reach the rooms, and a room that is told closes every connection it holds. A connection that outlasts a stop is one whose session did not end during it.
-マニフェストにルートがあるのに、モードにその状態が書かれていないと、ビルドできません。ビルドが、モードとルートの名前を示します。停止が効くのは、新しいコードが動く場所からで、デプロイの応答が返った瞬間ではありません。新しいGateは拒否し、新しいコードで動き出した部屋は、持っている接続を閉じます。休んでいる部屋は、何かで動き出すまで接続を持ち続け、その間は何も送られません。セッションの終了で、部屋は動き出します。止めたモードでも、ログアウト、`revoke_user`、`disconnect_member`は部屋に届き、知らせを受けた部屋は、持っているすべての接続を閉じます。停止のあとも残る接続は、その間にセッションが終わらなかったものです。
+マニフェストにルートがあるのに、モードにその状態が書かれていないと、ビルドできません。ビルドが、モードとルートの名前を示します。停止が効くのは、新しいコードが動く場所からで、デプロイの応答が返った瞬間ではありません。新しいGateは拒否し、新しいコードで動き出したルームは、持っている接続を閉じます。休んでいるルームは、何かで動き出すまで接続を持ち続け、その間は何も送られません。セッションの終了で、ルームは動き出します。止めたモードでも、ログアウト、`revoke_user`、`disconnect_member`はルームに届き、知らせを受けたルームは、持っているすべての接続を閉じます。停止のあとも残る接続は、その間にセッションが終わらなかったものです。
 
 The sample [`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms) is the whole of it: rooms whose visitors see each other's words, a form that rings a room's bell, and a Client Island that connects again. The README has the full rules ("WebSocket routes").
-サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られる部屋、部屋のベルを鳴らすフォーム、接続し直すClient Islandです。規則のすべては、READMEの「WebSocket routes」（英語）にあります。
+サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られるルーム、ルームのベルを鳴らすフォーム、接続し直すClient Islandです。規則のすべては、READMEの「WebSocket routes」（英語）にあります。
 
 Limiting requests
 リクエストを制限する
@@ -851,7 +851,7 @@ A public form or API needs a brake. A contact form must not let one client flood
 公開のフォームやAPIには、ブレーキが必要です。お問い合わせフォームでは、1つのクライアントが持ち主の受信箱をいっぱいにできないように、ログインフォームでは、際限なく試せないようにしなければなりません。Hermetは、これにCloudflareのRate Limitingバインディングを使います。`cloudflare.rs`で、型の付いた名前を付けて宣言します。
 
 Put a limit on a form, API or page in the manifest. For a page, chain `.limit(…)` after the cache policy. GET and HEAD share a count across all values of the path parameters. Each visit counts once before rendering or starting Server Islands, even on a cache hit. Prerendered pages served by Static Assets cannot set this limit. When the key comes from the body, call `ctx.limit` in the handler.
-フォーム、API、ページの制限は、マニフェストに書きます。ページでは、キャッシュの方針のあとに`.limit(…)`をつなげます。GETとHEADは、パスのパラメーターの値が違っても、1つの数になります。訪問は、描画やServer Islandの開始の前に1回数えます。キャッシュがあったときも同じです。Static Assetsが配信する、プリレンダリングしたページには、この制限を付けられません。キーが本文から決まるときは、ハンドラーで`ctx.limit`を呼び出します。
+フォーム、API、ページの制限は、マニフェストに書きます。ページでは、キャッシュの方針のあとに`.limit(…)`をつなげます。GETとHEADは、パスのパラメーターの値が違っても、まとめて数えます。訪問は、描画やServer Islandの開始の前に1回数えます。キャッシュがあったときも同じです。Static Assetsが配信する、プリレンダリングしたページには、この制限を付けられません。キーが本文から決まるときは、ハンドラーで`ctx.limit`を呼び出します。
 
 **It is a brake, not a quota.** Cloudflare counts approximately and per location, and more calls than the limit can pass. In a measurement on Cloudflare, a limit of 3 per 60 seconds let 50 of 110 calls pass. Use it to slow a flood down. For a number that must hold, such as "20 emails in an hour", use `Limit::exact`, below.
 **これはブレーキで、厳密な上限ではありません。** Cloudflareは、場所ごとに、おおよその数を数えるので、制限を超える呼び出しが通ることがあります。Cloudflareで測ったときは、60秒に3回の制限で、110回のうち50回が通りました。大量のリクエストを抑えるために使ってください。「1時間に20通」のように、必ず守る数には、下の`Limit::exact`を使います。
@@ -860,7 +860,7 @@ Put a limit on a form, API or page in the manifest. For a page, chain `.limit(�
 **ルートの制限**（`Form`、`Api::post`、`Api::get`、WebSocketルート）は、Originの確認と、誰が呼び出せるかの確認のあと、本文を読む前に、Gateが適用します。制限を超えたリクエストには429を返し、ハンドラーは呼び出しません。
 
 **Say what the count is kept for.** `per_client()` counts per logged-in user, per person at `cloudflare_access(…)`, or per connecting IP for a guest (read from `cf-connecting-ip` only). `per_route()` keeps one count for the route, whoever sends. At a path with a `{name}`, both count for the route and not for each value: the handshakes at `/rooms/{room}/ws` share one count whatever the room is. Many people can share one IP, so `per_client()` suits a loose brake.
-**何ごとに数えるかを書きます。** `per_client()`は、ログインしているユーザーごと、`cloudflare_access(…)`では人ごと、ゲストでは接続元のIPごと（`cf-connecting-ip`だけから読みます）に数えます。`per_route()`は、誰が送っても、ルートに1つの数です。`{name}`のあるパスでは、どちらも値ごとではなくルートで数えます。`/rooms/{room}/ws`のハンドシェイクは、どの部屋でも1つの数になります。多くの人が1つのIPを共有することがあるので、`per_client()`は緩やかなブレーキに向いています。
+**何を単位に数えるかを書きます。** `per_client()`は、ログインしているユーザーごと、`cloudflare_access(…)`では人ごと、ゲストでは接続元のIPごと（`cf-connecting-ip`だけから読みます）に数えます。`per_route()`は、誰が送っても、ルートに1つの数です。`{name}`のあるパスでは、どちらも値ごとではなくルートで数えます。`/rooms/{room}/ws`のハンドシェイクは、どのルームでもまとめて数えます。多くの人が1つのIPを共有することがあるので、`per_client()`は緩やかなブレーキに向いています。
 
 The key of a limit on a route carries the method and the route, so two routes that use one binding do not share a count. The key given to `ctx.limit` is used as written.
 ルートの制限のキーには、メソッドとルートが入るので、1つのバインディングを使う2つのルートの数は、別々になります。`ctx.limit`に渡したキーは、書いたとおりに使います。
@@ -869,16 +869,16 @@ The 429 has no `Retry-After`: the binding says only whether a call passes. When 
 この429に`Retry-After`は付きません。バインディングでわかるのは、呼び出しが通るかどうかだけだからです。バインディングが応答しないときは、リクエストを通し、エラーをログに残します。WorkerのRate Limitingバインディングではない名前（ふつうの文字列で書いた名前の間違い）には500を返すので、書いた制限が、知らないうちに無効になることはありません。
 
 Locally, `hermet dev` counts exactly, in memory: with a limit of 30, the 31st call in a minute is refused. What Cloudflare lets pass is seen after deploying.
-手元の`hermet dev`は、メモリで正確に数えます。30回の制限なら、1分間の31回目を拒否します。Cloudflareがどれだけ通すかは、デプロイしたあとにわかります。
+ローカルの`hermet dev`は、メモリで正確に数えます。30回の制限なら、1分間の31回目を拒否します。Cloudflareがどれだけ通すかは、デプロイしたあとにわかります。
 
 For a number that must hold, `Limit::exact` counts in your D1. Write it on the route after a brake, or call it in the handler just before the work the number is for.
 必ず守る数には、自分のD1で数える`Limit::exact`を使います。ルートのブレーキのあとに書くか、ハンドラーで、その数で制限したい処理の直前に呼び出します。
 
 **The table is yours to make**, in the migrations of that database. The statement is above and in `hermet::LIMITS_TABLE_SQL`. One table serves every exact limit of the database. It stores the SHA-256 of the source and key. Routes, email login and `limit_exact` calls have separate counts. Two handlers using the same database, window length and key still share a count. Existing exact counts restart once on upgrade.
-**テーブルは自分で作ります。** そのデータベースのマイグレーションに書いてください。文は上のコードと`hermet::LIMITS_TABLE_SQL`にあります。1つのテーブルで、データベースのすべての正確な制限をまかなえます。保存するのは、制限の種類とキーのSHA-256です。ルート、メールでのログイン、`limit_exact`の呼び出しの数は、別々になります。2つのハンドラーが、同じデータベース、期間の長さ、キーを使うと、数は1つになります。アップグレードのとき、すでにある正確な数は、一度だけ最初からになります。
+**テーブルは自分で作ります。** そのデータベースのマイグレーションに書いてください。SQL文は、上のコードと`hermet::LIMITS_TABLE_SQL`にあります。1つのテーブルで、データベースのすべての正確な制限をまかなえます。保存するのは、制限の種類とキーのSHA-256です。ルート、メールでのログイン、`limit_exact`の呼び出しの数は、別々になります。2つのハンドラーが、同じデータベース、期間の長さ、キーを使うと、まとめて数えます。アップグレードすると、それまでの`Limit::exact`の数は、一度だけ0から数え直しになります。
 
 **Windows are fixed.** `Per::Minute`, `Per::Hour`, `Per::Day` (UTC) or `Per::Seconds(n)`. Across the end of a window up to two windows' worth can pass in a short time.
-**期間は固定です。** `Per::Minute`、`Per::Hour`、`Per::Day`（UTC）、`Per::Seconds(n)`があります。期間の終わりをまたぐと、短い時間に、最大で2期間分が通ることがあります。
+**固定ウィンドウで数えます。** `Per::Minute`、`Per::Hour`、`Per::Day`（UTC）、`Per::Seconds(n)`があります。期間の終わりをまたぐと、短い時間に、最大で2期間分が通ることがあります。
 
 **At the limit the answer is 429 with `Retry-After`**, the seconds to the end of the window. The statement that checks the count also adds to it, so two requests at once cannot both take the last place.
 **上限に達すると、`Retry-After`付きの429を返します。** 値は、期間の終わりまでの秒数です。数を確認する文が、同時に数を足すので、2つのリクエストが同時に来ても、最後の1つを両方が取ることはありません。
@@ -890,10 +890,10 @@ Each call that passes writes to D1 once; a call at the limit writes nothing. A n
 通った呼び出しは、1回ごとにD1に1回書き込みます。上限に達したあとの呼び出しは、何も書き込みません。誰が送っても守らなければならない数には、`per_route()`を使います。クライアントごとの数は、IPを変えればすり抜けられます。
 
 Two exact limits on one route with the same database, window length and `per_…` share a count. They are applied as one limit with the smaller number, so a request is counted once.
-同じルートに、データベース、期間の長さ、`per_…`が同じ正確な制限を2つ付けると、数は1つになります。小さいほうの数を使う1つの制限として適用するので、リクエストは1回だけ数えます。
+同じルートに、データベース、期間の長さ、`per_…`が同じ正確な制限を2つ付けると、まとめて数えます。小さいほうの数を使う1つの制限として適用するので、リクエストは1回だけ数えます。
 
 Locally the count is the same: `hermet dev` uses the local D1 with your migrations applied.
-手元でも、数え方は同じです。`hermet dev`は、マイグレーションを適用した手元のD1を使います。
+ローカルでも、数え方は同じです。`hermet dev`は、マイグレーションを適用したローカルのD1を使います。
 
 // 400 if missing
 // なければ400
@@ -959,7 +959,7 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // refused(…)はErr(Reject::Invalid(…))を返す。理由を付けて、ページをもう一度表示する
 
 // The file goes to R2 now
-// ここでファイルがR2に入る
+// ここでファイルがR2に保存される
 
 // … save the id and the caption in D1 …
 // … IDと説明文をD1に保存する …
@@ -971,7 +971,7 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // … ctx.caller()のジョブを保存する …
 
 // Optional restrictions. Cloudflare refuses a message outside them
-// 付けるかどうかは自由な制限。外れるメッセージはCloudflareが拒否する
+// 任意の制限。外れるメッセージはCloudflareが拒否する
 
 // … check the input …
 // … 入力を確認する …
@@ -983,7 +983,7 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // src/manifest.rsに書く: app.incoming_email(inbox::receive)
 
 // The message goes to R2 as it arrives
-// メッセージは、届きながらR2に入る
+// メッセージは、受信しながらR2に保存される
 
 // A form's handler sends, and answers without waiting for the work
 // フォームのハンドラーは、送信したら、処理を待たずに応答する
@@ -1022,16 +1022,16 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // ブラウザに送るものの型
 
 // At the handshake, in the Gate: which room, or a refusal
-// ハンドシェイクのとき、Gateの中: どの部屋か、または拒否
+// ハンドシェイクのとき、Gateの中: どのルームか、または拒否
 
 // In the room: a message from a browser, already read as a Post
-// 部屋の中: ブラウザからのメッセージ。Postとして読み取り済み
+// ルームの中: ブラウザからのメッセージ。Postとして読み取り済み
 
 // the room's own storage
-// 部屋自身のストレージ
+// ルーム自身のストレージ
 
 // to everyone in the room
-// 部屋の全員に
+// ルームの全員に
 
 // connect again
 // 接続し直す
@@ -1040,7 +1040,7 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // フォーム、Api::post、Webhook、キューのコンシューマー、定期実行のジョブ
 
 // a guest: 401; another member type: 403
-// ゲストには401、ほかの会員種別には403
+// ゲストには401、ほかの種類の会員には403
 
 // over the limit: 429
 // 制限を超えたら429
@@ -1052,7 +1052,7 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 // Ended { cookie, closing, retry }
 
 // One user out of one room: first update who may enter, then
-// 1人のユーザーを1つの部屋から外す: まず、誰が入れるかを更新し、そのあとで
+// 1人のユーザーを1つのルームから外す: まず、誰が入れるかを更新し、そのあとで
 
 // save it before the call
 // 呼び出す前に保存する
@@ -1077,3 +1077,18 @@ Locally the count is the same: `hermet dev` uses the local D1 with your migratio
 
 // In the handler, after the input is checked: a refused input uses none of the number
 // ハンドラーの中で、入力を確認したあと: 受け付けない入力は数に入らない
+
+/// The reason under a field: one component for the whole site
+/// フィールドの下に出す理由。サイト全体で1つのコンポーネント
+
+/// For the empty form (ContactInput::blank()) and for the form shown again
+/// 空のフォーム（ContactInput::blank()）と、もう一度表示するフォームに使う
+
+/// The binding the site sends with
+/// サイトが送信に使うバインディング
+
+/// The site's name for a queue it receives from
+/// 受信するキューに付ける、サイトの中での名前
+
+/// The binding the handlers call the class through
+/// ハンドラーがクラスを呼び出すときに使うバインディング

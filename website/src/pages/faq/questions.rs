@@ -559,7 +559,7 @@ pub const GROUPS: &[Group] = &[
                     more: "[Client Islands](/guide/client)",
                 },
                 ja: Text {
-                    question: "npmがなくても、グラフやエディターなどのJavaScriptライブラリを使えますか？",
+                    question: "npmがなくても、グラフやエディタなどのJavaScriptライブラリを使えますか？",
                     answer: &[
                         P("はい。ライブラリの`.js`ファイルを`src/modules/`に置きます。そこにある各ファイルが1つのESモジュールになり、Client Islandから`import(\"uplot\")`で読み込みます。HermetのContent-Security-Policyは、ハッシュが一致するスクリプトだけを許可します。そのためビルドが、ファイルのハッシュ（`integrity`）をインポートマップに書き込みます。"),
                         P("`import(\"name\")`の形で書いてください。静的な`import … from`は、このポリシーのもとではSafariがブロックするので、ビルドが受け付けません。重いライブラリでは、Client Islandに`load=\"hover\"`や`load=\"visible\"`のような`load`属性を付けると、必要になるまでファイルを読み込みません。"),

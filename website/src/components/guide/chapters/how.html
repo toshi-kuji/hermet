@@ -8,7 +8,7 @@
 <li>If Cloudflare's <strong>Workers Cache</strong> has a response that can be reused, that response goes back to the Gate (a cache hit). If caching is enabled for the page but there is no saved response yet, the Shared Renderer runs the page's code, and the HTML with the layout and the body together is stored in the cache.</li>
 <li>On a page with registered Server Islands, the Gate starts rendering the per-user parts (here, the cart count) while the shared HTML is being prepared.</li>
 <li>The Gate sends the shared HTML, and then the HTML of each finished Server Island, in the same response. In the browser, Hermet's JavaScript shows each part in its place.</li>
-</ol><p>Requests for images, JavaScript and other files in the public directory do not go through this flow. Cloudflare's <strong>Static Assets</strong> returns the file directly, and the Worker does not run.</p><p>This is the flow for a page that has caching enabled and a Server Island.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">The browser opens a page
+</ol><p>Requests for images, JavaScript and other files in the public directory do not go through this flow. Cloudflare's <strong>Static Assets</strong> returns the file directly, and the Worker does not run.</p><p>This is the flow for a page that has caching enabled and a Server Island.</p><x-code class="doc-code doc-diagram"><pre class="highlight" data-lang="text"><code class="language-text">The browser opens a page
   ↓
 The Gate receives the request
   ├─ Shared HTML → check Workers Cache

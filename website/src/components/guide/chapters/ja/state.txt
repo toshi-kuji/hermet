@@ -1,6 +1,9 @@
 Where state lives
 状態の置き場所
 
+Where state lives
+状態の置き場所
+
 Which data the server keeps and which the browser keeps, and why most sites need no client-side store.
 サーバーに置くデータとブラウザに置くデータ、そして多くのサイトでクライアント側のストアが要らない理由。
 
@@ -95,4 +98,7 @@ What to watch for in the browser
 **ページをまたぐ状態をブラウザに持たせると、同期の問題が戻ってきます。** たとえば、「送信済み」というフラグを`sessionStorage`に残すと、そのフラグとサーバーの事実（メッセージが本当に受け付けられたか）のずれを、サイトが管理しなければなりません。まず、セッション（Gateが読むもの）か、フォームのhiddenの値に置けないかを考えてください。
 
 **Some screens do need a client-side store.** Examples are screens used offline, screens that several people edit at the same time, and screens such as a large editor that work with a lot of data without page reloads. A Client Island can manage this state. If someone writes a draft offline, save it locally so it survives a reload, then sync it with the server when the connection returns. Hermet leaves that work to your site.
-**クライアントサイドのストアが必要な画面もあります。** オフラインで使う画面、複数の人が同時に編集する画面、大きなエディターのように、ページを読み込み直さずに多くのデータを扱う画面などです。この状態はClient Islandで管理できます。オフラインで下書きを書けるようにするなら、再読み込みしても消えないように手元に保存し、接続が戻ったらサーバーと同期します。この処理は、Hermetではなくサイトの側で書きます。
+**クライアントサイドのストアが必要な画面もあります。** オフラインで使う画面、複数の人が同時に編集する画面、大きなエディタのように、ページを読み込み直さずに多くのデータを扱う画面などです。この状態はClient Islandで管理できます。オフラインで下書きを書けるようにするなら、再読み込みしても消えないようにブラウザに保存し、接続が戻ったらサーバーと同期します。この処理は、Hermetではなくサイトの側で書きます。
+
+Where state lives
+状態の置き場所

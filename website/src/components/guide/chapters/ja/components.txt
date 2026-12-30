@@ -1,6 +1,9 @@
 Writing a component
 コンポーネントを作る
 
+Writing a component
+コンポーネントを作る
+
 Write a plain component (a badge, a row of a list) and put it into a page: its HTML, its Rust type and `hermet::template!`, `Markup::each` for a list and `Markup::of` for one, its CSS (scoped to its file), where the file goes, what the build stops, and what turns it into a Client Island or a Server Island.
 ふつうのコンポーネント（バッジや一覧の行）を書いてページに入れる方法。HTML、Rustの型と`hermet::template!`、一覧に使う`Markup::each`と1つに使う`Markup::of`、CSS（ファイルごとに効く範囲が分かれます）、ファイルの置き場所、ビルドが止めるもの、Client IslandやServer Islandになる条件。
 
@@ -47,7 +50,7 @@ src/components/mod.rs (added at the end)
 src/components/mod.rs（末尾に追加）
 
 `mod.rs` is the file Rust reads for a folder: `src/components/mod.rs` is the module `components`, and what it declares with `pub` is reached from another file as `crate::components::Badge`. The new site has this file already, and `src/lib.rs` names the folder (`pub mod components;`).
-`mod.rs`は、フォルダーに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルから`crate::components::Badge`のように使えます。新しいサイトにはこのファイルがすでにあり、`src/lib.rs`にフォルダーの名前が書いてあります（`pub mod components;`）。
+`mod.rs`は、フォルダに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルから`crate::components::Badge`のように使えます。新しいサイトにはこのファイルがすでにあり、`src/lib.rs`にフォルダの名前が書いてあります（`pub mod components;`）。
 
 The type of a field decides what can go there. Text (`String`, `&str`) and numbers go into content and into attributes. `href` and `src` take only a `Url`. Another component goes into content as `Markup` (see below). Convert a type of your own to a `String` or a number first.
 そこに何を入れられるかは、フィールドの型で決まります。文字列（`String`、`&str`）と数値は、内容にも属性にも入ります。`href`と`src`に入るのは`Url`だけです。別のコンポーネントは、`Markup`として内容に入ります（このあと説明します）。自分で作った型は、先に`String`か数値に変えてください。
@@ -62,13 +65,13 @@ The fields are `pub` because the page, which is in another file, fills them.
 フィールドに`pub`が付いているのは、別のファイルにあるページが値を入れるからです。
 
 Where the type goes. **A part's type goes in the `.rs` of its owner. Only a shared part, which has no single owner, goes in `mod.rs`.** `hermet::template!` works in any `.rs` of the site, so this is a matter of order, and Hermet recommends one: a component that only fills values gets no `.rs` of its own. Write its type and its `hermet::template!` line in `src/components/mod.rs`, or, when only one page uses it, in the `.rs` of that page.
-型を書く場所について。**パーツの型は、持ち主の`.rs`に書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。** `hermet::template!`はサイトのどの`.rs`でも使えるので、これは整理のしかたの問題です。Hermetがすすめるのは、値を入れるだけのコンポーネントには専用の`.rs`を作らない、という形です。型と`hermet::template!`の行は、`src/components/mod.rs`に書きます。使うページが1つだけなら、そのページの`.rs`に書きます。
+型を書く場所について。**パーツを使うページやコンポーネントが1つだけなら、その`.rs`にパーツの型を書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。** `hermet::template!`はサイトのどの`.rs`でも使えるので、これは整理のしかたの問題です。Hermetがすすめるのは、値を入れるだけのコンポーネントには専用の`.rs`を作らない、という形です。型と`hermet::template!`の行は、`src/components/mod.rs`に書きます。使うページが1つだけなら、そのページの`.rs`に書きます。
 
 The reason is what the list of files then says. A `.rs` beside an HTML file (`cart.rs` and `cart.html`) means that the component has work of its own, such as reading data or the function of a Server Island. An HTML file alone (`badge.html`) means that it only fills values. With a `.rs` for every component, you would have to open each one to see which has work in it.
-こうすると、ファイルの一覧から意味が読み取れるようになります。HTMLファイルの隣に`.rs`があれば（`cart.rs`と`cart.html`）、データの読み取りやServer Islandの関数など、独自の仕事があるコンポーネントです。HTMLファイルだけなら（`badge.html`）、値を入れるだけのコンポーネントです。すべてのコンポーネントに`.rs`があると、仕事があるものを探すために、1つずつ開かなければなりません。
+こうすると、ファイルの一覧から意味が読み取れるようになります。HTMLファイルの隣に`.rs`があれば（`cart.rs`と`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があるコンポーネントです。HTMLファイルだけなら（`badge.html`）、値を入れるだけのコンポーネントです。すべてのコンポーネントに`.rs`があると、仕事があるものを探すために、1つずつ開かなければなりません。
 
 When a component gets work of its own, give it a `.rs` beside its HTML, and name that file in `mod.rs` (`pub mod cart;`).
-コンポーネントに独自の仕事ができたら、HTMLの隣に`.rs`を作り、`mod.rs`にそのファイルの名前を書きます（`pub mod cart;`）。
+コンポーネントに独自の処理ができたら、HTMLの隣に`.rs`を作り、`mod.rs`にそのファイルの名前を書きます（`pub mod cart;`）。
 
 Put it into the page: Markup::of
 ページに入れる: Markup::of
@@ -80,13 +83,13 @@ The page's template is a fragment: the document around it is the layout. The fie
 ページのテンプレートは断片で、それを囲む文書はレイアウトです。`name`は新しいサイトにもとからあるフィールドで、バッジのために加えるのは、フィールド1つとLoadの1行です。`hermet dev`を実行してページを開くと、HTMLの文の前に`<span class="badge" data-kind="new">New</span>`が加わっています。
 
 `Markup` is a fragment that a template has already rendered. The text that the template put into its fields was escaped when the fragment was rendered, so `Markup` goes into the page as it is, without a second pass. You cannot make `Markup` from a string: only rendering a template makes it. `Markup` goes into element content only: not into an attribute, a `<title>` or a `<textarea>`.
-`Markup`は、テンプレートがすでに描画した断片です。フィールドに入れた文字列は、断片を描画したときにエスケープされているので、`Markup`は、もう一度処理されることなく、そのままページに入ります。文字列から`Markup`を作ることはできません。作れるのは、テンプレートの描画だけです。`Markup`が入るのは、要素の内容だけです。属性、`<title>`、`<textarea>`には入りません。
+`Markup`は、テンプレートがすでに描画した断片です。フィールドに入れた文字列は、断片を描画したときにエスケープされているので、`Markup`は、もう一度処理されることなく、そのままページに入ります。文字列から`Markup`を作ることはできません。`Markup`は、テンプレートを描画したときにだけ作られます。`Markup`が入るのは、要素の内容だけです。属性、`<title>`、`<textarea>`には入りません。
 
 A list: Markup::each
 一覧: Markup::each
 
 `Markup::each` takes the items and renders them one after another. This example shows a list of teas on the same site, with the badge on the new one, in place of the greeting. A row is used by this page only, so its file goes in a folder named after the page, `src/pages/home/`, which you create.
-`Markup::each`は、項目を受け取って順に描画します。この例では、同じサイトで、あいさつの代わりにお茶の一覧を表示し、新しいお茶にバッジを付けます。行を使うのはこのページだけなので、そのファイルは、ページと同じ名前のフォルダー`src/pages/home/`を作って、そこに置きます。
+`Markup::each`は、項目を受け取って順に描画します。この例では、同じサイトで、あいさつの代わりにお茶の一覧を表示し、新しいお茶にバッジを付けます。行を使うのはこのページだけなので、そのファイルは、ページと同じ名前のフォルダ`src/pages/home/`を作って、そこに置きます。
 
 src/pages/home/row.html (a new file)
 src/pages/home/row.html（新しいファイル）
@@ -134,7 +137,7 @@ Both sides give `Markup`. So the page's template has one field, `{stock}`, which
 どちらの側も`Markup`になります。そのため、どちらのコンポーネントを表示する場合でも、ページのテンプレートのフィールドは`{stock}`の1つです。
 
 With `match` in place of `if`, the compiler finds a case that you forgot.
-`if`の代わりに`match`を使うと、書き忘れた場合をコンパイラが見つけます。
+`if`の代わりに`match`を使うと、書き漏らしたケースをコンパイラが見つけます。
 
 To show nothing, use `Markup::empty()`.
 何も表示しないときは、`Markup::empty()`を使います。
@@ -248,7 +251,7 @@ Markup::ofとMarkup::eachに渡せないもの
 **Server Islandのプレースホルダー（`data-island`）があるテンプレート。** プレースホルダーは、ページかレイアウトのテンプレートに置き、`islands { … }`で結び付けるものです。`Markup`で埋め込むとその結び付きが失われ、中身を入れるものがなくなります。
 
 **A whole document** (a template with `<head>` and `<body>`). A whole document is a page, and a page is never embedded.
-**文書全体**（`<head>`と`<body>`があるテンプレート）。文書全体はページなので、埋め込むことはありません。
+**完全なHTML文書**（`<head>`と`<body>`があるテンプレート）。完全なHTML文書はページなので、埋め込むことはありません。
 
 Compilation stops at the call, with the name of the type:
 呼び出しの場所でコンパイルが止まり、型の名前が表示されます。
@@ -321,3 +324,21 @@ When a component becomes something else
 
 // Show the form only when in stock
 // 在庫があるときだけフォームを表示する
+
+the types of the shared components (Badge, …)
+共通のコンポーネント（Badgeなど）の型
+
+/// A badge: a short label, with a kind for the CSS.
+/// バッジ。短いラベルと、CSSで見た目を変えるための種類
+
+/// One row of the list (pages/home/row.html: only this page renders it)
+/// 一覧の1行（pages/home/row.html。このページだけが描画する）
+
+/// Shown when there is stock (pages/home/in_stock.html)
+/// 在庫があるときに表示する（pages/home/in_stock.html）
+
+/// Shown when there is none (pages/home/sold_out.html)
+/// 在庫がないときに表示する（pages/home/sold_out.html）
+
+/// One row of the list (pages/product_list/row.html: only this page renders it).
+/// 一覧の1行（pages/product_list/row.html。このページだけが描画する）

@@ -1,6 +1,9 @@
 What to read next
 次に読むもの
 
+What to read next
+次に読むもの
+
 The README and each sample in the repository, with when to read it.
 READMEと、リポジトリにあるサンプルの紹介。それぞれをいつ読むとよいか。
 
@@ -29,7 +32,7 @@ Background jobs with Cloudflare Queues. Read it when work should run after the a
 Cloudflare Queuesを使った、バックグラウンドのジョブです。レスポンスを返したあとで処理を動かしたいときや、失敗した処理をやり直したいときに読んでください。ジョブをキューに入れてすぐに応答するフォーム、1つのジョブを完了し、別のジョブの再実行を頼むコンシューマー、デッドレターキューでジョブを「あきらめた」と記録する2つ目のコンシューマーがあります。ページには、各ジョブの状態と、届いた回数が表示されます。
 
 A site that receives email. Read it when a message to an address of your domain should reach your site: each message goes to R2 as it arrives, a queue hands it to a consumer afterwards, a message that arrives twice is stored once, and a test hands messages to the site on `hermet dev`.
-メールを受け取るサイトです。自分のドメインのアドレスに届いたメッセージを、サイトで扱いたいときに読んでください。メッセージは届きながらR2に保存され、そのあとキューがコンシューマーに渡します。同じメッセージが2回届いても、保存されるのは1つです。`hermet dev`で動くサイトにメッセージを渡すテストもあります。
+メールを受け取るサイトです。自分のドメインのアドレスに届いたメッセージを、サイトで扱いたいときに読んでください。メッセージは受信しながらR2に保存され、そのあとキューがコンシューマーに渡します。同じメッセージが2回届いても、保存されるのは1つです。`hermet dev`で動くサイトにメッセージを渡すテストもあります。
 
 A model of Workers AI that summarizes posts. Read it when your site calls a model: a form that saves the post and answers at once, a queue's consumer that asks the model and is run again when the call fails, a brake in front of the calls, and the answers `hermet dev` gives in the model's place (`dev/ai.json`).
 Workers AIのモデルで投稿を要約します。サイトからモデルを呼び出すときに読んでください。投稿を保存してすぐに応答するフォーム、モデルに依頼し、呼び出しが失敗したらもう一度動くキューのコンシューマー、呼び出しの手前でリクエストを抑える仕組み、`hermet dev`がモデルの代わりに返す答え（`dev/ai.json`）があります。
@@ -38,28 +41,28 @@ APIs for programs outside the browser. Read it when another server, a command li
 ブラウザ以外のプログラム向けのAPIです。別のサーバー、コマンドラインツール、エージェントなどからサイトを呼び出せるようにしたいときに読んでください。顧客ごとのキー、JSONのエラー、冪等キーを備えたJSON API、シークレットに入れた1つのトークンを使うルート、Model Context Protocolの小さなサーバーがあります。
 
 A form with a file. Read it when a visitor should send a picture or a document: the file goes to R2 as it arrives, its kind is told by its first bytes, and a form that is refused leaves nothing in the bucket.
-ファイルを送れるフォームです。訪問者に画像や文書を送ってもらうときに読んでください。ファイルは届きながらR2に保存され、種類は先頭のバイトで判定します。拒否されたフォームのファイルは、バケットに残りません。
+ファイルを送れるフォームです。訪問者に画像や文書を送ってもらうときに読んでください。ファイルは受信しながらR2に保存され、種類は先頭のバイトで判定します。拒否されたフォームのファイルは、バケットに残りません。
 
 A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in `cloudflare.rs`, a form's handler that calls it, and a Server Island that shows its number on a cached page.
 数を数えるDurable Objectです。多くのリクエストが順番に使う状態を、1か所に置きたいときに読んでください。workers-rsで書いたクラス、`cloudflare.rs`での宣言とバインディング、それを呼び出すフォームのハンドラー、キャッシュされたページに数を表示するServer Islandがあります。
 
 Rooms on a WebSocket route. Read it when a page should show what others do as it happens: the route with the three types of its messages, the function that chooses the room, the callbacks that run in the room and keep its last words, a Client Island that opens the connection and opens it again when it ends, and a form whose handler sends to a room. The form and WebSocket handshakes have separate request limits. These limits do not cap open connections or messages sent over them.
-WebSocketルートの部屋です。ほかの人の操作を、その場でページに表示したいときに読んでください。メッセージの3つの型があるルート、部屋を選ぶ関数、部屋の中で動いて直前の発言を保存するコールバック、接続を開き、切れたら開き直すClient Island、ハンドラーから部屋にメッセージを送るフォームがあります。リクエストの制限は、フォームとWebSocketのハンドシェイクで別々です。この制限は、開いている接続の数や、接続の中で送るメッセージの数には及びません。
+WebSocketルートのルームです。ほかの人の操作を、その場でページに表示したいときに読んでください。メッセージの3つの型があるルート、ルームを選ぶ関数、ルームの中で動いて最近の発言を保存するコールバック、接続を開き、切れたら開き直すClient Island、ハンドラーからルームにメッセージを送るフォームがあります。リクエストの制限は、フォームとWebSocketのハンドシェイクで別々です。この制限は、開いている接続の数や、接続の中で送るメッセージの数には及びません。
 
 A site in English and Japanese, with a prefix on every language. Read it when your site is in more than one language: the languages as an enum, posts generated at build time in the languages each was written in (so a post with no translation is a 404 in the other language), the redirect of a path without a language, a page rendered on request with a Server Island in the page's language, and a page at its path only.
 すべての言語のURLに接頭辞が付く、英語と日本語のサイトです。サイトに複数の言語があるときに読んでください。enumで書いた言語、書かれた言語だけでビルド時に生成する投稿（翻訳がない投稿は、もう一方の言語では404）、言語が付いていないパスのリダイレクト、リクエストのたびに描画し、ページの言語のServer Islandが入るページ、言語を付けないパスだけのページがあります。
 
 Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (`EmailLogin`), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only. The sample gives each form its own hourly limit so visitors can still enter the last code they requested.
-メールで送る1回限りのコードでログインします。パスワードは保存しません。サイトに会員がいるときに読んでください。マニフェストで宣言するログインの流れ（`EmailLogin`）、2つのフォームのページ、アドレスが初めてログインしたときに会員を作る関数、必要なテーブル、会員限定のページがあります。このサンプルでは、1時間あたりの上限をフォームごとに分けているので、訪問者は、最後に受け取ったコードをいつでも入力できます。
+メールで送る1回限りのコードでログインします。パスワードは保存しません。サイトに会員がいるときに読んでください。マニフェストで宣言するログインフロー（`EmailLogin`）、2つのフォームのページ、アドレスが初めてログインしたときに会員を作る関数、必要なテーブル、会員限定のページがあります。このサンプルでは、1時間あたりの上限をフォームごとに分けているので、訪問者は、最後に頼んだコードを入力できます。
 
 A knowledge base: articles (cached pages), search (a Client Island and `Api::get`), your own posts as CSV (a download that needs login), a Server Island that receives the query, and a posting form that limits requests by connecting IP. An editor pages through the submissions, reads each body and approves or rejects it. Read it when you want an example of a different entry point for each kind of data. It also shows components placed in separate folders.
-ナレッジベースです。記事（キャッシュするページ）、検索（Client Islandと`Api::get`）、自分の投稿のCSV（ログインが必要なダウンロード）、クエリを受け取るServer Island、接続元のIPごとにリクエストを制限する投稿フォームがあります。編集者は、投稿をページごとに確認し、本文を読んで、承認するか却下します。データの種類ごとに入り口を分けた例を見たいときに読んでください。コンポーネントを別々のフォルダーに置く例にもなっています。
+ナレッジベースです。記事（キャッシュするページ）、検索（Client Islandと`Api::get`）、自分の投稿のCSV（ログインが必要なダウンロード）、クエリを受け取るServer Island、接続元のIPごとにリクエストを制限する投稿フォームがあります。編集者は、投稿をページごとに確認し、本文を読んで、承認するか却下します。データの種類ごとに入り口を分けた例を見たいときに読んでください。コンポーネントを別々のフォルダに置く例にもなっています。
 
 A demo that uses Cloudflare's public status data. It mixes pages rendered at build time and pages rendered on each request in one site. Its D1 tables are created with `hermet d1 migrate`.
 Cloudflareが公開している稼働状況のデータを使ったデモです。ビルド時に描画するページと、リクエストのたびに描画するページが、1つのサイトにあります。D1のテーブルは`hermet d1 migrate`で作ります。
 
 A shop sample: product list, product pages, cart, members-only pages, offers by member type, and login. Read it to see how Server Islands and Client Islands work together. The shop keeps the six most recent distinct products per shopper and shows up to five besides the current product.
-ショップのサンプルです。商品一覧、商品ページ、カート、会員限定ページ、会員種別ごとの特典、ログインがあります。Server IslandとClient Islandがどう連携するかを見るときに読んでください。買い物をする人ごとに、最近見た商品を重複なしで6つまで保存し、今見ている商品を除いて5つまで表示します。
+ショップのサンプルです。商品一覧、商品ページ、カート、会員限定ページ、会員の種類ごとの特典、ログインがあります。Server IslandとClient Islandがどう連携するかを見るときに読んでください。買い物をする人ごとに、最近見た商品を重複なしで6つまで保存し、今見ている商品を除いて5つまで表示します。
 
 A site for reading statutes: Japanese fonts, audio, webhooks and more. Read it when you build a large site for reading.
 法令を読むためのサイトです。日本語フォント、音声、Webhookなどがあります。読み物を載せる大きなサイトを作るときに読んでください。

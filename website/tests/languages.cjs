@@ -2,7 +2,7 @@
 //  - every page is in both languages
 //  - every page's <html lang> is the language of its URL, and its canonical and og:url name that URL
 //  - a page names both languages in hreflang, links to the other in its header, and has the same headings (id)
-//    and the same code samples, apart from their comments, in both
+//    and the same code samples, apart from their comments and the labels of diagrams, in both
 //  - a link on a Japanese page goes to a Japanese page
 // Exits with status 1 if a check fails.
 //
@@ -46,12 +46,17 @@ for (const [url, html] of pages) {
   const source = pages.get(base);
   const main = (text) => text.match(/<main\b[\s\S]*<\/main>/)[0];
   assert.deepEqual(all(main(html), /\sid="([^"]+)"/g), all(main(source), /\sid="([^"]+)"/g), `${url}: ids`);
-  // The comments are in Japanese: "// ", "# " or "/* " at the start of a line or after a space, with the highlighter's span or not
-  const comment = /(^|\s|>)(?:(?:\/\/|#) [^\n<]*|\/\* .*?\*\/)/gm;
+  // The comments are in Japanese: "// ", "/// ", "# " or "/* " at the start of a line or after a space, with the highlighter's span or not
+  const comment = /(^|\s|>)(?:(?:\/\/\/?|#) [^\n<]*|\/\* .*?\*\/)/gm;
   // A character can be written in two ways: { is &#123; in the source of a chapter
   const decoded = (text) => text.replace(/&#(\d+);/g, (_, number) => ({ 38: "&amp;", 60: "&lt;", 62: "&gt;" })[number] ?? String.fromCodePoint(number)).replaceAll("&quot;", '"');
   const code = (text) => all(main(text), /<pre\b[^>]*>([\s\S]*?)<\/pre>/g).map((sample) => decoded(sample).replace(comment, "$1"));
-  assert.deepEqual(code(html), code(source), `${url}: code samples`);
+  // A diagram (doc-diagram) has its labels in Japanese: its lines, arrows and paths are compared
+  const diagram = /<x-code class="doc-code doc-diagram"[^>]*>(?:<span class="doc-file">[^<]*<\/span>)?([\s\S]*?)<\/x-code>/g;
+  const parts = (text) => all(main(text), diagram).map((sample) => decoded(sample.replace(/<[^>]+>/g, "")).match(/[│├└─↓←→\n]|[\w.\-/]*[\w-](?:\/|\.(?:rs|html|md|css|ico|txt|woff2|png))/g));
+  assert.deepEqual(parts(html), parts(source), `${url}: diagrams`);
+  const samples = (text) => code(text.replace(diagram, ""));
+  assert.deepEqual(samples(html), samples(source), `${url}: code samples`);
   assert.notEqual(html.match(/<title>(.*?)<\/title>/)[1], source.match(/<title>(.*?)<\/title>/)[1], `${url}: title`);
 }
 

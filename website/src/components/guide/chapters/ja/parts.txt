@@ -131,7 +131,7 @@ In one site
 1つのサイトで見ると
 
 Read as a list, this says what the site has. Directly inside `pages/` are the pages. Directly inside `components/` are the components. In a site that follows the table above, each one with a `.rs` beside it has work of its own.
-一覧を見ると、サイトに何があるかがわかります。`pages/`の直下にあるのはページです。`components/`の直下にあるのはコンポーネントです。上の表に従ったサイトでは、隣に`.rs`があるものに、独自の仕事があります。
+一覧を見ると、サイトに何があるかがわかります。`pages/`の直下にあるのはページです。`components/`の直下にあるのはコンポーネントです。上の表に従ったサイトでは、隣に`.rs`があるものに、独自の処理があります。
 
 Which one to write
 どれを書くか
@@ -152,19 +152,19 @@ Why a part that only fills values has no .rs of its own
 `hermet::template!`はサイトのどの`.rs`でも使えるので、すべてのパーツに`.rs`を作ることもできます。どこで線を引くかは、ビルドでは確認しません。[上の表](#files)の場所をすすめるのは、ファイルの一覧から次のことが読み取れるようになるからです。
 
 A `.rs` beside an HTML file (`cart.rs`, `cart.html`) means work of its own: reading data, or the function of a Server Island.
-HTMLファイルの隣に`.rs`があれば（`cart.rs`、`cart.html`）、データの読み取りやServer Islandの関数など、独自の仕事があります。
+HTMLファイルの隣に`.rs`があれば（`cart.rs`、`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があります。
 
 An HTML file alone (`badge.html`) means a part that only fills values.
 HTMLファイルだけなら（`badge.html`）、値を入れるだけのパーツです。
 
 With a `.rs` for every part, you would have to open each one to find the ones with work in them.
-すべてのパーツに`.rs`があると、仕事があるものを探すために、1つずつ開かなければなりません。
+すべてのパーツに`.rs`があると、処理があるものを探すために、1つずつ開かなければなりません。
 
 The type then goes where its owner is. The owner of a part of one page is that page, so the type is in the page's `.rs`, and not in `src/pages/mod.rs`:
 型は、持ち主のところに書きます。1つのページのパーツの持ち主はそのページなので、型は`src/pages/mod.rs`ではなく、ページの`.rs`に書きます。
 
 The type stays private (no `pub`), so the compiler keeps another page from using it. "Only this page uses it" is then checked, not only agreed.
-型は非公開（`pub`なし）のままなので、別のページから使えないことをコンパイラが保証します。「使うのはこのページだけ」が、取り決めではなく、確認されるものになります。
+型は非公開（`pub`なし）のままなので、別のページから使えないことをコンパイラが保証します。「使うのはこのページだけ」という取り決めを、コンパイラが確認します。
 
 The type is beside the Load that fills it. Adding a field changes one file.
 型が、値を入れるLoadの隣にあります。フィールドを加えるときに変えるファイルは1つです。
@@ -179,7 +179,7 @@ When many shared parts belong together, their types can be in one `.rs` for the 
 まとまりのある共有パーツが多いときは、型を`mod.rs`ではなく、まとまりごとの1つの`.rs`に書いてもかまいません。Hermetのウェブサイトは、このガイドのパーツをそうしています。HTMLは`components/guide/`にあり、型は、関数のない`components/guide.rs`にあります。
 
 `mod.rs` is the file Rust reads for a folder: `src/components/mod.rs` is the module `components`, and what it declares with `pub` is `crate::components::Badge` in another file. It also names the other `.rs` files of its folder (`pub mod cart;`). Rust does not read a `.rs` that no `mod` line names.
-`mod.rs`は、フォルダーに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルでは`crate::components::Badge`になります。同じフォルダーのほかの`.rs`ファイルの名前も、ここに書きます（`pub mod cart;`）。どの`mod`の行にも名前がない`.rs`を、Rustは読みません。
+`mod.rs`は、フォルダに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルでは`crate::components::Badge`になります。同じフォルダのほかの`.rs`ファイルの名前も、ここに書きます（`pub mod cart;`）。どの`mod`の行にも名前がない`.rs`を、Rustは読みません。
 
 When a part changes kind
 パーツの種類が変わるとき
@@ -188,10 +188,43 @@ When a part changes kind
 **1つのページのパーツが、2つ目のページでも必要になったとき。** HTMLを`src/components/`に、型を`src/components/mod.rs`に移し、`hermet::template!`の行のパスを変えます。
 
 **A plain component gets work of its own.** Create a `.rs` beside its HTML, move its type there, and name the file in `mod.rs`.
-**ふつうのコンポーネントに、独自の仕事ができたとき。** HTMLの隣に`.rs`を作って型を移し、`mod.rs`にそのファイルの名前を書きます。
+**ふつうのコンポーネントに、独自の処理ができたとき。** HTMLの隣に`.rs`を作って型を移し、`mod.rs`にそのファイルの名前を書きます。
 
 **A part needs a `<script>`.** It becomes a Client Island: its file has to be directly in `src/components/`, with a name of its own.
 **パーツに`<script>`が必要になったとき。** Client Islandになります。ファイルは、固有の名前を付けて`src/components/`の直下に置く必要があります。
 
 **A part has to show something per user.** It becomes a Server Island: a page's or a layout's template gets a placeholder and wires its function.
 **ユーザーごとに何かを表示する必要ができたとき。** Server Islandになります。ページかレイアウトのテンプレートにプレースホルダーを加え、関数を結び付けます。
+
+names the pages: pub mod article;
+ページの名前を書く: pub mod article;
+
+a page: its type, its Load, the types of its parts
+ページ。型、Load、パーツの型
+
+parts of one page
+1つのページのパーツ
+
+the types of the plain components and the Client Islands;
+ふつうのコンポーネントとClient Islandの型。
+
+names the .rs files below: pub mod cart;
+下の.rsファイルの名前も書く: pub mod cart;
+
+the shared layout
+共通のレイアウト
+
+a plain component
+ふつうのコンポーネント
+
+a Client Island (it has a <script>)
+Client Island（<script>がある）
+
+a Server Island: its type and render
+Server Island。型とrender
+
+a Server Island with parts of its own
+専用のパーツがあるServer Island
+
+parts of one component
+1つのコンポーネントのパーツ

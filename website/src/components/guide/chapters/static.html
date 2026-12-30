@@ -1,5 +1,5 @@
 <!-- Getting started: Static files and static generation (/guide/static). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.</p><h2 id="images-and-fonts-static">Images and fonts (static/)</h2><x-code class="doc-code" data-file><span class="doc-file">Site folder</span><pre class="highlight" data-lang="text"><code class="language-text">static/
+<p>Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.</p><h2 id="images-and-fonts-static">Images and fonts (static/)</h2><x-code class="doc-code doc-diagram" data-file><span class="doc-file">Site folder</span><pre class="highlight" data-lang="text"><code class="language-text">static/
   fonts/serif-0.woff2
   img/logo.png</code></pre></x-code><ul>
 <li>Put <strong>only files that anyone may see</strong> here. They are served without going through the Gate, so do not put members-only images here.</li>
@@ -23,7 +23,7 @@ Header {
 <li>Write the descriptor as text in the template: a pixel density (<code>2x</code>) or a width (<code>640w</code>, together with the <code>sizes</code> attribute). A list that mixes the two, or has one twice, is a compile error.</li>
 <li>For several formats, use <code>&lt;picture&gt;</code> with <code>&lt;source type="image/avif" srcset="&#123;avif}"&gt;</code>.</li>
 <li><code>SrcsetUrl::new</code> returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of <code>hermet::static_url!</code> never contain them.</li>
-</ul><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code"><pre><code>public/
+</ul><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code doc-diagram"><pre><code>public/
   favicon.ico                  → /favicon.ico
   robots.txt                   → /robots.txt
   .well-known/security.txt     → /.well-known/security.txt</code></pre></x-code><ul>
@@ -202,7 +202,7 @@ pub async fn load(ctx: context::BundledPage) -&gt; Result&lt;Option&lt;Note&gt;&
     App::new(hermet::generated!())
         // content/index.md is /docs/, content/setup.md is /docs/setup/
         .markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)
-}</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">The folder</span><pre><code>content/
+}</code></pre></x-code><x-code class="doc-code doc-diagram" data-file><span class="doc-file">The folder</span><pre><code>content/
 ├── layout.html   optional
 ├── style.css     optional
 ├── index.md

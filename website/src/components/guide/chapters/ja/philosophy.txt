@@ -1,6 +1,9 @@
 Design philosophy
 設計の考え方
 
+Design philosophy
+設計の考え方
+
 Why we designed Hermet this way and the questions we ask ourselves when considering a change.
 Hermetをこのように設計した理由と、変更を検討するときに自分たちに問いかけること。
 

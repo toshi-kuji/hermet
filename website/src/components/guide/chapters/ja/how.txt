@@ -1,6 +1,9 @@
 How it works
 Hermetの仕組み
 
+How it works
+Hermetの仕組み
+
 The path of one request, step by step: the Gate, the Shared Renderer and its cache, and how a Server Island is added to the cached page.
 1つのリクエストの流れを順に説明します。Gate、Shared Rendererとそのキャッシュ、キャッシュされたページにServer Islandを加える仕組み。
 
@@ -68,7 +71,7 @@ Builder (`hermet build`)
 ビルダー（`hermet build`）
 
 At build time, before you deploy (locally or in CI)
-デプロイ前のビルド時（手元かCI）
+デプロイ前のビルド時（ローカルかCI）
 
 Checks the HTML, CSS, JavaScript and configuration, collects the CSS, extracts the Client Island JavaScript, and builds the CSP. Static generation also happens here.
 HTML、CSS、JavaScript、設定を検査し、CSSをまとめ、Client IslandのJavaScriptを取り出し、CSPを組み立てます。プリレンダリングもここで行います。
@@ -134,7 +137,7 @@ Cookies, the session, the URL query string, form and API input, and so on
 Cookie、セッション、URLのクエリ文字列、フォームやAPIの入力など
 
 Only the URL path. When a page has separate HTML for each member type, it also receives the name of that member type.
-URLのパスだけです。会員種別ごとに別のHTMLを持つページでは、その会員種別の名前も受け取ります。
+URLのパスだけです。会員の種類ごとに別のHTMLを持つページでは、その会員の種類の名前も受け取ります。
 
 The session and cookies never reach the Shared Renderer. This makes it hard for personal data to get into the HTML in the shared cache.
 セッションとCookieがShared Rendererに届くことはありません。そのため、個人のデータが共有キャッシュのHTMLに入りにくくなっています。
@@ -150,3 +153,30 @@ JavaScriptを使わない方法もありますが、どれにも別の問題が�
 
 `hermet new` creates `src/lib.rs`, which defines both the Gate and the Shared Renderer. `src/manifest.rs` declares what happens for each URL, and both entrypoints pass its `app` to Hermet. `hermet::cached_app!` builds it once in a running copy of the Worker and gives the same one to the requests that follow.
 `hermet new`は、GateとShared Rendererの両方を定義する`src/lib.rs`を作ります。URLごとの動作は`src/manifest.rs`で宣言し、どちらのエントリーポイントも、その`app`をHermetに渡します。`hermet::cached_app!`は、動いているWorkerのコピーの中で一度だけ`app`を組み立て、続くリクエストにも同じものを使います。
+
+The browser opens a page
+ブラウザがページを開く
+
+The Gate receives the request
+Gateがリクエストを受け取る
+
+Shared HTML
+共有HTML
+
+check Workers Cache
+Workers Cacheを確認する
+
+found: reuse it
+ある: それを使う
+
+not found: the Shared Renderer renders it
+ない: Shared Rendererが描画する
+
+At the same time, render the Server Island
+同時に、Server Islandを描画する
+
+The Gate sends the shared HTML, then the Server Island,
+Gateが、共有HTML、Server Islandの順に、
+
+to the browser in the same response
+1つの応答でブラウザに送る

@@ -23,7 +23,7 @@ Declare the languages as an enum. The derive checks each language when the site 
 **タグ**は、`<html lang>`の値です。バリアントが2文字か3文字の言語名なら、その名前になります（`En`は`en`）。それ以外は、`tag = "…"`に、BCP 47（言語タグの標準）の形で書きます。
 
 **The prefix** is the first segment of the language's URLs: the tag in lowercase (`/pt-br/…`). The default language has none (`/about`) unless the enum says `#[locale(prefix = "all")]` (`/en/about`).
-**接頭辞**は、その言語のURLの最初の区切りで、タグを小文字にしたものです（`/pt-br/…`）。既定の言語には付きません（`/about`）。enumに`#[locale(prefix = "all")]`と書くと、既定の言語にも付きます（`/en/about`）。
+**接頭辞**は、その言語のURLの最初のセグメントで、タグを小文字にしたものです（`/pt-br/…`）。既定の言語には付きません（`/about`）。enumに`#[locale(prefix = "all")]`と書くと、既定の言語にも付きます（`/en/about`）。
 
 **The direction** (`dir` on `<html>`) comes from the data of Unicode CLDR: Arabic is right to left. `dir = "rtl"` on a variant says it for a language CLDR does not list.
 **文字の向き**（`<html>`の`dir`）は、Unicode CLDRのデータから決まります。アラビア語なら、右から左です。CLDRにない言語では、バリアントに`dir = "rtl"`と書きます。
@@ -113,7 +113,7 @@ Each copy of a page is cached apart: `/ja/articles/1` and `/en/articles/1` are t
 ページは、言語ごとに別々にキャッシュされます。`/ja/articles/1`と`/en/articles/1`は、2つの項目です。
 
 A template writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`, and each copy gets its language's tag and direction. A page in languages whose template writes `lang="en"` as text is refused when the server starts, since every copy would say English.
-テンプレートに`<html lang="{hermet:lang}" dir="{hermet:dir}">`と書くと、それぞれの言語のタグと文字の向きが入ります。複数の言語のページなのに、テンプレートに`lang="en"`と文字で書いてあると、すべての言語のページが英語と示すことになるので、サーバーの起動時に拒否されます。
+テンプレートに`<html lang="{hermet:lang}" dir="{hermet:dir}">`と書くと、それぞれの言語のタグと文字の向きが入ります。複数の言語のページなのに、テンプレートに`lang="en"`と直接書いてあると、すべての言語のページが英語と示すことになるので、サーバーの起動時に拒否されます。
 
 Words in each language
 言語ごとの言葉
@@ -215,10 +215,10 @@ Server Islands
 Server Island
 
 A Server Island whose function takes `context::ServerIsland<Lang>` reads the language of the page it is on.
-`context::ServerIsland<Lang>`を受け取る関数のServer Islandは、自分があるページの言語を読めます。
+`context::ServerIsland<Lang>`を受け取る関数のServer Islandは、置かれているページの言語を読めます。
 
 On an `.unlocalized()` page it gets the default language. An Island of another language type, or one that takes a language on a site without languages, stops `hermet build`.
-`.unlocalized()`のページでは、既定の言語になります。別の言語の型を使うIslandや、言語のないサイトで言語を受け取るIslandがあると、`hermet build`が止まります。
+`.unlocalized()`のページでは、既定の言語になります。別の言語の型を使うIslandや、言語を宣言していないサイトで言語を受け取るIslandがあると、`hermet build`が止まります。
 
 Pages generated at build time
 ビルド時に生成するページ
@@ -230,13 +230,13 @@ A page in languages can be generated at build time ([Static files and static gen
 **`.prerender()`**は、すべての言語について、それぞれのパスにページを書き出します。トップページなら`/en`と`/ja`です。
 
 **`.prerender_each(paths)`** writes the URLs of the list, and the list writes each URL in its language. A page of the list need not be in every language: a post written in Japanese only is listed at `/ja/posts/c` alone, and `/en/posts/c` is a 404, with no page of another language in its place.
-**`.prerender_each(paths)`**は、一覧のURLを書き出します。一覧には、URLごとにその言語で書きます。一覧のページが、すべての言語になくてもかまいません。日本語だけで書いた投稿なら、一覧に入れるのは`/ja/posts/c`だけです。`/en/posts/c`は404になり、代わりに別の言語のページが出ることはありません。
+**`.prerender_each(paths)`**は、一覧のURLを書き出します。一覧には、URLごとにその言語で書きます。一覧に入れるページが、すべての言語にそろっている必要はありません。日本語だけで書いた投稿なら、一覧に入れるのは`/ja/posts/c`だけです。`/en/posts/c`は404になり、代わりに別の言語のページが出ることはありません。
 
 [src/posts.rs (examples/languages)](https://github.com/toshi-kuji/hermet/blob/main/examples/languages/src/posts.rs)
 [src/posts.rs (examples/languages)](https://github.com/toshi-kuji/hermet/blob/main/examples/languages/src/posts.rs)
 
 On a site with a prefix on every language, `/posts/c` is redirected to a language the list wrote that post in, chosen from `Accept-Language` among those, and is a 404 when the list wrote it in none. The list runs at build time only, so static generation puts the languages of each URL of the lists into the Worker, as a file of its own (`hermet-langs.bin`, beside the main module). `hermet build` writes it, and `hermet deploy --no-build` refuses it when it changed since the build. On a site whose default language has no prefix, `/posts/c` is the default language's URL, generated or not, and the file is not read for it. Such a site gets the file only when a login flow's `then` is a URL of a list (below), and it then has only those URLs.
-すべての言語に接頭辞が付くサイトでは、`/posts/c`は、一覧でその投稿を書き出した言語の中から`Accept-Language`で選んだものにリダイレクトされます。どの言語でも書き出していなければ、404です。一覧が動くのはビルド時だけなので、プリレンダリングは、一覧の各URLの言語を、1つのファイル（メインモジュールの隣の`hermet-langs.bin`）としてWorkerに入れます。このファイルは`hermet build`が書き出し、ビルドのあとで変わっていると、`hermet deploy --no-build`が拒否します。既定の言語に接頭辞がないサイトでは、`/posts/c`は、生成したかどうかに関係なく既定の言語のURLなので、このファイルは読みません。そのようなサイトにこのファイルが入るのは、ログインの流れの`then`が一覧のURLのときだけで（下で説明します）、入るのもそのURLだけです。
+すべての言語に接頭辞が付くサイトでは、`/posts/c`は、一覧でその投稿を書き出した言語の中から`Accept-Language`で選んだものにリダイレクトされます。どの言語でも書き出していなければ、404です。一覧が動くのはビルド時だけなので、プリレンダリングは、一覧の各URLの言語を、1つのファイル（メインモジュールの隣の`hermet-langs.bin`）としてWorkerに入れます。このファイルは`hermet build`が書き出し、ビルドのあとで変わっていると、`hermet deploy --no-build`が拒否します。既定の言語に接頭辞がないサイトでは、`/posts/c`は、生成したかどうかに関係なく既定の言語のURLなので、このファイルは読みません。そのようなサイトにこのファイルが入るのは、ログインフローの`then`が一覧のURLのときだけで（下で説明します）、入るのもそのURLだけです。
 
 A URL of a language the page is not in (`.only_in(…)`) stops the build, and so does, on a site with a prefix on every language, a URL of the list that names no language. A URL of an `.unlocalized()` page at a language's path (`/ja/about`) stops it too: that page is in no language, and its file would be served before the pages in that language there.
 ページにない言語（`.only_in(…)`）のURLがあると、ビルドが止まります。すべての言語に接頭辞が付くサイトでは、一覧に言語のないURLがあっても止まります。`.unlocalized()`のページを、言語のパス（`/ja/about`）で一覧に入れた場合も止まります。このページはどの言語にも属さず、そのファイルが、その場所にある各言語のページより先に配信されてしまうからです。
@@ -254,7 +254,7 @@ Only the languages the page was generated in are named. A page in one language h
 `x-default`は、どの言語にも当てはまらない訪問者のためのものです。既定の言語のページを指し、その言語で書き出していないページにはありません。
 
 The pages of a folder of Markdown have them too.
-Markdownのフォルダーのページにも、このリンクが入ります。
+Markdownのフォルダのページにも、このリンクが入ります。
 
 If the page's `<head>` already has a `<link rel="alternate" hreflang="…">`, Hermet adds none.
 ページの`<head>`に、すでに`<link rel="alternate" hreflang="…">`があると、Hermetは何も加えません。
@@ -263,46 +263,46 @@ A page the Worker renders on request has none, because Hermet does not know at b
 リクエスト時にWorkerが描画するページには入りません。どの言語があるのか、ビルドの時点ではわからないからです。
 
 A folder of Markdown in languages
-言語ごとのMarkdownのフォルダー
+言語ごとのMarkdownのフォルダ
 
 A folder of Markdown (`App::markdown`, with `features = ["markdown", "locales"]`) on a site with languages has a folder per language, named with the language's tag as the site declares it. `layout.html` and `style.css` stay at the root, for the pages of every language. To add a Markdown folder to an existing site, follow the steps in [Add a blog to a site](/guide/static#add-a-blog-to-a-site), with the changes described in this section.
-言語のあるサイトのMarkdownのフォルダー（`App::markdown`、`features = ["markdown", "locales"]`）には、言語ごとのフォルダーを作ります。名前は、サイトで宣言した言語のタグです。`layout.html`と`style.css`は直下に置き、すべての言語のページで使います。すでにあるサイトにMarkdownのフォルダーを加えるには、[サイトにブログを加える](/guide/static#add-a-blog-to-a-site)の手順を、この節の違いを踏まえて進めてください。
+言語を宣言したサイトのMarkdownのフォルダ（`App::markdown`、`features = ["markdown", "locales"]`）には、言語ごとのフォルダを作ります。名前は、サイトで宣言した言語のタグです。`layout.html`と`style.css`は直下に置き、すべての言語のページで使います。すでにあるサイトにMarkdownのフォルダを加えるには、[サイトにブログを加える](/guide/static#add-a-blog-to-a-site)の手順を、この節の違いを踏まえて進めてください。
 
 Site folder
-サイトのフォルダー
+サイトのフォルダ
 
 **Each page is in its language**: the standard layout writes its `<html lang dir>`, and so do `{hermet:lang}` and `{hermet:dir}` in a `layout.html` (`<html lang="{hermet:lang}" dir="{hermet:dir}">`). The list of pages, the pages before and after, the navigation and the links to the pages before and after are those of the page's language. Without `.labels(…)`, the words Hermet writes there (`Pages`, `Previous and next`, `Previous`, `Next`) are English and marked with `lang="en"` on non-English pages. To write them in each language, give `.labels(|lang| …)` to the folder, returning a `hermet::markdown::Labels` from a `match` on your language enum (starting from `Labels::ENGLISH` or `Labels::new().nav("…").pagination("…").previous("…").next("…")`). Passing a single `Labels` value on a site with languages does not compile, and `.labels(…)` on a folder with a page function of your own writes a warning. The standard skip link (`Skip to main content`) and footnote labels (`Footnotes` and `Back to reference N`) are marked as English. The notes inherit the document language.
-**それぞれのページは、その言語になります。** 標準のレイアウトは、ページの言語の`<html lang dir>`を書きます。`layout.html`でも、`{hermet:lang}`と`{hermet:dir}`で同じになります（`<html lang="{hermet:lang}" dir="{hermet:dir}">`）。ページの一覧、前後のページ、ナビゲーション、前後のページへのリンクは、ページの言語のものです。`.labels(…)`がなければ、Hermetがそこに書く言葉（`Pages`、`Previous and next`、`Previous`、`Next`）は英語で、英語以外のページでは`lang="en"`が付きます。言語ごとに書くには、フォルダーに`.labels(|lang| …)`を付け、言語のenumの`match`から`hermet::markdown::Labels`を返します（`Labels::ENGLISH`か`Labels::new().nav("…").pagination("…").previous("…").next("…")`から始めます）。言語のあるサイトで`Labels`の値を1つだけ渡すとコンパイルできません。自分で書いたページ関数を使うフォルダーに`.labels(…)`を付けると、警告が出ます。標準のスキップリンク（`Skip to main content`）と脚注のラベル（`Footnotes`と`Back to reference N`）には、英語であることを示す指定が付きます。脚注の本文は、文書の言語を引き継ぎます。
+**それぞれのページは、その言語になります。** 標準のレイアウトは、ページの言語の`<html lang dir>`を書きます。`layout.html`でも、`{hermet:lang}`と`{hermet:dir}`で同じになります（`<html lang="{hermet:lang}" dir="{hermet:dir}">`）。ページの一覧、前後のページ、ナビゲーション、前後のページへのリンクは、ページの言語のものです。`.labels(…)`がなければ、Hermetがそこに書く言葉（`Pages`、`Previous and next`、`Previous`、`Next`）は英語で、英語以外のページでは`lang="en"`が付きます。言語ごとに書くには、フォルダに`.labels(|lang| …)`を付け、言語のenumの`match`から`hermet::markdown::Labels`を返します（`Labels::ENGLISH`か`Labels::new().nav("…").pagination("…").previous("…").next("…")`から始めます）。言語を宣言したサイトで`Labels`の値を1つだけ渡すとコンパイルできません。自分で書いたページ関数を使うフォルダに`.labels(…)`を付けると、警告が出ます。標準のスキップリンク（`Skip to main content`）と脚注のラベル（`Footnotes`と`Back to reference N`）には、英語であることを示す指定が付きます。脚注の本文は、文書の言語を引き継ぎます。
 
 **A page function of the site's own** takes `&MarkdownPage<Lang>`: `page.locale()` is the page's language, and `page.url_in(Lang::Ja)` is the URL of the same file in Japanese, or `None` when `ja/` has no such file. It is worked out at build time, and the Worker keeps nothing of it.
 **サイトのページ関数**は、`&MarkdownPage<Lang>`を受け取ります。`page.locale()`がページの言語で、`page.url_in(Lang::Ja)`が同じファイルの日本語のURLです。`ja/`にそのファイルがなければ`None`になります。これはビルド時に調べるので、Workerには何も残りません。
 
 **A translation is the file at the same path** in each language's folder: `en/setup.md` and `ja/setup.md`. `en/setup.md` and `ja/setup/index.md` would be one page from two paths, and they stop the build.
-**訳は、各言語のフォルダーの、同じパスにあるファイルです。** `en/setup.md`と`ja/setup.md`のように置きます。`en/setup.md`と`ja/setup/index.md`では、1つのページのパスが2通りになるので、ビルドが止まります。
+**訳は、各言語のフォルダの、同じパスにあるファイルです。** `en/setup.md`と`ja/setup.md`のように置きます。`en/setup.md`と`ja/setup/index.md`では、1つのページのパスが2通りになるので、ビルドが止まります。
 
 **A page missing in a language** is not generated in it: its URL there is a 404, and the build writes a warning with the file and the languages it is written in. A draft (`draft = true`) in a language is missing there too, and the warning says it is a draft. `.require_all_languages()` on the folder makes it stop the build instead.
-**ある言語にないページ**は、その言語では生成されません。その言語のURLは404になり、ビルドは、ファイルと、書いてある言語を示す警告を出します。下書き（`draft = true`）も、その言語にはないものとして扱い、警告に下書きだと書かれます。フォルダーに`.require_all_languages()`を付けると、警告の代わりにビルドが止まります。
+**ある言語にないページ**は、その言語では生成されません。その言語のURLは404になり、ビルドは、ファイルと、書いてある言語を示す警告を出します。下書き（`draft = true`）も、その言語にはないものとして扱い、警告に下書きだと書かれます。フォルダに`.require_all_languages()`を付けると、警告の代わりにビルドが止まります。
 
 **A relative link** (`setup.md`) is to a page of the same language. One to a file the language does not have stops the build, and the message gives the page's URL in a language that has it. To link to another language, write the URL (`/ja/docs/setup/`).
 **相対リンク**（`setup.md`）は、同じ言語のページにつながります。その言語にないファイルへのリンクがあるとビルドが止まり、メッセージに、ページがある言語でのURLが出ます。別の言語にリンクするには、URLを書いてください（`/ja/docs/setup/`）。
 
 **A link to a heading by the path without a language** (`/docs/setup/#install`), on a site with a prefix on every language, stops the build: the visitor is sent to the page in a language chosen for them, whose headings are that language's. Link to the heading in one language (`/en/docs/setup/#install`), as the message gives it, or to the path alone (`/docs/setup/`) for the page in the visitor's language.
-すべての言語に接頭辞が付くサイトで、**言語のないパスを使った見出しへのリンク**（`/docs/setup/#install`）があると、ビルドが止まります。訪問者は、その人に合わせて選ばれた言語のページに送られ、見出しもその言語のものになるからです。メッセージに出るように、1つの言語の見出し（`/en/docs/setup/#install`）にリンクするか、パスだけ（`/docs/setup/`）にして訪問者の言語のページにつなげてください。
+すべての言語に接頭辞が付くサイトで、**言語のないパスを使った見出しへのリンク**（`/docs/setup/#install`）があると、ビルドが止まります。訪問者は、その人に合わせて選ばれた言語のページに送られ、見出しもその言語のものになるからです。メッセージに示されるとおり、1つの言語の見出し（`/en/docs/setup/#install`）にリンクするか、パスだけ（`/docs/setup/`）にして訪問者の言語のページにつなげてください。
 
 **A `.md` file or a folder that is no language at the root** stops the build, with the folder to move it to. So does a folder named with a tag in another case (`JA/`).
-**直下に`.md`ファイルや、言語ではないフォルダーがある**と、ビルドが止まり、移す先のフォルダーが表示されます。大文字と小文字がタグと違う名前のフォルダー（`JA/`）でも同じです。
+**直下に`.md`ファイルや、言語ではないフォルダがある**と、ビルドが止まり、移す先のフォルダが表示されます。大文字と小文字がタグと違う名前のフォルダ（`JA/`）でも同じです。
 
 **A path without a language**, on a site with a prefix on every language (`/docs/setup`), is redirected to the page in one of the languages the folder has it in, as for a page of a list, and is a 404 when no language has it. The Worker looks it up only for a path under the folder's `.at(…)` that no route answers. A path with a `/` at its end (`/docs/setup/`) is first sent to the path without it, so it is redirected twice.
-すべての言語に接頭辞が付くサイトの**言語のないパス**（`/docs/setup`）は、一覧のページと同じように、フォルダーにそのページがある言語のどれかにリダイレクトされます。どの言語にもなければ404です。Workerが調べるのは、フォルダーの`.at(…)`の下で、どのルートも応答しないパスだけです。最後に`/`のあるパス（`/docs/setup/`）は、まず`/`のないパスに送られるので、リダイレクトは2回になります。
+すべての言語に接頭辞が付くサイトの**言語のないパス**（`/docs/setup`）は、一覧のページと同じように、フォルダにそのページがある言語のどれかにリダイレクトされます。どの言語にもなければ404です。Workerが調べるのは、フォルダの`.at(…)`の下で、どのルートも応答しないパスだけです。最後に`/`のあるパス（`/docs/setup/`）は、まず`/`のないパスに送られるので、リダイレクトは2回になります。
 
 **To move an existing folder** to a site with languages, put its files in the folder of the default language (`content/docs/en/`), and give a page function of the site's own `&MarkdownPage<Lang>`. On a site whose default language has no prefix, its URLs stay as they were.
-**すでにあるフォルダー**を、言語のあるサイトに移すには、ファイルを既定の言語のフォルダー（`content/docs/en/`）に入れ、サイトのページ関数が`&MarkdownPage<Lang>`を受け取るようにします。既定の言語に接頭辞がないサイトなら、URLは変わりません。
+**すでにあるフォルダ**を、言語を宣言したサイトに移すには、ファイルを既定の言語のフォルダ（`content/docs/en/`）に入れ、サイトのページ関数が`&MarkdownPage<Lang>`を受け取るようにします。既定の言語に接頭辞がないサイトなら、URLは変わりません。
 
 The i18n template: a site in English and Japanese
 i18nテンプレート: 英語と日本語のサイト
 
 `hermet new my-guide --template i18n` makes a small site with the parts of this chapter in place: the feature, the enum, the manifest, a folder of Markdown with a folder per language and a page of the site's own with its words in each language. English is the default language and has no prefix. Japanese is at `/ja/…`. The site runs as it is made, without an account.
-`hermet new my-guide --template i18n`は、この章の内容がそろった小さなサイトを作ります。featureの指定、enum、マニフェスト、言語ごとのフォルダーがあるMarkdownのフォルダー、言語ごとの言葉を持つサイト自身のページがあります。英語が既定の言語で、接頭辞は付きません。日本語は`/ja/…`です。作ったサイトは、アカウントなしでそのまま動きます。
+`hermet new my-guide --template i18n`は、この章の内容がそろった小さなサイトを作ります。featureの指定、enum、マニフェスト、言語ごとのフォルダがあるMarkdownのフォルダ、言語ごとの言葉を持つサイト自身のページがあります。英語が既定の言語で、接頭辞は付きません。日本語は`/ja/…`です。作ったサイトは、アカウントなしでそのまま動きます。
 
 The Markdown files and URLs of the i18n template
 i18nテンプレートのMarkdownファイルとURL
@@ -323,13 +323,13 @@ Markdownを囲むRustとHTMLは、次のファイルです。
 **`src/lang.rs`**には、enumと、サイト自身のHTMLの言葉が、言語ごとにあります。それぞれの言語の名前、スキップリンク（`Skip to main content`と`本文へスキップ`）、スクリーンリーダーに伝える2つの一覧の名前、`Next article`と`次の記事`です。[言語ごとの言葉](#words)のように、どれも両方の言語を書いた`match`です。
 
 **`src/manifest.rs`** returns `App<Lang>`, calls `.locales()` and names the folder: `.markdown(hermet::markdown!("content").at("/"), article::page)`.
-**`src/manifest.rs`**は、`App<Lang>`を返し、`.locales()`を呼び出し、フォルダーを指定します: `.markdown(hermet::markdown!("content").at("/"), article::page)`。
+**`src/manifest.rs`**は、`App<Lang>`を返し、`.locales()`を呼び出し、フォルダを指定します: `.markdown(hermet::markdown!("content").at("/"), article::page)`。
 
 **`src/pages/article.rs`** is the page function. It takes `&MarkdownPage<Lang>`. `page.pages()`, `page.previous()` and `page.next()` are the pages of the page's language, so the first article has no link to a page before it and the last has none to a page after it. A link to the other language is written only where `page.url_in(…)` returns a URL.
 **`src/pages/article.rs`**は、ページ関数です。`&MarkdownPage<Lang>`を受け取ります。`page.pages()`、`page.previous()`、`page.next()`が返すのは、そのページの言語のページです。そのため、最初の記事には前のページへのリンクがなく、最後の記事には次のページへのリンクがありません。もう一方の言語へのリンクは、`page.url_in(…)`がURLを返すときだけ書きます。
 
 **`src/pages/article.html`** is the HTML of a page: a whole document with `<html lang="{hermet:lang}" dir="{hermet:dir}">`, a skip link, `<header>` navigation, `<main>` for the article, and a `<style>` of its own. `article_link.html`, `article_current.html` (with `aria-current="page"`) and `article_language.html` beside it are one link each.
-**`src/pages/article.html`**は、ページのHTMLです。`<html lang="{hermet:lang}" dir="{hermet:dir}">`、スキップリンク、`<header>`のナビゲーション、記事が入る`<main>`、専用の`<style>`がある文書全体です。隣にある`article_link.html`、`article_current.html`（`aria-current="page"`が付きます）、`article_language.html`は、それぞれリンク1つ分です。
+**`src/pages/article.html`**は、ページのHTMLです。`<html lang="{hermet:lang}" dir="{hermet:dir}">`、スキップリンク、`<header>`のナビゲーション、記事が入る`<main>`、専用の`<style>`がある完全なHTML文書です。隣にある`article_link.html`、`article_current.html`（`aria-current="page"`が付きます）、`article_language.html`は、それぞれリンク1つ分です。
 
 Three small changes to try:
 試しに変えてみるなら、次の3つがあります。
@@ -347,13 +347,13 @@ Copy `content/en/translate.md` to `content/ja/translate.md` and write it in Japa
 `content/en/translate.md`を`content/ja/translate.md`にコピーし、日本語で書きます。次のビルドでは警告が消え、`/ja/translate/`がページになります。日本語のページの一覧に加わり、2つのページが互いにリンクします。
 
 English and Japanese are choices of this example. For other languages, change the declaration, the words and the folders, as [below](#changing-the-declaration). Hermet does not translate content: the text of each language is yours.
-英語と日本語は、この例で選んだ言語です。ほかの言語にするには、[下](#changing-the-declaration)のように、宣言、言葉、フォルダーを変えます。Hermetは内容を翻訳しません。それぞれの言語の文章は、自分で書きます。
+英語と日本語は、この例で選んだ言語です。ほかの言語にするには、[下](#changing-the-declaration)のように、宣言、言葉、フォルダを変えます。Hermetは内容を翻訳しません。それぞれの言語の文章は、自分で書きます。
 
 One article, three ways
 1つの記事を3通りで
 
 The same article, `two-languages.md`, on a site that declares no languages, on one that declares Japanese only and on one that declares English and Japanese. The third is the `i18n` template as it is made. Each has the folder at `/` and a page function of the site's own.
-同じ記事`two-languages.md`を、言語を宣言しないサイト、日本語だけを宣言したサイト、英語と日本語を宣言したサイトで比べます。3つ目は、`i18n`テンプレートで作ったままのものです。どれも、フォルダーは`/`にあり、サイトのページ関数を使います。
+同じ記事`two-languages.md`を、言語を宣言しないサイト、日本語だけを宣言したサイト、英語と日本語を宣言したサイトで比べます。3つ目は、`i18n`テンプレートで作ったままのものです。どれも、フォルダは`/`にあり、サイトのページ関数を使います。
 
 One article with no language declaration, with Japanese only, and with English and Japanese
 言語の宣言がない場合、日本語だけの場合、英語と日本語の場合の、1つの記事
@@ -413,7 +413,7 @@ Takes `&MarkdownPage<Lang>`
 `&MarkdownPage<Lang>`を受け取る
 
 Text in the page's HTML: `lang="ja"`
-ページのHTMLに文字で書く: `lang="ja"`
+ページのHTMLに直接書く: `lang="ja"`
 
 `{hermet:lang}`, which writes `ja`
 `{hermet:lang}`。`ja`になります
@@ -425,7 +425,7 @@ Words around the article
 記事のまわりの言葉
 
 Text in the page's HTML
-ページのHTMLに文字で書く
+ページのHTMLに直接書く
 
 `src/lang.rs`: one arm in each `match`
 `src/lang.rs`: `match`ごとに1つのアーム
@@ -443,25 +443,25 @@ Where the article is in the other language
 もう一方の言語にも記事があるところ
 
 A site in one language needs no declaration: write its language as text in the HTML. Declaring one language is for a site that will get a second one. Its words are in `src/lang.rs` and its files are in `content/ja/` already, so the second language adds to them and moves nothing.
-1つの言語だけのサイトに、宣言は必要ありません。言語は、HTMLに文字で書きます。1つの言語を宣言するのは、あとで2つ目の言語を加えるサイトです。言葉はすでに`src/lang.rs`に、ファイルは`content/ja/`にあるので、2つ目の言語は書き足すだけで、何も移さずに済みます。
+1つの言語だけのサイトに、宣言は必要ありません。言語は、HTMLに直接書きます。1つの言語を宣言するのは、あとで2つ目の言語を加えるサイトです。言葉はすでに`src/lang.rs`に、ファイルは`content/ja/`にあるので、2つ目の言語は書き足すだけで、何も移さずに済みます。
 
 Changing the declaration by hand
 宣言を自分で変える
 
 `hermet new` has no option for the languages. In a site made with `--template i18n`, change them in three places: the enum, the words and the folders of `content/`.
-`hermet new`に、言語を選ぶオプションはありません。`--template i18n`で作ったサイトでは、3か所を変えます。enum、言葉、`content/`のフォルダーです。
+`hermet new`に、言語を選ぶオプションはありません。`--template i18n`で作ったサイトでは、3か所を変えます。enum、言葉、`content/`のフォルダです。
 
 **To add a language**, such as French: add `Fr` to the enum in `src/lang.rs`. The site stops compiling at each `match` that has no French words (`E0004`, `Lang::Fr` not covered) until you write them. Then write the pages in `content/fr/`, starting with `index.md`. They are at `/fr/…`. An article that is not in French yet is a 404 there, and the build names it in a warning.
 **言語を加えるには**（例: フランス語）、`src/lang.rs`のenumに`Fr`を加えます。フランス語の言葉がない`match`ごとに、書き終わるまでコンパイルが止まります（`E0004`、`Lang::Fr` not covered）。次に、`index.md`から順に、`content/fr/`にページを書きます。URLは`/fr/…`です。まだフランス語にしていない記事は404になり、ビルドが警告で名前を挙げます。
 
 **To use another language in place of Japanese**, such as Korean: rename the variant to `Ko` and the folder to `content/ko/`, and write the words and the pages in Korean. The pages move to `/ko/…`. The first page in English links to `/ja/`, written as a URL: change it to `/ko/`.
-**日本語の代わりに別の言語を使うには**（例: 韓国語）、バリアントの名前を`Ko`に、フォルダーを`content/ko/`に変え、言葉とページを韓国語で書きます。ページは`/ko/…`に移ります。英語の最初のページには、`/ja/`へのリンクがURLで書いてあるので、`/ko/`に変えてください。
+**日本語の代わりに別の言語を使うには**（例: 韓国語）、バリアントの名前を`Ko`に、フォルダを`content/ko/`に変え、言葉とページを韓国語で書きます。ページは`/ko/…`に移ります。英語の最初のページには、`/ja/`へのリンクがURLで書いてあるので、`/ko/`に変えてください。
 
 **To keep Japanese only**: remove `En` from the enum and put `#[locale(default)]` on `Ja`, remove the `Lang::En` arm of each `match` and delete `content/en/`. The default language has no prefix, so the Japanese pages move from `/ja/…` to `/…`. The first page in Japanese still says where the English page is: rewrite that sentence.
 **日本語だけにするには**、enumから`En`を消して`Ja`に`#[locale(default)]`を付け、それぞれの`match`の`Lang::En`のアームを消し、`content/en/`を削除します。既定の言語には接頭辞が付かないので、日本語のページは`/ja/…`から`/…`に移ります。日本語の最初のページには、英語のページの場所が書いてあるので、その文を書き直してください。
 
 The variant's name gives the tag, and the folder has the same name as the tag: see [Turning languages on](#turning-languages-on) for a tag of more than one part and for a prefix on every language.
-バリアントの名前がタグになり、フォルダーはタグと同じ名前です。2つ以上の部分からなるタグと、すべての言語に付く接頭辞については、[言語を有効にする](#turning-languages-on)をご覧ください。
+バリアントの名前がタグになり、フォルダはタグと同じ名前です。2つ以上の部分からなるタグと、すべての言語に付く接頭辞については、[言語を有効にする](#turning-languages-on)をご覧ください。
 
 Forms in the language of their page
 ページの言語のフォーム
@@ -482,31 +482,31 @@ The handler takes `context::Form<Lang>`. It sends the visitor to the page in the
 **Gateが拒否するもの:** フィールドがない、空、2回送られた、またはHermetが書くとおりのサイトのタグではない場合（`ja`は受け付け、`JA`や`/ja`は受け付けません）は400になり、ハンドラーは呼び出されません。ハンドラーが受け取るフォームの値に、このフィールドは含まれません。
 
 **`ctx.locale()` is for what the answer shows**: the words of a message, the page to send the visitor to. The field comes from the browser, so a visitor can send any language of the site. It does not decide who may do what (the session and `only_for` do), nor a price or another decision of the site.
-**`ctx.locale()`は、応答に表示するもののために使います。** メッセージの言葉や、訪問者を送るページです。フィールドはブラウザから来るので、訪問者は、サイトのどの言語でも送れます。誰が何をしてよいか（セッションと`only_for`が決めます）や、価格など、サイトの判断には使わないでください。
+**`ctx.locale()`は、応答に表示するもののために使います。** メッセージの言葉や、訪問者を送るページです。フィールドはブラウザから来るので、訪問者は、サイトのどの言語でも送れます。誰が何をしてよいか（セッションと`only_for`が決めます）や、価格など、サイトの判断を決めるものではありません。
 
 **The page shown again**: `ctx.invalid_page(&view)` and `ctx.invalid_page_in_layout(view, layout)` write it in the form's language, and run its Server Islands in it, including one that takes `context::ServerIsland<Lang>`.
 **もう一度表示するページ:** `ctx.invalid_page(&view)`と`ctx.invalid_page_in_layout(view, layout)`は、フォームの言語でページを書き、Server Islandもその言語で動かします。`context::ServerIsland<Lang>`を受け取るものも含みます。
 
 **A form whose handler takes `context::Form` without a language** is as on a site without languages: it reads no language, and its values are as they were sent.
-**言語のない`context::Form`を受け取るフォーム**は、言語のないサイトと同じです。言語を読まず、値は送られたままです。
+**言語のない`context::Form`を受け取るフォーム**は、言語を宣言していないサイトと同じです。言語を読まず、値は送られたままです。
 
 A form's handler written as a closure
 クロージャで書くフォームのハンドラー
 
 A handler written as a closure says on the path that it reads the language, with `routes.form(…)`. It names no type.
-クロージャで書くハンドラーでは、`routes.form(…)`を使って、言語を読むことをパスに書きます。型は書きません。
+クロージャで書くハンドラーでは、`routes.form(…)`を使って、言語を読むことを示します。型は書きません。
 
 A path alone with no type, `Form::at("/contact", |ctx, form| …)`, is for a site without languages. After `.locales::<Lang>()` it does not compile (`type annotations needed`). When the site gets languages, change each closure registered after that line to one of the two above. A form registered before `.locales::<Lang>()` is one that reads no language, and still compiles.
-型のないパスだけの`Form::at("/contact", |ctx, form| …)`は、言語のないサイト用です。`.locales::<Lang>()`のあとではコンパイルできません（`type annotations needed`）。サイトに言語を加えるときは、この行より後ろで登録したクロージャを、上の2つのどちらかに変えてください。`.locales::<Lang>()`より前で登録したフォームは、言語を読まないフォームとして、そのままコンパイルできます。
+型のないパスだけの`Form::at("/contact", |ctx, form| …)`は、言語を宣言していないサイト用です。`.locales::<Lang>()`のあとではコンパイルできません（`type annotations needed`）。サイトに言語を加えるときは、この行より後ろで登録したクロージャを、上の2つのどちらかに変えてください。`.locales::<Lang>()`より前で登録したフォームは、言語を読まないフォームとして、そのままコンパイルできます。
 
 `routes.form(…)` does not compile on a site without languages, whose templates cannot write `{hermet:lang-field}`. If it did, the same line would go on compiling after `.locales::<Lang>()` was written above it, and the form would answer 400 to everyone.
-言語のないサイトで、`routes.form(…)`はコンパイルできません。テンプレートに`{hermet:lang-field}`を書けないからです。もしコンパイルできてしまうと、その上に`.locales::<Lang>()`を書いたあとも同じ行がコンパイルでき、フォームは誰に対しても400を返すことになります。
+言語を宣言していないサイトで、`routes.form(…)`はコンパイルできません。テンプレートに`{hermet:lang-field}`を書けないからです。もしコンパイルできてしまうと、その上に`.locales::<Lang>()`を書いたあとも同じ行がコンパイルでき、フォームは誰に対しても400を返すことになります。
 
 Logging in by email in the visitor's language
 訪問者の言語で、メールを使ってログインする
 
 A login flow (`EmailLogin`, in the chapter on members) takes the language with `.with_locale::<Lang>()`, given right after `EmailLogin::new`. Its two pages are pages in languages like any other (`/login/code`, `/ja/login/code`). Each of its two forms keeps one path without a language: both templates write `{hermet:lang-field}` in their form, whose `action` is `/login` or `/login/code`.
-ログインの流れ（会員の章の`EmailLogin`）には、`EmailLogin::new`のすぐあとに`.with_locale::<Lang>()`を付けて、言語を渡します。2つのページは、ほかのページと同じように、言語ごとのページです（`/login/code`、`/ja/login/code`）。2つのフォームのパスは、どちらも言語の付かない1つのままです。両方のテンプレートのフォームに`{hermet:lang-field}`を書き、`action`は`/login`か`/login/code`にします。
+ログインフロー（会員の章の`EmailLogin`）には、`EmailLogin::new`のすぐあとに`.with_locale::<Lang>()`を付けて、言語を渡します。2つのページは、ほかのページと同じように、言語ごとのページです（`/login/code`、`/ja/login/code`）。2つのフォームのパスは、どちらも言語の付かない1つのままです。両方のテンプレートのフォームに`{hermet:lang-field}`を書き、`action`は`/login`か`/login/code`にします。
 
 The language of each step of the login
 ログインの各段階の言語
@@ -536,7 +536,7 @@ The first form's field
 1つ目のフォームのフィールド
 
 The page shown again for a wrong or gone code
-間違ったコードや、消えたコードでもう一度表示するページ
+間違ったコードや、もう使えないコードでもう一度表示するページ
 
 The second form's field
 2つ目のフォームのフィールド
@@ -557,7 +557,7 @@ The page after the login
 **クエリやフラグメントの付いた`then`**（`/account?tab=settings`）では、ページをパスで探し、クエリとフラグメントは残します（`/ja/account?tab=settings`）。
 
 **A page of `then` generated from a list** (`.prerender_each`) is sent to in a language the list wrote its URL in: exactly the form's language when the list wrote it (not another region of it: `pt-BR` does not go to `pt-PT`), else the default language, else the first in the order of the enum, from the record the redirect of a path without a language reads. On a site whose default language has no prefix, the record has only the URLs of `then`: a post the list wrote in Japanese only is sent to at `/ja/posts/a`, not at `/posts/a`, which is a 404. When the list wrote it in none, it stays as written, and the Gate answers there as for any visit.
-**一覧から生成した`then`のページ**（`.prerender_each`）へは、一覧でそのURLを書き出した言語で送ります。一覧がフォームの言語を書き出していれば、その言語です（地域違いにはしません。`pt-BR`から`pt-PT`には送りません）。なければ既定の言語、それもなければenumの順で最初のものです。言語のないパスのリダイレクトが読む記録から判断します。既定の言語に接頭辞がないサイトでは、記録にあるのは`then`のURLだけです。一覧で日本語だけに書き出した投稿なら、404になる`/posts/a`ではなく、`/ja/posts/a`に送ります。どの言語でも書き出していなければ、書いたままになり、ほかの訪問と同じようにGateが応答します。
+**一覧から生成した`then`のページ**（`.prerender_each`）へは、一覧でそのURLを書き出した言語で送ります。一覧でフォームの言語のURLを書き出していれば、その言語です（地域違いにはしません。`pt-BR`から`pt-PT`には送りません）。なければ既定の言語、それもなければenumの順で最初のものです。言語のないパスのリダイレクトが読む記録から判断します。既定の言語に接頭辞がないサイトでは、記録にあるのは`then`のURLだけです。一覧で日本語だけに書き出した投稿なら、404になる`/posts/a`ではなく、`/ja/posts/a`に送ります。どの言語でも書き出していなければ、書いたままになり、ほかの訪問と同じようにGateが応答します。
 
 **The field** is checked as on any form with a language: a 400 before an email is sent, a code is counted or a code is used.
 **フィールド**は、言語のあるほかのフォームと同じように確認します。正しくなければ、メールを送る前、コードの回数を数える前、コードを使う前に400を返します。
@@ -569,25 +569,25 @@ The page after the login
 **Islandのログインリンク**（`ctx.login_url()`）は、ページの言語になります。ログインページでは、どの言語でもリンクはありません。
 
 **Without `with_locale`**, the flow is as on a site without languages: its functions take no language, and its forms read no field. The guest redirect and the login link are still in the language of the page, and the login page and the code page answer at their URL in each language. What follows the first form is in the default language: the page shown again, the email, the code page the browser is sent to, the page shown again for the code, and, without `next`, the page of `then`. Its templates do not write `{hermet:lang-field}`, which would make the page shown again a 500.
-**`with_locale`がなければ**、流れは言語のないサイトと同じです。関数は言語を受け取らず、フォームはフィールドを読みません。ゲストのリダイレクトとログインリンクは、それでもページの言語になり、ログインページとコードのページも、各言語のURLで応答します。1つ目のフォームのあとは既定の言語です。もう一度表示するページ、メール、ブラウザの移動先のコードのページ、コードをもう一度入力するページ、`next`がないときの`then`のページです。テンプレートに`{hermet:lang-field}`は書かないでください。書くと、もう一度表示するページが500になります。
+**`with_locale`がなければ**、ログインフローは言語を宣言していないサイトと同じです。関数は言語を受け取らず、フォームはフィールドを読みません。ゲストのリダイレクトとログインリンクは、それでもページの言語になり、ログインページとコードのページも、各言語のURLで応答します。1つ目のフォームのあとは既定の言語です。もう一度表示するページ、メール、ブラウザの移動先のコードのページ、コードをもう一度入力するページ、`next`がないときの`then`のページです。テンプレートに`{hermet:lang-field}`は書かないでください。書くと、もう一度表示するページが500になります。
 
 On a site without languages, and without the feature `locales`, nothing changes for a flow.
-言語のないサイトや、feature`locales`のないサイトでは、ログインの流れは何も変わりません。
+言語を宣言していないサイトや、feature`locales`のないサイトでは、ログインフローは何も変わりません。
 
 What stops the build or the server
 ビルドやサーバーが止まる場合
 
 **When the code is built** (`cargo build`, `hermet check --full`, `hermet build`): a `load` or a form's handler (`context::Form<Other>`) of another language type than the manifest's, a login flow of another language type (`.with_locale::<Other>()`) or with `with_locale` on a site without languages, a function of a login flow that does not take `context::Login<Lang>` after `with_locale`, `.only_in([])`, `.unlocalized()` together with `.only_in(…)`, and `{hermet:lang}` or `{hermet:dir}` anywhere but the whole value of `lang` or `dir` on `<html>`, and `{hermet:lang-field}` anywhere but once in a `<form method="post">`.
-**コードのビルド時**（`cargo build`、`hermet check --full`、`hermet build`）: `load`やフォームのハンドラー（`context::Form<Other>`）の言語の型が、マニフェストと違うとき。ログインの流れの言語の型が違うとき（`.with_locale::<Other>()`）や、言語のないサイトで`with_locale`を付けたとき。`with_locale`のあとで、ログインの流れの関数が`context::Login<Lang>`を受け取らないとき。`.only_in([])`と書いたとき。`.unlocalized()`と`.only_in(…)`を両方付けたとき。`{hermet:lang}`や`{hermet:dir}`を、`<html>`の`lang`や`dir`の値の全体以外の場所に書いたとき。`{hermet:lang-field}`を、`<form method="post">`の中の1か所以外に書いたとき。
+**コードのビルド時**（`cargo build`、`hermet check --full`、`hermet build`）: `load`やフォームのハンドラー（`context::Form<Other>`）の言語の型が、マニフェストと違うとき。ログインフローの言語の型が違うとき（`.with_locale::<Other>()`）や、言語を宣言していないサイトで`with_locale`を付けたとき。`with_locale`のあとで、ログインフローの関数が`context::Login<Lang>`を受け取らないとき。`.only_in([])`と書いたとき。`.unlocalized()`と`.only_in(…)`を両方付けたとき。`{hermet:lang}`や`{hermet:dir}`を、`<html>`の`lang`や`dir`の値の全体以外の場所に書いたとき。`{hermet:lang-field}`を、`<form method="post">`の中の1か所以外に書いたとき。
 
 **When the server starts** (and so in `hermet build`, which starts the Worker once; `cargo build` and `hermet check --full` pass these): a Server Island of another language type than the manifest's, a route at a language's path (`/ja/…`), a login page (`App::guest_redirect`) or a page of a login flow's `then` written with a language's prefix, `with_locale` given after `.message(…)`, a file in `public/` at the path of a page in a language, a page in languages whose template writes its language as text, a page whose template writes `{hermet:lang-field}` on a site that declares no languages, and more than 64 languages.
-**サーバーの起動時**（`hermet build`はWorkerを一度起動するので、そのときにも止まります。`cargo build`と`hermet check --full`では止まりません）: Server Islandの言語の型がマニフェストと違うとき。ルートが言語のパス（`/ja/…`）にあるとき。ログインページ（`App::guest_redirect`）や、ログインの流れの`then`のページに、言語の接頭辞を書いたとき。`.message(…)`のあとに`with_locale`を付けたとき。`public/`のファイルが、ある言語のページと同じパスにあるとき。複数の言語のページなのに、テンプレートに言語が文字で書いてあるとき。言語を宣言していないサイトで、ページのテンプレートに`{hermet:lang-field}`があるとき。言語が64を超えるとき。
+**サーバーの起動時**（`hermet build`はWorkerを一度起動するので、そのときにも止まります。`cargo build`と`hermet check --full`では止まりません）: Server Islandの言語の型がマニフェストと違うとき。ルートが言語のパス（`/ja/…`）にあるとき。ログインページ（`App::guest_redirect`）や、ログインフローの`then`のページに、言語の接頭辞を書いたとき。`.message(…)`のあとに`with_locale`を付けたとき。`public/`のファイルが、ある言語のページと同じパスにあるとき。複数の言語のページなのに、テンプレートに言語が直接書いてあるとき。言語を宣言していないサイトで、ページのテンプレートに`{hermet:lang-field}`があるとき。言語が64を超えるとき。
 
 **In static generation**: the URLs of a list above, a page in no language at a language's path, a page that writes `{hermet:lang-field}` where no language is known (a part its `load` renders on a site without languages, a page of Markdown on a site without languages, a page a render program writes with `hermet::write_prerendered`), and, when the site gets the record, a file of the site's build named `hermet-langs.bin` or `hermet-langs.js` beside the main module (Hermet leaves such a file as it is on a site without the record).
-**プリレンダリングのとき**: 上で説明した、一覧のURLの問題があるとき。どの言語にも属さないページが、言語のパスにあるとき。言語がわからない場所で、ページに`{hermet:lang-field}`があるとき（言語のないサイトで`load`が描画するパーツ、言語のないサイトのMarkdownのページ、描画プログラムが`hermet::write_prerendered`で書き出すページ）。サイトに言語の記録が入るとき、サイトのビルドのファイルに、メインモジュールの隣の`hermet-langs.bin`か`hermet-langs.js`という名前のものがあるとき（記録のないサイトでは、Hermetはそのファイルに触りません）。
+**プリレンダリングのとき**: 上で説明した、一覧のURLの問題があるとき。どの言語にも属さないページが、言語のパスにあるとき。言語がわからない場所で、ページに`{hermet:lang-field}`があるとき（言語を宣言していないサイトで`load`が描画するパーツ、言語を宣言していないサイトのMarkdownのページ、描画プログラムが`hermet::write_prerendered`で書き出すページ）。サイトに言語の記録が入るとき、サイトのビルドのファイルに、メインモジュールの隣の`hermet-langs.bin`か`hermet-langs.js`という名前のものがあるとき（記録のないサイトでは、Hermetはそのファイルに触りません）。
 
 **When a form's page is shown again**: a Server Island of another language type than the form's, on the page `ctx.invalid_page` makes. That page is made by the handler, which neither the compiler nor the manifest sees, so this one is caught at run time. Hermet compares every Island of the page before the first one runs; when one does not match, none runs, the answer is 500, and the reason goes to the log.
-**フォームのページをもう一度表示するとき**: `ctx.invalid_page`が作るページに、フォームと違う言語の型のServer Islandがあるとき。このページはハンドラーが作り、コンパイラにもマニフェストにも見えないので、実行時に見つかります。Hermetは、最初のIslandを動かす前に、ページのすべてのIslandを比べます。合わないものがあると、どれも動かさずに500を返し、ログに理由を出します。
+**フォームのページをもう一度表示するとき**: `ctx.invalid_page`が作るページに、フォームと違う言語の型のServer Islandがあるとき。このページはハンドラーが作り、コンパイラにもマニフェストにも見えないので、実行時に見つかります。Hermetは、最初のIslandを動かす前に、ページのすべてのIslandの言語の型を、フォームの型と比べます。合わないものがあると、どれも動かさずに500を返し、ログに理由を出します。
 
 When a language type that does not match is caught
 言語の型の不一致が見つかるタイミング

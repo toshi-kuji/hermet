@@ -54,8 +54,8 @@ impl Chapter {
             Lang::En => english,
             #[cfg(not(target_arch = "wasm32"))]
             Lang::Ja => {
-                let japanese = |text| self.words().get(text).unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
-                Text { nav: japanese(self.nav), title: japanese(self.title), summary: japanese(self.summary) }
+                let [nav, title, summary] = self.words().names([self.nav, self.title, self.summary]).unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
+                Text { nav, title, summary }
             }
             #[cfg(target_arch = "wasm32")]
             Lang::Ja => english,
@@ -70,7 +70,7 @@ impl Chapter {
             #[cfg(not(target_arch = "wasm32"))]
             Lang::Ja => {
                 use hermet::Template;
-                let page = self.words().fill(&english.to_html(), &[self.nav, self.title, self.summary]);
+                let page = self.words().fill(&english.to_html());
                 page.unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug))
             }
             #[cfg(target_arch = "wasm32")]

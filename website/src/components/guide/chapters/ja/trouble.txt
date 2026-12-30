@@ -1,6 +1,9 @@
 Troubleshooting
 困ったときは
 
+Troubleshooting
+困ったときは
+
 Symptoms (a 500 response, a diagnostic from the build or from `hermet check`) with what to check and how to fix each.
 症状（500の応答、ビルドや`hermet check`の診断）ごとに、確認することと直し方。
 
@@ -26,13 +29,13 @@ Check that the placeholder is in the template of the page or the layout, and tha
 `hermet check --deploy`が`worker-build`について警告する
 
 Hermet installs `worker-build` itself the first time you run `hermet build`, `hermet dev` or `hermet deploy` (1–2 minutes, once). `hermet check --deploy` installs nothing, so it warns before the first build. Run `hermet build` first. The crates.io version that `cargo install worker-build` installs is not used.
-Hermetは、`hermet build`、`hermet dev`、`hermet deploy`を初めて実行したときに、`worker-build`をインストールします（1〜2分、一度だけ）。`hermet check --deploy`は何もインストールしないので、最初のビルドの前には警告が出ます。先に`hermet build`を実行してください。`cargo install worker-build`でインストールされるcrates.ioの版は使いません。
+Hermetは、`hermet build`、`hermet dev`、`hermet deploy`を初めて実行したときに、`worker-build`をインストールします（1〜2分、一度だけ）。`hermet check --deploy`は何もインストールしないので、最初のビルドの前には警告が出ます。先に`hermet build`を実行してください。`cargo install worker-build`でインストールされるcrates.ioのものは使いません。
 
 `wrangler dev` cannot find the configuration file
 `wrangler dev`が設定ファイルを見つけられない
 
 Run `hermet build` in the site folder. Then add `--config .hermet/wrangler/default.json` to the command. If you built another mode, give the JSON file with that mode's name.
-サイトのフォルダーで`hermet build`を実行します。それから、コマンドに`--config .hermet/wrangler/default.json`を付けます。別のモードをビルドしたなら、そのモードの名前が付いたJSONファイルを指定してください。
+サイトのフォルダで`hermet build`を実行します。それから、コマンドに`--config .hermet/wrangler/default.json`を付けます。別のモードをビルドしたなら、そのモードの名前が付いたJSONファイルを指定してください。
 
 `config.env_missing` appears
 `config.env_missing`が出る
@@ -56,13 +59,13 @@ The built Worker stopped while it built its manifest, as it would at its first r
 `hermet build`、`hermet dev`、`hermet deploy`が`error [build.public_file]`で止まる
 
 The built Worker names a JavaScript or CSS file that is not in `.hermet/public/`: a file was removed, or another build wrote the folder at the same time. Run the command again, and the build writes the public files again. With `--no-build`, build again, and hand over `build/`, `.hermet/public/` and the build record together.
-ビルドしたWorkerが参照するJavaScriptかCSSのファイルが、`.hermet/public/`にありません。ファイルが消されたか、同時に動いた別のビルドがフォルダーに書き込みました。コマンドをもう一度実行すると、公開ファイルが書き直されます。`--no-build`の場合は、ビルドし直し、`build/`、`.hermet/public/`、ビルドの記録を一緒に渡してください。
+ビルドしたWorkerが参照するJavaScriptかCSSのファイルが、`.hermet/public/`にありません。ファイルが消されたか、同時に動いた別のビルドがフォルダに書き込みました。コマンドをもう一度実行すると、公開ファイルが書き直されます。`--no-build`の場合は、ビルドし直し、`build/`、`.hermet/public/`、ビルドの記録を一緒に渡してください。
 
 `hermet build` says the built Worker cannot be asked whether it completes its manifest
 `hermet build`が、マニフェストを最後まで組み立てられるかをビルドしたWorkerに尋ねられない、と表示する
 
 The site builds with a version of the `hermet` crate older than the command. Build it with the command's version: run `hermet update` when `Cargo.toml` names a tag; change a path, a branch or a commit in `Cargo.toml` by hand. Then run `hermet check --full` and `hermet build` again.
-サイトが使う`hermet`クレートが、コマンドより古い版です。コマンドと同じ版でビルドしてください。`Cargo.toml`がタグを指定しているなら、`hermet update`を実行します。パス、ブランチ、コミットを指定しているなら、`Cargo.toml`を自分で変えます。そのあとで、`hermet check --full`と`hermet build`をもう一度実行してください。
+サイトが使う`hermet`クレートが、コマンドより古いバージョンです。コマンドと同じバージョンでビルドしてください。`Cargo.toml`がタグを指定しているなら、`hermet update`を実行します。パス、ブランチ、コミットを指定しているなら、`Cargo.toml`を自分で変えます。そのあとで、`hermet check --full`と`hermet build`をもう一度実行してください。
 
 A page returns 500 and is not cached
 ページが500を返し、キャッシュされない
@@ -74,7 +77,7 @@ Workerのログを見ます。Server Islandのプレースホルダーについ�
 コンポーネントの場所に「Could not load.」と表示される
 
 In the Worker's log, look for `island <name>: …`. Check whether it was an error or a timeout.
-Workerのログで`island <name>: …`を探し、エラーなのか時間切れなのかを確認します。
+Workerのログで`island <name>: …`を探し、エラーなのかタイムアウトなのかを確認します。
 
 The page does not change when you change `?q=`
 `?q=`を変えてもページが変わらない
@@ -83,7 +86,7 @@ A page's Load does not receive the query string. Put the value in the URL path, 
 ページのLoadは、クエリ文字列を受け取りません。URLのパスに値を入れるか、Client Islandから`Api::get`を呼び出すか、Server Islandが値を受け取れるように`with query(…)`で名前を宣言してください（変わるのは、そのIslandの内容だけです）。
 
 You cannot check caching or purge locally
-手元でキャッシュやパージを確認できない
+ローカルでキャッシュやパージを確認できない
 
 They do not work in `wrangler dev`. When you start the site with `hermet dev`, the response header `x-hermet-shared-renderer-cache` (`MISS` or `HIT`) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.
 `wrangler dev`では動きません。`hermet dev`でサイトを起動すると、レスポンスヘッダーの`x-hermet-shared-renderer-cache`（`MISS`か`HIT`）で、キャッシュから届いたかどうかがわかり、パージも動きます。Cloudflareのキャッシュ自体の動作（回数制限や、パージが反映されるまでの時間）を確認するには、開発用のWorkerにデプロイしてください。
@@ -98,13 +101,13 @@ A warning `site.hermet_version` appears
 `site.hermet_version`という警告が出る
 
 The site builds with another version of Hermet than the `hermet` command you run. Use one version for both: run `hermet update` to move the site to the version of the command (see [What will change](/guide/changes)), or install the `hermet` of the site's version. `hermet --version` shows the one installed. It is a warning: the command still runs.
-サイトが使うHermetの版と、実行している`hermet`コマンドの版が違います。どちらかにそろえてください。`hermet update`でサイトをコマンドの版に上げるか（[今後変わること](/guide/changes)をご覧ください）、サイトの版の`hermet`をインストールします。インストールされている版は、`hermet --version`でわかります。これは警告なので、コマンドはそのまま動きます。
+サイトが使うHermetのバージョンと、実行している`hermet`コマンドのバージョンが違います。どちらかにそろえてください。`hermet update`でサイトをコマンドのバージョンに上げるか（[今後変わること](/guide/changes)をご覧ください）、サイトのバージョンの`hermet`をインストールします。インストールされているバージョンは、`hermet --version`でわかります。これは警告なので、コマンドはそのまま動きます。
 
 The local site answers 403: "hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only"
-手元のサイトが403を返す: 「hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only」
+ローカルのサイトが403を返す: 「hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only」
 
 You opened the local site under another host name (a name in the hosts file, a tunnel, a phone through a proxy). `hermet dev` answers only this machine's own names, so that a page on another site cannot reach your local site under a name of its own. Start it with the name allowed: `hermet dev --allow-host dev.example.test`. The option takes a host name only, without a port, and may be repeated.
-手元のサイトを、別のホスト名（hostsファイルの名前、トンネル、プロキシを通したスマートフォンなど）で開きました。`hermet dev`が応答するのは、このマシン自身の名前だけです。別のサイトのページが、自分の名前を使って手元のサイトにアクセスできないようにするためです。名前を許可して起動してください: `hermet dev --allow-host dev.example.test`。このオプションには、ポートを付けずにホスト名だけを書きます。何回でも書けます。
+ローカルのサイトを、別のホスト名（hostsファイルの名前、トンネル、プロキシを通したスマートフォンなど）で開きました。`hermet dev`が応答するのは、このマシン自身の名前だけです。別のサイトのページが、自分の名前を使ってローカルのサイトにアクセスできないようにするためです。名前を許可して起動してください: `hermet dev --allow-host dev.example.test`。このオプションには、ポートを付けずにホスト名だけを書きます。何回でも書けます。
 
 A page, a form or an API with `cloudflare_access` answers 403
 `cloudflare_access`のあるページ、フォーム、APIが403を返す
@@ -122,7 +125,7 @@ Another `hermet dev` or another program is using that port. Stop it, or choose a
 `hermet dev`が、適用後に内容が変わったマイグレーションのSQLファイルで止まる
 
 Do not rewrite SQL that is already applied. Write the change in a new numbered file. If it is fine to recreate your local storage, start from an empty state with `hermet dev --fresh`.
-適用済みのSQLは書き換えないでください。変更は、番号を付けた新しいファイルに書きます。手元のストレージを作り直してもよければ、`hermet dev --fresh`で空の状態から始められます。
+適用済みのSQLは書き換えないでください。変更は、番号を付けた新しいファイルに書きます。ローカルのストレージを作り直してもよければ、`hermet dev --fresh`で空の状態から始められます。
 
 Right after a deploy, buttons on a page that was already open do not work
 デプロイの直後に、すでに開いていたページのボタンが動かない
@@ -146,7 +149,7 @@ In CI, `--no-build` reports that files or the build record are missing
 CIで、`--no-build`が、ファイルかビルドの記録がないと報告する
 
 List `build/`, `.hermet/build-record.json` and, for sites with public files, `.hermet/public/` together. For GitHub Actions `upload-artifact`, set `include-hidden-files: true`. Never upload the whole `.hermet/` directory. It may contain local development secrets.
-`build/`、`.hermet/build-record.json`と、公開ファイルのあるサイトでは`.hermet/public/`を、一緒に指定します。GitHub Actionsの`upload-artifact`には、`include-hidden-files: true`を設定してください。`.hermet/`フォルダーの全体は、決してアップロードしないでください。手元の開発用のシークレットが入っていることがあります。
+`build/`、`.hermet/build-record.json`と、公開ファイルのあるサイトでは`.hermet/public/`を、一緒に指定します。GitHub Actionsの`upload-artifact`には、`include-hidden-files: true`を設定してください。`.hermet/`フォルダの全体は、決してアップロードしないでください。ローカルの開発用のシークレットが入っていることがあります。
 
 A login form answers 500, and the log says `sessions().set(…) was called after sessions().start(…) in the same request`
 ログインのフォームが500を返し、ログに`sessions().set(…) was called after sessions().start(…) in the same request`と出る
@@ -164,7 +167,7 @@ After a purge, a page whose path has characters outside ASCII (such as Japanese)
 パージしたのに、パスにASCII以外の文字（日本語など）が入ったページが古い内容のまま
 
 Update Hermet to 0.2.1 or later. Before that, `Purge::Page` for such a path reported success and purged nothing. Until you update, purge by tag (`Purge::Tag`).
-Hermetを0.2.1以降に更新してください。それより前の版では、そのようなパスの`Purge::Page`は、成功と報告しながら何もパージしていませんでした。更新するまでは、タグでパージします（`Purge::Tag`）。
+Hermetを0.2.1以降に更新してください。それより前のバージョンでは、そのようなパスの`Purge::Page`は、成功と報告しながら何もパージしていませんでした。更新するまでは、タグでパージします（`Purge::Tag`）。
 
 After updating to 0.3.0, `cloudflare.rs` does not compile. The compiler says `no method named …` for a setting of 0.2.1: `compatibility_date`, `compatibility_flags`, `observability` or `assets` on `Config`; `d1`, `kv`, `r2`, `var`, `var_json` or `crons` on `Worker`; `binding` on `Assets`. Or it does not find `D1Db`, `KvNs` or `R2Bucket`
 0.3.0に更新したら、`cloudflare.rs`がコンパイルできない。0.2.1の設定について、コンパイラが`no method named …`と表示する。`Config`の`compatibility_date`、`compatibility_flags`、`observability`、`assets`、`Worker`の`d1`、`kv`、`r2`、`var`、`var_json`、`crons`、`Assets`の`binding`。または、`D1Db`、`KvNs`、`R2Bucket`が見つからない
@@ -182,7 +185,7 @@ The pages are shown, but the browser does not read the web app manifest: it does
 ページは表示されるのに、ブラウザがWebアプリマニフェストを読まない。サイトのインストールを勧められない、またはホーム画面に追加したときに、マニフェストの名前とアイコンが使われない。コンソールに、マニフェストが`manifest-src 'self'`に違反していると出ることもある
 
 Check whether the manifest's URL needs a login, as on a site behind Cloudflare Access. In the browser's developer tools, open Network and look at the request for the manifest. If its response is the login page, or a redirect to it, the request was not logged in. Then look at the cookies the request carried: a browser asks for a manifest without cookies, on the same origin too, so a logged-in page that is shown does not tell you. If the login's cookie is not among them, write `crossorigin="use-credentials"` on the link (if it is there, the session has ended or was refused: log in again): `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">`.
-Cloudflare Accessで保護したサイトのように、マニフェストのURLにログインが必要ではないかを確認します。ブラウザの開発者ツールでNetworkを開き、マニフェストへのリクエストを見てください。応答がログインページか、ログインページへのリダイレクトなら、そのリクエストはログインしていません。次に、リクエストが送ったCookieを見ます。ブラウザは、同じオリジンでも、Cookieなしでマニフェストを取得するので、ログインしたページが表示されていることは、手がかりになりません。ログインのCookieがなければ、リンクに`crossorigin="use-credentials"`を書きます（Cookieがあるなら、セッションが終わったか、拒否されています。ログインし直してください）: `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">`。
+Cloudflare Accessで保護したサイトのように、マニフェストのURLにログインが必要ではないかを確認します。ブラウザの開発者ツールでNetworkを開き、マニフェストへのリクエストを見てください。応答がログインページか、ログインページへのリダイレクトなら、そのリクエストは、ログインした状態で送られていません。次に、リクエストが送ったCookieを見ます。ブラウザは、同じオリジンでも、Cookieなしでマニフェストを取得するので、ログインしたページが表示されていることは、手がかりになりません。ログインのCookieがなければ、リンクに`crossorigin="use-credentials"`を書きます（Cookieがあるなら、セッションが終わったか、拒否されています。ログインし直してください）: `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">`。
 
 Mistakes the build catches (some of them)
 ビルドが見つける間違い（一部）
@@ -212,7 +215,7 @@ A template whose name does not end in `.html` (`.htm` and so on). The build coll
 名前が`.html`で終わらないテンプレート（`.htm`など）。ビルドが`<script>`とCSSを集めるのは、`.html`ファイルからだけです
 
 A `load` registered as it is with `Page::at` when its template is not a whole HTML document
-テンプレートがHTML文書の全体ではないのに、そのまま`Page::at`に登録した`load`
+テンプレートが完全なHTML文書ではないのに、そのまま`Page::at`に登録した`load`
 
 `innerHTML` in Client Island JS
 Client IslandのJSの`innerHTML`
@@ -230,7 +233,7 @@ Mistakes that stop the Worker when it starts
 起動時にWorkerが止まる間違い
 
 These are mistakes in the manifest, which the Worker builds when it starts. Compiling the code does not run it, so `hermet check --full` does not find them. `hermet build`, and the builds of `hermet deploy` and `hermet dev`, start the Worker they have just built once, on your machine, and stop on them with `error [build.manifest]` and the manifest's message. No build record is written, so nothing is deployed. Only the Worker's Shared Renderer runs for this: no storage, no secrets and no network, and your middleware, Loads, forms and APIs are not called.
-マニフェストの間違いです。マニフェストは、Workerが起動するときに組み立てます。コンパイルしただけでは動かないので、`hermet check --full`では見つかりません。`hermet build`と、`hermet deploy`や`hermet dev`のビルドは、できたばかりのWorkerを手元で一度起動し、間違いがあれば`error [build.manifest]`とマニフェストのメッセージを出して止まります。ビルドの記録が書かれないので、何もデプロイされません。このとき動くのは、WorkerのShared Rendererだけです。ストレージもシークレットもネットワークも使わず、ミドルウェア、Load、フォーム、APIも呼び出されません。
+マニフェストの間違いです。マニフェストは、Workerが起動するときに組み立てます。コンパイルではこのコードは実行されないので、`hermet check --full`では見つかりません。`hermet build`と、`hermet deploy`や`hermet dev`のビルドは、できたばかりのWorkerをローカルで一度起動し、間違いがあれば`error [build.manifest]`とマニフェストのメッセージを出して止まります。ビルドの記録が書かれないので、何もデプロイされません。このとき動くのは、WorkerのShared Rendererだけです。ストレージもシークレットもネットワークも使わず、ミドルウェア、Load、フォーム、APIも呼び出されません。
 
 The same route shape declared twice (`/products/{id}` and `/products/{slug}`)
 同じ形のルートを2回宣言した（`/products/{id}`と`/products/{slug}`）
@@ -260,4 +263,4 @@ A Worker built and deployed in another way stops at its first request: the reque
 別の方法でビルドしてデプロイしたWorkerは、最初のリクエストで止まります。マニフェストを組み立てるリクエストが500を返し、理由がログに出ます。止まったマニフェストは残らないので、次のリクエストでもう一度組み立てます。
 
 To find out more, see `hermet check --format json` (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and `docs/verification.md` (verification records and edge-case rules).
-もっと調べるには、`hermet check --format json`（エラーコードと直し方）、READMEの「Local vs. production」の表（英語。手元と本番の違い）、`docs/verification.md`（英語。検証の記録と、特殊な場合の規則）をご覧ください。
+もっと調べるには、`hermet check --format json`（エラーコードと直し方）、READMEの「Local vs. production」の表（英語。ローカルと本番の違い）、`docs/verification.md`（英語。検証の記録と、特殊な場合の規則）をご覧ください。

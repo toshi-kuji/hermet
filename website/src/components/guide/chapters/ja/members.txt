@@ -1,11 +1,14 @@
 Login and members-only pages
 ログインと会員限定ページ
 
+Login and members-only pages
+ログインと会員限定ページ
+
 Sessions stored in KV, login and logout, pages for members only, different content per member type, and pages behind Cloudflare Access.
-KVに保存するセッション、ログインとログアウト、会員限定のページ、会員種別ごとに違う内容、Cloudflare Accessで守るページ。
+KVに保存するセッション、ログインとログアウト、会員限定のページ、会員の種類ごとに違う内容、Cloudflare Accessで守るページ。
 
 Hermet provides **sessions**, which keep a user logged in after you have verified who they are. Your site decides how to verify users and which member type to give each user. For verifying, Hermet has logging in with a code sent by email (below).
-Hermetには、本人確認のあとでユーザーのログインを保つ**セッション**があります。ユーザーの確認方法と、それぞれのユーザーに割り当てる会員種別は、サイトが決めます。確認の方法としては、メールで送るコードによるログイン（下で説明します）がHermetにあります。
+Hermetには、本人確認のあとでユーザーのログインを保つ**セッション**があります。ユーザーの確認方法と、それぞれのユーザーに割り当てる会員の種類は、サイトが決めます。確認の方法としては、メールで送るコードによるログイン（下で説明します）がHermetにあります。
 
 Turning on sessions
 セッションを有効にする
@@ -32,7 +35,7 @@ Do not put `only_for` on the login page itself. A guest could never reach it, so
 ログインページ自体には`only_for`を付けないでください。ゲストが決してたどり着けなくなるので、ページは500を返し、ログに理由が出ます。
 
 The member type is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions with `ctx.sessions().revoke_user(&User { id })`.
-会員種別は、ログインした時点のものを記録しています。ユーザーの会員種別が変わったときや契約が終わったときは、`ctx.sessions().revoke_user(&User { id })`で、そのユーザーのすべてのセッションを無効にしてください。
+会員の種類は、ログインした時点のものを記録しています。ユーザーの会員の種類が変わったときや契約が終わったときは、`ctx.sessions().revoke_user(&User { id })`で、そのユーザーのすべてのセッションを無効にしてください。
 
 When two revocations of one user overlap (an admin action and a webhook, say), KV can keep the older time, and a session issued between the two stays valid. The record of the user's revocations prevents that: a Durable Object of Hermet's, one per user, that keeps the latest time and alone writes it to KV. A site with WebSocket routes has it already. A site without them writes `.revocation_record(RevocationRecord::Enabled)` on the Worker in `cloudflare.rs` and `hermet::websocket_classes!(manifest::app());` in `src/lib.rs`. With the record, `Ok` says that KV holds this call's time or a later one, and an error (429 or 500) says to call again. The README has the rules ("Revocations that overlap, and the record that orders them").
 同じユーザーを無効にする処理が2つ重なると（管理者の操作とWebhookなど）、KVに古いほうの時刻が残り、その間に発行されたセッションが有効なままになることがあります。これを防ぐのが、ユーザーの無効化の記録です。ユーザーごとに1つあるHermetのDurable Objectで、いちばん新しい時刻を保持し、KVへの書き込みもこれだけが行います。WebSocketルートのあるサイトには、すでにあります。ないサイトでは、`cloudflare.rs`のWorkerに`.revocation_record(RevocationRecord::Enabled)`、`src/lib.rs`に`hermet::websocket_classes!(manifest::app());`と書きます。記録があるとき、`Ok`は、KVにこの呼び出しの時刻かそれより新しい時刻が入ったことを表し、エラー（429か500）は、もう一度呼び出す必要があることを表します。規則はREADMEの「Revocations that overlap, and the record that orders them」（英語）にあります。
@@ -41,10 +44,10 @@ A change in KV usually takes about 60 seconds to reach every data center (there 
 KVの変更がすべてのデータセンターに届くまで、ふつう約60秒かかります（上限は保証されていません）。確実に、すぐに強制ログアウトさせる必要がある用途では、これだけでは足りません。
 
 The cookie carries a MAC (message authentication code) made with the Worker's session key, and Hermet checks it before it reads anything. A cookie your site did not issue (a made-up ID, a changed value) is a guest's: it reads, writes and deletes nothing in KV, at a page, a logout and a WebSocket handshake. You do not set the key: `hermet deploy` makes it for a Worker that has none, and `hermet dev` keeps a local one of its own. [Deploy](/guide/deploy#the-session-key) says how to change it.
-Cookieには、Workerのセッションキーで作ったMAC（メッセージ認証コード）が付いていて、Hermetは、何かを読む前にこれを確認します。サイトが発行していないCookie（作り物のIDや、書き換えた値）は、ゲストとして扱います。ページでも、ログアウトでも、WebSocketのハンドシェイクでも、KVの読み取り、書き込み、削除は一切行いません。キーを自分で設定する必要はありません。キーがないWorkerには`hermet deploy`が作り、`hermet dev`は手元用のキーを自分で持ちます。変更のしかたは[デプロイ](/guide/deploy#the-session-key)の章にあります。
+Cookieには、Workerのセッションキーで作ったMAC（メッセージ認証コード）が付いていて、Hermetは、何かを読む前にこれを確認します。サイトが発行していないCookie（作り物のIDや、書き換えた値）は、ゲストとして扱います。ページでも、ログアウトでも、WebSocketのハンドシェイクでも、KVの読み取り、書き込み、削除は一切行いません。キーを自分で設定する必要はありません。キーがないWorkerには`hermet deploy`が作り、`hermet dev`はローカル用のキーを自分で持ちます。変更のしかたは[デプロイ](/guide/deploy#the-session-key)の章にあります。
 
 The cookie also carries the session's expiry, under the same MAC. Once it has passed, the cookie is a guest's before anything is read, and a logout with it answers at once and deletes the cookie. If you go back to a version before this one, the members who logged in since the upgrade log in again.
-Cookieには、同じMACで守られたセッションの有効期限も入っています。期限が過ぎたCookieは、何かを読む前にゲストとして扱います。そのCookieでのログアウトは、すぐに応答してCookieを消します。この版より前に戻すと、更新後にログインした会員は、もう一度ログインすることになります。
+Cookieには、同じMACで守られたセッションの有効期限も入っています。期限が過ぎたCookieは、何かを読む前にゲストとして扱います。そのCookieでのログアウトは、すぐに応答してCookieを消します。このバージョンより前に戻すと、更新後にログインした会員は、もう一度ログインすることになります。
 
 When you move a site from Hermet 0.11.0 or earlier, every member logs in once after the first deploy: the cookies of before have no MAC.
 Hermet 0.11.0以前からサイトを移すと、最初のデプロイのあと、すべての会員が一度ログインし直すことになります。以前のCookieにはMACがないからです。
@@ -62,7 +65,7 @@ Do not delete the cookie yourself in that branch. The session may still be accep
 この分岐で、自分でCookieを消さないでください。訪問者はログアウトしたと思っているのに、Cookieのコピーを使ったセッションがまだ有効で、WebSocketの接続も開いたままかもしれないからです。
 
 The handler logs the error: Hermet logs the reason of a 500 when it answers with it, and this one is handled.
-このハンドラーは、エラーをログに書きます。Hermetが500を返すときは理由をログに書きますが、このエラーはハンドラーが処理しているからです。
+このハンドラーは、エラーをログに書きます。Hermetが理由をログに書くのは、Hermetが500を返すときだけです。このエラーはハンドラーが処理するので、ハンドラーでログに書きます。
 
 An `Api::post` that a page's script calls can pass the error on with `?`. The script reads an answer that is not 200 as a logout that was not confirmed, and shows the same message. Such a status says nothing about whether the session is still accepted, and other refusals come with one too (a limit's 429, the Origin check's 403).
 ページのスクリプトが呼び出す`Api::post`なら、エラーを`?`でそのまま返してもかまいません。スクリプトは、200以外の応答を、ログアウトが確認できなかったものとして扱い、同じメッセージを表示します。そのステータスから、セッションがまだ有効かどうかはわかりません。ほかの理由の拒否でも、同じようなステータスが返ります（制限による429、Originの確認による403）。
@@ -74,7 +77,7 @@ Hermet has no login by password. What it provides is logging in with a one-time 
 Hermetに、パスワードによるログインはありません。あるのは、メールで送る1回限りのコードによるログインで、パスワードは保存しません。訪問者がメールアドレスを入力すると、サイトがそこに6桁のコードを送り、2つ目のフォームにコードを入力するとセッションが始まります。パスワードを使うサイトでは、フォームのハンドラーで自分で確認し、`sessions().start(…)`を呼び出します。
 
 Declare the flow in the manifest. It is a set of routes: you give the two pages, and Hermet adds the form behind each (`POST` to the page's own path) and runs it. You also write the email's text and the function that says who an address is.
-ログインの流れは、マニフェストで宣言します。これはルートのまとまりです。2つのページを渡すと、Hermetがそれぞれのフォームの処理（ページ自身のパスへの`POST`）を加えて動かします。メールの文面と、アドレスが誰のものかを返す関数も自分で書きます。
+ログインフローは、マニフェストで宣言します。これはルートのまとまりです。2つのページを渡すと、Hermetがそれぞれのフォームの処理（ページ自身のパスへの`POST`）を加えて動かします。メールの文面と、アドレスが誰のものかを返す関数も自分で書きます。
 
 **The first form** has the field `email`. For an address, Hermet stores a login request in D1, sends the code, and sends the browser to the second page. It does the same for every address, so the answer does not say whether an address is a member. What is not an address shows your page again (422).
 **1つ目のフォーム**には、`email`というフィールドがあります。アドレスが届くと、Hermetはログインの要求をD1に保存し、コードを送り、ブラウザを2つ目のページに移動させます。どのアドレスでも同じことをするので、応答から、そのアドレスが会員かどうかはわかりません。アドレスの形をしていないものには、ページをもう一度表示します（422）。
@@ -86,16 +89,16 @@ Declare the flow in the manifest. It is a set of routes: you give the two pages,
 **コードが使えるのは10分間で、1回だけです**（長さは`.minutes(n)`で変えられます）。
 
 **One request takes 5 answers.** The fifth wrong answer removes the code (`CodeRefused::Gone`). After 10 wrong answers for an address in a clock hour, a further wrong answer removes the code it was typed for.
-**1つの要求で受け付ける答えは5回までです。** 5回目も間違えると、コードは消えます（`CodeRefused::Gone`）。1つのアドレスで、時計の1時間のうちに10回間違えると、それ以降に間違えた答えは、入力された対象のコードを消します。
+**1回のログインの要求につき、コードを入力できるのは5回までです。** 5回目も間違えると、コードは消えます（`CodeRefused::Gone`）。1つのアドレスで、毎時0分からの1時間に10回間違えると、そのあとは間違えるたびに、対象のコードが消えます。
 
 With an entrance limit on the forms, add `.send_limits(20, 30)` to `EmailLogin` to allow 20 codes per address per UTC day and 30 valid requests for codes per source per clock hour. An IPv4 address or IPv6 /64 shares one source count. Ten wrong answers for an address pause new sends until the next clock hour. Codes already sent keep their usual checks. Someone who knows a member's address can use up its allowance. The member then has to wait for the next clock hour after too many wrong answers, or until 00:00 UTC after the daily limit, to request a new code.
-フォームの入り口に制限を付けたうえで、`EmailLogin`に`.send_limits(20, 30)`を加えると、1つのアドレスにUTCの1日あたり20通、1つの接続元に時計の1時間あたり30回の有効なコードの要求を許可できます。接続元は、IPv4ならアドレスごと、IPv6なら/64ごとに数えます。1つのアドレスで10回間違えると、次の1時間になるまで新しい送信が止まります。すでに送ったコードの確認方法は変わりません。会員のアドレスを知っている人は、その許可された回数を使い切ることができます。その場合、会員が新しいコードを要求できるのは、間違いが多すぎたときは次の1時間になってから、1日の上限に達したときは00:00 UTCを過ぎてからになります。
+フォームの入り口に制限を付けたうえで、`EmailLogin`に`.send_limits(20, 30)`を加えると、1つのアドレスにUTCの1日あたり20通、1つの接続元に、毎時0分からの1時間あたり、コードを求める有効なリクエストを30回まで許可できます。接続元は、IPv4ならアドレスごと、IPv6なら/64ごとに数えます。1つのアドレスで10回間違えると、次の1時間になるまで新しい送信が止まります。すでに送ったコードの確認方法は変わりません。会員のアドレスを知っている人は、その許可された回数を使い切ることができます。その場合、会員が新しいコードを要求できるのは、間違いが多すぎたときは次の1時間になってから、1日の上限に達したときは00:00 UTCを過ぎてからになります。
 
 **People sharing an IP share the client limit.** After 10 wrong answers from that IP in a clock hour, the browser shows only `Too Many Requests` (429 with `Retry-After`). Hermet counts each full IPv4 or IPv6 address separately. This uses no try. After waiting, ask for a new code if yours has expired.
-**同じIPを使う人は、接続元の上限も共有します。** 1つのIPから、時計の1時間のうちに10回間違えると、ブラウザには`Too Many Requests`とだけ表示されます（`Retry-After`付きの429）。Hermetは、IPv4もIPv6も、アドレスの全体ごとに数えます。これで答えの回数が減ることはありません。待ったあとでコードの期限が切れていたら、新しいコードを要求してください。
+**同じIPを使う人は、接続元の上限も共有します。** 1つのIPから、毎時0分からの1時間に10回間違えると、ブラウザには`Too Many Requests`とだけ表示されます（`Retry-After`付きの429）。Hermetは、IPv4もIPv6も、アドレスの全体ごとに数えます。これで答えの回数が減ることはありません。待ったあとでコードの期限が切れていたら、新しいコードを要求してください。
 
 **At most 5 codes go to one address in each hour.** The next request gets 429 with `Retry-After`. Someone who knows a member's address can use these up; the member then logs in in the next hour.
-**1つのアドレスに送るコードは、1時間に5通までです。** 次の要求には、`Retry-After`付きの429を返します。会員のアドレスを知っている人は、これを使い切ることができます。その場合、会員は次の1時間にログインします。
+**1つのアドレスに送るコードは、1時間に5通までです。** 次の要求には、`Retry-After`付きの429を返します。会員のアドレスを知っている人は、これを使い切ることができます。その場合、会員がログインできるのは、次の1時間になってからです。
 
 **The database does not hold the code.** It holds an HMAC of it under the Worker's secret, so the database alone cannot be used to log in.
 **データベースにコードは入っていません。** 入っているのは、Workerのシークレットを使ったコードのHMACなので、データベースだけではログインできません。
@@ -107,7 +110,7 @@ A hidden field `next` in the first form, with a same-site path, is where the vis
 1つ目のフォームに、同じサイトのパスを入れたhiddenのフィールド`next`があると、ログイン後の移動先は、`then`の代わりにそこになります。ログインページに送られたゲストは、クエリにそのパスを持っているので（`?next=`）、ページがそれをフィールドに入れます。`ask`に渡した関数は、入力された内容とその`next`（`Option<&LocalUrl>`）を受け取り、もう一度表示するページに両方を戻せます。サンプルの[`examples/login`](https://github.com/toshi-kuji/hermet/tree/main/examples/login)をご覧ください。
 
 **Both pages are needed, and a guest must be able to open them.** A flow without `ask` or without `code` does not compile. The two pages are not written again with `.page(…)`. A page with `only_for`, or a path with `{param}`, stops the manifest: every request answers 500 and the log says why. `.guest_redirect(…)` stays a line of its own: it says where a guest who opens a members-only page is sent.
-**2つのページはどちらも必要で、ゲストが開けなければなりません。** `ask`か`code`がないと、コンパイルできません。この2つのページは、`.page(…)`でもう一度書かないでください。`only_for`のあるページや、`{param}`のあるパスは、マニフェストを止めます。すべてのリクエストが500になり、ログに理由が出ます。`.guest_redirect(…)`は、別の行のままです。会員限定ページを開いたゲストをどこに送るかを書きます。
+**2つのページはどちらも必要で、ゲストが開けなければなりません。** `ask`か`code`がないと、コンパイルできません。この2つのページは、`.page(…)`でもう一度書かないでください。`only_for`のあるページや、`{param}`のあるパスがあると、マニフェストの組み立てが止まります。すべてのリクエストが500になり、ログに理由が出ます。`.guest_redirect(…)`は、これとは別に1行書きます。会員限定ページを開いたゲストをどこに送るかを書きます。
 
 Put a brake at the entrance (`.limit(…)`), so that a flood is cut before D1 and before the sender. See "Limiting requests" in the chapter on forms.
 入り口でリクエストを抑えてください（`.limit(…)`）。大量のリクエストを、D1とメールの送信に届く前に止めます。フォームの章の「リクエストを制限する」をご覧ください。
@@ -119,7 +122,7 @@ Four things to set up:
 **データベース。** 上の2つのテーブルとインデックスに加えて、正確な制限のためのテーブル（`hermet::LIMITS_TABLE_SQL`。「リクエストを制限する」にあります）を加えます。ログインのテーブルがすでにあり、`expires`にインデックスがない場合は、`CREATE INDEX`の文だけを新しいマイグレーションに書きます。適用済みのファイルは変えないでください。インデックスは、D1が期限切れの要求を探すのに役立ちます。
 
 **The secret**, a long random value: `hermet secret put LOGIN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is set, or while it is empty, both forms answer 500. Only Hermet reads it: `bindings().secret(…)` refuses its name in your code, as it does a webhook's signing secret.
-**シークレット。** 長いランダムな値です。最初のデプロイのあとで`hermet secret put LOGIN_KEY`を実行し、手元では`.dev.vars`に1行書きます。設定するまでと、空のときは、どちらのフォームも500を返します。これを読むのはHermetだけです。Webhookの署名用シークレットと同じように、自分のコードの`bindings().secret(…)`でこの名前を指定しても、拒否されます。
+**シークレット。** 長いランダムな値です。最初のデプロイのあとで`hermet secret put LOGIN_KEY`を実行し、ローカルでは`.dev.vars`に1行書きます。設定するまでと、空のときは、どちらのフォームも500を返します。これを読むのはHermetだけです。Webhookの署名用シークレットと同じように、自分のコードの`bindings().secret(…)`でこの名前を指定しても、拒否されます。
 
 **The email binding**, one that may send to any address: `bindings::send_email().allowed_sender_addresses([from])`, without `destination_address`.
 **メールのバインディング。** どのアドレスにも送れるもの、つまり`destination_address`のない`bindings::send_email().allowed_sender_addresses([from])`です。
@@ -128,34 +131,34 @@ Four things to set up:
 **定期実行。** 期限切れの要求を残さないためのものです。要求の行には、入力されたアドレスが入っています。1つ目のフォームは、次のコードが要求されたときに、期限切れの要求を消します。`hermet::scheduled`は、動くたびに消します（失敗するとログに書き、次の実行で消します）。サイトに、定期実行のエントリーポイントとcronトリガーを加えてください（`triggers::scheduled("7 * * * *")`なら1時間に1回）。なくてもログインは動きますが、消えるのは次のコードが要求されたときになります。エントリーポイントは、READMEの「Scheduled jobs and the purge queue」（英語）にあります。
 
 On a site in more than one language, the flow takes the visitor's language with `.with_locale::<Lang>()`: the pages shown again, the email and the pages it sends the browser to are then in the language of the form that was sent. See [A site in more than one language](/guide/languages#login).
-複数の言語があるサイトでは、`.with_locale::<Lang>()`で、ログインの流れに訪問者の言語を渡します。もう一度表示するページ、メール、ブラウザの移動先のページが、送信されたフォームの言語になります。[複数の言語でサイトを作る](/guide/languages#login)をご覧ください。
+複数の言語があるサイトでは、`.with_locale::<Lang>()`で、ログインフローに訪問者の言語を渡します。もう一度表示するページ、メール、ブラウザの移動先のページが、送信されたフォームの言語になります。[複数の言語でサイトを作る](/guide/languages#login)をご覧ください。
 
 __Pricing and limits__
 __料金と制限__
 
 Locally the flow costs nothing: `hermet dev` sends no email and keeps each one as a file, where you read the code. Deployed, a site whose members are the public needs the **Workers Paid plan**: sending to any address is Cloudflare's Email Sending, which is on that plan and in beta. On the free plan a Worker sends only to the account's verified destination addresses, which is not enough for members.
-手元では、費用はかかりません。`hermet dev`はメールを送らず、1通ずつファイルに保存するので、そこでコードを読みます。デプロイして一般の人を会員にするサイトでは、**Workers Paidプラン**が必要です。どのアドレスにも送れるのはCloudflareのEmail Sendingで、このプランで使えるベータ版の機能だからです。無料プランのWorkerが送れるのは、アカウントで確認済みの宛先だけなので、会員のログインには足りません。
+ローカルでは、費用はかかりません。`hermet dev`はメールを送らず、1通ずつファイルに保存するので、そこでコードを読みます。デプロイして一般の人を会員にするサイトでは、**Workers Paidプラン**が必要です。どのアドレスにも送れるのはCloudflareのEmail Sendingで、このプランで使えるベータ版の機能だからです。無料プランのWorkerが送れるのは、アカウントで確認済みの宛先だけなので、会員のログインには足りません。
 
 The sample [`examples/login`](https://github.com/toshi-kuji/hermet/tree/main/examples/login) is the whole flow.
-サンプルの[`examples/login`](https://github.com/toshi-kuji/hermet/tree/main/examples/login)に、ログインの流れの全体があります。
+サンプルの[`examples/login`](https://github.com/toshi-kuji/hermet/tree/main/examples/login)に、ログインフローの全体があります。
 
 Members-only pages
 会員限定ページ
 
 The Gate decides before it calls the Shared Renderer. People who are not logged in are sent to the login page (302), the path given to `.guest_redirect(…)`. Hermet adds the page they asked for to that URL, as `?next=` with its path and query (`/login?next=/members`), so the login can send them back. A site without `.guest_redirect(…)` answers 401 in place of the redirect. Users of the wrong member type get 403. If valid shared HTML is in the cache, it is reused among the members who may view the page.
-Gateが、Shared Rendererを呼び出す前に判断します。ログインしていない人は、`.guest_redirect(…)`で指定したログインページに送られます（302）。Hermetは、そのURLに、もとのページのパスとクエリを`?next=`として付けるので（`/login?next=/members`）、ログイン後に戻せます。`.guest_redirect(…)`のないサイトでは、リダイレクトの代わりに401を返します。会員種別が違うユーザーには403を返します。キャッシュに有効な共有HTMLがあれば、そのページを見てよい会員の間で再利用されます。
+Gateが、Shared Rendererを呼び出す前に判断します。ログインしていない人は、`.guest_redirect(…)`で指定したログインページに送られます（302）。Hermetは、そのURLに、もとのページのパスとクエリを`?next=`として付けるので（`/login?next=/members`）、ログイン後に戻せます。`.guest_redirect(…)`のないサイトでは、リダイレクトの代わりに401を返します。会員の種類が違うユーザーには403を返します。キャッシュに有効な共有HTMLがあれば、そのページを見てよい会員の間で再利用されます。
 
 Different content per member type (per_member)
-会員種別ごとに内容を変える（per_member）
+会員の種類ごとに内容を変える（per_member）
 
 The cache holds one entry per member type.
-キャッシュには、会員種別ごとに1つずつ入ります。
+キャッシュには、会員の種類ごとに1つずつ入ります。
 
 `per_member` can be used only together with `only_for`. Write `Page::at(…).only_for([…]).cache(…)` in that order.
 `per_member`は、`only_for`と一緒のときだけ使えます。`Page::at(…).only_for([…]).cache(…)`の順に書いてください。
 
 Only the member type name reaches the Shared Renderer, never who the user is. Write per-user content in Server Islands.
-Shared Rendererに届くのは会員種別の名前だけで、ユーザーが誰かは届きません。ユーザーごとの内容は、Server Islandに書いてください。
+Shared Rendererに届くのは会員の種類の名前だけで、ユーザーが誰かは届きません。ユーザーごとの内容は、Server Islandに書いてください。
 
 Hermet reads three KV keys for a session lookup. It skips the lookup if the session cookie is missing, has an invalid MAC or has expired. On the free plan, once reads exceed the daily limit, even correctly logged-in users cannot open members-only pages until the reset (00:00 UTC each day). On a paid plan, reads beyond the included amount are billed. These values can change, so check [Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/).
 Hermetは、セッションを調べるために、KVのキーを3つ読みます。セッションのCookieがないとき、MACが正しくないとき、有効期限が過ぎているときは、調べません。無料プランでは、読み取りが1日の上限を超えると、正しくログインしているユーザーも、リセット（毎日00:00 UTC）まで会員限定ページを開けません。有料プランでは、含まれる量を超えた読み取りに料金がかかります。これらの値は変わることがあるので、[Workers KVの料金](https://developers.cloudflare.com/kv/platform/pricing/)（英語）をご確認ください。
@@ -167,7 +170,7 @@ For pages that only your staff use, you may not want accounts of your own. [Clou
 スタッフだけが使うページのために、自分でアカウントを用意したくないこともあります。[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)（英語）を使うと、サイトの手前にログインを置けます。たとえば、会社のIDプロバイダーでログインできます。手順は2つあり、1つ目だけでも使えます。
 
 Closing the whole site
-サイト全体を閉じる
+サイト全体へのアクセスを制限する
 
 Protect the Worker in Cloudflare. In the dashboard, open **Workers & Pages**, your Worker, and the **Access** tab. Choose **Protect this Worker behind Access**, then **All traffic**. You write nothing in Hermet for this.
 CloudflareでWorkerを保護します。ダッシュボードで**Workers & Pages**からWorkerを開き、**Access**タブを開きます。**Protect this Worker behind Access**、**All traffic**の順に選びます。このためにHermetに書くものはありません。
@@ -182,7 +185,7 @@ CloudflareでWorkerを保護します。ダッシュボードで**Workers & Page
 **サイトにWebSocketルートがあるなら、試してください。** Cloudflareのドキュメントには、全体を保護したWorkerはWebSocket接続に対応していないとあります。2026年12月に、あるテスト用のサイトでは接続できましたが、あなたのサイトでも接続できること、これからもそうであることは、Hermetでは約束できません。
 
 Knowing who the person is
-その人が誰かを知る
+ログイン中の人を識別する
 
 To check the person on a page, a form or an API, name the Access application there with `cloudflare_access`.
 ページ、フォーム、APIで誰かを確認するには、そこに`cloudflare_access`でAccessアプリケーションを指定します。
@@ -191,10 +194,10 @@ To show the person on the page itself, read `ctx.identity()` in a Server Island:
 ページ自体にその人を表示するには、Server Islandで`ctx.identity()`を読みます。
 
 **An API or a form has it on its path**, and its handler reads the person with `ctx.identity()`: `email()`, and `subject()`, an ID that stays the same. To know the same person again, store `subject()`: an email address can change.
-**APIとフォームでは、パスに付けます。** ハンドラーは、`ctx.identity()`でその人を読みます。`email()`と、変わらないIDである`subject()`があります。同じ人だとあとでわかるようにするには、`subject()`を保存してください。メールアドレスは変わることがあります。
+**APIとフォームでは、パスに付けます。** ハンドラーでは、`ctx.identity()`でその人の情報を取得します。`email()`と、変わらないIDである`subject()`があります。同じ人だとあとでわかるようにするには、`subject()`を保存してください。メールアドレスは変わることがあります。
 
 **A page has it after its path.** Its HTML is cached and the same for everyone let in, so its Load is not told who asks. Get what is about the person from a Server Island or an API.
-**ページでは、パスのあとに付けます。** HTMLはキャッシュされ、通された全員に同じなので、誰がリクエストしたかはLoadに伝わりません。その人についての内容は、Server IslandかAPIから取得してください。
+**ページでは、パスのあとに付けます。** アクセスを許可された全員に同じHTMLをキャッシュから配信するので、Loadには、リクエストした人の情報が渡されません。その人についての内容は、Server IslandかAPIから取得してください。
 
 **In a Server Island, `ctx.identity()` is an `Option`**, because the same Island can be on a page without `cloudflare_access`. There it is `None`.
 **Server Islandでは、`ctx.identity()`は`Option`です。** 同じIslandが、`cloudflare_access`のないページにもありうるからです。そこでは`None`になります。
@@ -203,7 +206,7 @@ To show the person on the page itself, read `ctx.identity()` in a Server Island:
 **フォームのハンドラーは`context::AccessForm`を受け取ります。** 受け付けなかった入力でページをもう一度表示するとき、そのページのServer Islandも同じ人を受け取ります。
 
 **It is not your site's login.** A person of Access has no session and no member type, and `ctx.session()` does not compile in these handlers.
-**これは、サイトのログインではありません。** Accessの人には、セッションも会員種別もありません。これらのハンドラーで`ctx.session()`を使うと、コンパイルできません。
+**これは、サイトのログインではありません。** Accessの人には、セッションも会員の種類もありません。これらのハンドラーで`ctx.session()`を使うと、コンパイルできません。
 
 **The application must exist in Cloudflare and cover the URL.** Access then shows its login. If a request arrives without a token of that application, Hermet answers 403.
 **アプリケーションがCloudflareにあり、そのURLを対象にしている必要があります。** ログイン画面はAccessが表示します。そのアプリケーションのトークンがないリクエストが届くと、Hermetは403を返します。
@@ -227,7 +230,7 @@ On hermet dev
 hermet devでは
 
 There is no Access on your machine, so these pages, forms and APIs answer 403. To open them as someone, give an email address:
-手元にはAccessがないので、これらのページ、フォーム、APIは403を返します。誰かとして開くには、メールアドレスを指定します。
+ローカルにはAccessがないので、これらのページ、フォーム、APIは403を返します。誰かとして開くには、メールアドレスを指定します。
 
 Every request is then from that person. `hermet dev` signs the token with a key that exists only while it runs, and the Worker checks it in the same way as in production. Nothing of this is deployed. Your Access policies are not looked at, so test those on Cloudflare.
 すると、すべてのリクエストがその人からのものになります。`hermet dev`は、動いている間だけ存在する鍵でトークンに署名し、Workerは本番と同じ方法で確認します。これらがデプロイされることはありません。Accessのポリシーは見ないので、ポリシーはCloudflareで試してください。
@@ -236,7 +239,7 @@ If your site names applications of **more than one team**, the person comes from
 **複数のチーム**のアプリケーションを指定しているサイトでは、その人は、そのうちの1つのチームの人になります。`src/manifest.rs`で最初に`cloudflare_access`を付けたページ、フォーム、APIのチームです。ほかのチームのページ、フォーム、APIは、`hermet dev`では403を返します。起動時に、そのチームの名前が表示されます。
 
 // member types
-// 会員種別
+// 会員の種類
 
 // sessions are stored in KV (SESSIONS)
 // セッションはKV（SESSIONS）に保存する
@@ -245,7 +248,7 @@ If your site names applications of **more than one team**, the person comes from
 // ログインが必要なときの移動先
 
 // Login: after you verify the user, choose the member type and start a session
-// ログイン: ユーザーを確認したあと、会員種別を選んでセッションを始める
+// ログイン: ユーザーを確認したあと、会員の種類を選んでセッションを始める
 
 // Logout
 // ログアウト
@@ -290,7 +293,7 @@ If your site names applications of **more than one team**, the person comes from
 // コードを送るメール
 
 // Who an address is. Called once the code sent to the address was typed
-// アドレスが誰のものか。アドレスに送ったコードが入力されたあとに、1回呼び出される
+// アドレスが誰のものか。アドレスに送ったコードが入力されてから呼び出される
 
 // your own table: find the member, or make one
 // 自分のテーブルで会員を探すか、新しく作る
@@ -302,7 +305,7 @@ If your site names applications of **more than one team**, the person comes from
 // CodeRefused::Wrong: もう一度入力してもらう。CodeRefused::Gone: 新しいコードを求めてもらう
 
 // offers.html is a whole HTML document
-// offers.htmlはHTMLの文書全体
+// offers.htmlは完全なHTML文書
 
 // The part before .cloudflareaccess.com, and the application's AUD tag
 // .cloudflareaccess.comの前の部分と、アプリケーションのAUDタグ

@@ -1,6 +1,9 @@
 Styles (CSS)
 スタイル（CSS）
 
+Styles (CSS)
+スタイル（CSS）
+
 The CSS written in a component or a page is scoped to that file; site-wide CSS goes in `global.css`. Where CSS goes, what scoped means, which rule wins (the layers), styling a state with an attribute, what a file's CSS can have, and what the build stops.
 コンポーネントやページに書いたCSSは、そのファイルだけに効きます。サイト全体のCSSは`global.css`に書きます。CSSの置き場所、効く範囲の意味、どの規則が優先されるか（レイヤー）、属性を使った状態のスタイル、ファイルのCSSに書けるもの、ビルドが止めるもの。
 
@@ -128,13 +131,13 @@ Inside one layer, CSS works as usual: the more specific selector wins, and then 
 同じレイヤーの中では、ふつうのCSSと同じです。詳細度の高いセレクターが優先され、同じなら後ろの規則が優先されます。
 
 `!important` is allowed only in `global.css`. With layers, `!important` turns the order around: an `!important` rule in `global.css` wins over every component and page. Use it for what must hold everywhere, such as a rule for `[hidden]`.
-`!important`を書けるのは`global.css`だけです。レイヤーがあると、`!important`では順番が逆になります。`global.css`の`!important`の規則は、すべてのコンポーネントとページより優先されます。`[hidden]`の規則のように、どこでも成り立たなければならないものに使ってください。
+`!important`を書けるのは`global.css`だけです。レイヤーがあると、`!important`では順番が逆になります。`global.css`の`!important`の規則は、すべてのコンポーネントとページより優先されます。`[hidden]`の規則のように、どこでも必ず効かなければならない規則に使ってください。
 
 A state or a kind: use an attribute
 状態や種類には属性を使う
 
 For a state (open, selected) or a kind (new, sold out), put an attribute on the element and select on it.
-状態（開いている、選択中）や種類（新着、売り切れ）は、要素に属性を付け、その属性で選びます。
+状態（開いている、選択中）や種類（新着、売り切れ）は、要素に属性を付け、その属性をセレクターに書きます。
 
 JavaScript adds and removes the attribute: `menu.toggleAttribute("data-open")`.
 属性は、JavaScriptで付け外しします: `menu.toggleAttribute("data-open")`。
@@ -245,7 +248,7 @@ Any other element in the condition is refused (`main .card`, `:where(main) .card
 条件に、ほかの要素は書けません（`main .card`、`:where(main) .card`）。ページの中の要素については、ファイルのCSSは自分のクラスから始めます。条件に擬似クラスを付けることもできません（`html:hover`）。
 
 In a file that is a whole document, such as the layout, a class that the file puts on its own `<html>` or `<body>` is the file's own class: with `<html class="shell">`, `html.shell .card` starts from a local class, and `shell` is renamed like any other.
-レイアウトのように文書全体のファイルでは、そのファイルが`<html>`や`<body>`に付けたクラスは、ファイル自身のクラスです。`<html class="shell">`があれば、`html.shell .card`はローカルクラスで始まる規則になり、`shell`の名前も、ほかのクラスと同じように変わります。
+レイアウトのように完全なHTML文書のファイルでは、そのファイルが`<html>`や`<body>`に付けたクラスは、ファイル自身のクラスです。`<html class="shell">`があれば、`html.shell .card`はローカルクラスで始まる規則になり、`shell`の名前も、ほかのクラスと同じように変わります。
 
 A pseudo-class or pseudo-element that the build does not know stops the build, so a typo (`:hovr`) is found. A browser would drop the whole rule without a word.
 ビルドが知らない擬似クラスや擬似要素があるとビルドが止まるので、綴りの間違い（`:hovr`）が見つかります。ブラウザなら、何も言わずに規則全体を捨てるところです。
@@ -308,7 +311,7 @@ Other settings and cases
 そのほかの設定と場合
 
 **The stylesheet as one file, or split per template.** By default the stylesheet is a `<style>` in every page. On a site with many pages generated at build time, write `css = "external"` under `[package.metadata.hermet]` in `Cargo.toml`: the stylesheet becomes one file, `/assets/site.<hash>.css`, and every page links to it. For sites with large per-page or per-component CSS, opt-in `css = "split"` keeps `global.css` and all `@keyframes` in `/assets/site.<hash>.css` and splits each template's scoped rules into its own file linked only on pages that use its classes (trading extra render-blocking requests and cross-page fetches for smaller per-page CSS). See [Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css) in the README.
-**スタイルシートを1つのファイルにする、またはテンプレートごとに分ける。** 既定では、スタイルシートは、すべてのページに`<style>`として入ります。ビルド時に生成するページが多いサイトでは、`Cargo.toml`の`[package.metadata.hermet]`の下に`css = "external"`と書くと、スタイルシートは`/assets/site.<hash>.css`という1つのファイルになり、すべてのページがそれにリンクします。ページごと、コンポーネントごとのCSSが大きいサイトでは、`css = "split"`を選べます。`global.css`とすべての`@keyframes`は`/assets/site.<hash>.css`に入り、各テンプレートの規則は別々のファイルになって、そのクラスを使うページだけがリンクします（ページごとのCSSが小さくなる代わりに、描画を待たせるリクエストと、ページを移ったときの取得が増えます）。READMEの[Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css)（英語）をご覧ください。
+**スタイルシートを1つのファイルにする、またはテンプレートごとに分ける。** 既定では、スタイルシートは、すべてのページに`<style>`として入ります。ビルド時に生成するページが多いサイトでは、`Cargo.toml`の`[package.metadata.hermet]`の下に`css = "external"`と書くと、スタイルシートは`/assets/site.<hash>.css`という1つのファイルになり、すべてのページがそれにリンクします。ページごと、コンポーネントごとのCSSが大きいサイトでは、`css = "split"`を選べます。`global.css`とすべての`@keyframes`は`/assets/site.<hash>.css`に入り、各テンプレートの規則は別々のファイルになって、そのクラスを使うページだけがリンクします（ページごとのCSSが小さくなる代わりに、レンダリングをブロックするリクエストと、ページを移ったときの取得が増えます）。READMEの[Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css)（英語）をご覧ください。
 
 **Fonts.** `@font-face` goes in `global.css`, and the font files in `static/`. See [Static files](/guide/static).
 **フォント。** `@font-face`は`global.css`に、フォントのファイルは`static/`に置きます。[静的ファイル](/guide/static)をご覧ください。

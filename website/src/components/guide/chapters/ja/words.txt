@@ -1,6 +1,9 @@
 Glossary
 用語集
 
+Glossary
+用語集
+
 The words the guide uses, each with a short definition.
 このガイドで使う用語と、短い説明。
 
@@ -62,7 +65,7 @@ Load
 Load
 
 A function that prepares the data for a page. It receives values from the URL path. Depending on the kind of page, it can also use shared data and the member type.
-ページのデータを用意する関数です。URLのパスの値を受け取ります。ページの種類によっては、共有のデータと会員種別も使えます。
+ページのデータを用意する関数です。URLのパスの値を受け取ります。ページの種類によっては、共有のデータと会員の種類も使えます。
 
 Shared
 Shared
@@ -140,7 +143,7 @@ D1 / KV / R2
 D1 / KV / R2
 
 Cloudflare's storage services. D1 is for data you work with in SQL. KV is for pairs of a name and a value. R2 is for storing files.
-Cloudflareのストレージサービスです。D1はSQLで扱うデータ、KVは名前と値の組、R2はファイルの保存に使います。
+Cloudflareのストレージサービスです。D1はSQLで扱うデータ、KVはキーと値の組、R2はファイルの保存に使います。
 
 Binding
 バインディング
@@ -158,13 +161,13 @@ Wrangler
 Wrangler
 
 Cloudflare's official command-line tool. You can create a Hermet site, check it locally and deploy it without Wrangler. You need it, together with Node.js, only when you want to run the site locally with `wrangler dev`.
-Cloudflare公式のコマンドラインツールです。Hermetのサイトの作成、手元での確認、デプロイは、Wranglerなしでできます。`wrangler dev`で手元のサイトを動かしたいときだけ、Node.jsと一緒に必要になります。
+Cloudflare公式のコマンドラインツールです。Hermetのサイトの作成、ローカルでの確認、デプロイは、Wranglerなしでできます。`wrangler dev`でローカルのサイトを動かしたいときだけ、Node.jsと一緒に必要になります。
 
 workerd
 workerd
 
 The runtime that Cloudflare runs Workers on. It is one executable, and `hermet dev` runs your Worker locally with it alone.
-CloudflareがWorkersを動かしているランタイムです。1つの実行ファイルになっていて、`hermet dev`は、これだけを使ってWorkerを手元で動かします。
+CloudflareがWorkersを動かしているランタイムです。1つの実行ファイルになっていて、`hermet dev`は、これだけを使ってWorkerをローカルで動かします。
 
 worker-build
 worker-build
@@ -176,7 +179,7 @@ hermet CLI
 hermet CLI
 
 The `hermet` command that you use in a terminal. With `new`, `check`, `check-public`, `build`, `dev`, `deploy`, `secret put`, `session-key` and `d1 migrate`, it covers everything from creating a site to checking it locally, deploying it and preparing D1 tables.
-ターミナルで使う`hermet`コマンドです。`new`、`check`、`check-public`、`build`、`dev`、`deploy`、`secret put`、`session-key`、`d1 migrate`があり、サイトの作成から、手元での確認、デプロイ、D1のテーブルの準備までできます。
+ターミナルで使う`hermet`コマンドです。`new`、`check`、`check-public`、`build`、`dev`、`deploy`、`secret put`、`session-key`、`d1 migrate`があり、サイトの作成から、ローカルでの確認、デプロイ、D1のテーブルの準備までできます。
 
 cloudflare.rs
 cloudflare.rs
