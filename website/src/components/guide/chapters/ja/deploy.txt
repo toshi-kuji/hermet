@@ -292,8 +292,8 @@ Search engines want two things from a public site: each page says which address 
 Every page then has `<link rel="canonical" href="https://example.com/<path>">` at the end of its `<head>`. The URL has no query string, because a page does not receive the query.
 すると、すべてのページの`<head>`の最後に、`<link rel="canonical" href="https://example.com/<path>">`が入ります。ページはクエリを受け取らないので、URLにクエリ文字列は付きません。
 
-On a site with [languages](/guide/languages), a generated page that is written in more than one language also names each of them, with `<link rel="alternate" hreflang="ja" href="…">`. See [Links between languages for search engines](/guide/languages#hreflang).
-[言語](/guide/languages)のあるサイトでは、複数の言語で書き出したページに、`<link rel="alternate" hreflang="ja" href="…">`で、それぞれの言語のURLも入ります。[検索エンジンのための、言語間のリンク](/guide/languages#hreflang)をご覧ください。
+On a site with [languages](/guide/languages), a page in more than one language also names each of them, with `<link rel="alternate" hreflang="ja" href="…">`: a generated page on its own, and a page rendered on request when its `load` says its languages. See [Links between languages for search engines](/guide/languages#hreflang).
+[言語](/guide/languages)のあるサイトでは、複数の言語があるページに、`<link rel="alternate" hreflang="ja" href="…">`で、それぞれの言語のURLも入ります。生成したページには自動で入り、リクエスト時に描画するページには、`load`で言語を伝えると入ります。[検索エンジンのための、言語間のリンク](/guide/languages#hreflang)をご覧ください。
 
 Static generation writes `sitemap.xml` with the URL of every generated page. It comes from the same URLs as the pages (`.prerender()`, `.prerender_each(paths)`), so the two cannot differ.
 プリレンダリングは、生成したすべてのページのURLを並べた`sitemap.xml`を書き出します。ページと同じURL（`.prerender()`、`.prerender_each(paths)`）から作るので、2つが食い違うことはありません。

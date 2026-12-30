@@ -106,8 +106,8 @@ The language in a page
 A `load` that reads the language takes the site's type. Links to other pages are made with `Lang::url`, from a path without a language.
 言語を読む`load`は、サイトの型を受け取ります。ほかのページへのリンクは、言語の付かないパスから`Lang::url`で作ります。
 
-`Lang::path("/articles")` checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (`/ja/../about`). `Lang::urls(&path)` gives the URL in each language. Hermet writes the `hreflang` links of [generated pages](#hreflang) itself.
-`Lang::path("/articles")`は、パスを一度だけ確認します。言語の接頭辞で始まるパスや、ブラウザが別のパスとして読むもの（`/ja/../about`）は受け付けません。`Lang::urls(&path)`は、各言語のURLを返します。[生成したページ](#hreflang)の`hreflang`のリンクは、Hermetが書きます。
+`Lang::path("/articles")` checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (`/ja/../about`). `Lang::urls(&path)` gives the URL in each language. Hermet writes the [`hreflang` links](#hreflang) itself.
+`Lang::path("/articles")`は、パスを一度だけ確認します。言語の接頭辞で始まるパスや、ブラウザが別のパスとして読むもの（`/ja/../about`）は受け付けません。`Lang::urls(&path)`は、各言語のURLを返します。[`hreflang`のリンク](#hreflang)は、Hermetが書きます。
 
 Each copy of a page is cached apart: `/ja/articles/1` and `/en/articles/1` are two entries.
 ページは、言語ごとに別々にキャッシュされます。`/ja/articles/1`と`/en/articles/1`は、2つの項目です。
@@ -259,8 +259,26 @@ Markdownのフォルダのページにも、このリンクが入ります。
 If the page's `<head>` already has a `<link rel="alternate" hreflang="…">`, Hermet adds none.
 ページの`<head>`に、すでに`<link rel="alternate" hreflang="…">`があると、Hermetは何も加えません。
 
-A page the Worker renders on request has none, because Hermet does not know at build time which languages it has.
-リクエスト時にWorkerが描画するページには入りません。どの言語があるのか、ビルドの時点ではわからないからです。
+A page the Worker renders on request has the same links when its `load` says which languages the page is available in. Hermet cannot know them, so read them from your own data, and give the page's own language too.
+リクエスト時にWorkerが描画するページにも、そのページがどの言語で読めるかを`load`で伝えると、同じリンクが入ります。Hermetには言語がわからないので、サイトのデータから読み取り、ページ自身の言語も含めて渡してください。
+
+// your own query
+// サイト側で書くクエリ
+
+A page in one language has no links, and neither has a page that does not call it. The order of the list does not matter. When it is called twice, the last call wins.
+言語が1つだけのページと、これを呼ばないページには、リンクが入りません。リストの順番は結果に影響しません。2回呼ぶと、最後の呼び出しが有効になります。
+
+An empty list, a language given twice, a list without the page's own language, and a language left out by `.only_in(…)` write no links. The page is served as usual, and the log says why.
+空のリスト、同じ言語の重複、ページ自身の言語がないリスト、`.only_in(…)`で外した言語があるリストでは、リンクを書きません。ページはいつもどおり返り、理由がログに出ます。
+
+A page such as `/ja/ja` of the route `/{slug}` gets no links and a warning too: `/ja` is the Japanese top page, not this page in English.
+ルート`/{slug}`の`/ja/ja`のようなページにも、リンクは入らず、警告が出ます。`/ja`は日本語のトップページで、このページの英語版ではないからです。
+
+The URLs may differ only in the language's prefix, as `/articles/apple` and `/ja/articles/apple` do. If the Japanese page is at `/ja/articles/ringo`, a list of languages cannot say that the two belong together. Write the links in the template of such a page, with absolute URLs.
+使えるのは、`/articles/apple`と`/ja/articles/apple`のように、URLの違いが言語の接頭辞だけのときです。日本語のページが`/ja/articles/ringo`にあると、言語のリストでは、2つが同じページの各言語版だと伝えられません。そのようなページでは、テンプレートに絶対URLでリンクを書いてください。
+
+The links are in the cached HTML of each language. Hermet does not purge them for you. When you add or remove a translation, purge the page in every language with [`Lang::purges`](#cache-and-purges), or the cached copies keep their old links until their TTL ends.
+リンクは、言語ごとのキャッシュされたHTMLに入っています。Hermetが自動でパージすることはありません。翻訳を加えたり消したりしたときは、[`Lang::purges`](#cache-and-purges)で、そのページをすべての言語でパージしてください。パージしないと、TTLが切れるまで、キャッシュに古いリンクが残ります。
 
 A folder of Markdown in languages
 言語ごとのMarkdownのフォルダ
