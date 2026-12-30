@@ -189,7 +189,12 @@ class LoopbackServer(socketserver.TCPServer):
     allow_reuse_address = True
 
 pub = LoopbackServer(("127.0.0.1", http_port), PublicHandler)
-adm = LoopbackServer(("127.0.0.1", admin_port), AdminHandler)
+# The admin socket is given open, on the port of the configuration (hermet dev never releases that port)
+adm = LoopbackServer(("127.0.0.1", admin_port), AdminHandler, bind_and_activate=False)
+adm.socket.close()
+adm.socket = socket.socket(fileno=int([a for a in sys.argv if a.startswith("--socket-fd=admin=")][0].split("=")[2]))
+if adm.socket.getsockname() != ("127.0.0.1", admin_port):
+    sys.exit("the admin socket is not on the port of the configuration")
 # As workerd says it, with the port it was given when the configuration has 0
 print(f"Listening on http://127.0.0.1:{pub.server_address[1]}\nListening on https://127.0.0.1:{admin_port}", file=sys.stderr, flush=True)
 threading.Thread(target=pub.serve_forever, daemon=True).start()

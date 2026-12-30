@@ -610,8 +610,8 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
 
 /// Starts workerd in `folder`. On Linux it is told to stop when this process ends (so that stopping `hermet dev` in any
 /// way does not leave a server holding the port).
-/// Its output goes to `log`, when there is one.
-fn start(bin: &Path, folder: &Path, log: Option<&Path>) -> Result<Child, String> {
+/// `admin` is its admin socket. Its output goes to `log`, when there is one.
+fn start(bin: &Path, folder: &Path, admin: TcpListener, log: Option<&Path>) -> Result<Child, String> {
     let mut command = credentials::command(bin);
     command.args(["serve", "config.capnp"]).current_dir(folder);
     if let Some(log) = log {
@@ -624,7 +624,7 @@ fn start(bin: &Path, folder: &Path, log: Option<&Path>) -> Result<Child, String>
         command.stdout(out).stderr(err);
     }
     stop_with_parent(&mut command);
-    let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
+    let child = workerd::spawn_with_socket(&mut command, "admin", admin).map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
     #[cfg(unix)]
     stop_with_this_process(child.id());
     Ok(child)
@@ -1570,9 +1570,11 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("Failed: port {port} on 127.0.0.1 is in use (another hermet dev?). Stop what holds it or pass --port. {STOPPED}");
         return Ok(Launched::No);
     }
-    let admin_port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("cannot find a free local port ({e})"))?.port();
 
     admin::check_previous(&folder.join(ADMIN_FILE))?;
+    // Kept open until workerd has it: a port released in between could go to another process. Opened after the check above,
+    // which takes a listener on the port the previous run left for that run
+    let (admin_listener, admin_port) = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr().map(|a| (l, a.port()))).map_err(|e| format!("cannot open a local port ({e})"))?;
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }
@@ -1650,7 +1652,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     let (startup_files, admin, admin_text) = admin::StartupFiles::prepare(&folder, admin_port, &plan.token)?;
     let log = site.to_log.then(|| folder.join(exec::LOG_FILE));
-    let mut child = start(&bin, &folder, log.as_deref())?;
+    let mut child = start(&bin, &folder, admin_listener, log.as_deref())?;
     let stop = |child: &mut Child, why: String| {
         // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
         forget_child();

@@ -120,7 +120,7 @@ conn.close()
     write_executable(
         &fake_workerd,
         r#"#!/usr/bin/env python3
-import http.server, os, re, ssl, signal, socketserver, sys
+import http.server, os, re, ssl, signal, socket, socketserver, sys
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("workerd 2026-12-07")
@@ -162,7 +162,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class LoopbackServer(socketserver.TCPServer):
     allow_reuse_address = True
 
-adm = LoopbackServer(("127.0.0.1", port), Handler)
+# The admin socket is given open
+adm = LoopbackServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+adm.socket.close()
+adm.socket = socket.socket(fileno=int([a for a in sys.argv if a.startswith("--socket-fd=admin=")][0].split("=")[2]))
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("admin-cert.pem", "admin-key.pem")
 adm.socket = tls.wrap_socket(adm.socket, server_side=True)
