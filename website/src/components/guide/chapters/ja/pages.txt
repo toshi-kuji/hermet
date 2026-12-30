@@ -283,8 +283,8 @@ The same, for a page that a deploy should not make again when the deploy did not
 A page whose shared HTML is made again on every request.
 リクエストのたびに共有HTMLを作り直すページ。
 
-A deploy starts from an empty cache. A new version of the Worker does not reuse the HTML that the version before cached, and this is true for every setting in the table except a page that chose `.keep_across_deploys(version)`. So a page with `Cache::Ttl` is also made again at its first request after a deploy, even if its time has not passed, and a change to a template shows at once.
-デプロイすると、キャッシュは空の状態から始まります。新しいバージョンのWorkerは、前のバージョンがキャッシュしたHTMLを再利用しません。`.keep_across_deploys(version)`を選んだページを除いて、表のどの設定でも同じです。そのため、`Cache::Ttl`のページも、時間が過ぎていなくても、デプロイ後の最初のリクエストで作り直されます。テンプレートの変更はすぐに反映されます。
+A deploy starts from an empty cache. A new version of the Worker does not reuse the HTML that the version before cached, and this is true for every setting in the table except a page that chose `.keep_across_deploys(version)`. So a page with `Cache::Ttl` is also made again at its first request after a deploy, even if its time has not passed, and a change to a template shows at once. For a short time while a deploy spreads through Cloudflare, some pages may be made without the cache.
+デプロイすると、キャッシュは空の状態から始まります。新しいバージョンのWorkerは、前のバージョンがキャッシュしたHTMLを再利用しません。`.keep_across_deploys(version)`を選んだページを除いて、表のどの設定でも同じです。そのため、`Cache::Ttl`のページも、時間が過ぎていなくても、デプロイ後の最初のリクエストで作り直されます。テンプレートの変更はすぐに反映されます。デプロイがCloudflare全体に行き渡るまでの短い間は、キャッシュを使わずに作られるページもあります。
 
 Even with `.until_deploy()`, the HTML is made in each data center when the first request arrives there. So that every data center has the same content, made from the data at deploy time, a page that uses `Shared` to read data that can change after the deploy cannot use this setting.
 `.until_deploy()`でも、HTMLは、各データセンターに最初のリクエストが届いたときに作られます。どのデータセンターでも、デプロイ時点のデータから作った同じ内容になるように、デプロイ後に変わりうるデータを`Shared`で読むページでは、この設定を使えません。
