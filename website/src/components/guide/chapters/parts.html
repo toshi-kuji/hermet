@@ -79,7 +79,7 @@
 <li>The first two and the last only fill values. They differ in who uses them, and that decides where the files go.</li>
 <li>One file can be two kinds. A Server Island whose file also has a <code>&lt;script&gt;</code> is a Client Island too: the cart count of the shop sample (<code>components/cart.html</code>) is per user and runs in the browser.</li>
 <li>A Server Island's function usually returns a plain component, or a part of its own, rendered with <code>Markup::of</code>.</li>
-</ul><h2 id="tree">In one site</h2><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+</ul><h2 id="tree">In one site</h2><x-code class="doc-code doc-diagram"><pre class="highlight" data-lang="text"><code class="language-text">src/
   pages/
     mod.rs                   ← names the pages: pub mod article;
     article.rs               ← a page: its type, its Load, the types of its parts

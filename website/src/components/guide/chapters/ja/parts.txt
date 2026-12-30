@@ -1,0 +1,230 @@
+Kinds of parts
+パーツの種類
+
+The kinds of parts, side by side
+パーツの種類を比べる
+
+One table of the parts a site is made of (a part of one page, a plain component, a Server Island, a Client Island): what each is for, how it gets into the page, where its HTML and its type go, and whether it may have a `<script>`; which one to write, and why a part that only fills values has no `.rs` of its own.
+サイトを作るパーツ（1つのページの一部、ふつうのコンポーネント、Server Island、Client Island）を1つの表で比べます。用途、ページへの入れ方、HTMLと型の置き場所、`<script>`を書けるかどうか。どれを書くかの選び方と、値を入れるだけのパーツに専用の`.rs`がない理由。
+
+The HTML of a site is made of parts, and the chapters before this one each taught one kind: a part of one page, a plain component, a Server Island and a Client Island. This chapter puts them side by side, so that you can see what differs and choose one.
+サイトのHTMLはパーツでできていて、ここまでの章で1種類ずつ見てきました。1つのページのパーツ、ふつうのコンポーネント、Server Island、Client Islandです。この章では、違いを見て選べるように、並べて比べます。
+
+The kinds
+種類
+
+Kinds of HTML parts
+HTMLのパーツの種類
+
+Kind
+種類
+
+What it is for
+用途
+
+How it gets into the page
+ページへの入れ方
+
+[A part of one page](/guide/pages#small-parts)
+[1つのページのパーツ](/guide/pages#small-parts)
+
+A row or a message that only one page shows
+1つのページだけで表示する行やメッセージ
+
+`Markup::of` or `Markup::each` in the page's Load
+ページのLoadで、`Markup::of`か`Markup::each`
+
+[A plain component](/guide/components)
+[ふつうのコンポーネント](/guide/components)
+
+A badge or a card that several pages or components show
+複数のページやコンポーネントで表示するバッジやカード
+
+`Markup::of` or `Markup::each` in whatever uses it
+使う側で、`Markup::of`か`Markup::each`
+
+[A Server Island](/guide/server)
+[Server Island](/guide/server)
+
+Content per user: a cart, a logged-in name
+ユーザーごとの内容。カート、ログイン中の名前など
+
+A placeholder (`data-island`) in the template of a page or a layout, wired in `islands { … }`
+ページかレイアウトのテンプレートにプレースホルダー（`data-island`）を置き、`islands { … }`で結び付ける
+
+[A Client Island](/guide/client)
+[Client Island](/guide/client)
+
+Behavior in the browser: a button that changes a quantity
+ブラウザでの動作。数量を変えるボタンなど
+
+`Markup::of` in whatever uses it; it is not registered anywhere
+使う側で`Markup::of`。どこにも登録しない
+
+[A part of one component](/guide/server#files)
+[1つのコンポーネントのパーツ](/guide/server#files)
+
+A row or a message that only one component shows
+1つのコンポーネントだけで表示する行やメッセージ
+
+`Markup::of` or `Markup::each` in that component's code
+そのコンポーネントのコードで、`Markup::of`か`Markup::each`
+
+Where the files go
+ファイルの置き場所
+
+**A part's type goes in the `.rs` of its owner. Only a shared part, which has no single owner, goes in `mod.rs`.**
+**パーツの型は、持ち主の`.rs`に書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。**
+
+The same five kinds, by their files. The build does not check where a type is written: these are the places that Hermet recommends ([the reason](#why) is below).
+同じ5種類を、ファイルで見た表です。型をどこに書いたかは、ビルドでは確認しません。Hermetがすすめる場所を載せています（[理由](#why)は下にあります）。
+
+File locations by part kind
+パーツの種類ごとのファイルの場所
+
+Its HTML
+HTML
+
+Its type and `hermet::template!`
+型と`hermet::template!`
+
+Its type and hermet::template!
+型とhermet::template!
+
+The page's `.rs`
+ページの`.rs`
+
+<script>
+<script>
+
+Not allowed
+書けない
+
+Directly in `src/components/`
+`src/components/`の直下
+
+None
+なし
+
+A `.rs` of its own, beside the HTML, with its `render` function
+HTMLの隣の専用の`.rs`。`render`関数もここに書く
+
+At most one
+1つまで
+
+One
+1つ
+
+That component's `.rs`
+そのコンポーネントの`.rs`
+
+The first two and the last only fill values. They differ in who uses them, and that decides where the files go.
+最初の2つと最後の1つは、値を入れるだけです。違いは誰が使うかで、それによってファイルの置き場所が決まります。
+
+One file can be two kinds. A Server Island whose file also has a `<script>` is a Client Island too: the cart count of the shop sample (`components/cart.html`) is per user and runs in the browser.
+1つのファイルが、2つの種類を兼ねることもあります。`<script>`もあるServer Islandは、Client Islandでもあります。ショップのサンプルの、カートの商品数（`components/cart.html`）は、ユーザーごとの内容で、ブラウザでも動きます。
+
+A Server Island's function usually returns a plain component, or a part of its own, rendered with `Markup::of`.
+Server Islandの関数は、たいてい、`Markup::of`で描画したふつうのコンポーネントか、自分のパーツを返します。
+
+In one site
+1つのサイトで見ると
+
+Read as a list, this says what the site has. Directly inside `pages/` are the pages. Directly inside `components/` are the components. In a site that follows the table above, each one with a `.rs` beside it has work of its own.
+一覧を見ると、サイトに何があるかがわかります。`pages/`の直下にあるのはページです。`components/`の直下にあるのはコンポーネントです。上の表に従ったサイトでは、隣に`.rs`があるものに、独自の処理があります。
+
+Which one to write
+どれを書くか
+
+**Does it show something that differs per user?** Write a Server Island. Nothing else receives who is viewing.
+**ユーザーによって違うものを表示しますか。** Server Islandを書きます。誰が見ているかを受け取るのは、これだけです。
+
+**Does it have to do something in the browser** (react to a click, call an API)? Write a Client Island. When it is also per user, it is a Server Island whose file has the `<script>`.
+**ブラウザで何かをする必要がありますか**（クリックに反応する、APIを呼び出すなど）。Client Islandを書きます。ユーザーごとの内容でもあるなら、`<script>`を書いたServer Islandにします。
+
+**Otherwise it only fills values.** When one page uses it, it is a part of that page. When several pages or components use it, it is a plain component.
+**どちらでもなければ、値を入れるだけのパーツです。** 使うページが1つなら、そのページのパーツにします。複数のページやコンポーネントで使うなら、ふつうのコンポーネントにします。
+
+Why a part that only fills values has no .rs of its own
+値を入れるだけのパーツに専用の.rsを作らない理由
+
+`hermet::template!` works in any `.rs` of the site, so you could give every part a `.rs`. The build does not check where the line is. Hermet recommends the places in [the table above](#files) for what the list of files then says:
+`hermet::template!`はサイトのどの`.rs`でも使えるので、すべてのパーツに`.rs`を作ることもできます。どこで線を引くかは、ビルドでは確認しません。[上の表](#files)の場所をすすめるのは、ファイルの一覧から次のことが読み取れるようになるからです。
+
+A `.rs` beside an HTML file (`cart.rs`, `cart.html`) means work of its own: reading data, or the function of a Server Island.
+HTMLファイルの隣に`.rs`があれば（`cart.rs`、`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があります。
+
+An HTML file alone (`badge.html`) means a part that only fills values.
+HTMLファイルだけなら（`badge.html`）、値を入れるだけのパーツです。
+
+With a `.rs` for every part, you would have to open each one to find the ones with work in them.
+すべてのパーツに`.rs`があると、処理があるものを探すために、1つずつ開かなければなりません。
+
+The type then goes where its owner is. The owner of a part of one page is that page, so the type is in the page's `.rs`, and not in `src/pages/mod.rs`:
+型は、持ち主のところに書きます。1つのページのパーツの持ち主はそのページなので、型は`src/pages/mod.rs`ではなく、ページの`.rs`に書きます。
+
+The type stays private (no `pub`), so the compiler keeps another page from using it. "Only this page uses it" is then checked, not only agreed.
+型は非公開（`pub`なし）のままなので、別のページから使えないことをコンパイラが保証します。「使うのはこのページだけ」という取り決めを、コンパイラが確認します。
+
+The type is beside the Load that fills it. Adding a field changes one file.
+型が、値を入れるLoadの隣にあります。フィールドを加えるときに変えるファイルは1つです。
+
+Deleting the page (`article.rs`, `article.html`, `article/`) deletes its parts with it.
+ページ（`article.rs`、`article.html`、`article/`）を消せば、パーツも一緒に消えます。
+
+A badge that several pages show has no such owner. That is why its type is in `src/components/mod.rs`, with `pub`.
+複数のページで表示するバッジには、このような持ち主がいません。だから、型は`pub`を付けて`src/components/mod.rs`に書きます。
+
+When many shared parts belong together, their types can be in one `.rs` for the group and not in `mod.rs`. The website of Hermet does this for the parts of this guide: their HTML is in `components/guide/`, and their types are in `components/guide.rs`, which has no function.
+まとまりのある共有パーツが多いときは、型を`mod.rs`ではなく、まとまりごとの1つの`.rs`に書いてもかまいません。Hermetのウェブサイトは、このガイドのパーツをそうしています。HTMLは`components/guide/`にあり、型は、関数のない`components/guide.rs`にあります。
+
+`mod.rs` is the file Rust reads for a folder: `src/components/mod.rs` is the module `components`, and what it declares with `pub` is `crate::components::Badge` in another file. It also names the other `.rs` files of its folder (`pub mod cart;`). Rust does not read a `.rs` that no `mod` line names.
+`mod.rs`は、フォルダに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルでは`crate::components::Badge`になります。同じフォルダのほかの`.rs`ファイルの名前も、ここに書きます（`pub mod cart;`）。どの`mod`の行にも名前がない`.rs`を、Rustは読みません。
+
+When a part changes kind
+パーツの種類が変わるとき
+
+**A second page needs a part of one page.** Move its HTML to `src/components/`, move its type to `src/components/mod.rs`, and change the path in its `hermet::template!` line.
+**1つのページのパーツが、2つ目のページでも必要になったとき。** HTMLを`src/components/`に、型を`src/components/mod.rs`に移し、`hermet::template!`の行のパスを変えます。
+
+**A plain component gets work of its own.** Create a `.rs` beside its HTML, move its type there, and name the file in `mod.rs`.
+**ふつうのコンポーネントに、独自の処理ができたとき。** HTMLの隣に`.rs`を作って型を移し、`mod.rs`にそのファイルの名前を書きます。
+
+**A part needs a `<script>`.** It becomes a Client Island: its file has to be directly in `src/components/`, with a name of its own.
+**パーツに`<script>`が必要になったとき。** Client Islandになります。ファイルは、固有の名前を付けて`src/components/`の直下に置く必要があります。
+
+**A part has to show something per user.** It becomes a Server Island: a page's or a layout's template gets a placeholder and wires its function.
+**ユーザーごとに何かを表示する必要ができたとき。** Server Islandになります。ページかレイアウトのテンプレートにプレースホルダーを加え、関数を結び付けます。
+
+names the pages: pub mod article;
+ページの名前を書く: pub mod article;
+
+a page: its type, its Load, the types of its parts
+ページ。型、Load、パーツの型
+
+parts of one page
+1つのページのパーツ
+
+the types of the plain components and the Client Islands;
+ふつうのコンポーネントとClient Islandの型。
+
+names the .rs files below: pub mod cart;
+下の.rsファイルの名前も書く: pub mod cart;
+
+the shared layout
+共通のレイアウト
+
+a plain component
+ふつうのコンポーネント
+
+a Client Island (it has a <script>)
+Client Island（<script>がある）
+
+a Server Island: its type and render
+Server Island。型とrender
+
+a Server Island with parts of its own
+専用のパーツがあるServer Island
+
+parts of one component
+1つのコンポーネントのパーツ

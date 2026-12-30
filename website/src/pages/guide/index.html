@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Getting started · Hermet guide</title>
-<meta name="description" content="Getting started with Hermet: create a small site, view it in a browser, change it, and read about deploying, login and the other features when you need them.">
+<title>{title} · {guide}</title>
+<meta name="description" content="{description}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Hermet">
-<meta property="og:title" content="Getting started · Hermet guide">
-<meta property="og:description" content="Getting started with Hermet: create a small site, view it in a browser, change it, and read about deploying, login and the other features when you need them.">
-<meta property="og:url" content="https://hermet.build/guide">
+<meta property="og:title" content="{title} · {guide}">
+<meta property="og:description" content="{description}">
+<meta property="og:url" content="https://hermet.build{path}">
+<meta property="og:locale" content="{og_locale}">
 <meta property="og:image" content="https://hermet.build/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Hermet: Shared HTML. Personal islands. A Rust web framework for Cloudflare Workers.">
+<meta property="og:image:alt" content="{og_alt}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -26,24 +27,24 @@
 <main id="main-content" tabindex="-1">
   <div class="wrap hero">
     <div>
-      <p class="eyebrow">Guide</p>
-      <h1 class="title">Getting started</h1>
-      <p class="lead">Hermet is a framework for building websites in Rust that run on Cloudflare Workers. In this guide, you first create a small site, view it in a browser, and change one piece of text. You can read the steps for deploying, and features such as login, when you need them.</p>
-      <p class="begin"><a class="hm-button" href="{start}">Start reading</a></p>
-      <p class="book-note" data-book-note>New to Rust or Cloudflare? Start with the <a href="/book/" target="_blank" rel="noopener">Beginner’s Book</a> (<a href="/ja/book/" lang="ja" hreflang="ja" target="_blank" rel="noopener">日本語</a>) for a step-by-step walkthrough.</p>
+      <p class="eyebrow">{eyebrow}</p>
+      <h1 class="title">{title}</h1>
+      <p class="lead">{lead}</p>
+      <p class="begin"><a class="hm-button" href="{start}">{begin}</a></p>
+      <p class="book-note" data-book-note>{book_before}<a href="{book_url}" target="_blank" rel="noopener">{book_link}</a> (<a href="{other_book}" lang="{other_code}" hreflang="{other_code}" target="_blank" rel="noopener">{other_name}</a>){book_after}</p>
     </div>
     <div>
-      <p class="parts-lead">When you build a page, you can combine the following parts.</p>
+      <p class="parts-lead">{parts_lead}</p>
       <ul class="parts">
-        <li class="part"><i></i><div><b>Shared HTML</b><small>The HTML that is the same for everyone who views the same page. On a statute page, it holds the headings, the menu, the text of the statute and so on.</small></div></li>
-        <li class="part"><i></i><div><b>Server Island</b><small>A part that the server renders and adds on every request. Use it for things like the logged-in user's name or the number of items in the cart.</small></div></li>
-        <li class="part"><i></i><div><b>Client Island</b><small>A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.</small></div></li>
+        <li class="part"><i></i><div><b>{shared}</b><small>{shared_text}</small></div></li>
+        <li class="part"><i></i><div><b>Server Island</b><small>{server_text}</small></div></li>
+        <li class="part"><i></i><div><b>Client Island</b><small>{client_text}</small></div></li>
       </ul>
     </div>
   </div>
-  <nav class="wrap contents" aria-label="Chapters">{toc}</nav>
+  <nav class="wrap contents" aria-label="{chapters}">{toc}</nav>
 </main>
-<footer class="wrap foot">Hermet: Getting started · The sources are the README and samples of <code>toshi-kuji/hermet</code> (version 0.14.4).</footer>
+<footer class="wrap foot">{foot}<code>toshi-kuji/hermet</code> (version 0.14.4){foot_end}</footer>
 </body>
 </html>
 <style>

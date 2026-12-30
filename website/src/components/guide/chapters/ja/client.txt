@@ -1,0 +1,260 @@
+Client Islands
+Client Island
+
+Components that run in the browser
+ブラウザで動くパーツ
+
+Add behavior in the browser with a Custom Element: how to write one, how its JavaScript is served, using a library, loading the JavaScript only where or when it is needed, and the rules for the JavaScript.
+カスタム要素で、ブラウザでの動きを加えます。書き方、JavaScriptの配信、ライブラリの使い方、必要な場所や必要なときだけJavaScriptを読み込む方法、JavaScriptの規則。
+
+A **Client Island** adds behavior in the browser, for example to a button that changes a quantity, or to a form that submits without reloading the page. This component uses a browser feature called **Custom Elements**. You write it as your own HTML tag, such as `<x-buy>`. For a small one that runs as it is made, see [The todo template](#the-todo-template).
+**Client Island**は、ブラウザでの動作を加えるものです。たとえば、数量を変えるボタンや、ページを読み込み直さずに送信するフォームに使います。このコンポーネントは、**カスタム要素（Custom Elements）**というブラウザの機能を使い、`<x-buy>`のような独自のHTMLタグとして書きます。作ってすぐ動く小さな例は、[todoテンプレート](#the-todo-template)をご覧ください。
+
+How to write one
+書き方
+
+In `src/components/`, create `<name>.html` and write the HTML and one `<script type="module">` in it. A `<script>` is allowed only in the HTML files in `src/components/`, and only one per file. Here is "Add to cart" from the shop sample.
+`src/components/`に`<name>.html`を作り、HTMLと、`<script type="module">`を1つ書きます。`<script>`を書けるのは`src/components/`のHTMLファイルだけで、1ファイルに1つまでです。次は、ショップのサンプルの「カートに入れる」です。
+
+src/components/mod.rs and src/pages/product.rs
+src/components/mod.rsとsrc/pages/product.rs
+
+How it differs from a Server Island
+Server Islandとの違い
+
+A Client Island is not registered anywhere: not in the manifest, not in a template's `islands { … }`. You put the component's HTML into the page's template as `Markup`. It is rendered together with the page: through the Shared Renderer when the page is rendered per request, or at build time with static generation.
+Client Islandは、どこにも登録しません。マニフェストにも、テンプレートの`islands { … }`にも書きません。コンポーネントのHTMLを、`Markup`としてページのテンプレートに入れます。HTMLはページと一緒に描画されます。リクエストのたびに描画するページではShared Rendererが、プリレンダリングではビルド時に描画します。
+
+Values you put into the shared HTML are shared by everyone who views the same page. Pass per-user values through a Server Island (see [Showing per-user content](/guide/server)) or through an API that answers per user (see [Forms, APIs, and cache purge](/guide/forms)).
+共有HTMLに入れた値は、同じページを見るすべての人に共有されます。ユーザーごとの値は、Server Island（[ユーザーごとの内容を表示する](/guide/server)）か、ユーザーごとに応答するAPI（[フォーム、API、キャッシュのパージ](/guide/forms)）で渡してください。
+
+Where the file goes
+ファイルの置き場所
+
+A Client Island is one HTML file **directly in `src/components/`**, such as `components/buy.html`. It cannot be under `src/pages/`, where a `<script>` is not allowed.
+Client Islandは、`components/buy.html`のように、**`src/components/`の直下**に置く1つのHTMLファイルです。`<script>`を書けない`src/pages/`の下には置けません。
+
+Its type and its `hermet::template!` line are in `src/components/mod.rs`, as `BuyForm` above. The work of a Client Island is in its `<script>`, and on the Rust side it only fills values, so it gets no `.rs` of its own (the reason is in [Write its type and bind it](/guide/components#type)).
+型と`hermet::template!`の行は、上の`BuyForm`のように`src/components/mod.rs`に書きます。Client Islandの処理は`<script>`にあり、Rustの側では値を入れるだけなので、専用の`.rs`は作りません（理由は[型を書いて結び付ける](/guide/components#type)にあります）。
+
+A file that has only a `<script>` and no HTML needs no type and no `hermet::template!`: its element is rendered by another template.
+HTMLがなく`<script>`だけのファイルには、型も`hermet::template!`も要りません。その要素は、別のテンプレートが描画します。
+
+Give the file a name of its own, such as `components/search.html`. Do not use a name like `components/search/index.html`: the JavaScript is served under the file name, so if two files with a `<script>` have the same name, the build stops.
+ファイルには、`components/search.html`のように固有の名前を付けます。`components/search/index.html`のような名前は使わないでください。JavaScriptはファイル名をもとに配信されるので、`<script>`のある2つのファイルが同じ名前だと、ビルドが止まります。
+
+All the kinds of parts are in one table in [The kinds of parts, side by side](/guide/parts).
+すべてのパーツの種類は、[パーツの種類を比べる](/guide/parts)で1つの表にまとめています。
+
+Names and CSS
+名前とCSS
+
+You choose both the element name (`x-buy`) and the file name (`buy.html`). The name passed to `customElements.define` must match the element name.
+要素名（`x-buy`）もファイル名（`buy.html`）も、自由に決められます。`customElements.define`に渡す名前は、要素名と同じでなければなりません。
+
+A custom element is the recommended form; the build does not enforce it. The reason to use one: the browser starts it for every such element, whenever the element enters the page. A script that runs once (with `DOMContentLoaded` and `document.querySelector`) reaches only the elements that are in the page at that moment. An element added later (for example, one that another Client Island adds by cloning a `<template>`) gets no behavior.
+カスタム要素で書くことをおすすめしますが、ビルドが強制することはありません。すすめる理由は、要素がいつページに入っても、ブラウザが1つずつ動かしてくれることです。一度だけ動くスクリプト（`DOMContentLoaded`と`document.querySelector`を使うもの）が見つけられるのは、その時点でページにある要素だけです。あとから加わった要素（別のClient Islandが`<template>`を複製して加えたものなど）は、動作しません。
+
+With `<template shadowrootmode="open">`, its CSS does not leak into the page (Shadow DOM).
+`<template shadowrootmode="open">`を使うと、中のCSSはページに漏れません（Shadow DOM）。
+
+How the JS is served
+JSの配信
+
+At build time, the JavaScript of a Client Island is written to `.hermet/public/assets/`, and Static Assets serves it. Hermet finds the Client Islands and adds the public directory to the configuration itself. You do not need to write anything.
+ビルド時に、Client IslandのJavaScriptは`.hermet/public/assets/`に書き出され、Static Assetsが配信します。Client Islandを見つけて、設定に公開ディレクトリを加えるところまで、Hermetが行います。自分で書くものはありません。
+
+The file name contains a short hash computed from the file's content. Browsers are told to cache the file for up to one year. When you change the JavaScript, the new HTML refers to the new file name.
+ファイル名には、内容から計算した短いハッシュが入ります。ブラウザには、最長で1年間キャッシュするように伝えます。JavaScriptを変えると、新しいHTMLは新しいファイル名を参照します。
+
+A page opened just before a deploy may not find the old JS and get a 404. Only that page's Client Islands stop working, and reloading the page fixes it.
+デプロイの直前に開いたページでは、古いJSが見つからずに404になることがあります。動かなくなるのはそのページのClient Islandだけで、ページを再読み込みすれば直ります。
+
+Using a library
+ライブラリを使う
+
+A Client Island that needs a library (a chart, an editor, a map), or code that two Client Islands share, loads it from `src/modules/`. Each `.js` file directly in that folder is one ES module, and the file's name is the name you import it by.
+Client Islandでライブラリ（グラフ、エディタ、地図など）を使うときや、2つのClient Islandでコードを共有するときは、`src/modules/`から読み込みます。このフォルダの直下にある`.js`ファイルは、それぞれが1つのESモジュールです。ファイルの名前が、読み込むときの名前になります。
+
+Inside the component's <script> (the library is src/modules/uplot.js)
+コンポーネントの<script>の中（ライブラリはsrc/modules/uplot.js）
+
+**Write `import("name")`, not `import … from "name"`.** Hermet's CSP allows scripts by hash only. A file loaded with `import()` passes it in Chrome, Edge, Safari and Firefox. A file loaded by a static `import` does not pass it in Safari. So the build refuses a static `import` in a module, and in a Client Island on a site that has modules, and says where it is.
+**`import … from "name"`ではなく、`import("name")`と書きます。** HermetのCSPは、ハッシュが一致するスクリプトだけを許可します。`import()`で読み込んだファイルは、Chrome、Edge、Safari、Firefoxでこの確認を通ります。静的な`import`で読み込んだファイルは、Safariでは通りません。そのため、モジュールの中と、モジュールを使うサイトのClient Islandに静的な`import`があると、ビルドが止まり、場所が表示されます。
+
+**Browsers.** The import map needs `integrity`, which is in Chrome and Edge 127, Safari 18 and Firefox 138. An older browser refuses the import: the Client Island does not get its library, and the page's HTML stays as it was.
+**ブラウザ。** import mapの`integrity`が必要で、ChromeとEdgeは127、Safariは18、Firefoxは138から使えます。それより古いブラウザは読み込みを拒否します。Client Islandはライブラリを使えませんが、ページのHTMLはそのまま表示されます。
+
+**A module is one file.** Use the single-file ES module build that a library publishes (often named `*.esm.js` or `*.module.js`), as it is. A module may load another module with `import("name")`.
+**1つのモジュールは1つのファイルです。** ライブラリが公開している、1つのファイルにまとまったESモジュール（`*.esm.js`や`*.module.js`という名前のことが多いもの）を、そのまま使います。モジュールは、`import("name")`で別のモジュールを読み込めます。
+
+The browser fetches a module when a Client Island imports it, once. The build writes an import map into `{hermet:head}` with the module's URL and its hash, and adds the hash to the CSP. You do not need to write anything.
+ブラウザがモジュールを取得するのは、Client Islandが読み込んだときの1回だけです。ビルドが、モジュールのURLとハッシュを入れたimport mapを`{hermet:head}`に書き、ハッシュをCSPに加えます。自分で書くものはありません。
+
+The CSP also applies inside the library. A library that builds HTML from strings or uses `eval` throws in the browser. Open the page once with the browser's console open.
+CSPは、ライブラリの中にも適用されます。文字列からHTMLを組み立てたり`eval`を使ったりするライブラリは、ブラウザで例外を投げます。一度、ブラウザのコンソールを開いた状態でページを確認してください。
+
+Put a library's own CSS in `src/global.css`. A library names its classes itself, and classes in `global.css` keep their names.
+ライブラリに付属するCSSは、`src/global.css`に入れます。ライブラリはクラス名を自分で決めていて、`global.css`のクラスは名前が変わらないからです。
+
+Loading the JS only on the pages that use it
+使うページだけでJSを読み込む
+
+By default the JS of a Client Island is loaded with every page of the site. To load it only on the pages that have its element, name the element with `for` on the `<script>`.
+既定では、Client IslandのJSは、サイトのすべてのページで読み込まれます。その要素があるページだけで読み込むには、`<script>`に`for`を付けて要素の名前を書きます。
+
+A page gets the JS when its HTML has the element, and not otherwise. It does not matter which template the element came from. This is the same for a page rendered per request and for a page generated at build time.
+ページがJSを読み込むのは、HTMLにその要素があるときだけです。要素がどのテンプレートから来たかは関係ありません。リクエストのたびに描画するページでも、ビルド時に生成するページでも同じです。
+
+When a Server Island returns the element, the JS is sent just before the Island's HTML.
+Server Islandがその要素を返すときは、IslandのHTMLの直前にJSが送られます。
+
+An element inside a `<template>` counts. An element that only JS creates does not count: put a `<template>` with the element in the page, or leave `for` out.
+`<template>`の中の要素も、ページにあるものとして扱います。JSだけが作る要素は、ページにあるものとして扱いません。その要素を入れた`<template>`をページに置くか、`for`を省いてください。
+
+A `<script>` without `for` is loaded with every page, as before.
+`for`のない`<script>`は、これまでどおり、すべてのページで読み込まれます。
+
+The CSP stays the same on every page. You cannot use `for` together with `experimental-island-bundle`.
+CSPは、どのページでも変わりません。`for`は`experimental-island-bundle`と一緒には使えません。
+
+Loading the JS later
+JSをあとから読み込む
+
+A Client Island that a visitor may never use can wait. Add `load` to a `<script>` that names its element with `for`.
+訪問者が使わないかもしれないClient Islandは、読み込みを遅らせられます。`for`で要素の名前を書いた`<script>`に、`load`を加えます。
+
+Client Island load options
+Client Islandのloadの指定
+
+When the file is loaded
+ファイルを読み込むタイミング
+
+Use it for
+向いているもの
+
+load
+load
+
+The first time the pointer comes over the element or the keyboard focus enters it. On a touch screen that is the first touch.
+ポインターが初めて要素の上に来たとき、またはキーボードのフォーカスが初めて要素に入ったとき。タッチ画面では、最初のタッチです。
+
+A menu, a dialog, an editor: what most visitors never touch
+メニュー、ダイアログ、エディタなど、ほとんどの訪問者が触らないもの
+
+The first time the element comes within 200 px of the part of the page on screen.
+要素が、画面に見えている範囲から200px以内に初めて入ったとき。
+
+A chart, a map or a comment form far down the page
+ページのずっと下にあるグラフ、地図、コメントフォームなど
+
+When the page has the element and the media query matches: at once, or later when it starts to match.
+ページにその要素があり、メディアクエリに一致するとき。すぐに、またはあとで一致したときに読み込みます。
+
+A menu that only a narrow screen has. A device the query never matches never fetches the file.
+狭い画面にだけあるメニューなど。クエリに一致しない端末は、ファイルを取得しません。
+
+Each file is loaded once. Without `load`, the file is loaded with the page.
+どのファイルも、読み込むのは1回だけです。`load`がなければ、ページと一緒に読み込まれます。
+
+**Make the element work without the JS.** With `load="hover"`, the first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave `load` out.
+**JSがなくても使える要素にしてください。** `load="hover"`では、最初のクリックやタップがファイルの読み込みより先に届くことがあり、Hermetが、そのクリックやタップをあとから再現することはありません。そのままで動くリンクやフォームを使い、JSで動作を加えます。最初のタップからJSで処理しなければならないClient Islandには、`load`を付けないでください。
+
+With `load="visible"`, an element that is not rendered (`hidden`, `display: none`) is not near the screen. Its file is loaded when the element is shown.
+`load="visible"`では、描画されていない要素（`hidden`、`display: none`）は、画面の近くにあるとはみなしません。要素が表示されたときに、ファイルを読み込みます。
+
+With `load="media …"`, write the media query as you write it in CSS, after the word `media` and a space. The build checks the characters and the brackets of the query. It does not check that browsers know the query: a query they do not know never matches, and the file is never loaded.
+`load="media …"`には、`media`という語と空白のあとに、CSSと同じようにメディアクエリを書きます。ビルドは、クエリの文字と括弧を確認します。ブラウザが知っているクエリかどうかは確認しません。知らないクエリには決して一致しないので、ファイルは読み込まれません。
+
+The element can also arrive later, for example from a Server Island.
+要素は、Server Islandなどから、あとで届いてもかまいません。
+
+With `load="visible"` and `load="media …"`, an element is not found when it is inside a shadow root that a script attaches, after the page has been parsed, to an element that is already in the page. Its file is never loaded. For a Client Island that you use there, leave `load` out.
+`load="visible"`と`load="media …"`では、見つけられない要素があります。ページの解析が終わったあとで、すでにページにある要素にスクリプトがshadow rootを付け、その中に入れた要素です。そのファイルは読み込まれません。そこで使うClient Islandには、`load`を付けないでください。
+
+You cannot use `load` together with `experimental-island-bundle`.
+`load`は`experimental-island-bundle`と一緒には使えません。
+
+Rules for writing the JS
+JSを書くときの規則
+
+Avoid code that makes the browser parse a string as HTML, such as assigning to `innerHTML`. Hermet's checks and Trusted Types in supporting browsers restrict such assignments. Trusted Types is part of **CSP (Content Security Policy)**, which tells the browser what a page is allowed to do.
+`innerHTML`への代入のように、文字列をHTMLとしてブラウザに解析させるコードは避けてください。Hermetの検査と、対応するブラウザのTrusted Typesが、このような代入を制限します。Trusted Typesは、ページに許可することをブラウザに伝える**CSP（Content Security Policy）**の一部です。
+
+Create elements by cloning a `<template>` rendered by the server, and set values through `textContent` or attributes.
+要素は、サーバーが描画した`<template>`を複製して作り、値は`textContent`か属性で入れます。
+
+Inside the component's <script>
+コンポーネントの<script>の中
+
+__Combining with a Server Island__
+__Server Islandと組み合わせる__
+
+For a component that shows a per-user value and also runs in the browser, the Server Island's HTML renders the element, and a `<script>` defines the behavior of that same element. You can write the `<script>` in the Server Island's own file, after its HTML. The cart count in the shop (`src/components/cart.html`) is an example. Changing a value from JS does not update other Islands that show the same value, so the Islands tell each other with an event such as `cart:changed`.
+ユーザーごとの値を表示し、ブラウザでも動くコンポーネントでは、Server IslandのHTMLが要素を描画し、`<script>`が同じ要素の動作を定義します。`<script>`は、Server Island自身のファイルの、HTMLのあとに書けます。ショップのカートの商品数（`src/components/cart.html`）がその例です。JSから値を変えても、同じ値を表示しているほかのIslandは更新されません。`cart:changed`のようなイベントで、Islandどうしが知らせ合います。
+
+A Server Island's HTML arrives after the page and is then moved to its place in the page. When an element is moved, the browser may call its `connectedCallback` again, so register listeners for events such as clicks only once (the shop sample checks this with `data-ready`).
+Server IslandのHTMLは、ページのあとに届いてから、決まった場所に移されます。要素が移されると、ブラウザが`connectedCallback`をもう一度呼び出すことがあります。クリックなどのイベントリスナーは、一度だけ登録するようにしてください（ショップのサンプルは、`data-ready`で確認しています）。
+
+__A component's `<script>` becomes a public file that anyone can read__
+__コンポーネントの`<script>`は、誰でも読める公開ファイルになります__
+
+The build takes a component's `<script>` out of the file and turns it into a public JavaScript file. By default this file is loaded on every page. With `for` or `load` it is loaded on fewer pages or later, but it stays a public file: anyone can fetch it, logged in or not. The same is true when you write it in a Server Island's file (only the HTML part is per-user). Do not put secrets or members-only logic in it.
+ビルドは、コンポーネントの`<script>`をファイルから取り出し、公開のJavaScriptファイルにします。既定では、すべてのページで読み込まれます。`for`や`load`を付けると、読み込むページが減ったり、読み込むタイミングがあとになったりしますが、公開ファイルであることは変わりません。ログインしていてもいなくても、誰でも取得できます。Server Islandのファイルに書いた場合も同じです（ユーザーごとになるのはHTMLの部分だけです）。秘密の情報や、会員限定の処理を書かないでください。
+
+A render program in a separate package, such as [`examples/guide/render`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide/render), cannot write out this JavaScript yet (the build stops with `static_site.client_island`).
+[`examples/guide/render`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide/render)のように、独立したパッケージにした描画プログラムは、まだこのJavaScriptを書き出せません（ビルドが`static_site.client_island`で止まります）。
+
+The todo template: a list of tasks to run and change
+todoテンプレート: 動かして変えられるタスク一覧
+
+`hermet new my-list --template todo` makes the site without a template with one Client Island on its page: a list of tasks. Type a task and add it, and tick it when it is done. The list is kept in the memory of the page. Nothing is sent to the Worker, the site has no database and reloading the page clears the list. The page says so. The site runs as it is made, without an account.
+`hermet new my-list --template todo`は、テンプレートを使わないサイトのページに、Client Islandを1つ加えたものを作ります。タスクの一覧です。タスクを入力して加え、終わったらチェックを付けます。一覧は、ページのメモリの中だけにあります。Workerには何も送られず、サイトにデータベースもなく、ページを再読み込みすると一覧は消えます。そのことはページにも書いてあります。作ったサイトは、アカウントなしでそのまま動きます。
+
+The files of the todo template that differ from the site without a template
+todoテンプレートで、テンプレートを使わないサイトと違うファイル
+
+File
+ファイル
+
+Contents
+内容
+
+The list, in one file: the element `<x-todo>` with a form, an empty list and the `<template>` of a task, its CSS and one `<script type="module">` that defines the element
+一覧の全体が入った1つのファイルです。フォーム、空の一覧、タスクの`<template>`を持つ`<x-todo>`要素、そのCSS、要素を定義する1つの`<script type="module">`があります
+
+The type of the component, `TodoList`, and its `hermet::template!` line
+コンポーネントの型`TodoList`と、その`hermet::template!`の行です
+
+`src/pages/home.rs` and `src/pages/home.html`
+`src/pages/home.rs`と`src/pages/home.html`
+
+The page at `/`. It puts the component in with `Markup::of(&TodoList {})` and `{todo}`
+`/`のページです。`Markup::of(&TodoList {})`と`{todo}`でコンポーネントを入れます
+
+The other files are those of the site without a template. Two small changes to try, both in `src/components/todo.html`:
+ほかのファイルは、テンプレートを使わないサイトと同じです。試しに変えてみるなら、次の2つがあります。どちらも`src/components/todo.html`です。
+
+**Change how a task that is done looks.** Marking a task done is its checkbox, with no JavaScript. The CSS of the component strikes a checked task through with the rule `.todo :checked + .task`. Change that rule, for example to another color.
+**終わったタスクの見た目を変える。** タスクを終わりにするのはチェックボックスで、JavaScriptは使っていません。コンポーネントのCSSは、`.todo :checked + .task`という規則で、チェックしたタスクに取り消し線を引きます。この規則を、別の色などに変えてみてください。
+
+**Change what adding a task does.** The script copies the `<template>`, writes what was typed with `textContent` and puts the copy at the end of the list. Change `list.append(item)` to `list.prepend(item)`, and a new task goes to the top.
+**タスクを加えたときの動作を変える。** スクリプトは、`<template>`を複製し、入力された文字を`textContent`で書き、一覧の最後に加えます。`list.append(item)`を`list.prepend(item)`に変えると、新しいタスクが先頭に入ります。
+
+The field and the button are `disabled` in the HTML, and the script enables them once it listens to the form. Without that, a form would send the task to the Worker in the URL (`/?task=…`) while the script is still loading, or with JavaScript turned off. Keep this when you change the form.
+入力欄とボタンは、HTMLでは`disabled`になっていて、スクリプトがフォームの処理を始めてから有効にします。そうしないと、スクリプトの読み込み中や、JavaScriptを無効にしているときに、フォームがタスクをURLに入れてWorkerへ送ってしまいます（`/?task=…`）。フォームを変えるときも、この仕組みは残してください。
+
+To keep the list after a reload, it has to be stored somewhere: in the browser's storage, from the same script, or in a database, through a form or an API of the site (see [Forms, APIs, and cache purge](/guide/forms)). The template stores nothing.
+再読み込みしても一覧が残るようにするには、どこかに保存する必要があります。同じスクリプトからブラウザのストレージに保存するか、サイトのフォームかAPIを通してデータベースに保存します（[フォーム、API、キャッシュのパージ](/guide/forms)をご覧ください）。このテンプレートは、何も保存しません。
+
+/* on submit, fetch("/api/cart", …); without JS, the form submits normally */
+/* 送信時にfetch("/api/cart", …)を呼び出す。JSがなければ、ふつうにフォームが送信される */
+
+// another Client Island (the quantity counter) nested inside
+// 別のClient Island（個数を変えるカウンター）を中に入れる
+
+// put it into the page view as Markup (product.html contains {buy})
+// Markupとしてページのビューに入れる（product.htmlに{buy}がある）
+
+# the list at http://127.0.0.1:8787
+# 一覧は http://127.0.0.1:8787

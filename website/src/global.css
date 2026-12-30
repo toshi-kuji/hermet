@@ -148,6 +148,9 @@ code { font-family: var(--font-mono); }
   :root { --fluid-display: 38px; }
 }
 
+/* Japanese, outside the book: no negative tracking, more space between lines, and headings that break between phrases */
+.wrap :is(h1, h2, h3):lang(ja) { letter-spacing: 0; word-break: auto-phrase; }
+
 /* Layout shared by the page and its components */
 .wrap {
   box-sizing: border-box; max-width: 1184px; margin-inline: auto;
@@ -421,6 +424,8 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .doc h1 { margin: 0 0 var(--space-24); font: var(--text-doc-title); font-size: var(--fluid-doc-title); letter-spacing: -0.02em; text-wrap: balance; }
 .doc h2 { margin: 40px 0 12px; font: var(--text-section); letter-spacing: 0; text-wrap: balance; scroll-margin-top: var(--space-16); }
 .doc h3 { margin: var(--space-32) 0 var(--space-8); font: var(--text-subsection); text-wrap: balance; scroll-margin-top: var(--space-16); }
+.doc:lang(ja) { line-height: 1.9; }
+.doc h1:lang(ja) { letter-spacing: 0; line-height: 1.4; }
 .doc p, .doc ul, .doc ol { max-width: var(--measure); }
 .doc p { margin: 0 0 var(--space-16); }
 .doc ul, .doc ol { margin: 0 0 var(--space-16); padding-left: 1.3em; }
@@ -430,6 +435,26 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .doc a:not(.hm-skip-link):focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); border-radius: var(--space-4); }
 .doc strong { font-weight: 700; }
 .doc code { padding: .05em .4em; border: 1px solid var(--divider); border-radius: var(--space-4); background: var(--raised); font: 400 .875em/1.6 var(--font-mono); overflow-wrap: anywhere; }
+
+/* The Q&A and the security page: the line under the title, and the line that says where to read more */
+.doc-intro { color: var(--muted); font-size: 18px; }
+.doc-more { color: var(--muted); font-size: 14px; }
+
+/* The Q&A */
+/* The list of questions: two columns where there is room, and a group never breaks across them */
+.faq-questions { max-width: 60em; margin: var(--space-32) 0 var(--space-48); padding: var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); columns: 2 22em; column-gap: var(--space-48); }
+.faq-questions .faq-group { margin: 0 0 var(--space-8); font: 600 13px/1.4 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); break-after: avoid; }
+.faq-questions .faq-group:lang(ja) { letter-spacing: normal; text-transform: none; }
+.faq-questions .faq-list { max-width: none; margin: 0 0 var(--space-24); padding-left: 1.2em; break-inside: avoid; }
+.faq-questions .faq-list:last-child { margin-bottom: 0; }
+.faq-answers .faq-answer-group { margin: var(--space-64) 0 0; padding-bottom: var(--space-8); border-bottom: 1px solid var(--divider); }
+.faq-answer { scroll-margin-top: var(--space-16); }
+.faq-answers .faq-answer h3 { margin-top: var(--space-32); font-size: 19px; }
+.faq-answers .faq-answer .faq-anchor { color: var(--text); text-decoration: none; }
+.faq-answers .faq-answer .faq-anchor:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
+@media (max-width: 640px) {
+  .faq-questions { padding: var(--space-16); }
+}
 
 /* A note: a panel with a hairline. data-kind="warn" and data-kind="example" mark the two special kinds */
 .doc-note { max-width: var(--measure-panel); margin: var(--space-16) 0 var(--space-24); padding: var(--space-16) var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); scroll-margin-top: var(--space-16); }

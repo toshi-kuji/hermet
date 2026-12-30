@@ -4599,7 +4599,7 @@ What changes in the handler and in its answer:
 - An `Api::post` returns `Json<T>` as before. One whose handler begins by refusing a guest can go to `logged_in("/x")` and take `context::LoggedInApiPost`: a guest is then answered 401 before the body is looked at.
 - What was a `Download` returns what it returned (`Option<Text>`, `Option<File>`), and may now also return a `Text` or a `File` without the `Option`. Its URL, headers and cache do not change, and neither do its statuses, with one exception: a query that cannot be decoded (`?q=%zz`), ignored before, is a 400 at `logged_in(…)` and `only_for(…)`, after the 401 and the 403. A handler there also has `ctx.query()`.
 
-A limit on a WebSocket route with a `{name}` in its path now counts for the route. This changes no code and stops no build, so check the numbers of such a route before you deploy:
+A limit on a WebSocket route with a `{name}` in its path now counts for the route. This changes no code and stops no build, so review the limit you set on such a route before you deploy:
 
 | `.limit(…)` on `"/rooms/{room}/ws"` | In 0.13.0 | Now |
 |---|---|---|

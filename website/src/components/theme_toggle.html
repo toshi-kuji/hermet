@@ -1,4 +1,4 @@
-<x-theme-toggle>
+<x-theme-toggle data-light="{light}" data-dark="{dark}">
   <button class="theme" type="button" aria-label="{label}"><svg class="half" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
 </x-theme-toggle>
 <style>
@@ -14,13 +14,10 @@ customElements.define("x-theme-toggle", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.ready) return;
     this.dataset.ready = "1";
-    const root = document.documentElement, button = this.querySelector("button");
+    const root = document.documentElement, words = this.dataset, button = this.querySelector("button");
     const current = () => root.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
     const label = () => {
-      const light = current() === "dark";
-      button.setAttribute("aria-label", root.lang === "ja"
-        ? (light ? "ライトテーマに切り替える" : "ダークテーマに切り替える")
-        : (light ? "Switch to light theme" : "Switch to dark theme"));
+      button.setAttribute("aria-label", current() === "dark" ? words.light : words.dark);
     };
     try {
       const saved = localStorage.getItem("hermet-theme");

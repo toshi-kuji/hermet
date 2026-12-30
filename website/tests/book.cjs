@@ -159,7 +159,7 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
     assert.ok(sitemap.includes(`<loc>https://hermet.build${url}</loc>`), url);
     const header = html.match(/<header class="bk-head">([\s\S]*?)<\/header>/)[1];
     const links = [...header.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
-    assert.deepEqual(links.map(link => link[1]), ["/", root, root + "#contents", alternate + page], url);
+    assert.deepEqual(links.map(link => link[1]), [lang === "ja" ? "/ja" : "/", root, root + "#contents", alternate + page], url);
     assert.equal(links[0][2].match(/alt="Hermet"/g)?.length, 2, url);
     assert.equal(links[1][2], "Beginner’s Book", url);
     assert.ok(!html.includes('aria-current="false"'), url + ' has aria-current="false"');
@@ -201,10 +201,8 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
       assert.ok(routes, url + " reading routes");
       assert.deepEqual(hrefs(routes), [
         urls[1], "#vol-2", root + "appendices/k/", root + "chapter-10/10-01/",
-        root + "chapter-02/02-01/", "/guide",
+        root + "chapter-02/02-01/", lang === "ja" ? "/ja/guide" : "/guide",
       ], url + " reading routes");
-
-      assert.match(routes, /<a href="\/guide" hreflang="en">/, url + " Guide language");
 
       // The volume headings belong before Parts 1, 4 and 7. Appendices stand alone.
       const outline = Array.from(html.matchAll(/id="(vol-\d+)"|<h([34])\b/g), m => m[1] || "h" + m[2]);

@@ -108,7 +108,8 @@ pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, Strin
     Ok(headings)
 }
 
-enum Node {
+/// A chapter's HTML, read. The Japanese version of a chapter is made from it too (`components::guide::translation`).
+pub enum Node {
     Text(String),
     Element { tag: String, attrs: Vec<(String, String)>, children: Vec<Node> },
 }
@@ -138,7 +139,7 @@ const TAGS: [(&str, &[&str]); 20] = [
     ("b", &[]),
 ];
 
-fn parse(html: &str) -> Result<Vec<Node>, String> {
+pub fn parse(html: &str) -> Result<Vec<Node>, String> {
     // The open elements (name, attributes, children so far), innermost last; the first entry holds the top level
     type Open = (String, Vec<(String, String)>, Vec<Node>);
     let mut open: Vec<Open> = vec![(String::new(), Vec::new(), Vec::new())];
@@ -230,7 +231,7 @@ fn decode(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
 }
 

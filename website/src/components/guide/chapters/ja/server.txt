@@ -1,0 +1,179 @@
+Server Islands
+Server Island
+
+Showing per-user content
+ユーザーごとの内容を表示する
+
+Show content that differs per user (a cart, a logged-in name) inside a cached page: the placeholder in the HTML and the function that renders it.
+ユーザーごとに違う内容（カートやログイン中の名前）を、キャッシュされたページの中に表示します。HTMLに置くプレースホルダーと、それを描画する関数。
+
+Parts that differ per user, such as the cart contents or "Hello, (name)", are added as a **Server Island**. In the page's HTML, you prepare a **placeholder** (a marker in the HTML that shows where a Server Island goes, written with the `data-island` attribute). In the Worker, you register a function that makes the content for that place.
+カートの中身や「こんにちは、（名前）さん」のように、ユーザーによって違う部分は、**Server Island**として加えます。ページのHTMLには**プレースホルダー**（Server Islandが入る場所を示すHTMLの目印。`data-island`属性で書きます）を用意します。Workerには、その場所に入れる内容を作る関数を登録します。
+
+**Write the placeholder in the page's HTML.** Until the content arrives, the page shows what is inside this element.
+**ページのHTMLにプレースホルダーを書きます。** 内容が届くまでは、この要素の中に書いたものが表示されます。
+
+src/pages/product.html (excerpt: put it inside <body>)
+src/pages/product.html（抜粋: <body>の中に入れる）
+
+**Write the type, the template and the render function.** In `src/components/`, put `<name>.rs` and `<name>.html`.
+**型、テンプレート、描画の関数を書きます。** `src/components/`に`<name>.rs`と`<name>.html`を置きます。
+
+src/components/cart.rs (shortened from the shop sample)
+src/components/cart.rs（ショップのサンプルを短くしたもの）
+
+`src/components/cart.html` shows the fields it receives from the Rust type.
+`src/components/cart.html`は、Rustの型から受け取ったフィールドを表示します。
+
+**Wire it to the template.** In the declaration of the template that has the placeholder, list the name and the render function. The name (`"cart"`) must be the same as `data-island` in the HTML. You do not write it in the manifest.
+**テンプレートに結び付けます。** プレースホルダーがあるテンプレートの宣言に、名前と描画の関数を書きます。名前（`"cart"`）は、HTMLの`data-island`と同じでなければなりません。マニフェストには書きません。
+
+__Placeholders and registrations match one to one__
+__プレースホルダーと登録は1対1で対応します__
+
+Some mistakes are within one template: a misspelled name in `islands { … }`, a placeholder with no entry, the same placeholder twice, or the same name twice. `hermet check --full` stops on them and shows the file and the line. A placeholder that is only inside `<template>` does not count. If a page and its layout have placeholders with the same name, `hermet check --full` and `hermet build` stop.
+1つのテンプレートの中の間違いは、`hermet check --full`が見つけて止まり、ファイルと行を示します。`islands { … }`の名前の綴りの間違い、登録のないプレースホルダー、同じプレースホルダーの重複、同じ名前の重複です。`<template>`の中だけにあるプレースホルダーは数えません。ページとレイアウトに同じ名前のプレースホルダーがあると、`hermet check --full`と`hermet build`が止まります。
+
+A template with placeholders needs `islands { … }`. Without the block, compilation stops. You cannot embed a template with placeholders in another template with `Markup::of` or `Markup::each`. If you try, compilation stops at that line. (To put a page's view into the layout, use `.layout`. See [the law article example](/guide/pages#layout-example).) A render function also cannot return a template that has placeholders.
+プレースホルダーのあるテンプレートには、`islands { … }`が必要です。このブロックがないと、コンパイルが止まります。プレースホルダーのあるテンプレートを、`Markup::of`や`Markup::each`で別のテンプレートに埋め込むことはできません。埋め込もうとすると、その行でコンパイルが止まります（ページのビューをレイアウトに入れるには、`.layout`を使います。[法令の条文ページの例](/guide/pages#layout-example)をご覧ください）。描画の関数が、プレースホルダーのあるテンプレートを返すこともできません。
+
+**You cannot put a placeholder inside another placeholder.** When an Island arrives, it replaces all the content of its placeholder. So a placeholder inside it is lost, whichever of the two arrives first. If you nest them within one template, compilation stops and shows the line of the inner one. If you write `{main}` (the page's HTML, `PageMarkup`) inside a placeholder of the layout, compilation also stops, at the line of the layout's declaration. Write `{main}` outside placeholders.
+**プレースホルダーの中に、別のプレースホルダーは置けません。** Islandが届くと、プレースホルダーの中身がすべて置き換わります。そのため、どちらが先に届いても、中にあるプレースホルダーは失われます。1つのテンプレートの中で入れ子にすると、コンパイルが止まり、内側の行が表示されます。レイアウトのプレースホルダーの中に`{main}`（ページのHTML、`PageMarkup`）を書いても、レイアウトの宣言の行でコンパイルが止まります。`{main}`は、プレースホルダーの外に書いてください。
+
+If the `data-island` attributes in the HTML still do not match the registrations, the Shared Renderer returns 500 the first time it renders that page. This keeps the page from showing "loading" forever. If you chain two documents with `.map` and both have an Island with the same name, that Island is registered twice on the same page. That page returns 500 without running any Island. Other pages are not affected.
+それでもHTMLの`data-island`属性と登録が一致しないときは、Shared Rendererが、そのページを最初に描画するときに500を返します。ページがいつまでも「読み込み中」のままになるのを防ぐためです。`.map`で2つの文書をつなげ、両方に同じ名前のIslandがあると、そのIslandは同じページに2回登録されます。そのページは、どのIslandも動かさずに500を返します。ほかのページには影響しません。
+
+What render receives
+描画の関数が受け取るもの
+
+A render function takes one argument, `ctx: context::ServerIsland` (`use hermet::context;`). Its methods are what the Island can use.
+描画の関数は、`ctx: context::ServerIsland`（`use hermet::context;`）という引数を1つ受け取ります。Islandで使えるものは、この引数のメソッドとして用意されています。
+
+What a Server Island's context offers
+Server Islandのコンテキストで使えるもの
+
+Method
+メソッド
+
+Contents
+内容
+
+The logged-in user (who it is, and which member type), as `Option<&Session>`. `None` if no one is logged in
+ログイン中のユーザー（誰か、どの会員の種類か）。`Option<&Session>`です。誰もログインしていなければ`None`です
+
+The person [Cloudflare Access](/guide/members#cloudflare-access) let in, on a page with `cloudflare_access`. `None` on any other page
+`cloudflare_access`のあるページで、[Cloudflare Access](/guide/members#cloudflare-access)が通した人。ほかのページでは`None`です
+
+Values from the URL path (`{id}` and so on). The query (`?sort=…`) is not in it (see "Receiving the query" below)
+URLのパスの値（`{id}`など）。クエリ（`?sort=…`）は入っていません（下の「クエリを受け取る」をご覧ください）
+
+Connections to storage (D1, KV, R2 and the others)
+ストレージ（D1、KV、R2など）への接続
+
+Shared data (`&Shared`), as a page's Load reads it
+共有のデータ（`&Shared`）。ページのLoadが読むものと同じです
+
+The value of a cookie of the request
+リクエストのCookieの値
+
+The login page, with this page in `?next=`. `None` when the site has no login page
+ログインページ。`?next=`にこのページが入ります。サイトにログインページがなければ`None`です
+
+On a site with languages, when the function takes `context::ServerIsland<Lang>`: the language of the page the Island is on (the default language on a page marked `.unlocalized()`). An Island of another language type stops `hermet build`. See "Serving a site in its languages" in the README
+複数の言語があるサイトで、関数が`context::ServerIsland<Lang>`を受け取るとき、Islandがあるページの言語（`.unlocalized()`を付けたページでは、既定の言語）。別の言語の型を使うIslandがあると、`hermet build`が止まります。READMEの「Serving a site in its languages」（英語）をご覧ください
+
+The context has no operation that logs the user out or purges the cache. A GET can arrive just because someone followed a link on another site, and such a GET must not cause these things. Write operations that require the user's intent, such as purchases or contract changes, in a form or a POST API. A write such as recording "this page was viewed" is fine in a Server Island.
+このコンテキストには、ユーザーをログアウトさせる操作も、キャッシュをパージする操作もありません。GETは、誰かが別のサイトのリンクをたどっただけでも届きます。そのようなGETで、これらのことが起きてはいけないからです。購入や契約の変更のように、ユーザーの意思が必要な書き込みは、フォームかPOSTのAPIで行ってください。「このページを見た」と記録するような書き込みは、Server Islandで行ってもかまいません。
+
+Receiving the query
+クエリを受け取る
+
+To change an Island's content with the URL's `?sort=…`, for sorting or paging for example, declare the names to receive in the page's template.
+並べ替えやページ送りなど、URLの`?sort=…`によってIslandの内容を変えるには、受け取る名前をページのテンプレートで宣言します。
+
+Only the values of the declared names arrive. The Island cannot see the rest of the query.
+届くのは、宣言した名前の値だけです。Islandから、クエリのほかの部分は見えません。
+
+The shared HTML is the same whatever the query, so the cache is still used. Only the content of the Island changes.
+クエリが何であっても共有HTMLは同じなので、キャッシュはそのまま使われます。変わるのはIslandの内容だけです。
+
+The function takes `ctx: context::ServerIslandWithQuery` and reads the values with `ctx.query()`. `ctx.query()` exists only on this type: an Island that is not registered `with query(…)` cannot call it, and compilation stops. If it returns `Ok(None)`, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.
+関数は`ctx: context::ServerIslandWithQuery`を受け取り、`ctx.query()`で値を読みます。`ctx.query()`があるのはこの型だけです。`with query(…)`を付けて登録していないIslandからは呼び出せず、コンパイルが止まります。描画の関数が`Ok(None)`を返すと、プレースホルダーにもとからある内容がそのまま残ります。くわしい書き方は、READMEの「Passing the page's query to a Server Island」（英語）をご覧ください。
+
+The files of a Server Island
+Server Islandのファイル
+
+A Server Island has work of its own (its `render` function), so it gets a `.rs` beside its HTML, **directly in `src/components/`**. Its type and its `hermet::template!` line are in that `.rs`.
+Server Islandには独自の処理（`render`関数）があるので、**`src/components/`の直下**で、HTMLの隣に`.rs`を作ります。型と`hermet::template!`の行は、この`.rs`に書きます。
+
+Rust reads `review.rs` only when `src/components/mod.rs` names it: `pub mod review;`. The page then wires `crate::components::review::render`. (The files are those of the knowledge base sample.)
+Rustが`review.rs`を読むのは、`src/components/mod.rs`に名前があるときだけです: `pub mod review;`。ページは、`crate::components::review::render`を結び付けます（このファイルは、ナレッジベースのサンプルのものです）。
+
+The parts that only this Island uses (one row of its list, a note under it) go in a folder named after it, `src/components/review/`. They get no `.rs` of their own: their types are in `review.rs`, as a page's parts are in the page's `.rs` ([A part that only this page uses](/guide/pages#small-parts)).
+このIslandだけが使うパーツ（一覧の1行、その下の注意書きなど）は、Islandと同じ名前のフォルダ`src/components/review/`に置きます。専用の`.rs`は作りません。ページのパーツの型をページの`.rs`に書くのと同じように、型は`review.rs`に書きます（[1つのページだけで使うパーツ](/guide/pages#small-parts)）。
+
+Use the function name `render` only for functions that you wire in `islands { … }`. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.
+`render`という関数名は、`islands { … }`で結び付ける関数だけに使います。ページのLoadからも呼び出す関数には、別の名前を付けてください。これはサンプルでの決まりごとで、ビルドでは確認しません。
+
+The file name does not make a component a Server Island. Being wired in `islands { … }` does.
+コンポーネントがServer Islandになるかどうかは、ファイル名ではなく、`islands { … }`で結び付けているかどうかで決まります。
+
+All the kinds of parts are in one table in [The kinds of parts, side by side](/guide/parts).
+すべてのパーツの種類は、[パーツの種類を比べる](/guide/parts)で1つの表にまとめています。
+
+Things to know
+知っておくこと
+
+Server Island behavior
+Server Islandの動作
+
+Item
+項目
+
+Behavior
+動作
+
+When it runs
+動くタイミング
+
+The Gate runs Server Islands while it is still waiting for the shared HTML. They can start even when the page later turns out to be a 404. So a component that writes data must check for itself that its target exists.
+Gateは、共有HTMLを待っている間にServer Islandを動かします。ページがあとで404とわかる場合でも、動き始めていることがあります。そのため、データを書き込むコンポーネントは、対象が存在するかを自分で確認しなければなりません。
+
+When it fails
+失敗したとき
+
+"Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual
+その場所に「Could not load.」と表示されます。ほかのIslandとページの残りの部分は、ふつうに届きます
+
+Time limit
+時間の制限
+
+5 seconds by default. You can change it with `App::new(…).island_timeout(Duration::from_secs(3))`. Writes that the Island already issued may still complete after the time runs out
+既定では5秒です。`App::new(…).island_timeout(Duration::from_secs(3))`で変えられます。Islandがすでに出した書き込みは、時間が過ぎたあとで完了することがあります
+
+JavaScript is needed to show it
+表示にはJavaScriptが必要
+
+The Worker sends the component's HTML later, and Hermet's JavaScript in the browser shows it in its place. If JavaScript does not run, the page shows the content you wrote in the placeholder.
+WorkerがコンポーネントのHTMLをあとから送り、ブラウザでHermetのJavaScriptが、決まった場所に表示します。JavaScriptが動かないときは、プレースホルダーに書いた内容が表示されます。
+
+Not cached
+キャッシュされない
+
+It runs on every request. For heavy data that people rarely open, have a Client Island call an API when it is opened
+リクエストのたびに動きます。めったに開かれない重いデータは、開いたときにClient IslandからAPIを呼び出すようにしてください
+
+// logged in
+// ログインしている
+
+// not logged in
+// ログインしていない
+
+names the file: pub mod review;
+ファイルの名前を書く: pub mod review;
+
+the type, render, and the types of the parts below
+型、render、下のパーツの型
+
+parts only review.rs uses
+review.rsだけが使うパーツ

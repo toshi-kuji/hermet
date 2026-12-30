@@ -189,7 +189,7 @@
 <li>The CSS is in the page once, however many times the component is rendered.</li>
 <li>A rule starts with a class of the same file. Rules for elements (<code>li { … }</code>) and a class that two or more files use go in <code>src/global.css</code>, where classes keep their names. The badge is such a class: <code>badge.html</code> and the &quot;sold out&quot; notice of the product page both use <code>.badge</code>, so its rules are in <code>global.css</code>.</li>
 <li>For a kind or a state, use an attribute such as <code>data-kind</code> and select on it in the CSS. Do not add or remove a class from JavaScript: the build has renamed it.</li>
-</ul><p>The whole of it is in <a href="/guide/styles">Styles (CSS)</a>: which rule wins, what a file's CSS can have, and what the build stops.</p><h2 id="where">Where the file goes</h2><p>A plain component that several pages or components use goes <strong>directly in <code>src/components/</code>, and its type in <code>src/components/mod.rs</code></strong>, as the badge of this chapter does.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+</ul><p>The whole of it is in <a href="/guide/styles">Styles (CSS)</a>: which rule wins, what a file's CSS can have, and what the build stops.</p><h2 id="where">Where the file goes</h2><p>A plain component that several pages or components use goes <strong>directly in <code>src/components/</code>, and its type in <code>src/components/mod.rs</code></strong>, as the badge of this chapter does.</p><x-code class="doc-code doc-diagram"><pre class="highlight" data-lang="text"><code class="language-text">src/
   components/
     mod.rs                   ← the types of the shared components (Badge, …)
     badge.html

@@ -1,0 +1,344 @@
+Writing a component
+コンポーネントを作る
+
+Writing a component
+コンポーネントを作る
+
+Write a plain component (a badge, a row of a list) and put it into a page: its HTML, its Rust type and `hermet::template!`, `Markup::each` for a list and `Markup::of` for one, its CSS (scoped to its file), where the file goes, what the build stops, and what turns it into a Client Island or a Server Island.
+ふつうのコンポーネント（バッジや一覧の行）を書いてページに入れる方法。HTML、Rustの型と`hermet::template!`、一覧に使う`Markup::each`と1つに使う`Markup::of`、CSS（ファイルごとに効く範囲が分かれます）、ファイルの置き場所、ビルドが止めるもの、Client IslandやServer Islandになる条件。
+
+A component is a piece of HTML with a name of its own: a badge, a card, one row of a list. It is usually the first thing a site writes after its first page. This chapter writes a **plain component**, one that has no JavaScript and shows nothing per user, and puts it into a page.
+コンポーネントは、名前を付けたHTMLの部品です。バッジ、カード、一覧の1行などがあります。最初のページの次に書くのは、たいていコンポーネントです。この章では、JavaScriptがなく、ユーザーごとの表示もない**ふつうのコンポーネント**を作り、ページに入れます。
+
+The new site has one page and the shared layout ([Your first site](/guide/first)). The first four steps add a component to it, a badge. A list and a choice between two components follow on the same site. Each example has its whole `home.rs`, so you can copy it and run it. After that, the chapter shows the same three things in the shop sample, a larger site.
+新しいサイトには、1つのページと共通のレイアウトがあります（[最初のサイトを作る](/guide/first)）。最初の4つの手順で、このサイトにバッジのコンポーネントを加えます。続けて、同じサイトで、一覧と、2つのコンポーネントからの選択を試します。どの例にも`home.rs`の全体を載せているので、コピーして動かせます。そのあとで、同じ3つのことを、もっと大きなサイトであるショップのサンプルで見ます。
+
+Write the component's HTML.
+コンポーネントのHTMLを書きます。
+
+Write its type in Rust, and bind the two with `hermet::template!`.
+Rustで型を書き、`hermet::template!`で2つを結び付けます。
+
+Give the page's template a field for the component.
+ページのテンプレートに、コンポーネントを入れるフィールドを加えます。
+
+Fill that field in the page's Load with `Markup::of`.
+ページのLoadで、そのフィールドに`Markup::of`で値を入れます。
+
+Write the HTML
+HTMLを書く
+
+Create an HTML file in `src/components/`, beside the layout of the new site. A component's file is a fragment: it has only the elements that the component shows, without `<head>` or `<body>`.
+`src/components/`の、新しいサイトのレイアウトの隣に、HTMLファイルを作ります。コンポーネントのファイルは断片です。`<head>`も`<body>`も書かず、コンポーネントが表示する要素だけを書きます。
+
+`{kind}` and `{label}` are fields: the places where values go. A value is escaped to fit the place it goes into, so a `<` in a label is shown as text.
+`{kind}`と`{label}`はフィールドで、値が入る場所です。値は入る場所に合わせてエスケープされるので、ラベルに`<`があっても、文字として表示されます。
+
+A field goes into element content or into a quoted attribute value. The other rules are in [Template rules](/guide/pages#template-rules). If you break one, the build stops and says where.
+フィールドは、要素の内容か、引用符で囲んだ属性値に書きます。ほかの規則は[テンプレートの規則](/guide/pages#template-rules)にあります。規則に反するとビルドが止まり、場所が表示されます。
+
+The kind of the badge is an attribute (`data-kind`), so that the CSS can select on it: `.badge[data-kind="new"]`.
+バッジの種類は、CSSで選べるように属性（`data-kind`）にしています: `.badge[data-kind="new"]`。
+
+Write its type and bind it
+型を書いて結び付ける
+
+The type has one field for each field of the HTML, with the same name. `hermet::template!` binds the type to the file. The path starts at `src/`.
+型には、HTMLのフィールドごとに、同じ名前のフィールドを1つずつ書きます。`hermet::template!`が、型をファイルに結び付けます。パスは`src/`から始まります。
+
+src/components/mod.rs (added at the end)
+src/components/mod.rs（末尾に追加）
+
+`mod.rs` is the file Rust reads for a folder: `src/components/mod.rs` is the module `components`, and what it declares with `pub` is reached from another file as `crate::components::Badge`. The new site has this file already, and `src/lib.rs` names the folder (`pub mod components;`).
+`mod.rs`は、フォルダに対応してRustが読むファイルです。`src/components/mod.rs`は`components`というモジュールになり、`pub`を付けて宣言したものは、別のファイルから`crate::components::Badge`のように使えます。新しいサイトにはこのファイルがすでにあり、`src/lib.rs`にフォルダの名前が書いてあります（`pub mod components;`）。
+
+The type of a field decides what can go there. Text (`String`, `&str`) and numbers go into content and into attributes. `href` and `src` take only a `Url`. Another component goes into content as `Markup` (see below). Convert a type of your own to a `String` or a number first.
+そこに何を入れられるかは、フィールドの型で決まります。文字列（`String`、`&str`）と数値は、内容にも属性にも入ります。`href`と`src`に入るのは`Url`だけです。別のコンポーネントは、`Markup`として内容に入ります（このあと説明します）。自分で作った型は、先に`String`か数値に変えてください。
+
+The binding is checked when the site is compiled. If the HTML has a field that the type does not have, compilation stops.
+結び付けは、サイトのコンパイル時に確認されます。型にないフィールドがHTMLにあると、コンパイルが止まります。
+
+A component that takes no value is a type without fields: `struct SoldOut;`.
+値を入れないコンポーネントは、フィールドのない型にします: `struct SoldOut;`。
+
+The fields are `pub` because the page, which is in another file, fills them.
+フィールドに`pub`が付いているのは、別のファイルにあるページが値を入れるからです。
+
+Where the type goes. **A part's type goes in the `.rs` of its owner. Only a shared part, which has no single owner, goes in `mod.rs`.** `hermet::template!` works in any `.rs` of the site, so this is a matter of order, and Hermet recommends one: a component that only fills values gets no `.rs` of its own. Write its type and its `hermet::template!` line in `src/components/mod.rs`, or, when only one page uses it, in the `.rs` of that page.
+型を書く場所について。**パーツを使うページやコンポーネントが1つだけなら、その`.rs`にパーツの型を書きます。特定の持ち主がない、共有するパーツだけを`mod.rs`に書きます。** `hermet::template!`はサイトのどの`.rs`でも使えるので、これは整理のしかたの問題です。Hermetがすすめるのは、値を入れるだけのコンポーネントには専用の`.rs`を作らない、という形です。型と`hermet::template!`の行は、`src/components/mod.rs`に書きます。使うページが1つだけなら、そのページの`.rs`に書きます。
+
+The reason is what the list of files then says. A `.rs` beside an HTML file (`cart.rs` and `cart.html`) means that the component has work of its own, such as reading data or the function of a Server Island. An HTML file alone (`badge.html`) means that it only fills values. With a `.rs` for every component, you would have to open each one to see which has work in it.
+こうすると、ファイルの一覧から意味が読み取れるようになります。HTMLファイルの隣に`.rs`があれば（`cart.rs`と`cart.html`）、データの読み取りやServer Islandの関数など、独自の処理があるコンポーネントです。HTMLファイルだけなら（`badge.html`）、値を入れるだけのコンポーネントです。すべてのコンポーネントに`.rs`があると、処理があるものを探すために、1つずつ開かなければなりません。
+
+When a component gets work of its own, give it a `.rs` beside its HTML, and name that file in `mod.rs` (`pub mod cart;`).
+コンポーネントに独自の処理ができたら、HTMLの隣に`.rs`を作り、`mod.rs`にそのファイルの名前を書きます（`pub mod cart;`）。
+
+Put it into the page: Markup::of
+ページに入れる: Markup::of
+
+The page's template gets a field where the component goes. The page's type gets a field of the type `Markup`, and Load fills it with `Markup::of`, which renders one component.
+ページのテンプレートの、コンポーネントを入れる場所に、フィールドを加えます。ページの型には`Markup`型のフィールドを加え、Loadで`Markup::of`を使って値を入れます。`Markup::of`は、コンポーネントを1つ描画します。
+
+The page's template is a fragment: the document around it is the layout. The field `name` is the one the new site has; the badge adds one field and one line of Load. Run `hermet dev` and open the page: its HTML now has `<span class="badge" data-kind="new">New</span>` before the sentence.
+ページのテンプレートは断片で、それを囲む文書はレイアウトです。`name`は新しいサイトにもとからあるフィールドで、バッジのために加えるのは、フィールド1つとLoadの1行です。`hermet dev`を実行してページを開くと、HTMLの文の前に`<span class="badge" data-kind="new">New</span>`が加わっています。
+
+`Markup` is a fragment that a template has already rendered. The text that the template put into its fields was escaped when the fragment was rendered, so `Markup` goes into the page as it is, without a second pass. You cannot make `Markup` from a string: only rendering a template makes it. `Markup` goes into element content only: not into an attribute, a `<title>` or a `<textarea>`.
+`Markup`は、テンプレートがすでに描画した断片です。フィールドに入れた文字列は、断片を描画したときにエスケープされているので、`Markup`は、もう一度処理されることなく、そのままページに入ります。文字列から`Markup`を作ることはできません。`Markup`は、テンプレートを描画したときにだけ作られます。`Markup`が入るのは、要素の内容だけです。属性、`<title>`、`<textarea>`には入りません。
+
+A list: Markup::each
+一覧: Markup::each
+
+`Markup::each` takes the items and renders them one after another. This example shows a list of teas on the same site, with the badge on the new one, in place of the greeting. A row is used by this page only, so its file goes in a folder named after the page, `src/pages/home/`, which you create.
+`Markup::each`は、項目を受け取って順に描画します。この例では、同じサイトで、あいさつの代わりにお茶の一覧を表示し、新しいお茶にバッジを付けます。行を使うのはこのページだけなので、そのファイルは、ページと同じ名前のフォルダ`src/pages/home/`を作って、そこに置きます。
+
+src/pages/home/row.html (a new file)
+src/pages/home/row.html（新しいファイル）
+
+The page now has three rows, and the first one has the badge.
+ページに3つの行ができ、最初の行にバッジが付きます。
+
+Templates have no `if` and no `for`. How many rows there are, and which row gets a badge, is decided in Load, in Rust.
+テンプレートには、`if`も`for`もありません。何行表示するか、どの行にバッジを付けるかは、LoadにRustで書きます。
+
+`Markup::each` takes anything that Rust can iterate over: an array or a `Vec`, an iterator, or an `Option`. An empty list renders nothing. The items can also be references: `Markup::each(&rows)` renders the rows and leaves the `Vec` to you.
+`Markup::each`には、Rustで繰り返せるものなら何でも渡せます。配列、`Vec`、イテレーター、`Option`などです。空のリストなら、何も描画しません。項目は参照でもかまいません。`Markup::each(&rows)`は行を描画し、`Vec`はそのまま手元に残ります。
+
+There are two `Markup::each` calls. The outer one renders one `Row` for every tea. The inner one, inside each row, renders that row's badge.
+`Markup::each`の呼び出しは2つあります。外側は、お茶ごとに`Row`を1つ描画します。それぞれの行の中にある内側は、その行のバッジを描画します。
+
+"Show it only when there is one" is a list of none or one. `new.then_some(Badge { … })` is `Some(Badge { … })` when `new` is true and `None` when it is false, so the inner call renders one badge or nothing. A tea that is not new still gets its row, without a badge.
+「あるときだけ表示する」は、0個か1個のリストです。`new.then_some(Badge { … })`は、`new`が真なら`Some(Badge { … })`、偽なら`None`になるので、内側の呼び出しは、バッジを1つ描画するか、何も描画しません。新しくないお茶にも、バッジのない行が表示されます。
+
+A component can hold another component: `Row` has the field `badge: Markup`, and its HTML has `{badge}`.
+コンポーネントには、別のコンポーネントを入れられます。`Row`には`badge: Markup`というフィールドがあり、HTMLには`{badge}`があります。
+
+The type of a row is in `home.rs`, because only this page uses it. It gets no `.rs` of its own (see [Write its type and bind it](#type)).
+行の型は、使うのがこのページだけなので、`home.rs`に書きます。専用の`.rs`は作りません（[型を書いて結び付ける](#type)をご覧ください）。
+
+The items of one list have one type. For a list that mixes two components, render each item with `Markup::of` and pass the results: `Markup::each` also takes `Markup` as an item. The incident list of the status sample does this.
+1つのリストの項目は、同じ型です。2種類のコンポーネントが混ざるリストでは、それぞれの項目を`Markup::of`で描画し、その結果を渡します。`Markup::each`は、`Markup`も項目として受け取ります。稼働状況のサンプルの、障害の一覧がこの方法です。
+
+Choosing one of two components
+2つのコンポーネントから選ぶ
+
+To show one component or another, write the branch in Load. Each side renders one component with `Markup::of`. This example shows how many are in stock, or a notice when there is none, in place of the list.
+2つのコンポーネントのどちらかを表示するときは、Loadに分岐を書きます。どちらの側も、`Markup::of`でコンポーネントを1つ描画します。この例では、一覧の代わりに在庫の数を表示し、在庫がなければお知らせを表示します。
+
+src/pages/home/in_stock.html (a new file)
+src/pages/home/in_stock.html（新しいファイル）
+
+src/pages/home/sold_out.html (a new file)
+src/pages/home/sold_out.html（新しいファイル）
+
+The page shows "3 in stock." Change `count` to `0`, and it shows the notice.
+ページに「3 in stock.」と表示されます。`count`を`0`に変えると、お知らせが表示されます。
+
+Both sides give `Markup`. So the page's template has one field, `{stock}`, whichever component is shown.
+どちらの側も`Markup`になります。そのため、どちらのコンポーネントを表示する場合でも、ページのテンプレートのフィールドは`{stock}`の1つです。
+
+With `match` in place of `if`, the compiler finds a case that you forgot.
+`if`の代わりに`match`を使うと、書き漏らしたケースをコンパイラが見つけます。
+
+To show nothing, use `Markup::empty()`.
+何も表示しないときは、`Markup::empty()`を使います。
+
+The same in a larger site: the shop sample
+もっと大きなサイトで: ショップのサンプル
+
+The shop sample has the same three things: a badge, a list and a choice. Its pages read their data from D1, and a Load there takes a context (`context::Page`). Each file name below links to the whole file.
+ショップのサンプルにも、バッジ、一覧、選択の3つがあります。ページはD1からデータを読むので、Loadはコンテキスト（`context::Page`）を受け取ります。下のファイル名は、それぞれのファイル全体へのリンクです。
+
+`ctx.shared()` gives the Load access to D1.
+`ctx.shared()`で、LoadからD1を使えます。
+
+`ctx.params()` has the values from the URL. The product page is `/products/{id}`, and its Load reads `id` from it. When there is no product with that `id`, the Load returns `Ok(None)`, and the visitor gets a 404.
+`ctx.params()`には、URLから取り出した値があります。商品ページは`/products/{id}`で、Loadはここから`id`を読みます。その`id`の商品がなければLoadは`Ok(None)`を返し、訪問者には404が届きます。
+
+The Load of the product list does not read the URL, so it uses only `ctx.shared()`. It returns `Ok(Some(…))` also when there is no product: the page is rendered with an empty list.
+商品一覧のLoadはURLを読まないので、使うのは`ctx.shared()`だけです。商品がないときも`Ok(Some(…))`を返し、空の一覧でページを描画します。
+
+The Load of the product page
+商品ページのLoad
+
+src/pages/product.rs (excerpt)
+src/pages/product.rs（抜粋）
+
+`p` is the product that `catalog::find_with_details` read from D1 for the `{id}` of the URL.
+`p`は、URLの`{id}`をもとに、`catalog::find_with_details`がD1から読み取った商品です。
+
+`buy` and `badges` are fields of `ProductView`, of the type `Markup`. The page's template has `{buy}` and `<p>{badges}</p>`.
+`buy`と`badges`は、`ProductView`の`Markup`型のフィールドです。ページのテンプレートには、`{buy}`と`<p>{badges}</p>`があります。
+
+The whole files: [src/pages/product.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product.rs), [src/pages/product.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product.html), [src/pages/product/sold_out.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product/sold_out.html), [src/components/buy.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/buy.html).
+ファイルの全体: [src/pages/product.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product.rs)、[src/pages/product.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product.html)、[src/pages/product/sold_out.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product/sold_out.html)、[src/components/buy.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/buy.html)。
+
+The badges of a product
+商品のバッジ
+
+A product has no badge, one badge or two. The function that makes them is in the same file as the type, so the fields of the shop's `Badge` are not `pub`.
+商品のバッジは、0個、1個、2個のどれかです。バッジを作る関数が型と同じファイルにあるので、ショップの`Badge`のフィールドには`pub`が付いていません。
+
+src/components/mod.rs (excerpt)
+src/components/mod.rs（抜粋）
+
+The whole files: [src/components/mod.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/mod.rs), [src/components/badge.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/badge.html).
+ファイルの全体: [src/components/mod.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/mod.rs)、[src/components/badge.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/components/badge.html)。
+
+The rows of the product list
+商品一覧の行
+
+The product list renders one row for each product, and each row holds the badges of its product.
+商品一覧は、商品ごとに1行を描画し、それぞれの行に、その商品のバッジが入ります。
+
+src/pages/product_list.rs (excerpt)
+src/pages/product_list.rs（抜粋）
+
+`load` is the Load of `/products`. It calls `view`, which the Load of the in-stock list (`load_in_stock`) also calls, with `true`.
+`load`は、`/products`のLoadです。`view`を呼び出します。在庫のある商品の一覧のLoad（`load_in_stock`）も、`true`を渡して同じ`view`を呼び出します。
+
+`products` is every product that `catalog::all` read from D1.
+`products`は、`catalog::all`がD1から読み取ったすべての商品です。
+
+`rows` is a field of `ProductListView`, and the page's template has `<ul class="products">{rows}</ul>`.
+`rows`は`ProductListView`のフィールドで、ページのテンプレートには`<ul class="products">{rows}</ul>`があります。
+
+The link's `href` is a `Url`: `Url::local` accepts only a path on the same site.
+リンクの`href`は`Url`です。`Url::local`が受け付けるのは、同じサイトのパスだけです。
+
+The whole files: [src/pages/product_list.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.rs), [src/pages/product_list.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.html), [src/pages/product_list/row.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list/row.html).
+ファイルの全体: [src/pages/product_list.rs](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.rs)、[src/pages/product_list.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.html)、[src/pages/product_list/row.html](https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list/row.html)。
+
+The component's CSS
+コンポーネントのCSS
+
+Write the CSS of a component in a `<style>` in the same file, as the shop's `row.html` above does. **That CSS is scoped to the file**: you write plain class names, and the build makes them apply to this file only.
+コンポーネントのCSSは、上のショップの`row.html`のように、同じファイルの`<style>`に書きます。**このCSSは、そのファイルの中だけで有効です。** ふつうのクラス名で書けば、ビルドが、そのファイルだけに効くようにします。
+
+The build renames the classes that the file's own `<style>` defines (`name` becomes `name_1a2b3c`), in the CSS and in the `class` attributes of the file. `.name` in another file is another class.
+ビルドは、ファイルの`<style>`で定義したクラスの名前を（`name`は`name_1a2b3c`に）、CSSと、そのファイルの`class`属性で変えます。別のファイルの`.name`は、別のクラスになります。
+
+The CSS is in the page once, however many times the component is rendered.
+コンポーネントを何回描画しても、CSSがページに入るのは1回だけです。
+
+A rule starts with a class of the same file. Rules for elements (`li { … }`) and a class that two or more files use go in `src/global.css`, where classes keep their names. The badge is such a class: `badge.html` and the "sold out" notice of the product page both use `.badge`, so its rules are in `global.css`.
+規則は、同じファイルのクラスで始めます。要素の規則（`li { … }`）と、2つ以上のファイルで使うクラスは、クラス名が変わらない`src/global.css`に書きます。バッジもそのようなクラスです。`badge.html`と、商品ページの「売り切れ」のお知らせが、どちらも`.badge`を使うので、規則は`global.css`にあります。
+
+For a kind or a state, use an attribute such as `data-kind` and select on it in the CSS. Do not add or remove a class from JavaScript: the build has renamed it.
+種類や状態には、`data-kind`のような属性を使い、CSSではその属性で選びます。JavaScriptでクラスを付け外ししないでください。ビルドで名前が変わっているからです。
+
+The whole of it is in [Styles (CSS)](/guide/styles): which rule wins, what a file's CSS can have, and what the build stops.
+くわしくは[スタイル（CSS）](/guide/styles)をご覧ください。どの規則が優先されるか、ファイルのCSSに書けるもの、ビルドが止まる場合を説明しています。
+
+Where the file goes
+ファイルの置き場所
+
+A plain component that several pages or components use goes **directly in `src/components/`, and its type in `src/components/mod.rs`**, as the badge of this chapter does.
+複数のページやコンポーネントで使うふつうのコンポーネントは、この章のバッジのように、**`src/components/`の直下に置き、型は`src/components/mod.rs`に書きます**。
+
+A part that only one page uses stays with that page: its HTML in `src/pages/<page>/`, its type in the page's `.rs`, as the row of the list above (`pages/home/row.html`, in `home.rs`). See [A part that only this page uses](/guide/pages#small-parts).
+1つのページだけで使うパーツは、そのページのところに置きます。上の一覧の行のように（`pages/home/row.html`と`home.rs`）、HTMLは`src/pages/<page>/`に、型はページの`.rs`に書きます。[1つのページだけで使うパーツ](/guide/pages#small-parts)をご覧ください。
+
+A plain component is rendered into what calls it. When a page's Load calls it, it becomes part of the shared HTML, which is the same for everyone. When the function of a Server Island calls it, it becomes part of that Island's HTML. You can use one component from both: in the shop, two Server Islands list products with `components/product_link.html`.
+ふつうのコンポーネントは、呼び出した側に描画されます。ページのLoadが呼び出せば、誰が見ても同じ共有HTMLの一部になります。Server Islandの関数が呼び出せば、そのIslandのHTMLの一部になります。1つのコンポーネントを両方から使えます。ショップでは、2つのServer Islandが`components/product_link.html`を使って商品を並べています。
+
+All the kinds of parts, with where their files and types go, are in one table in [The kinds of parts, side by side](/guide/parts).
+すべてのパーツの種類と、ファイルや型の置き場所は、[パーツの種類を比べる](/guide/parts)で1つの表にまとめています。
+
+What Markup::of and Markup::each do not take
+Markup::ofとMarkup::eachに渡せないもの
+
+**A template with a Server Island placeholder (`data-island`).** A placeholder belongs to the template of a page or of a layout, which wires it in `islands { … }`. Embedded through `Markup`, it would lose that wiring, and nothing would fill it.
+**Server Islandのプレースホルダー（`data-island`）があるテンプレート。** プレースホルダーは、ページかレイアウトのテンプレートに置き、`islands { … }`で結び付けるものです。`Markup`で埋め込むとその結び付きが失われ、中身を入れるものがなくなります。
+
+**A whole document** (a template with `<head>` and `<body>`). A whole document is a page, and a page is never embedded.
+**完全なHTML文書**（`<head>`と`<body>`があるテンプレート）。完全なHTML文書はページなので、埋め込むことはありません。
+
+Compilation stops at the call, with the name of the type:
+呼び出しの場所でコンパイルが止まり、型の名前が表示されます。
+
+To put a page's view into the site's layout, use `.layout(layout)` on the page (see [A shared layout](/guide/pages#layout)).
+ページのビューをサイトのレイアウトに入れるには、ページに`.layout(layout)`を付けます（[共通のレイアウト](/guide/pages#layout)をご覧ください）。
+
+Mistakes the build stops
+ビルドが止まる間違い
+
+`hermet check` reads the HTML and the CSS without compiling the site. `hermet check --full` and `hermet build` also compile it.
+`hermet check`は、サイトをコンパイルせずにHTMLとCSSを読みます。`hermet check --full`と`hermet build`は、コンパイルもします。
+
+Component build errors
+コンポーネントのビルドエラー
+
+Mistake
+間違い
+
+Found by
+見つけるもの
+
+Message
+メッセージ
+
+The HTML has a field that the type does not have (`{labl}`)
+型にないフィールドがHTMLにある（`{labl}`）
+
+The compiler
+コンパイラ
+
+`` error[E0609]: no field `labl` on type `&Badge` ``, at the `hermet::template!` line of the type
+型の`hermet::template!`の行で`` error[E0609]: no field `labl` on type `&Badge` ``
+
+A `String` where `href` needs a `Url`
+`href`に`Url`が必要なところに`String`がある
+
+`error[E0308]: mismatched types` with `` expected `&Url`, found `&String` ``, at the `hermet::template!` line of the type
+型の`hermet::template!`の行で`error[E0308]: mismatched types`と`` expected `&Url`, found `&String` ``
+
+A `<script>` in a page's HTML
+ページのHTMLに`<script>`がある
+
+Two `<script>` in one component
+1つのコンポーネントに`<script>`が2つある
+
+A CSS rule that does not start with a class of the same file (`li { … }`)
+同じファイルのクラスで始まらないCSSの規則（`li { … }`）
+
+More symptoms and their fixes are in [Troubleshooting](/guide/trouble).
+ほかの症状と直し方は、[困ったときは](/guide/trouble)にあります。
+
+When a component becomes something else
+コンポーネントが別の種類になるとき
+
+**It needs behavior in the browser.** Two things make it a Client Island. First, its file is in `src/components/`: a `<script>` is not allowed in a file under `src/pages/`, so move a part such as `pages/product_list/row.html` there, and change the path in its `hermet::template!` line. Second, its HTML renders a custom element (`<x-buy>`), and one `<script type="module">` in the same file registers that element with `customElements.define`. You still put it into the page with `Markup::of`: `BuyForm` of the shop sample is one. See [Components that run in the browser](/guide/client).
+**ブラウザでの動作が必要になったとき。** 2つのことをすると、Client Islandになります。1つ目は、ファイルを`src/components/`に置くことです。`src/pages/`の下のファイルには`<script>`を書けないので、`pages/product_list/row.html`のようなパーツはそこに移し、`hermet::template!`の行のパスを変えます。2つ目は、HTMLでカスタム要素（`<x-buy>`）を描画し、同じファイルの`<script type="module">`で、その要素を`customElements.define`で登録することです。ページに入れる方法は、変わらず`Markup::of`です。ショップのサンプルの`BuyForm`がその例です。[ブラウザで動くパーツ](/guide/client)をご覧ください。
+
+**It shows content per user.** The template of the page gets a placeholder (`data-island="cart"`), and the type of the page wires a function to it in `islands { … }`. That function receives who is viewing and returns the HTML, usually a plain component rendered with `Markup::of`. This is a Server Island. See [Showing per-user content](/guide/server).
+**ユーザーごとの内容を表示するとき。** ページのテンプレートにプレースホルダー（`data-island="cart"`）を加え、ページの型の`islands { … }`で関数を結び付けます。関数は、誰が見ているかを受け取り、HTMLを返します。たいていは、ふつうのコンポーネントを`Markup::of`で描画したものです。これがServer Islandです。[ユーザーごとの内容を表示する](/guide/server)をご覧ください。
+
+// (name, new): in a real site this comes from the database
+// （名前、新着かどうか）。実際のサイトではデータベースから取る
+
+// none or one: a badge only on a new tea
+// なしか1つ。新しいお茶だけにバッジを付ける
+
+// In a real site this comes from the database
+// 実際のサイトではデータベースから取る
+
+// Show the form only when in stock
+// 在庫があるときだけフォームを表示する
+
+the types of the shared components (Badge, …)
+共通のコンポーネント（Badgeなど）の型
+
+/// A badge: a short label, with a kind for the CSS.
+/// バッジ。短いラベルと、CSSで見た目を変えるための種類
+
+/// One row of the list (pages/home/row.html: only this page renders it)
+/// 一覧の1行（pages/home/row.html。このページだけが描画する）
+
+/// Shown when there is stock (pages/home/in_stock.html)
+/// 在庫があるときに表示する（pages/home/in_stock.html）
+
+/// Shown when there is none (pages/home/sold_out.html)
+/// 在庫がないときに表示する（pages/home/sold_out.html）
+
+/// One row of the list (pages/product_list/row.html: only this page renders it).
+/// 一覧の1行（pages/product_list/row.html。このページだけが描画する）
