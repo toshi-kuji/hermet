@@ -103,7 +103,7 @@ fn text(lang: Lang) -> Text {
             mechanisms: [
                 ("shared-html", "共有HTMLと個人のデータ",
                  "Shared Rendererは、全員に同じHTMLを作ります。訪問者のCookieやセッションは受け取りません。名前やカートのように、1人の訪問者のための内容はServer Islandに入れます。Server Islandは、Gateがリクエストのたびに描画し、キャッシュしません。",
-                 "[How it works](/guide/how)"),
+                 "[Hermetの仕組み](/guide/how)"),
                 ("access", "認証と認可",
                  "Gateは、キャッシュを参照する前にアクセス権を確認します。`only_for`、`logged_in`、`cloudflare_access`を付けたページ、フォーム、APIでは、リクエストのたびに、ハンドラーを動かす前、キャッシュを使う前に確認します。",
                  "READMEの[Members-only pages](https://github.com/toshi-kuji/hermet/blob/main/README.md#members-only-pages)（英語）"),

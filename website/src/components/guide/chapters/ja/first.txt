@@ -225,3 +225,15 @@ Never (add text of your own outside the two comment lines around the notes)
 
 You write the Cloudflare configuration as ordinary Rust, in `cloudflare.rs` at the top of the site folder. This example sets the Worker name and the compatibility date, and `Build::prerender()` turns on rendering at build time for the pages that the manifest declares with `.prerender()`. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a **mode**. The new site has one, `default`. `hermet build` and `hermet deploy` use it when you leave out `--mode`.
 Cloudflareの設定は、サイトのフォルダーの直下にある`cloudflare.rs`に、ふつうのRustで書きます。この例では、Workerの名前と互換性の日付を設定しています。`Build::prerender()`は、マニフェストで`.prerender()`と宣言したページを、ビルド時に描画できるようにします。互換性の日付は、Cloudflare Workersのどの時点の動作を使うかを表します。切り替えて使う設定のまとまりを**モード**と呼びます。新しいサイトのモードは`default`の1つです。`--mode`を省くと、`hermet build`と`hermet deploy`はこれを使います。
+
+# Run this where you want the my-site folder to be created
+# my-siteフォルダーを作りたい場所で実行する
+
+# Set CLOUDFLARE_API_TOKEN to the value of your token, then run these
+# CLOUDFLARE_API_TOKENに自分のトークンの値を設定してから実行する
+
+// binds this type to the HTML
+// この型をHTMLに結び付ける
+
+// Rendered at build time (prerender), and served as a file
+// ビルド時に描画し（prerender）、ファイルとして配信する

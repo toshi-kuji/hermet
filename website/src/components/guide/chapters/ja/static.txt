@@ -792,3 +792,78 @@ __確認していること__
 
 The Service Worker is checked in Chromium, Firefox and WebKit on `hermet dev`, on Cloudflare with a workers.dev address, and by hand in Safari on a Mac and an iPhone. It is not checked yet on a domain with Web Analytics on. In Safari on a Mac, the first page opened after the network is turned off can take a few seconds, once.
 Service Workerは、`hermet dev`と、workers.devのアドレスのCloudflareで、Chromium、Firefox、WebKitを使って確認しています。MacとiPhoneのSafariは、手作業で確認しています。Web Analyticsを有効にしたドメインでは、まだ確認していません。MacのSafariでは、ネットワークを切ったあとに最初に開くページで、一度だけ数秒かかることがあります。
+
+# no rlib: with one, the Worker is built without LTO
+# rlibは書かない。あるとWorkerがLTOなしでビルドされる
+
+# the site's tests run once, in the library
+# サイトのテストはライブラリで1回だけ実行する
+
+# the site's own package name
+# サイト自身のパッケージ名
+
+// src/manifest.rs
+// src/manifest.rs
+
+// one page, at /about
+// 1つのページ（/about）
+
+// one page for each URL of the list
+// 一覧のURLごとに1ページ
+
+// src/pages/note.rs
+// src/pages/note.rs
+
+// called at build time, once per URL of paths()
+// ビルド時に、paths()のURLごとに1回呼び出される
+
+// The site, read from src/lib.rs as a module (the library is a cdylib alone: see Cargo.toml)
+// サイト。src/lib.rsをモジュールとして読む（ライブラリはcdylibだけ。Cargo.tomlを参照）
+
+// The site's modules at the root of this program too, so that crate::pages and crate::components
+// このプログラムのルートにもサイトのモジュールを置く。これで、サイトのファイルにあるcrate::pagesや
+
+// in the site's files mean the same here as in the Worker
+// crate::componentsが、Workerと同じものを指す
+
+// content/index.md is /docs/, content/setup.md is /docs/setup/
+// content/index.mdは/docs/、content/setup.mdは/docs/setup/
+
+// src/pages/doc.rs
+// src/pages/doc.rs
+
+// a whole document, with {title}, {description}, {nav} and {body}
+// 文書全体。{title}、{description}、{nav}、{body}がある
+
+// called at build time, once for each file
+// ビルド時に、ファイルごとに1回呼び出される
+
+# Blog
+# Blog
+
+// one field for each {…} of post.html
+// post.htmlの{…}ごとに1つのフィールド
+
+// one link to another page
+// 別のページへのリンク1つ
+
+// The page before and the page after: each is a page, or None at an end of the folder
+// 前のページと次のページ。それぞれページか、フォルダーの端ならNone
+
+// a PostLink for each page there is
+// あるページごとにPostLinkを1つ
+
+// the Markdown of the file, converted to HTML
+// ファイルのMarkdownをHTMLにしたもの
+
+// the links there are, each rendered with post_link.html
+// あるリンクを、それぞれpost_link.htmlで描画したもの
+
+// before: Hermet's standard page
+// 変更前: Hermetの標準のページ
+
+// after: the page of your site
+// 変更後: サイトのページ
+
+# a program of your choice
+# 自分で選んだプログラム

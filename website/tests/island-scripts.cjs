@@ -74,7 +74,7 @@ walk(publicDir);
 htmlFiles.sort();
 
 const bookPages = htmlFiles.filter(f => /^(ja\/)?book\//.test(path.relative(publicDir, f).replace(/\\/g, "/")));
-check("found all 30 main site pages", htmlFiles.length - bookPages.length === 30);
+check("found all 52 main site pages", htmlFiles.length - bookPages.length === 52);
 
 const routeFor = (file) => {
   const rel = path.relative(publicDir, file).replace(/\\/g, "/");

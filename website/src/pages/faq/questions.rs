@@ -47,7 +47,7 @@ pub const GROUPS: &[Group] = &[
                         P("全員に共通の内容と、ユーザーごとの情報を、同じページに表示するサイトに向いています。たとえば、商品の説明とカート、記事とログイン中のユーザーの名前です。"),
                         P("商品ページなら、説明文は共有HTMLとしてキャッシュされます。カートはServer Islandです。リクエストした人のために描画され、同じレスポンスで届きます。文章は速く届き、カートは共有キャッシュに入りません。"),
                     ],
-                    more: "[What Hermet is](/guide/what)",
+                    more: "[Hermetとは](/guide/what)",
                 },
             },
             Question {
@@ -68,7 +68,7 @@ pub const GROUPS: &[Group] = &[
                         P("これにより、3つのことが簡単になります。ログインしていない訪問者をサーバー側でログインページへ送ること、会員限定ページのキャッシュ1つを会員全員で共有すること、そして、人によって変わる部分を2回目のリクエストなしで加えることです。"),
                         P("その代わり、Hermetのサイトはほかの場所では動きません。ホスティング先の違いを吸収する層は、Hermetにはありません。"),
                     ],
-                    more: "[How it works](/guide/how)",
+                    more: "[Hermetの仕組み](/guide/how)",
                 },
             },
             Question {
@@ -87,7 +87,7 @@ pub const GROUPS: &[Group] = &[
                         P("いいえ。Rustが動くのはサーバー（Worker）で、ブラウザが受け取るのはHTMLです。数量を変えるボタンのように、ブラウザで動かす必要がある部分はClient Islandにします。JavaScriptで書く、小さなカスタム要素です。"),
                         P("Hermetが減らすのは、ブラウザに持たせる状態です。ハイドレーションも、クライアント側のストアもありません。Server Islandを使うサイトでは、それぞれを所定の位置に置くために、約1KBのインラインJavaScriptをHermetが加えます。Client Islandの`load`属性と、宣言したService Workerも、それぞれ小さなインラインスクリプトを加えます。"),
                     ],
-                    more: "[Where state lives](/guide/state)、[Client Islands](/guide/client)",
+                    more: "[状態の置き場所](/guide/state)、[Client Island](/guide/client)",
                 },
             },
             Question {
@@ -106,7 +106,7 @@ pub const GROUPS: &[Group] = &[
                         P("いいえ。RustはWorker用のWebAssemblyにコンパイルされ、Workerの中だけで動きます。ページはHTMLです。ブラウザはWebAssemblyを受け取らず、ハイドレーションもしません。"),
                         P("人によって変わる部分も、サーバーで作ります。Server IslandはHTMLで、キャッシュされた共有HTMLに続けて、同じレスポンスでストリーミングされます。"),
                     ],
-                    more: "[What Hermet is](/guide/what)",
+                    more: "[Hermetとは](/guide/what)",
                 },
             },
             Question {
@@ -125,7 +125,7 @@ pub const GROUPS: &[Group] = &[
                         P("Hermetは活発に開発中で、APIは今後変わります。本番環境へデプロイする前に、READMEにある安全のための仕組みと制限を、サイトの要件と照らし合わせて確認してください。"),
                         P("修正が入るのは、最新のリリースだけです。"),
                     ],
-                    more: "[What will change](/guide/changes)",
+                    more: "[今後変わること](/guide/changes)",
                 },
             },
             Question {
@@ -142,7 +142,7 @@ pub const GROUPS: &[Group] = &[
                     answer: &[
                         P("2つの言葉に由来します。1つは**Hermetic**（密閉された）。ある人のために作ったものは、共有キャッシュから切り離されています。もう1つは**Hermit crab**（ヤドカリ）。全員が共有する1つの殻がキャッシュされたHTMLで、その中に住む個人のものがServer Islandです。"),
                     ],
-                    more: "[What Hermet is](/guide/what)",
+                    more: "[Hermetとは](/guide/what)",
                 },
             },
         ],
@@ -167,7 +167,7 @@ pub const GROUPS: &[Group] = &[
                         P("共有HTMLを描画するコード（Shared Renderer）は、元のリクエストもCookieもセッションも受け取りません。Gateがパスだけから新しいリクエストを作り、それを渡します。人によって変わる部分はServer Islandです。リクエストのたびに描画し、キャッシュしません。"),
                         P("共有データ（そのページを見られる人なら誰が見てもよい、D1、KV、R2の内容）に何を入れるかは、サイトが決めることです。Hermet自体が個人のデータを共有HTMLに入れてしまうなら、それは脆弱性です。[SECURITY.md](https://github.com/toshi-kuji/hermet/blob/main/SECURITY.md)（英語）をご覧ください。"),
                     ],
-                    more: "[How it works](/guide/how)、[セキュリティ](/security)",
+                    more: "[Hermetの仕組み](/guide/how)、[セキュリティ](/security)",
                 },
             },
             Question {
@@ -186,7 +186,7 @@ pub const GROUPS: &[Group] = &[
                         P("はい。リクエストごとに作る部分で使えます。ページの共有HTMLは、クエリ文字列を受け取りません。GateがShared Rendererに渡すのはパスだけなので、クエリが何であっても、キャッシュされるHTMLは同じです。クエリの数だけキャッシュが増えることはなく、細工したクエリでキャッシュに内容を入れることもできません。"),
                         P("訪問者が選んだ値で内容を変える方法は、3つあります。値をパスに入れる（`/search/{q}`）、ページのServer Islandで受け取る（`with query(…)`）、Client Islandから`Api::get`を呼ぶ、のどれかです。"),
                     ],
-                    more: "[Writing pages](/guide/pages)、[Server Islands](/guide/server)",
+                    more: "[ページを作る](/guide/pages)、[Server Island](/guide/server)",
                 },
             },
             Question {
@@ -207,7 +207,7 @@ pub const GROUPS: &[Group] = &[
                         P("Cloudflareには、パージの回数の制限があります。この制限で拒否されたパージをあとで実行するのは、サイトがパージ用のキュー（`App::purge_queue`）を宣言しているときだけです。宣言がなければ、ハンドラーに結果（`PurgeOutcome::RateLimited`）が返り、ページは期限が来るまでそのままです。"),
                         P("少しでも古いと困るページには`.cache(Cache::None)`を使い、毎回描画します。デプロイしたときだけ変わるページには`.until_deploy()`を使います。"),
                     ],
-                    more: "[Writing pages](/guide/pages)、[Forms and APIs](/guide/forms)",
+                    more: "[ページを作る](/guide/pages)、[フォームとAPI](/guide/forms)",
                 },
             },
             Question {
@@ -228,7 +228,7 @@ pub const GROUPS: &[Group] = &[
                         P("これは、キャッシュされたHTMLとビルドの組み合わせをそろえるためです。古いHTMLは、もうデプロイされていないCSSやJavaScriptのファイルを参照しているかもしれません。古いインラインのスタイルやスクリプトを、新しいビルドのContent Security Policyがブロックすることもあります。"),
                         P("`.keep_across_deploys(version)`を付けると、デプロイをまたいでキャッシュを残せます。`Cache::Ttl`でキャッシュする公開ページのための機能です。デプロイ後に前のHTMLを使うのは、配信するファイル、Content Security Policy、テンプレートが新しいビルドでも同じで、自分で決めるページのバージョンも同じときだけです。どのくらい古い内容まで許すかは、変わらずTTLで決まります。Server Islandがあるページで残るのは共有HTMLだけで、Islandは新しいビルドでリクエストのたびに動きます。"),
                     ],
-                    more: "[Keeping a page across deploys](/guide/pages#keep-across-deploys)",
+                    more: "[デプロイをまたいでページを保存する](/guide/pages#keep-across-deploys)",
                 },
             },
             Question {
@@ -247,7 +247,7 @@ pub const GROUPS: &[Group] = &[
                         P("共有HTMLとほかのIslandは、いつもどおり届きます。エラーを返したIslandや、時間内に終わらなかったIslandの場所には、「Could not load.」と表示されます。制限時間は、既定では5秒で、アプリ全体の設定として変えられます。"),
                         P("カートを読み込めないときも、商品の説明は読めます。"),
                     ],
-                    more: "[Server Islands](/guide/server)",
+                    more: "[Server Island](/guide/server)",
                 },
             },
             Question {
@@ -289,7 +289,7 @@ pub const GROUPS: &[Group] = &[
                         P("同じパスに複数のルートが当てはまるときの優先順位は、名前の付け方の慣習ではなく、明文化した規則で決まります。`/docs/search`は`/docs/{slug}`より優先されます。"),
                         P("ページのRustとHTMLは`src/pages/`にありますが、URLはファイル名から決まりません。ファイルを移動してもURLは変わらず、マニフェストの1行を変えるとURLが変わります。"),
                     ],
-                    more: "[Writing pages](/guide/pages)",
+                    more: "[ページを作る](/guide/pages)",
                 },
             },
             Question {
@@ -312,7 +312,7 @@ pub const GROUPS: &[Group] = &[
                         P("Server Islandのあるページでは、同じ行でIslandも結び付けます（`islands { \"cart\": cart::render }`）。"),
                         P("テンプレートのフィールドもServer Islandのプレースホルダーもないページでは、`hermet::html!`を使えます。この行も型も要らず、マニフェストでファイルを指定します（`hermet::html!(\"pages/about.html\")`）。`{field}`がなくても、`data-island`のプレースホルダーがあるページでは、Islandを結び付けるために`hermet::template!`が必要です。[HTMLファイルだけのページについての質問](#html-file)もご覧ください。"),
                     ],
-                    more: "[Writing a component](/guide/components)、[Writing pages](/guide/pages)、[Why a part that only fills values has no `.rs` of its own](/guide/parts#why)",
+                    more: "[コンポーネントを作る](/guide/components)、[ページを作る](/guide/pages)、[値を入れるだけのパーツに専用の`.rs`を作らない理由](/guide/parts#why)",
                 },
             },
             Question {
@@ -333,7 +333,7 @@ pub const GROUPS: &[Group] = &[
                         P("別々に宣言することで、どちらのルートかがマニフェストで分かり、ハンドラーがそれに合っているかをコンパイラがチェックします。JSONを返すフォームのハンドラーは、コンパイルが通りません。フォームは成功するとリダイレクトを返すので、再読み込みしても再送信されません。また、HTMLのフォームはJavaScriptがなくても動きます。`.limit(…)`の働きは、どちらも同じです。"),
                         P("ブラウザ以外のプログラム向けのAPIには、専用の宣言`ProgramApi::at`があります。こちらを分けている理由は別で、呼び出し元の確かめ方が違うからです。フォームと`Api::post`は、サイトのページから使うものです。どちらもリクエストのオリジンを確かめ、セッションCookieがあれば使えます。`ProgramApi`のルートにはブラウザのセッションがないので、誰が呼び出せるかを、多くの場合はトークンで宣言します。ブラウザからのリクエストは拒否します。"),
                     ],
-                    more: "[Forms and APIs](/guide/forms)、[An API for programs outside the browser](/guide/forms#program-api)",
+                    more: "[フォームとAPI](/guide/forms)、[ブラウザ以外のプログラム向けのAPI](/guide/forms#program-api)",
                 },
             },
             Question {
@@ -354,7 +354,7 @@ pub const GROUPS: &[Group] = &[
                         P("TypeScriptではなくRustなのは、サイトがRustだからです。設定のためにNode.jsを用意する必要がありません。"),
                         P("コードなので、ビルドで確かめることもできます。D1、KV、R2、メール、Rate Limitingなどのバインディングは、型の付いた定数で名前を付けます。D1データベースの名前にKVのバインディングを渡すと、コンパイルが通りません。Cloudflareが設定からTypeScriptの型を生成するのも、同じ目的です。"),
                     ],
-                    more: "[Deploying](/guide/deploy)",
+                    more: "[デプロイ](/guide/deploy)",
                 },
             },
             Question {
@@ -383,7 +383,7 @@ pub const GROUPS: &[Group] = &[
                         "**2つのコンポーネントのどちらか**を表示するには、Rustの`if`で分け、それぞれで`Markup::of`を使います。どちらを表示しても、テンプレートのフィールドは1つです。",
                     ]),
                     ],
-                    more: "[A list: `Markup::each`](/guide/components#each)、[Choosing one of two components](/guide/components#of)",
+                    more: "[一覧: `Markup::each`](/guide/components#each)、[2つのコンポーネントから選ぶ](/guide/components#of)",
                 },
             },
             Question {
@@ -400,7 +400,7 @@ pub const GROUPS: &[Group] = &[
                     answer: &[
                         P("データベースには、SQLをそのまま書きます。D1のテーブルの変更はマイグレーションファイルとして残し、まだ適用していないファイルがあるかどうかは`hermet d1 migrate --check`で分かります。"),
                     ],
-                    more: "[Deploying](/guide/deploy)",
+                    more: "[デプロイ](/guide/deploy)",
                 },
             },
             Question {
@@ -421,7 +421,7 @@ pub const GROUPS: &[Group] = &[
                         P("サイト全体のCSSは`src/global.css`に書きます。要素へのルール、色の変数、複数のファイルで使うクラスなどです。ビルドはすべてを1つのスタイルシートにまとめ、レイヤーに分けます。通常の宣言（`!important`のないもの）が同じ要素の同じプロパティを指定しているときは、セレクターの書き方に関係なく、コンポーネントのCSSが`global.css`より優先され、ページのCSSがコンポーネントより優先されます。"),
                         P("ページやコンポーネントで使えるCSSの構文には制限があります。セレクターの先頭の部分にはそのファイルのクラスを含め、状態は、JavaScriptから加えるクラスではなく属性（`[data-open]`）で表します。確かめられない書き方があると、ビルドが止まります。"),
                     ],
-                    more: "[Styles (CSS)](/guide/styles)",
+                    more: "[スタイル（CSS）](/guide/styles)",
                 },
             },
             Question {
@@ -440,7 +440,7 @@ pub const GROUPS: &[Group] = &[
                         P("ミスを、レビューではなくビルドで止めるためです。ビルドは、テンプレートをRustの型と照らし合わせます。`onclick`のようなインラインのイベントハンドラーや、ページの中の`<script>`は受け付けません。Client IslandのJavaScriptでは、文字列からHTMLを作るAPI（`innerHTML`など）も受け付けません。Content-Security-Policyとそのハッシュは、ビルドが書きます。"),
                         P("サイトに参加したばかりの人が書いても、AIエージェントが書いても、チェックは同じです。"),
                     ],
-                    more: "[Troubleshooting](/guide/trouble)",
+                    more: "[困ったときは](/guide/trouble)",
                 },
             },
             Question {
@@ -459,7 +459,7 @@ pub const GROUPS: &[Group] = &[
                         P("静的なHTMLでも、CSSのスコープ設定やCSPの生成が必要だからです。マニフェストで指定すれば（`hermet::html!(\"pages/about.html\")`）、値を入れる場所のないHTMLファイル1つでもページになります。その場合もビルドは、サイトのCSSとJSを読み込むタグを`{hermet:head}`の位置に入れ、ファイルの`<style>`のクラスにスコープを付け、ページのContent-Security-Policyをヘッダーに書き、すべてのテンプレートと同じチェックをします。"),
                         P("`public/`にHTMLファイルを置けないのも、このためです。これらを通っていないページは配信しません。"),
                     ],
-                    more: "[Writing pages](/guide/pages#html-page)",
+                    more: "[ページを作る](/guide/pages#html-page)",
                 },
             },
             Question {
@@ -480,7 +480,7 @@ pub const GROUPS: &[Group] = &[
                         P("会員限定のページ（`only_for`）、`cloudflare_access`を付けたページ、エラーページ、受け付けられない入力のあとにフォームがもう一度表示するページには、正規URLが付きません。ページごとに、別のURLを指定することも、付けないこともできます（`Page::canonical`）。`sitemap.xml`に載るのは、生成したページのうち、正規URLが自分のアドレスと同じものです。"),
                         P("宣言がなければ、どちらも書きません。"),
                     ],
-                    more: "[Deploying](/guide/deploy)",
+                    more: "[デプロイ](/guide/deploy)",
                 },
             },
             Question {
@@ -501,7 +501,7 @@ pub const GROUPS: &[Group] = &[
                         P("どちらの場合も、Workerがリクエストを受けて描画するページは、端末に保存できません。人によって変わる内容（Server Island、`only_for`、`redirect_with`）があるページでは、ログアウトしたあとも、その人の画面が端末に残ってしまいます。全員に同じでも、一定時間だけキャッシュするページ（`Cache::Ttl`）では、データが変わっても古いままになります。"),
                         P("そのため、保存できるのはビルド時に生成したページだけです。生成したページがないサイトでは、Service Workerの役割がありません。例外は、以前のService Workerを取り除くためのService Workerだけです。"),
                     ],
-                    more: "[Static files and static generation](/guide/static)",
+                    more: "[静的ファイルとプリレンダリング](/guide/static)",
                 },
             },
         ],
@@ -526,7 +526,7 @@ pub const GROUPS: &[Group] = &[
                         P("はい、自分のマシンで試せます。Rustと`hermet`コマンドをインストールし、`hermet new`でサイトを作り、`hermet dev`で動かします。`hermet dev`はCloudflareのWorkersランタイム（workerd）を自動でダウンロードするので、Node.jsもWranglerも要りません。ビルドにCloudflareのトークンは不要です。"),
                         P("アカウントが必要になるのは、デプロイするときです。Cloudflare側のキャッシュとD1の動きは、デプロイしてから確かめます。"),
                     ],
-                    more: "[What you need](/guide/setup)、[Your first site](/guide/first)",
+                    more: "[準備するもの](/guide/setup)、[最初のサイトを作る](/guide/first)",
                 },
             },
             Question {
@@ -545,7 +545,7 @@ pub const GROUPS: &[Group] = &[
                         P("いいえ。サイトの作成、チェック、ビルド、ローカルでの実行（workerdを使います）、デプロイ（CloudflareのAPIを使います）は、どれも`hermet`コマンドでできます。"),
                         P("WranglerとNode.jsが必要なのは、ローカルでの実行に、`hermet dev`の代わりに`wrangler dev`を選んだときだけです。"),
                     ],
-                    more: "[What you need](/guide/setup)",
+                    more: "[準備するもの](/guide/setup)",
                 },
             },
             Question {
@@ -564,7 +564,7 @@ pub const GROUPS: &[Group] = &[
                         P("はい。ライブラリの`.js`ファイルを`src/modules/`に置きます。そこにある各ファイルが1つのESモジュールになり、Client Islandから`import(\"uplot\")`で読み込みます。HermetのContent-Security-Policyは、ハッシュが一致するスクリプトだけを許可します。そのためビルドが、ファイルのハッシュ（`integrity`）をインポートマップに書き込みます。"),
                         P("`import(\"name\")`の形で書いてください。静的な`import … from`は、このポリシーのもとではSafariがブロックするので、ビルドが受け付けません。重いライブラリでは、Client Islandに`load=\"hover\"`や`load=\"visible\"`のような`load`属性を付けると、必要になるまでファイルを読み込みません。"),
                     ],
-                    more: "[Client Islands](/guide/client)",
+                    more: "[Client Island](/guide/client)",
                 },
             },
             Question {
@@ -583,7 +583,7 @@ pub const GROUPS: &[Group] = &[
                         P("最初の1回は数分かかります。ビルドに使うworker-buildのインストールに1〜2分（1回だけ）かかり、そのあとサイトを初めてビルドします。2回目からは、これを繰り返しません。"),
                         P("Hermetは、コンパイルするものを少なく抑えています。サイトのWasmに持ち込む外部クレートは、workers-rsと、workers-rsがすでに使っているクレートだけです。ほかのクレートが増えていないことは、Hermet自身のCIで確かめています。自分のサイトにどのクレートを加えるかは、自由に決められます。"),
                     ],
-                    more: "[What you need](/guide/setup)",
+                    more: "[準備するもの](/guide/setup)",
                 },
             },
             Question {
@@ -606,7 +606,7 @@ pub const GROUPS: &[Group] = &[
                         P("新しく作ったサイトには、エージェント向けの説明が最初から入っています。`hermet new`が、エージェントが自分で読むファイル`AGENTS.md`を書き出します。ほかのフレームワークと違う規則、コマンド、どんなときにガイドを読むかが書かれているので、手で渡すものはありません。すでにあるサイトでは、`hermet agents`で同じ説明を出力できます（`hermet agents > AGENTS.md`）。`hermet update`は、古い説明を新しいバージョンのものに置き換えます。"),
                         P("そのあとは、人が書くときと同じように、チェックがエージェントの助けになります。`hermet check`は、Workerをビルドせずに、設定とテンプレートの問題を報告します。ファイル名に加えて、分かる場合は行と直し方も示します。`hermet check --full`はサイトのコンパイルもするので、Rustコンパイラとテンプレートのマクロが受け付けないものも見つかります。"),
                     ],
-                    more: "[What to read next](/guide/more)",
+                    more: "[次に読むもの](/guide/more)",
                 },
             },
             Question {
@@ -625,7 +625,7 @@ pub const GROUPS: &[Group] = &[
                         P("Hermetは、Workerを2つのエントリーポイントに分けます。キャッシュの手前にあるデフォルトのもの（Gate）と、キャッシュの後ろにある名前付きのもの（Shared Renderer）です。"),
                         P("名前付きのエントリーポイントをRustで書き、`ctx.exports`から呼び出すには、まだマージされていないworkers-rsのプルリクエストが2つ必要です（[#1078](https://github.com/cloudflare/workers-rs/pull/1078)、[#1079](https://github.com/cloudflare/workers-rs/pull/1079)）。Hermetは両方を含むコミットに固定していて、それに合うworker-buildを`hermet`コマンドがインストールします。2つがマージされてリリースされたら、Hermetもそのリリースへ移ります。"),
                     ],
-                    more: "[What will change](/guide/changes)",
+                    more: "[今後変わること](/guide/changes)",
                 },
             },
         ],

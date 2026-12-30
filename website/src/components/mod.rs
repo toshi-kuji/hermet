@@ -219,6 +219,7 @@ pub struct CodeCheck {
     checks: &'static str,
     error: &'static str,
     success: &'static str,
+    comment: &'static str,
 }
 hermet::template!(CodeCheck, "components/code_check.html");
 
@@ -233,6 +234,7 @@ impl CodeCheck {
             checks: lang.pick("check.", "チェックする"),
             error: lang.pick("Error", "エラー"),
             success: lang.pick("Success", "成功"),
+            comment: lang.pick("// Every page must choose how long it stays in Workers Cache", "// どのページも、Workers Cacheに残す長さを必ず選ぶ"),
         }
     }
 }

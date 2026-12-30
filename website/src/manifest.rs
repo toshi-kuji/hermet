@@ -64,7 +64,7 @@ pub fn app() -> App<Lang> {
         .locales()
         // Every page becomes HTML at build time: the render program (src/bin/render.rs) walks this manifest and calls
         // each page's load for the URLs its `prerender` function lists
-        // Each page is in both languages. A new page that is in English only takes .unlocalized(), and is not in TRANSLATED
+        // Each page is in both languages (TRANSLATED above)
         .page(Page::at("/", pages::home::load).prerender())
         .page(Page::at("/guide", pages::guide::index).prerender())
         // The list has each chapter in each language

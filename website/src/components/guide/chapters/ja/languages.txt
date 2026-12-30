@@ -615,3 +615,81 @@ At run time, before any Island of that page runs
 
 The full rules are in "Serving a site in its languages" in the README.
 規則のすべては、READMEの「Serving a site in its languages」（英語）にあります。
+
+# with Markdown: ["markdown", "locales"]
+# Markdownも使うとき: ["markdown", "locales"]
+
+// /en/… and /ja/…; leave it out for /… and /ja/…
+// /en/…と/ja/…。書かなければ、/…と/ja/…
+
+// the tag "en", from the name
+// タグは名前から"en"になる
+
+// a tag of more than one part is written
+// 2つ以上の部分があるタグは、自分で書く
+
+// in every language
+// すべての言語
+
+// in Japanese only
+// 日本語だけ
+
+// at /legal only
+// /legalだけ
+
+// Lang::Ja at /ja/articles/1
+// /ja/articles/1ではLang::Ja
+
+// /ja/articles/1
+// /ja/articles/1
+
+// /ja/articles
+// /ja/articles
+
+// In a page, a Server Island, a form, or the email of a login
+// ページ、Server Island、フォーム、ログインのメールの中
+
+// The text of one translation changed: that language alone. The other copies stay cached
+// 1つの翻訳の文章が変わったとき: その言語だけ。ほかの言語はキャッシュに残る
+
+// A translation added or removed: the page in every language, so that each copy shows it,
+// 翻訳を加えたり取り除いたりしたとき: すべての言語のページ。どの言語にもその変更が出て、
+
+// and a 404 cached at the URL of the language that had no translation yet goes too
+// まだ翻訳がなかった言語のURLでキャッシュされた404も消える
+
+// .page(Page::at("/posts/{slug}", pages::post::load).prerender_each(posts::urls))
+// .page(Page::at("/posts/{slug}", pages::post::load).prerender_each(posts::urls))
+
+# the English pages at http://127.0.0.1:8787 and the Japanese ones at /ja/
+# 英語のページは http://127.0.0.1:8787 、日本語のページは /ja/
+
+// .form(Form::at("/contact", contact::receive))
+// .form(Form::at("/contact", contact::receive))
+
+// /ja/thanks
+// /ja/thanks
+
+// Hermet's reasons are in English. None keeps Hermet's
+// Hermetの理由は英語。Noneなら、Hermetの文のまま
+
+/* ctx.locale() is a Lang */
+/* ctx.locale()はLang */
+
+/* reads no language */
+/* 言語を読まない */
+
+// a path without a language: a guest goes to the page in theirs
+// 言語のないパス: ゲストは自分の言語のページに移動する
+
+// first: the functions below take the language
+// 最初に書く: 下の関数が言語を受け取る
+
+// as before: it takes no language
+// これまでどおり: 言語は受け取らない
+
+// a path without a language
+// 言語のないパス
+
+// context::Login<Lang>: the language of the form that was sent
+// context::Login<Lang>: 送られたフォームの言語

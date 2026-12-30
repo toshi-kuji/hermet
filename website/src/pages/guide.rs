@@ -371,7 +371,7 @@ mod tests {
     }
 
     /// The Japanese page is the English one with other words: the same elements with the same ids and links (a link to a
-    /// page of the site goes to its Japanese version), and the same code.
+    /// page of the site goes to its Japanese version), and the same code in its sentences.
     #[test]
     fn japanese_chapters_have_the_same_parts() {
         use hermet::Template;
@@ -386,6 +386,9 @@ mod tests {
                     ("code" | "span", [crate::llms::Node::Text(code)]) if !attrs.contains("doc-file") => inline.push(format!("{tag}{attrs} {code}")),
                     ("a" | "strong" | "b", _) => inline.push(format!("{tag}{attrs}")),
                     _ => blocks.push(format!("{tag}{attrs}")),
+                }
+                if tag == "pre" {
+                    continue; // tests/languages.cjs compares the code samples
                 }
                 parts(children, blocks, inline);
             }

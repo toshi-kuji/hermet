@@ -1,9 +1,9 @@
 // Languages of the pages outside the book, on the files hermet build writes (tests/book.cjs has the same for the book):
+//  - every page is in both languages
 //  - every page's <html lang> is the language of its URL, and its canonical and og:url name that URL
-//  - a page in both languages names both in hreflang, links to the other in its header, and has the same headings (id)
-//    and the same code samples in both
-//  - a page in English only has no hreflang and no link to the other language
-//  - a link on a Japanese page goes to the Japanese page where there is one
+//  - a page names both languages in hreflang, links to the other in its header, and has the same headings (id)
+//    and the same code samples, apart from their comments, in both
+//  - a link on a Japanese page goes to a Japanese page
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
@@ -26,9 +26,6 @@ const japanese = (url) => (url === "/" ? "/ja" : "/ja" + url);
 const english = (url) => url.slice(3) || "/";
 const all = (html, pattern) => Array.from(html.matchAll(pattern), (match) => match[1]);
 
-// Published in both languages: a page that loses its Japanese version fails here, and is not taken for one in English only
-for (const url of ["/", "/guide", "/faq", "/security"]) assert.ok(pages.has(url) && pages.has(japanese(url)), `${url}: in both languages`);
-
 let checked = 0, both = 0;
 for (const [url, html] of pages) {
   if (isBook(url)) continue;
@@ -40,12 +37,7 @@ for (const [url, html] of pages) {
   const alternates = all(html, /<link rel="alternate" hreflang="([^"]+)"/g);
   const header = html.match(/<header>[\s\S]*?<\/header>/)[0];
   const switches = all(header, /<a\b([^>]*\shreflang="[^>]*)>/g);
-  if (ja) assert.ok(pages.has(base), `${url}: no English page`);
-  if (!pages.has(japanese(base))) {
-    assert.deepEqual(alternates, [], `${url}: hreflang on a page in English only`);
-    assert.deepEqual(switches, [], `${url}: a link to a language the page is not in`);
-    continue;
-  }
+  assert.ok(pages.has(base) && pages.has(japanese(base)), `${base}: in both languages`);
   assert.deepEqual(alternates, ["en", "ja", "x-default"], `${url}: hreflang`);
   const other = ja ? base : japanese(base);
   assert.ok(switches.length === 1 && switches[0].includes(`href="${other}"`), `${url}: the header's link to ${other}`);
@@ -54,7 +46,11 @@ for (const [url, html] of pages) {
   const source = pages.get(base);
   const main = (text) => text.match(/<main\b[\s\S]*<\/main>/)[0];
   assert.deepEqual(all(main(html), /\sid="([^"]+)"/g), all(main(source), /\sid="([^"]+)"/g), `${url}: ids`);
-  const code = (text) => all(main(text), /<pre\b[^>]*>([\s\S]*?)<\/pre>/g);
+  // The comments are in Japanese: "// ", "# " or "/* " at the start of a line or after a space, with the highlighter's span or not
+  const comment = /(^|\s|>)(?:(?:\/\/|#) [^\n<]*|\/\* .*?\*\/)/gm;
+  // A character can be written in two ways: { is &#123; in the source of a chapter
+  const decoded = (text) => text.replace(/&#(\d+);/g, (_, number) => ({ 38: "&amp;", 60: "&lt;", 62: "&gt;" })[number] ?? String.fromCodePoint(number)).replaceAll("&quot;", '"');
+  const code = (text) => all(main(text), /<pre\b[^>]*>([\s\S]*?)<\/pre>/g).map((sample) => decoded(sample).replace(comment, "$1"));
   assert.deepEqual(code(html), code(source), `${url}: code samples`);
   assert.notEqual(html.match(/<title>(.*?)<\/title>/)[1], source.match(/<title>(.*?)<\/title>/)[1], `${url}: title`);
 }
@@ -66,10 +62,10 @@ for (const [url, html] of pages) {
   for (const [, attributes] of html.matchAll(/<a\b([^>]*)>/g)) {
     const target = attributes.match(/\shref="([^"#?]+)/)?.[1];
     // The link to the same page in the other language has hreflang
-    if (!pages.has(target) || isJapanese(target) || /\shreflang=/.test(attributes)) continue;
+    if (!pages.has(target) || /\shreflang=/.test(attributes)) continue;
     links++;
-    assert.ok(!pages.has(japanese(target)), `${url}: links to ${target}, which is in Japanese at ${japanese(target)}`);
+    assert.ok(isJapanese(target), `${url}: links to ${target}, which is in Japanese at ${japanese(target)}`);
   }
 }
-assert.ok(checked > 20 && links > 0, "the pages were read");
-console.log(`${checked} pages outside the book, ${both} of them the Japanese version of another; ${links} links from Japanese pages to English ones`);
+assert.ok(both > 20 && links > 0, "the pages were read");
+console.log(`${checked} pages outside the book, ${both} of them in Japanese; ${links} links from Japanese pages to Japanese ones`);

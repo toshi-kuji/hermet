@@ -309,3 +309,15 @@ When a component becomes something else
 
 **It shows content per user.** The template of the page gets a placeholder (`data-island="cart"`), and the type of the page wires a function to it in `islands { … }`. That function receives who is viewing and returns the HTML, usually a plain component rendered with `Markup::of`. This is a Server Island. See [Showing per-user content](/guide/server).
 **ユーザーごとの内容を表示するとき。** ページのテンプレートにプレースホルダー（`data-island="cart"`）を加え、ページの型の`islands { … }`で関数を結び付けます。関数は、誰が見ているかを受け取り、HTMLを返します。たいていは、ふつうのコンポーネントを`Markup::of`で描画したものです。これがServer Islandです。[ユーザーごとの内容を表示する](/guide/server)をご覧ください。
+
+// (name, new): in a real site this comes from the database
+// （名前、新着かどうか）。実際のサイトではデータベースから取る
+
+// none or one: a badge only on a new tea
+// なしか1つ。新しいお茶だけにバッジを付ける
+
+// In a real site this comes from the database
+// 実際のサイトではデータベースから取る
+
+// Show the form only when in stock
+// 在庫があるときだけフォームを表示する

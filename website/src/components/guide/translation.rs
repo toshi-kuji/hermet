@@ -1,13 +1,14 @@
 //! The Japanese version of a chapter of the guide, made at static generation. A chapter is one HTML file, in English
 //! (`chapters/about.html`), and its Japanese is a file of words (`chapters/ja/about.txt`): each text of the chapter in
 //! English, and the Japanese under it. The page is the chapter's HTML with the texts replaced, so its headings' ids, its
-//! tables and its code samples are there once.
+//! tables and its code are there once.
 //!
 //! A file of words has two lines for each text, and an empty line between two texts. A text is written with the marks of
 //! `components::text`: `code`, `**strong**`, `[a link](/path)`, and also `__the title of a note__`. The first three texts
 //! are the chapter's name in the contents, its title and its summary (`CHAPTERS` in `pages/guide.rs`). A text that comes
 //! twice in a chapter is there once. A text with no words outside its code (`` `Shared` ``) is not there: it is the same
-//! in both languages, as every code sample is.
+//! in both languages. In a code sample, each line of a comment is a text without marks (`// save the text`), and the code
+//! is the same in both languages.
 //!
 //! An English text without its Japanese stops the build, and so does a text the chapter no longer has. A change to the
 //! English is therefore a change to the Japanese too.
@@ -164,41 +165,65 @@ impl Fill<'_> {
                         [Node::Text(path)] if !path.contains(' ') => Markup::of(&AsIs { text: path.clone() }),
                         _ => self.line(children)?,
                     };
-                    Markup::of(&SampleFile { file, text: code(pre)? })
+                    Markup::of(&SampleFile { file, text: self.code(pre)? })
                 }
-                [pre] => Markup::of(&Sample { text: code(pre)? }),
+                [pre] => Markup::of(&Sample { text: self.code(pre)? }),
                 _ => return Err("an x-code that holds something besides the name of a file and a code sample".to_string()),
             },
-            ("pre", None, None) => Markup::of(&CodePlain { text: tokens(children)? }),
+            ("pre", None, None) => Markup::of(&CodePlain { text: self.tokens(children)? }),
             _ => return Err(format!("<{tag}> with these attributes is not known here (src/components/guide/translation.rs)")),
         })
     }
-}
 
-/// The code sample of an `<x-code>`, as it is.
-fn code(pre: &Node) -> Result<Markup, String> {
-    let Node::Element { tag, attrs, children } = pre else { return Err("text beside a code sample".to_string()) };
-    match (tag.as_str(), attr(attrs, "data-lang"), children.as_slice()) {
-        ("pre", Some(lang), [Node::Element { tag, attrs, children }]) if tag == "code" => {
-            Ok(Markup::of(&Code { lang: lang.to_string(), class: attr(attrs, "class").unwrap_or_default().to_string(), text: tokens(children)? }))
+    /// The code sample of an `<x-code>`. Only its comments are in Japanese.
+    fn code(&mut self, pre: &Node) -> Result<Markup, String> {
+        let Node::Element { tag, attrs, children } = pre else { return Err("text beside a code sample".to_string()) };
+        match (tag.as_str(), attr(attrs, "data-lang"), children.as_slice()) {
+            ("pre", Some(lang), [Node::Element { tag, attrs, children }]) if tag == "code" => {
+                Ok(Markup::of(&Code { lang: lang.to_string(), class: attr(attrs, "class").unwrap_or_default().to_string(), text: self.tokens(children)? }))
+            }
+            ("pre", None, [Node::Element { tag, children, .. }]) if tag == "code" => Ok(Markup::of(&CodePlain { text: self.tokens(children)? })),
+            _ => Err("not a code sample".to_string()),
         }
-        ("pre", None, [Node::Element { tag, children, .. }]) if tag == "code" => Ok(Markup::of(&CodePlain { text: tokens(children)? })),
-        _ => Err("not a code sample".to_string()),
     }
-}
 
-/// The content of a code sample: text and the highlighter's `<span>`s.
-fn tokens(nodes: &[Node]) -> Result<Markup, String> {
-    let parts: Result<Vec<Markup>, String> = nodes
-        .iter()
-        .map(|node| match node {
-            Node::Text(text) => Ok(Markup::of(&AsIs { text: text.clone() })),
-            Node::Element { tag, attrs, children } if tag == "span" => Ok(Markup::of(&Span { class: attr(attrs, "class").unwrap_or_default().to_string(), text: tokens(children)? })),
-            Node::Element { tag, children, .. } if tag == "code" => tokens(children),
-            Node::Element { tag, .. } => Err(format!("<{tag}> inside a code sample")),
-        })
-        .collect();
-    Ok(Markup::each(parts?))
+    /// The content of a code sample: text and the highlighter's `<span>`s.
+    fn tokens(&mut self, nodes: &[Node]) -> Result<Markup, String> {
+        let parts: Result<Vec<Markup>, String> = nodes
+            .iter()
+            .map(|node| match node {
+                Node::Text(text) => Ok(Markup::of(&AsIs { text: self.comments(text) })),
+                Node::Element { tag, attrs, children } if tag == "span" => {
+                    let class = attr(attrs, "class").unwrap_or_default().to_string();
+                    let text = match children.as_slice() {
+                        // Only a comment has comments: "# a" can be a string
+                        [Node::Text(text)] if !matches!(class.as_str(), "c1" | "cm") => Markup::of(&AsIs { text: text.clone() }),
+                        _ => self.tokens(children)?,
+                    };
+                    Ok(Markup::of(&Span { class, text }))
+                }
+                Node::Element { tag, children, .. } if tag == "code" => self.tokens(children),
+                Node::Element { tag, .. } => Err(format!("<{tag}> inside a code sample")),
+            })
+            .collect();
+        Ok(Markup::each(parts?))
+    }
+
+    /// Code with its comments in Japanese: from `// `, `# ` or `/* ` at the start of a line or after a space, to the end of
+    /// the line (or to `*/`).
+    fn comments(&mut self, code: &str) -> String {
+        let mut out = String::new();
+        for line in code.split_inclusive('\n') {
+            let start = ["// ", "# ", "/* "].iter().filter_map(|mark| line.match_indices(mark).map(|(at, _)| at).find(|at| line[..*at].chars().next_back().is_none_or(char::is_whitespace))).min();
+            let (before, comment) = line.split_at(start.unwrap_or(line.len()));
+            let end = comment.find("*/").filter(|_| comment.starts_with("/*")).map_or(comment.trim_end().len(), |at| at + 2);
+            let (comment, after) = comment.split_at(end);
+            out.push_str(before);
+            out.push_str(&if comment.contains(char::is_alphabetic) { self.japanese(comment.to_string()) } else { comment.to_string() });
+            out.push_str(after);
+        }
+        out
+    }
 }
 
 /// Adds a node of a line to `out` with marks, and says whether it has words outside code.
@@ -311,6 +336,18 @@ mod tests {
         assert!(why("Two `y`\n2つの`y`", &[]).contains("no Japanese for these texts of the chapter:\nTwo `x`\n**Big** news"));
         let all = "Two `x`\n2つの`x`\n\n**Big** news, see [this](/faq#css).\nニュース\n\nOld\n古い";
         assert_eq!(why(all, &[]), "the chapter no longer has these texts:\nOld");
+    }
+
+    #[test]
+    fn only_the_comments_of_a_code_sample_change() {
+        let html = r##"<x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">get("https://a.b"); // Get it
+let id = /* the row */; // 200
+</code></pre></x-code><x-code class="doc-code"><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="s">"# a"</span> <span class="c1">// One
+// Two
+</span></code></pre></x-code>"##;
+        let words = Words::read("// Get it\n// 取得する\n\n/* the row */\n/* 行 */\n\n// One\n// 1\n\n// Two\n// 2").unwrap();
+        let expected = html.replace("Get it", "取得する").replace("the row", "行").replace("One", "1").replace("Two", "2").replace(['"'], "&#34;");
+        assert_eq!(words.fill(html, &[]).unwrap().to_html().replace(['"'], "&#34;"), expected);
     }
 
     #[test]

@@ -894,3 +894,186 @@ Two exact limits on one route with the same database, window length and `per_…
 
 Locally the count is the same: `hermet dev` uses the local D1 with your migrations applied.
 手元でも、数え方は同じです。`hermet dev`は、マイグレーションを適用した手元のD1を使います。
+
+// 400 if missing
+// なければ400
+
+// … change data …
+// … データを変更する …
+
+// purge the cached product page
+// キャッシュされた商品ページをパージする
+
+// 303 to the product page
+// 商品ページへの303
+
+// read the fields and check their rules (next section); ? answers 400 for a broken body
+// フィールドを読んで規則を確認する（次の節）。壊れた本文には、?が400を返す
+
+// the checked input: input.name, input.message
+// 確認済みの入力: input.name、input.message
+
+// nothing is saved: render the same page with the sent values and the reasons, and return it (422)
+// 何も保存していない。送られた値と理由を入れて同じページを描画し、返す（422）
+
+// … save input …
+// … inputを保存する …
+
+// 303 when accepted
+// 受け付けたら303
+
+// the value as it was sent
+// 送られたままの値
+
+// the IDs of the field and of its hint
+// フィールドのIDと、そのヒントのID
+
+// "true" or "false"
+// "true"か"false"
+
+// the hint, then the reason if there is one
+// ヒント、理由があればそのあとに理由
+
+// nothing, or one FieldError
+// なし、またはFieldErrorが1つ
+
+// … the same fields for message
+// … messageにも同じものを書く
+
+// the page's Load: one state per place
+// ページのLoad: 場所ごとに1つの状態
+
+// the handler: the same name on the state shown again
+// ハンドラー: もう一度表示する状態にも同じ名前を付ける
+
+// the values as sent, no reason yet
+// 送られたままの値。理由はまだない
+
+// keep Hermet's text
+// Hermetの文のままにする
+
+// in the handler
+// ハンドラーの中
+
+// refused(…) answers Err(Reject::Invalid(…)): the page again, with the reason
+// refused(…)はErr(Reject::Invalid(…))を返す。理由を付けて、ページをもう一度表示する
+
+// The file goes to R2 now
+// ここでファイルがR2に入る
+
+// … save the id and the caption in D1 …
+// … IDと説明文をD1に保存する …
+
+// 400 if the shape is wrong
+// 形が違えば400
+
+// … store the job for ctx.caller() …
+// … ctx.caller()のジョブを保存する …
+
+// Optional restrictions. Cloudflare refuses a message outside them
+// 付けるかどうかは自由な制限。外れるメッセージはCloudflareが拒否する
+
+// … check the input …
+// … 入力を確認する …
+
+// Beside the Gate and the Shared Renderer
+// GateとShared Rendererの隣
+
+// In src/manifest.rs: app.incoming_email(inbox::receive)
+// src/manifest.rsに書く: app.incoming_email(inbox::receive)
+
+// The message goes to R2 as it arrives
+// メッセージは、届きながらR2に入る
+
+// A form's handler sends, and answers without waiting for the work
+// フォームのハンドラーは、送信したら、処理を待たずに応答する
+
+// The consumer: called once for each message
+// コンシューマー: メッセージごとに1回呼び出される
+
+// … the work for job.post_id …
+// … job.post_idの処理をする …
+
+// in the Worker of the mode, beside its other bindings
+// モードのWorkerの中、ほかのバインディングの隣
+
+// A queue's consumer. Answer is a type of your own, with the fields you read
+// キューのコンシューマー。Answerは自分で作る型で、読みたいフィールドを書く
+
+// save the text
+// 文章を保存する
+
+// Every call to one object arrives here, one at a time
+// 1つのオブジェクトへの呼び出しは、すべて1つずつここに届く
+
+// A form's handler: the class's objects, one of them by its name, a request to its fetch
+// フォームのハンドラー: クラスのオブジェクトから名前で1つを選び、そのfetchにリクエストを送る
+
+// The state of the site's WebSocket routes, per mode
+// サイトのWebSocketルートの、モードごとの状態
+
+// Beside the Gate and the Shared Renderer: Hermet's two Durable Object classes for the routes
+// GateとShared Rendererの隣: ルートに使うHermetの2つのDurable Objectのクラス
+
+// The route: its ID, and the types of what it receives from a browser, receives from a handler,
+// ルート: IDと、ブラウザから受け取るもの、ハンドラーから受け取るもの、
+
+// and sends to browsers
+// ブラウザに送るものの型
+
+// At the handshake, in the Gate: which room, or a refusal
+// ハンドシェイクのとき、Gateの中: どの部屋か、または拒否
+
+// In the room: a message from a browser, already read as a Post
+// 部屋の中: ブラウザからのメッセージ。Postとして読み取り済み
+
+// the room's own storage
+// 部屋自身のストレージ
+
+// to everyone in the room
+// 部屋の全員に
+
+// connect again
+// 接続し直す
+
+// A form, an Api::post, a webhook, a queue's consumer or the scheduled job
+// フォーム、Api::post、Webhook、キューのコンシューマー、定期実行のジョブ
+
+// a guest: 401; another member type: 403
+// ゲストには401、ほかの会員種別には403
+
+// over the limit: 429
+// 制限を超えたら429
+
+// A logout that also says how the closing of the session's connections went
+// セッションの接続を閉じた結果もわかるログアウト
+
+// Ended { cookie, closing, retry }
+// Ended { cookie, closing, retry }
+
+// One user out of one room: first update who may enter, then
+// 1人のユーザーを1つの部屋から外す: まず、誰が入れるかを更新し、そのあとで
+
+// save it before the call
+// 呼び出す前に保存する
+
+// namespace: a positive whole number of your choosing, unique in your Cloudflare account.
+// namespace: 自分で選ぶ正の整数。Cloudflareのアカウントの中で重ならないようにする
+
+// simple(limit, period): how many calls with one key pass in each period (10 or 60 seconds)
+// simple(limit, period): 1つのキーの呼び出しが、期間（10秒か60秒）ごとに何回通るか
+
+// The key is what was typed
+// キーは入力された文字
+
+// 429 when this account was tried too often
+// このアカウントが何度も試されたら429
+
+// … check the password, start the session …
+// … パスワードを確認し、セッションを始める …
+
+// The brake first: a flood is cut before it reaches D1
+// 先にブレーキ: 大量のリクエストは、D1に届く前に減らす
+
+// In the handler, after the input is checked: a refused input uses none of the number
+// ハンドラーの中で、入力を確認したあと: 受け付けない入力は数に入らない

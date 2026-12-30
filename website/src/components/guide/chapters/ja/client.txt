@@ -246,3 +246,15 @@ The field and the button are `disabled` in the HTML, and the script enables them
 
 To keep the list after a reload, it has to be stored somewhere: in the browser's storage, from the same script, or in a database, through a form or an API of the site (see [Forms, APIs, and cache purge](/guide/forms)). The template stores nothing.
 再読み込みしても一覧が残るようにするには、どこかに保存する必要があります。同じスクリプトからブラウザのストレージに保存するか、サイトのフォームかAPIを通してデータベースに保存します（[フォーム、API、キャッシュのパージ](/guide/forms)をご覧ください）。このテンプレートは、何も保存しません。
+
+/* on submit, fetch("/api/cart", …); without JS, the form submits normally */
+/* 送信時にfetch("/api/cart", …)を呼び出す。JSがなければ、ふつうにフォームが送信される */
+
+// another Client Island (the quantity counter) nested inside
+// 別のClient Island（個数を変えるカウンター）を中に入れる
+
+// put it into the page view as Markup (product.html contains {buy})
+// Markupとしてページのビューに入れる（product.htmlに{buy}がある）
+
+# the list at http://127.0.0.1:8787
+# 一覧は http://127.0.0.1:8787

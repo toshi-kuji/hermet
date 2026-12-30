@@ -333,3 +333,33 @@ It is off unless you write it. A site that does not ask for it loads no script f
 
 It does not turn Web Analytics on or off. You do that in the Cloudflare dashboard, in the settings of the domain.
 これは、Web Analyticsを有効や無効にする設定ではありません。それは、Cloudflareのダッシュボードの、ドメインの設定で行います。
+
+# Set CLOUDFLARE_API_TOKEN first, then run
+# 先にCLOUDFLARE_API_TOKENを設定してから実行する
+
+# check that it can be deployed
+# デプロイできるかを確認する
+
+# build and deploy; prints the workers.dev URL on success
+# ビルドしてデプロイする。成功するとworkers.devのURLを表示する
+
+# to choose a mode
+# モードを選ぶとき
+
+# makes the next key (2); new sessions are signed with it, and the earlier ones go on
+# 次のキー（2）を作る。新しいセッションはこのキーで署名し、前からのセッションも続く
+
+# the new Worker version stops accepting cookies signed with key 1
+# Workerの新しいバージョンは、キー1で署名したCookieを受け付けなくなる
+
+# shows which files it applies to which database; writes nothing
+# どのファイルをどのデータベースに適用するかを表示する。何も書き込まない
+
+# applies the SQL files not applied yet, in number order
+# まだ適用していないSQLファイルを、番号の順に適用する
+
+# 1. Build job (no token; sends nothing to Cloudflare)
+# 1. ビルドのジョブ（トークンなし。Cloudflareには何も送らない）
+
+# 2. Deploy job (with the token; does not build)
+# 2. デプロイのジョブ（トークンあり。ビルドはしない）

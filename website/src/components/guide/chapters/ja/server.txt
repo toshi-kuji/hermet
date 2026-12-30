@@ -162,3 +162,9 @@ Not cached
 
 It runs on every request. For heavy data that people rarely open, have a Client Island call an API when it is opened
 リクエストのたびに動きます。めったに開かれない重いデータは、開いたときにClient IslandからAPIを呼び出すようにしてください
+
+// logged in
+// ログインしている
+
+// not logged in
+// ログインしていない

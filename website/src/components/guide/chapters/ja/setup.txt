@@ -108,3 +108,9 @@ Hermetが使う`worker-build`には、Gate以外のWorkerのエントリーポ�
 
 So `hermet` installs the version it needs at the first `hermet build`, `hermet dev` or `hermet deploy`. It installs it with Cargo into a cache folder (`~/.cache/hermet/worker-build/` or similar) and runs it from there. You do not need to install it yourself. If the same version of `worker-build` is on your `PATH`, it uses that one. It never uses the version from crates.io. If you run `hermet check --deploy` before it is installed, you get a warning that the build will install it.
 そのため、最初の`hermet build`、`hermet dev`、`hermet deploy`のときに、`hermet`が必要な版をインストールします。Cargoでキャッシュフォルダー（`~/.cache/hermet/worker-build/`など）にインストールし、そこから実行するので、自分でインストールする必要はありません。同じ版の`worker-build`が`PATH`にあれば、それを使います。crates.ioの版を使うことはありません。インストールの前に`hermet check --deploy`を実行すると、ビルドのときにインストールされるという警告が出ます。
+
+# 1. Add the Wasm target to Rust
+# 1. RustにWasmのターゲットを加える
+
+# 2. Install the hermet command from crates.io (hermet installs worker-build at the first build)
+# 2. crates.ioからhermetコマンドをインストールする（worker-buildは、最初のビルドでhermetがインストールする）

@@ -554,7 +554,7 @@ A page whose HTML takes no value, such as an about page or the terms, needs no R
 サイトの紹介や利用規約のように、HTMLに値を入れないページには、Rustのファイルは必要ありません。マニフェストで、`Page::at`の2つ目の引数に、`hermet::html!`でHTMLファイルを指定します。
 
 The path is relative to `src/`, as for `hermet::template!`, and the build checks the file the same way. Its `<style>` is scoped to the file, and `{hermet:head}` gets the tags that load the site's CSS and JS.
-パスは、`hermet::template!`と同じく`src/`からの相対パスで、ビルドでのチェックも同じです。
+パスは、`hermet::template!`と同じく`src/`からの相対パスで、ビルドでのチェックも同じです。`<style>`はそのファイルだけに効き、`{hermet:head}`にはサイトのCSSとJSを読み込むタグが入ります。
 
 A file that has only the content goes in the layout with `.layout(layout)`; without it, the build stops. A file that is a whole document takes no layout.
 内容だけのファイルは、`.layout(layout)`でレイアウトに入れます。付けないとビルドが止まります。文書全体のファイルには、レイアウトを付けません。
@@ -591,3 +591,75 @@ The build merges all of it into one stylesheet and puts it in `{hermet:head}`.
 
 The whole of it is in [Styles (CSS)](/guide/styles): which rule wins, how to style a state, what a file's CSS can have, and what the build stops.
 くわしくは[スタイル（CSS）](/guide/styles)をご覧ください。どの規則が優先されるか、状態に合わせたスタイルの付け方、ファイルのCSSに書けるもの、ビルドが止まる場合を説明しています。
+
+// The parts of this page: a type and one line each, in this file
+// このページのパーツ: それぞれ型と1行を、このファイルに書く
+
+// … Markup::each(paragraphs.map(|p| Paragraph { … })) fills `paragraphs`
+// … Markup::each(paragraphs.map(|p| Paragraph { … }))が`paragraphs`に入る
+
+// product.html is a whole HTML document. Wire cart::render to its data-island="cart"
+// product.htmlはHTMLの文書全体。cart::renderをdata-island="cart"に結び付ける
+
+// may be up to 300 seconds old
+// 最長で300秒前の内容になることがある
+
+// with languages: .locales::<Lang>()
+// 複数の言語なら: .locales::<Lang>()
+
+// Cached for one day, and kept across deploys.
+// 1日キャッシュし、デプロイをまたいで残す
+
+// The number is the page's version
+// 数字はページのバージョン
+
+// declare the D1 that pages' Load reads
+// ページのLoadが読むD1を宣言する
+
+// declare a KV for shared data
+// 共有のデータ用のKVを宣言する
+
+// Name the fields to publish here
+// 公開するフィールドの名前をここに書く
+
+// the page's HTML, from main.into_markup()
+// ページのHTML。main.into_markup()の結果
+
+// wire the layout's Island (the header) in the layout's template
+// レイアウトのIsland（ヘッダー）を、レイアウトのテンプレートに結び付ける
+
+// .layout gives the view as a PageMain. Read it with view(), and make it the main content with into_markup()
+// .layoutはビューをPageMainとして渡す。view()で読み、into_markup()でメインの内容にする
+
+// .layout(layout) closes the page (the Layout that layout returns is a whole document with <head> and <body>).
+// .layout(layout)でページが完成する（layoutが返すLayoutは、<head>と<body>のある文書全体）。
+
+// It wires both the Islands of the page's view and the Islands of the layout
+// ページのビューのIslandと、レイアウトのIslandの両方を結び付ける
+
+// each page
+// それぞれのページ
+
+// wire the render function of Favorites to data-island="favorite" in article.html
+// Favoritesの描画関数を、article.htmlのdata-island="favorite"に結び付ける
+
+// do not write the Islands here (they come with the template)
+// Islandはここに書かない（テンプレートと一緒に入る）
+
+// wire the header's render function to data-island="header" in layout.html
+// ヘッダーの描画関数を、layout.htmlのdata-island="header"に結び付ける
+
+// wires the Islands of both the page (favorite) and the layout (header)
+// ページ（favorite）とレイアウト（header）の両方のIslandを結び付ける
+
+// the manifest has only the route, who may view it, and the cache. It says nothing about Islands
+// マニフェストに書くのは、ルート、見てよい人、キャッシュだけ。Islandのことは書かない
+
+// generated at build time
+// ビルド時に生成する
+
+// about.html has only the content: it goes in the site's layout
+// about.htmlにあるのは内容だけで、サイトのレイアウトに入る
+
+// terms.html is a whole document (<!doctype html> … </html>): no layout
+// terms.htmlは文書全体（<!doctype html> … </html>）なので、レイアウトなし

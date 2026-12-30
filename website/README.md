@@ -42,7 +42,8 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/manifest.rs` | The pages, and the languages of the site (`Lang`) with the links between them |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
-| `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |
+| `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter, in English |
+| `src/components/guide/chapters/ja/` | The Japanese of each chapter, one file of words per chapter (see [Languages](#languages)) |
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
@@ -110,30 +111,31 @@ It needs no Cloudflare account and does not run the later exercises.
 ## Languages
 
 The site is in English (the default, with no prefix) and Japanese (`/ja/…`), declared as `Lang` in `src/manifest.rs`.
-The landing page, the front page of the guide, the Q&A, the security page and the book are in both. The chapters of the
-guide are in English only so far, and they have no URL in Japanese. The parts around the text (the header, the guide's
-contents, search and page links, the Copy button, the controls of the demos) have their words in both languages.
+Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 
 - **Words in Rust** are written with `lang.pick("English", "日本語")`, where `lang` is `ctx.locale()`. A Client Island
   has no words of its own: the ones its script writes are in `data-*` attributes, filled from Rust in the same way.
-- **Links between pages** in shared parts are made with `lang.link("/path")`: the Japanese page where there is one, else
-  the English page. The header links to the same page in the other language when there is
-  one.
+- **Links between pages** in shared parts are made with `lang.link("/path")`: the page in the same language. A file in English only
+  (`/llms.txt`) keeps its address. The header links to the same page in the other language.
 - **A link from a Japanese page to a document in English**: write 「（英語）」 after it when the document is not going to be
   in Japanese in the next release, as for the repository's README and `SECURITY.md`.
-- **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
-  URL, the contents, the previous and next links and the link in the header follow from that.
+- **A chapter of the guide is one HTML file, in English**, and `chapters/ja/<chapter>.txt` has its Japanese: each text of
+  the chapter in English on one line, the Japanese on the next, and an empty line. The build replaces the texts, and the
+  headings' ids, the tables and the code stay as they are. Each line of a comment in a code sample is a text too. The first texts are the chapter's name, title and
+  summary in `CHAPTERS`. A text without words outside its code is not in the file.
+- **After a change to a chapter in English**, change its Japanese too. The build stops while a text has no Japanese, and
+  while the file has a text the chapter no longer has. The message shows each text as the file has to have it, on one
+  line, with the marks below and `__…__` around the title of a note.
 - **A page is one HTML file for both languages**, and its words are in Rust: in the arms of a `match` on the language, or
   side by side for the Q&A (`src/pages/faq/questions.rs`). Change both languages together. In the running text of the Q&A
   and the security page, write `` `code` ``, `**strong**` and `[a link](/path)` (`src/components/text.rs`): a link's path
   has no language, and goes to the Japanese page where there is one.
-- **A new page in both languages** also has its path in `TRANSLATED` in `src/manifest.rs`. One in English only takes
-  `.unlocalized()` there instead.
-- Keep the `id` of each heading and the code samples as they are in English. Hermet writes the `hreflang` links and the
+- **A new page is written in both languages**, and its path is in `TRANSLATED` in `src/manifest.rs`.
+- Keep the `id` of each heading and the code of the samples as they are in English; the comments are in the page's language. Hermet writes the `hreflang` links and the
   sitemap entries.
 
 Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
-the pages outside the book, and the links from Japanese pages to English ones.
+the pages outside the book, and that the links of Japanese pages go to Japanese pages.
 
 ## The guide
 

@@ -234,3 +234,84 @@ Every request is then from that person. `hermet dev` signs the token with a key 
 
 If your site names applications of **more than one team**, the person comes from one of them: the team of the first page, form or API with `cloudflare_access` in `src/manifest.rs`. The pages, forms and APIs of the other teams answer 403 on `hermet dev`. It names those teams when it starts.
 **複数のチーム**のアプリケーションを指定しているサイトでは、その人は、そのうちの1つのチームの人になります。`src/manifest.rs`で最初に`cloudflare_access`を付けたページ、フォーム、APIのチームです。ほかのチームのページ、フォーム、APIは、`hermet dev`では403を返します。起動時に、そのチームの名前が表示されます。
+
+// member types
+// 会員種別
+
+// sessions are stored in KV (SESSIONS)
+// セッションはKV（SESSIONS）に保存する
+
+// where to go when login is required
+// ログインが必要なときの移動先
+
+// Login: after you verify the user, choose the member type and start a session
+// ログイン: ユーザーを確認したあと、会員種別を選んでセッションを始める
+
+// Logout
+// ログアウト
+
+// The session has ended: the answer deletes the cookie
+// セッションは終わった: この応答でCookieを削除する
+
+// The logout is not confirmed as complete: no cookie is deleted, and the page says to try again
+// ログアウトの完了を確認できない: Cookieは削除せず、もう一度試すようページに表示する
+
+// guests are sent here when a page requires login
+// ページにログインが必要なとき、ゲストはここに移動する
+
+// the D1 of the requests, the binding that sends
+// リクエストを保存するD1と、送信に使うバインディング
+
+// a secret of the Worker
+// Workerのシークレット
+
+// the variable that holds the sender's address
+// 差出人のアドレスを入れる変数
+
+// GET /login: the page with the field `email`, and the page shown again (not an address)
+// GET /login: `email`フィールドのあるページと、もう一度表示するページ（アドレスではないとき）
+
+// GET /login/code: the page with the field `code`, and the page shown again (a wrong code, or no code left)
+// GET /login/code: `code`フィールドのあるページと、もう一度表示するページ（コードが違うか、使えるコードがないとき）
+
+// the email's subject and text
+// メールの件名と本文
+
+// who the address is
+// アドレスが誰のものか
+
+// where a logged-in visitor goes
+// ログインした訪問者の移動先
+
+// at the entrance of both forms
+// 2つのフォームの入り口
+
+// The email that carries the code
+// コードを送るメール
+
+// Who an address is. Called once the code sent to the address was typed
+// アドレスが誰のものか。アドレスに送ったコードが入力されたあとに、1回呼び出される
+
+// your own table: find the member, or make one
+// 自分のテーブルで会員を探すか、新しく作る
+
+// The page shown again (422) when the second form does not log the visitor in
+// 2つ目のフォームでログインできなかったときに、もう一度表示するページ（422）
+
+// CodeRefused::Wrong: type it again. CodeRefused::Gone: ask for a new code
+// CodeRefused::Wrong: もう一度入力してもらう。CodeRefused::Gone: 新しいコードを求めてもらう
+
+// offers.html is a whole HTML document
+// offers.htmlはHTMLの文書全体
+
+// The part before .cloudflareaccess.com, and the application's AUD tag
+// .cloudflareaccess.comの前の部分と、アプリケーションのAUDタグ
+
+// Access says who it is. Your site decides what the person may do
+// 誰なのかはAccessが伝える。何をしてよいかはサイトが決める
+
+// … save the price …
+// … 価格を保存する …
+
+// None on a page without cloudflare_access
+// cloudflare_accessのないページではNone
