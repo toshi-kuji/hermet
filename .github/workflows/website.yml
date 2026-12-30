@@ -182,9 +182,9 @@ jobs:
       - name: Languages of the pages outside the book, and the links between them (tests/languages.cjs)
         working-directory: website
         run: node tests/languages.cjs
-      - name: Web app manifest, its icons and the link on every page (tests/web-app.cjs)
+      - name: Web app manifest of the book, its icons and the pages that link to it (tests/book-app.cjs)
         working-directory: website
-        run: node tests/web-app.cjs
+        run: node tests/book-app.cjs
       - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:

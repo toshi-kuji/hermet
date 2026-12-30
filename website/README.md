@@ -48,7 +48,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest (`app.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
 | `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
 
 The Client Islands:
@@ -108,6 +108,15 @@ Then it follows Section 2-7, checks and builds the site, requests `/` and `/abou
 `hermet dev`, then checks the diagnostic for a missing component.
 It needs no Cloudflare account and does not run the later exercises.
 
+### Installing the book as an app
+
+`public/book.webmanifest` lets a reader install the book, in both languages, as one app. It opens on the English cover.
+Only the pages of the book link to it (`src/pages/book.html`). Its scope is `/`, because `/book/` and `/ja/book/` have
+no other folder in common: with a narrower one, one of the languages would be outside the app. The site has no Service
+Worker: the app shows pages from the network, as a browser tab does, and does not work offline.
+
+Run `node tests/book-app.cjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
+
 ## Languages
 
 The site is in English (the default, with no prefix) and Japanese (`/ja/…`), declared as `Lang` in `src/manifest.rs`.
@@ -141,14 +150,6 @@ Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 
 Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
 the pages outside the book, and that the links of Japanese pages go to Japanese pages.
-
-## Installing the site as an app
-
-`public/app.webmanifest` lets a visitor install the whole site, in both languages, as one app. It opens on the English
-homepage. The site has no Service Worker: the app shows pages from the network, as a browser tab does, and does not
-work offline. A new page template needs `<link rel="manifest" href="/app.webmanifest">` in its head.
-
-Run `node tests/web-app.cjs` after `hermet build`: it checks that link on every page, and the sizes of the icons.
 
 ## The guide
 

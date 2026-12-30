@@ -1,0 +1,15 @@
+{
+  "id": "/book/",
+  "name": "Hermet Beginner’s Book",
+  "short_name": "Hermet Book",
+  "description": "Build a bookstore website, learn Rust along the way, and prepare to deploy on Cloudflare. In English and Japanese.",
+  "start_url": "/book/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B101B",
+  "icons": [
+    { "src": "/icons/book-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/book-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/book-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
