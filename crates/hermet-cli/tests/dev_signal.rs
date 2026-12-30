@@ -9,12 +9,14 @@
 
 use std::{
     fs,
-    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+mod free_port;
+use free_port::free_port;
 
 extern "C" {
     fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
@@ -168,7 +170,7 @@ adm.serve_forever()
 "#,
     );
 
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log_file = root.0.join("dev.log");
     let log_out = fs::File::create(&log_file).unwrap();
     let log_err = log_out.try_clone().unwrap();

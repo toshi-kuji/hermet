@@ -583,6 +583,28 @@ impl<L: Locale> Page<L> {
     pub fn url(&self) -> &Url {
         &self.here.url
     }
+
+    /// The languages this page is available in, from the site's own data (`&[Lang::En, Lang::Ja]`), for a page the Worker
+    /// renders on request. With a public origin (`Config::public_origin`), Hermet writes the URL of each at the end of the
+    /// page's `<head>` (`<link rel="alternate" hreflang="ja" href="…">`), and the default language's as `x-default` when
+    /// it is among them, as it does for a page generated in more than one language.
+    ///
+    /// - Give the page's own language too. The order does not matter: the links are in the order of the enum.
+    /// - One language alone writes no link. A page whose `load` does not call this has none.
+    /// - The last call wins. A `load` that returns `None` (a 404) writes none.
+    /// - An empty list, a language given twice, a list without the page's own language, and a language the page is not in
+    ///   (`.only_in(…)`) write no link at all, and the log says why. The page is served as it is. So does a path that
+    ///   starts with a language's prefix after its own (`/ja/ja` of the route `/{slug}`), which [`Locale::path`] refuses:
+    ///   `/ja` is the Japanese top page, not this page in the default language.
+    /// - The URLs differ only in the language's prefix (`/articles/apple`, `/ja/articles/apple`). For a page whose path
+    ///   is another one in another language, write the links in the template: Hermet then adds none.
+    ///
+    /// **The site purges the page itself when a translation is added or removed.** The links are in the cached HTML of
+    /// each language, and nothing here purges it: give [`Locale::purges`] of the page to `ctx.purge`, for the page in every
+    /// language. A page generated at build time names the languages it was generated in, whatever is given here.
+    pub fn set_available_languages(&self, languages: &[L]) {
+        self.here.set_available(languages);
+    }
 }
 
 impl<L: SiteLocale> Page<L> {
@@ -617,6 +639,28 @@ impl<L: Locale> BundledPage<L> {
     /// This page, in this language (`/ja/articles/1`): the path it was asked for.
     pub fn url(&self) -> &Url {
         &self.here.url
+    }
+
+    /// The languages this page is available in, from the site's own data (`&[Lang::En, Lang::Ja]`), for a page the Worker
+    /// renders on request. With a public origin (`Config::public_origin`), Hermet writes the URL of each at the end of the
+    /// page's `<head>` (`<link rel="alternate" hreflang="ja" href="…">`), and the default language's as `x-default` when
+    /// it is among them, as it does for a page generated in more than one language.
+    ///
+    /// - Give the page's own language too. The order does not matter: the links are in the order of the enum.
+    /// - One language alone writes no link. A page whose `load` does not call this has none.
+    /// - The last call wins. A `load` that returns `None` (a 404) writes none.
+    /// - An empty list, a language given twice, a list without the page's own language, and a language the page is not in
+    ///   (`.only_in(…)`) write no link at all, and the log says why. The page is served as it is. So does a path that
+    ///   starts with a language's prefix after its own (`/ja/ja` of the route `/{slug}`), which [`Locale::path`] refuses:
+    ///   `/ja` is the Japanese top page, not this page in the default language.
+    /// - The URLs differ only in the language's prefix (`/articles/apple`, `/ja/articles/apple`). For a page whose path
+    ///   is another one in another language, write the links in the template: Hermet then adds none.
+    ///
+    /// **The site purges the page itself when a translation is added or removed.** The links are in the cached HTML of
+    /// each language, and nothing here purges it: give [`Locale::purges`] of the page to `ctx.purge`, for the page in every
+    /// language. A page generated at build time names the languages it was generated in, whatever is given here.
+    pub fn set_available_languages(&self, languages: &[L]) {
+        self.here.set_available(languages);
     }
 }
 

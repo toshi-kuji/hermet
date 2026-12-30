@@ -4,13 +4,15 @@
 use std::{
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     process::{Command, Stdio},
     time::Duration,
 };
 
 mod dev_site;
+mod free_port;
 use dev_site::{setup_site, wait_for_log, wait_for_log_count, ChildGuard};
+use free_port::free_port;
 
 fn http_get(port: u16, path: &str) -> Option<(String, String)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -28,7 +30,7 @@ fn unchanged_build_skips_check_and_rejected_manifest_keeps_the_live_process() {
     let spawn_log = root.0.join("spawns.log");
     let events_log = root.0.join("events.log");
     let dev_log = root.0.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log_out = fs::File::create(&dev_log).unwrap();
     let log_err = log_out.try_clone().unwrap();
 
@@ -113,7 +115,7 @@ fn a_development_build_is_served_and_not_deployed() {
     let served = |name: &str, args: &[&str]| {
         let log = root.0.join(name);
         let out = fs::File::create(&log).unwrap();
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+        let port = free_port().to_string();
         let mut cli = ChildGuard(Some(hermet(&[&["dev", "--port", &port], args].concat()).stderr(out.try_clone().unwrap()).stdout(out).spawn().unwrap()));
         let text = wait_for_log(&log, cli.0.as_mut().unwrap(), "  Storage:", Duration::from_secs(30));
         let child = cli.0.as_mut().unwrap();
@@ -162,7 +164,7 @@ fn dev_no_build_skips_manifest_check() {
     let spawn_log = root.0.join("spawns.log");
     let events_log = root.0.join("events.log");
     let dev_log = root.0.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log_out = fs::File::create(&dev_log).unwrap();
     let log_err = log_out.try_clone().unwrap();
 
@@ -192,7 +194,7 @@ fn dev_watch_failed_record_write_recovers_and_next_rebuild_succeeds() {
     let (root, site, fake_workerd, path_env) = setup_site("fail-record");
     let dev_log = root.0.join("dev.log");
     let pid_log = root.0.join("pids.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log_out = fs::File::create(&dev_log).unwrap();
     let log_err = log_out.try_clone().unwrap();
 
@@ -250,7 +252,7 @@ fn watch_does_not_restart_old_code_after_a_migration_failure() {
     let migrations = site.join("db/migrations/DB");
     fs::create_dir_all(&migrations).unwrap();
     let dev_log = root.0.join("dev.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let log = fs::File::create(&dev_log).unwrap();
     let mut cli = ChildGuard(Some(
         Command::new(env!("CARGO_BIN_EXE_hermet"))
