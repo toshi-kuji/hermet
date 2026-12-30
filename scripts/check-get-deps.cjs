@@ -23,6 +23,8 @@
 //    (purge_later()), and none has the other's method or sessions(). context::Room has neither, and no bindings()
 //  - Queues: queue() compiles on the contexts that may change something, and fails on those of a GET, on Shared and on Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
+//  - The type of a queue's messages, in a copy of examples/queue: hermet::bindings! says it once, and what is sent and what
+//    the consumer reads are checked against it. A queue without its type does not compile either
 //  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (a GET too: it may read),
 //    and fails on Shared (what the load of a shared page receives) and with a constant of another kind
 //
@@ -103,7 +105,7 @@ pub async fn f(d: hermet::Deps) {
 }` },
   ...["ApiPost", "Form"].map((type) => ({ name: `control: sessions(), purge() and queue() can be called on context::${type}`, ok: true, code: `
 pub async fn f(ctx: hermet::context::${type}) {
-    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     let _ = ctx.sessions().end().await;
     let _ = ctx.purge(&[]).await;
     let _ = ctx.queue(JOBS);
@@ -114,14 +116,14 @@ pub fn f(ctx: hermet::context::${type}) {
 }` }))),
   ...["Webhook", "Queue", "ProgramApi"].map((type) => ({ name: `control: purge(), queue() and email() can be called on context::${type}`, ok: true, code: `
 pub async fn f(ctx: hermet::context::${type}) {
-    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = ctx.purge(&[]).await;
     let _ = (ctx.queue(JOBS), ctx.email(MAIL));
 }` })),
   { name: "control: purge_later(), shared_d1(), queue() and email() can be called on context::Cron", ok: true, code: `
 pub async fn f(ctx: hermet::context::Cron) {
-    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    const JOBS: hermet::Queue<u32> = hermet::Queue::binding("JOBS");
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = ctx.purge_later(&[]).await;
     let _ = (ctx.shared_d1("DB"), ctx.queue(JOBS), ctx.email(MAIL));
@@ -282,16 +284,16 @@ pub async fn run(_ctx: hermet::context::Queue, _job: u32) -> Result<(), hermet::
     Ok(())
 }
 pub fn f(app: hermet::App) -> hermet::App {
-    const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
-    const OTHER: hermet::Consumer = hermet::Consumer::of("OTHER", "other");
-    app.consumer(RUN, run).consumer(OTHER, |_ctx, _job: u32| async { Ok(()) })
+    const RUN: hermet::Consumer<u32> = hermet::Consumer::of("RUN", "jobs");
+    const OTHER: hermet::Consumer<u32> = hermet::Consumer::of("OTHER", "other");
+    app.consumer(RUN, run).consumer(OTHER, |_ctx, _job| async { Ok(()) })
 }` },
   { name: "a consumer cannot be a closure that captures (it would hold state of one App)", ok: false, want: "closures can only be coerced to `fn` types if they do not capture any variables", code: `
 pub fn f(app: hermet::App, prefix: String) -> hermet::App {
-    const RUN: hermet::Consumer = hermet::Consumer::of("RUN", "jobs");
+    const RUN: hermet::Consumer<u32> = hermet::Consumer::of("RUN", "jobs");
     app.consumer(RUN, move |_ctx, _job: u32| { let prefix = prefix.clone(); async move { let _ = prefix; Ok(()) } })
 }` },
-  { name: "a binding of another kind is not a queue", ok: false, want: "`Email: BindingName<hermet::Queue>` is not satisfied", code: `
+  { name: "a binding of another kind is not a queue", ok: false, want: "expected `Queue<_>`, found `Email`", code: `
 pub fn f(d: hermet::Deps) {
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = d.queue(MAIL);
@@ -324,16 +326,46 @@ pub fn f(ctx: &hermet::context::AccessApiGet) -> &hermet::Deps {
 }` },
   { name: "a site cannot name what the GET contexts hold", ok: false, want: "struct `GetDeps` is private", code: `
 pub fn f(_: hermet::GetDeps) {}` },
+  // The type of a queue's messages (Issue #505), in a copy of examples/queue: its build writes the constants from
+  // cloudflare.rs. `edit` is [file, what is there, what is put in its place]
+  { name: "control: a form sends a queue's type, and its consumers read it (examples/queue)", ok: true, edit: [] },
+  { name: "a value of another type cannot be sent to a queue", ok: false, want: "this queue carries `Job`, and what is sent is `&u32`", edit: ["src/jobs.rs", "send_batch(jobs)", "send(&7u32)"] },
+  { name: "a batch of another type cannot be sent to a queue", ok: false, want: "this queue carries `Job`, and what is sent is `u32`", edit: ["src/jobs.rs", "send_batch(jobs)", "send_batch([7u32])"] },
+  { name: "a consumer cannot take another type than its queue is sent", ok: false, want: ["expected fn pointer `fn(hermet::context::Queue, Job) -> _`", "closure has signature: `fn(_, u32)"], edit: ["src/manifest.rs", ".consumer(RUN, jobs::run)", ".consumer(RUN, |_ctx, _job: u32| async { Ok(()) })"] },
+  { name: "a consumer cannot be given another type than the queue it shares with a binding", ok: false, want: "expected `Consumer<u32>`, found `Consumer<Job>`", edit: ["src/lib.rs", "JOBS: Queue<crate::jobs::Job>,", "JOBS: Queue<crate::jobs::Job>, RUN: Consumer<u32>,"] },
+  { name: "a constant brings no type of its name out of the bindings module", ok: false, want: "type alias `JOBS` is private", edit: ["src/manifest.rs", "pub fn app()", "pub fn message(_: crate::bindings::JOBS) {}\npub fn app()"] },
+  { name: "a queue the site sends to needs its type", ok: false, want: "r#JOBS // from hermet::bindings! { JOBS: Queue<crate::YourMessage> }", edit: ["src/lib.rs", "JOBS: Queue<crate::jobs::Job>,", ""] },
+  { name: "a queue the site only receives from needs its type", ok: false, want: "r#GIVEN_UP // from hermet::bindings! { GIVEN_UP: Consumer<crate::YourMessage> }", edit: ["src/lib.rs", "GIVEN_UP: Consumer<crate::jobs::Job>,", ""] },
 ];
+
+// A copy of examples/queue, a package of its own: the paths to the crates are absolute, and `worker` is what hermet uses
+const sample = path.join(repo, "examples/queue"), copy = path.join(dir, "queue");
+fs.cpSync(sample, copy, { recursive: true, filter: (from) => ![".hermet", "build", "target", "tests"].includes(path.relative(sample, from)) });
+const workerDependency = fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8").match(/^worker = (.+)$/m)[1];
+fs.writeFileSync(path.join(copy, "Cargo.toml"), fs.readFileSync(path.join(sample, "Cargo.toml"), "utf8")
+  .replaceAll('"../../crates/', `"${repo.replaceAll("\\", "/")}/crates/`)
+  .replace("worker = { workspace = true }", `worker = ${workerDependency}`) + "\n[workspace]\n");
+fs.copyFileSync(path.join(repo, "Cargo.lock"), path.join(copy, "Cargo.lock"));
 
 const target = path.join(repo, "target");
 for (const c of cases) {
-  fs.writeFileSync(path.join(dir, "src/lib.rs"), c.code.trim() + "\n");
-  const r = spawnSync("cargo", ["check", "--quiet", "--target", "wasm32-unknown-unknown", "--manifest-path", path.join(dir, "Cargo.toml")], {
+  const site = c.edit ? copy : dir;
+  let restore = () => {};
+  if (c.edit?.length) {
+    const [file, from, to] = c.edit;
+    const at = path.join(copy, file), before = fs.readFileSync(at, "utf8");
+    if (before.split(from).length !== 2) throw new Error(`${file} of examples/queue no longer has ${from} once`);
+    fs.writeFileSync(at, before.replace(from, () => to));
+    restore = () => fs.writeFileSync(at, before);
+  } else if (!c.edit) {
+    fs.writeFileSync(path.join(dir, "src/lib.rs"), c.code.trim() + "\n");
+  }
+  const r = spawnSync("cargo", ["check", "--quiet", "--target", "wasm32-unknown-unknown", "--manifest-path", path.join(site, "Cargo.toml")], {
     encoding: "utf8",
     // Without colours: the compiler's lines are compared as text (CI sets CARGO_TERM_COLOR=always)
-    env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: "never" },
+    env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: "never", ...(c.edit && { HERMET_MODE: "local" }) },
   });
+  restore();
   const out = (r.stdout || "") + (r.stderr || "");
   // A failing case passes only when it fails for the expected reason (failing for another reason proves nothing about the type guard)
   const pass = c.ok ? r.status === 0 : r.status !== 0 && [c.want].flat().every((want) => out.includes(want));

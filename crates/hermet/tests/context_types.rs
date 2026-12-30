@@ -194,12 +194,13 @@ async fn program(ctx: context::ProgramApi, body: ApiBody) -> std::result::Result
     let _: &Shared = ctx.shared();
     let _ = (ctx.bindings(), ctx.purge(&[]).await?);
     ctx.limit("BRAKE", "key").await?;
+    let _: hermet::QueueSender<u32> = ctx.queue(hermet::Queue::<u32>::binding("JOBS"))?;
     body.json::<u32>().map(|n| Answer::json(200, &n))
 }
 
-const NOTIFY: Consumer = Consumer::of("NOTIFY", "context-types-jobs");
-const RESIZE: Consumer = Consumer::of("RESIZE", "context-types-images");
-const SHORT: Consumer = Consumer::of("SHORT", "context-types-short");
+const NOTIFY: Consumer<String> = Consumer::of("NOTIFY", "context-types-jobs");
+const RESIZE: Consumer<String> = Consumer::of("RESIZE", "context-types-images");
+const SHORT: Consumer<u32> = Consumer::of("SHORT", "context-types-short");
 
 /// One handler serves both ways to register a consumer
 async fn consumer(ctx: context::Queue, job: String) -> std::result::Result<(), Retry> {
@@ -329,8 +330,8 @@ fn manifest() -> App {
         .program_api(ProgramApi::at("/programs/open", Callers::anyone(), program))
         .consumer(NOTIFY, consumer)
         .consumer_concurrent(RESIZE, 6, consumer)
-        // The type of the message is the site's: a closure names it
-        .consumer(SHORT, |ctx, job: u32| async move { let _ = (ctx.bindings(), job); Ok(()) })
+        // The consumer's constant carries the type of the message, so a closure's arguments need no types
+        .consumer(SHORT, |ctx, job| async move { let _ = (ctx.bindings(), job.leading_zeros()); Ok(()) })
         .cron(cron)
         .api(Api::post(logged_in("/api/mine"), my_api_post))
         .api(Api::post(only_for([REGULAR], "/api/regular"), my_api_post).limit(Limit::brake("BRAKE").per_client()))

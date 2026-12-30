@@ -14,9 +14,14 @@ pub mod jobs;
 pub mod pages;
 
 /// The typed names of cloudflare.rs: the bindings (`LOG: hermet::D1`, `JOBS: hermet::Queue`, `BRAKE: hermet::RateLimit`)
-/// and the queues the site receives from (`RUN`, `GIVEN_UP`: `hermet::Consumer`)
+/// and the queues the site receives from (`RUN`, `GIVEN_UP`: `hermet::Consumer`), with the type of each queue's messages
 pub mod bindings {
-    hermet::bindings!();
+    hermet::bindings! {
+        // The form sends a Job, and RUN, which receives from the same queue, reads a Job: another type does not compile
+        JOBS: Queue<crate::jobs::Job>,
+        // The site only receives from the dead letter queue, so its type is said for the consumer
+        GIVEN_UP: Consumer<crate::jobs::Job>,
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
