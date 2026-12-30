@@ -450,16 +450,16 @@ pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool,
 }
 
 /// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
-/// On success, whether the Worker uses sessions, and the pages it renders (`None`: it is built with a Hermet that does
+/// On success, whether the Worker uses sessions, and the paths it answers (`None`: it is built with a Hermet that does
 /// not say). Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Option<Vec<String>>)>, String> {
+fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Option<manifest_check::Paths>)>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
-        manifest_check::Outcome::Passed { sessions, pages } => {
+        manifest_check::Outcome::Passed { sessions, paths } => {
             println!("Manifest: complete (the built Worker was started once in workerd and built it)");
-            Ok(Some((sessions, pages)))
+            Ok(Some((sessions, paths)))
         }
         manifest_check::Outcome::Unsupported => {
             println!("Failed: the built Worker cannot be asked whether it completes its manifest: the site builds with a version of the hermet crate older than this check. {stopped}");
@@ -487,16 +487,16 @@ fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
     false
 }
 
-/// Whether the pages under the mode's routes have their files under a route too ([`routes::missing_files`]). If not, the
-/// problems are printed, ending with `stopped`.
-fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: Option<&[String]>, stopped: &str) -> Result<bool, String> {
+/// Whether requests reach everything the Worker answers ([`routes::unreachable`]), and the pages under the mode's routes
+/// have their files under a route too ([`routes::missing_files`]). If not, the problems are printed, ending with `stopped`.
+fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&manifest_check::Paths>, stopped: &str) -> Result<bool, String> {
     let declared = me.routes();
     if declared.is_empty() {
         return Ok(true);
     }
-    // "No page" and "does not say" are told apart: without the list, a page under a route could miss its files
-    let Some(rendered) = rendered else {
-        println!("Failed: the built Worker does not say which pages it renders, so whether the files of the pages under its routes are covered is not known: the site builds with a version of the hermet crate older than this hermet. {stopped}");
+    // "Nothing" and "does not say" are told apart: without the lists, a path that no route covers would go unseen
+    let Some(paths) = paths else {
+        println!("Failed: the built Worker does not say which paths it answers, so whether its routes cover them is not known: the site builds with a version of the hermet crate older than this hermet. {stopped}");
         println!("  build the site with the hermet crate of this hermet ({})", env!("CARGO_PKG_VERSION"));
         return Ok(false);
     };
@@ -509,7 +509,12 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: Option
         let url = file.strip_suffix("index.html").filter(|url| url.ends_with('/')).unwrap_or_else(|| file.trim_end_matches(".html"));
         generated.push((url.to_string(), html));
     }
-    let problems = routes::missing_files(&me.domains(), &declared, &routes::Pages { rendered, generated: &generated, files: &files });
+    let pages = routes::Pages { rendered: &paths.pages, generated: &generated, files: &files };
+    // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
+    let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
+    print_text(&routes::unused(&declared, &paths.endpoints, &pages));
+    let mut problems = if elsewhere { Vec::new() } else { routes::unreachable(&declared, &me.unrouted_paths, &paths.endpoints, &pages) };
+    problems.extend(routes::missing_files(&me.domains(), &declared, &pages));
     print_text(&problems);
     if !problems.is_empty() {
         println!("Problems: {}. {stopped}", problems.len());
@@ -521,8 +526,8 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, rendered: Option
 /// here (`hermet build`, `hermet deploy`, and `hermet dev` where it builds as they do), so `hermet deploy --no-build`
 /// sends only what passed them. On success, whether the Worker uses sessions. Otherwise why is printed.
 fn checked_and_recorded(dir: &Path, me: &Resolved, mode: &str, built: &Artifacts, stopped: &str) -> Result<Option<bool>, String> {
-    let Some((sessions, pages)) = manifest_checked(dir, me, built, stopped)? else { return Ok(None) };
-    if !sessions_agreed(me, sessions, stopped) || !routes_checked(dir, me, built, pages.as_deref(), stopped)? {
+    let Some((sessions, paths)) = manifest_checked(dir, me, built, stopped)? else { return Ok(None) };
+    if !sessions_agreed(me, sessions, stopped) || !routes_checked(dir, me, built, paths.as_ref(), stopped)? {
         return Ok(None);
     }
     built.record(mode, me).write(dir, Facts { sessions, development: false })?;

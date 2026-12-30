@@ -774,7 +774,7 @@ fn what_a_route_needs_is_read_from_the_built_worker() {
     assert!(code == Some(1) && out.contains("error [deploy.route_sessions]") && out.contains("Found by the text Sessions::kv( in src/"), "{out}");
 
     // The built Worker has no sessions and renders no page
-    says("x-hermet-sessions: 0\nx-hermet-pages: \n");
+    says("x-hermet-sessions: 0\nx-hermet-pages: \nx-hermet-endpoints: GET:/api/users\n");
     site.build("default");
     // --no-build goes by the record: it gets as far as the zone of the route, which the mock does not know
     let (code, out) = run(&["deploy", "--no-build"], true);
@@ -784,7 +784,7 @@ fn what_a_route_needs_is_read_from_the_built_worker() {
     let kept = fs::read_to_string(&record).unwrap();
     fs::write(site.0.join("src/lib.rs"), "").unwrap();
     assert!(run(&["check", "--deploy"], false).1.contains("No problems"));
-    says("x-hermet-sessions: 1\nx-hermet-pages: \n");
+    says("x-hermet-sessions: 1\nx-hermet-pages: \nx-hermet-endpoints: GET:/api/users\n");
     for (args, token) in [(&["build"][..], false), (&["deploy"][..], true)] {
         let (code, out) = run(args, token);
         assert!(code == Some(1) && out.contains("error [deploy.route_sessions]") && !record.exists(), "{args:?}: {out}");
@@ -796,10 +796,47 @@ fn what_a_route_needs_is_read_from_the_built_worker() {
     config(".shared_session_hosts([\"example.com\"])");
     site.build("default");
 
-    // A Worker built with an older Hermet does not say which pages it has
-    says("x-hermet-sessions: 1\n");
+    // A Worker built with an older Hermet does not say what it answers
+    for old in ["", "x-hermet-pages: /\n"] {
+        says(&format!("x-hermet-sessions: 1\n{old}"));
+        let (code, out) = run(&["build"], false);
+        assert!(code == Some(1) && out.contains("does not say which paths it answers") && !record.exists(), "{out}");
+    }
+}
+
+/// A path the Worker answers that none of its routes covers (#88): no request would arrive there, so neither a build nor
+/// a deploy goes on, however many other paths are covered. Where the Worker has another public address the path is
+/// reached there, and what is outside the routes on purpose is named in `cloudflare.rs`.
+#[test]
+fn a_path_no_route_covers_stops_the_build() {
+    let site = Site::new("unreachable", "");
+    let config = |more: &str| {
+        site.write_config(&format!("use hermet_config::*;\npub fn site() -> Site {{ Site::new(default) }}\nfn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().account_id(\"accountdefault\").worker(Worker::new(\"deploy-site\").compatibility_date(\"2026-11-13\").triggers([triggers::fetch(\"example.com/api/*\")]){more})) }}\n"))
+    };
+    let run = |args: &[&str], token: bool| {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert!(mock.writes().is_empty(), "{args:?}: {out}");
+        (code, out)
+    };
+    let record = site.0.join(".hermet/build-record.json");
+    fs::write(site.0.join("manifest-headers"), "x-hermet-sessions: 0\nx-hermet-pages: \nx-hermet-endpoints: GET:/api/items GET:/users POST:/users\n").unwrap();
+    config("");
+    for (args, token) in [(&["build"][..], false), (&["deploy"][..], true)] {
+        let (code, out) = run(args, token);
+        assert!(code == Some(1) && out.contains("error [deploy.unreachable_route] cloudflare.rs: GET and POST /users is not covered by any route of this Worker (example.com/api/*)") && !record.exists(), "{args:?}: {out}");
+        assert!(out.contains("Did you mean /api/users?") && out.contains("Problems: 1.") && !out.contains("/api/items"), "{args:?}: {out}");
+    }
+    for more in [".workers_dev(true)", ".preview_urls(true)", ".domains([\"api.example.com\"])", ".unrouted_paths([\"/users\"])"] {
+        config(more);
+        let (code, out) = run(&["build"], false);
+        assert!(code == Some(0) && !out.contains("deploy.unreachable_route") && record.exists(), "{more}: {out}");
+    }
+    // Reached at workers.dev, but nothing at all is under the route: said, and not stopped
+    config(".workers_dev(true)");
+    fs::write(site.0.join("manifest-headers"), "x-hermet-sessions: 0\nx-hermet-pages: \nx-hermet-endpoints: GET:/users\n").unwrap();
     let (code, out) = run(&["build"], false);
-    assert!(code == Some(1) && out.contains("does not say which pages it renders") && !record.exists(), "{out}");
+    assert!(code == Some(0) && out.contains("warning [deploy.unused_route] cloudflare.rs: the Worker has nothing under its route example.com/api/*"), "{out}");
 }
 
 /// The Worker names a JS file that is not in the public directory (Issue #495: the folder holds the files of a build of

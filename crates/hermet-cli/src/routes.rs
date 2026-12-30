@@ -12,7 +12,7 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use hermet_build::{Diagnostic, CONFIG_RS};
+use hermet_build::{Diagnostic, Severity, CONFIG_RS};
 use hermet_syntax::prerender;
 
 use crate::{
@@ -90,7 +90,7 @@ pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a
     found
 }
 
-/// What the build knows of the pages, for [`missing_files`].
+/// What the build knows of the pages, for [`unreachable`], [`unused`] and [`missing_files`].
 pub(crate) struct Pages<'a> {
     /// The pages the Worker renders, as the manifest has them
     pub(crate) rendered: &'a [String],
@@ -156,6 +156,74 @@ pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages
         );
     }
     found
+}
+
+/// What the Worker answers and no route covers: Cloudflare sends the Worker the whole path, so a request for `/api/users`
+/// never arrives at `/users`. One problem for each path, and one for all the generated pages. For a Worker whose routes
+/// are its only public address. `unrouted`: what is outside them on purpose (`Worker::unrouted_paths`).
+pub(crate) fn unreachable(routes: &[String], unrouted: &[String], endpoints: &[String], pages: &Pages) -> Vec<Diagnostic> {
+    let outside = |path: &str, covered: fn(&str, &str) -> bool| !routes.iter().any(|route| covered(split(route).1, path)) && !unrouted.iter().any(|given| matches(given, path));
+    let mut methods: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let endpoints = endpoints.iter().filter_map(|endpoint| endpoint.split_once(':'));
+    for (method, path) in pages.rendered.iter().map(|page| ("GET", page.as_str())).chain(endpoints).filter(|(_, path)| outside(path, reaches)) {
+        let known = methods.entry(path).or_default();
+        if !known.contains(&method) {
+            known.push(method);
+        }
+    }
+    let problem = |what: &str, path: &str| {
+        Diagnostic::new(
+            "deploy.unreachable_route",
+            CONFIG_RS,
+            format!("{what} not covered by any route of this Worker ({}), and it has no other public address, so no request arrives there. Cloudflare sends the Worker the full path of a request and takes nothing off", routes.join(", ")),
+        )
+        .key("triggers")
+        .fix(suggested(routes, path))
+    };
+    let mut found: Vec<Diagnostic> = methods.iter().map(|(path, methods)| problem(&format!("{} {path} is", methods.join(" and ")), path)).collect();
+    let generated: Vec<&str> = pages.generated.iter().map(|(url, _)| url.as_str()).filter(|url| outside(url, matches)).collect();
+    if let [first, ..] = generated[..] {
+        found.push(problem(&format!("the generated {} {} {}", if generated.len() == 1 { "page" } else { "pages" }, some(&generated), if generated.len() == 1 { "is" } else { "are" }), first));
+    }
+    found
+}
+
+/// How to bring `path` under one of `routes`: the paths it may have been meant to be, and the other ways.
+fn suggested(routes: &[String], path: &str) -> String {
+    let mut meant: Vec<String> = Vec::new();
+    for route in routes.iter().map(|route| split(route).1).filter(|route| !["/assets/", "/static/"].iter().any(|files| route.starts_with(files))) {
+        // Under /api/*, /users may be meant to be /api/users. /api itself is not under it, and /api/api is nobody's wish
+        let Some(folder) = route.strip_suffix("/*").filter(|folder| *folder != path && path != "/") else { continue };
+        let full = format!("{folder}{path}");
+        if !meant.contains(&full) {
+            meant.push(full);
+        }
+    }
+    let host = split(&routes[0]).0;
+    let other = format!("add a route that covers it (such as triggers::fetch(\"{host}{}\")), or, if it is called only in a way that {CONFIG_RS} does not show (a service binding), name it on the Worker: .unrouted_paths([\"{path}\"])", path.split_once('{').map_or(path.to_string(), |(fixed, _)| format!("{fixed}*")));
+    match meant.is_empty() {
+        true => format!("{}{}", other[..1].to_uppercase(), &other[1..]),
+        false => format!("Did you mean {}? Write the full path in the manifest. Otherwise {other}", meant.join(" or ")),
+    }
+}
+
+/// The routes under which the Worker answers nothing, neither a path of the manifest nor a file: what is likely a wrong
+/// path in one of the two. A warning: middleware may answer there, and files may come later.
+pub(crate) fn unused(routes: &[String], endpoints: &[String], pages: &Pages) -> Vec<Diagnostic> {
+    let endpoints: Vec<&str> = endpoints.iter().filter_map(|endpoint| endpoint.split_once(':')).map(|(_, path)| path).collect();
+    routes
+        .iter()
+        .filter(|route| {
+            let route = split(route).1;
+            !pages.rendered.iter().map(String::as_str).chain(endpoints.iter().copied()).any(|path| reaches(route, path))
+                && !pages.generated.iter().map(|(url, _)| url).chain(pages.files).any(|path| matches(route, path))
+        })
+        .map(|route| {
+            let mut found = Diagnostic::new("deploy.unused_route", CONFIG_RS, format!("the Worker has nothing under its route {route}: no page, form, API, webhook or file is at a path it covers. Cloudflare sends the Worker the full path of a request and takes nothing off")).key("triggers");
+            found.severity = Severity::Warning;
+            found
+        })
+        .collect()
 }
 
 /// The first three, and how many more.
@@ -421,6 +489,59 @@ mod tests {
     }
 
     #[test]
+    fn every_path_is_under_a_route() {
+        let check = |routes: &[&str], unrouted: &[&str], endpoints: &[&str], rendered: &[&str], generated: &[&str]| {
+            let generated: Vec<(String, String)> = generated.iter().map(|url| (url.to_string(), String::new())).collect();
+            unreachable(&list(routes), &list(unrouted), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &[] })
+        };
+        const API: &str = "example.com/api/*";
+        for (routes, path, covered) in [
+            (&[API][..], "/api/users", true),
+            (&[API], "/users", false),
+            (&[API], "/api/users/{id}", true),
+            (&[API], "/users/{id}", false),
+            (&[API], "/api", false),
+            (&[API, "example.com/api"], "/api", true),
+            (&[API], "/apiary/users", false),
+            (&[API, "example.com/hooks/*"], "/hooks/payment", true),
+            (&[API, "example.org/hooks/*"], "/hooks/payment", true),
+        ] {
+            for method in ["GET", "POST"] {
+                let found = check(routes, &[], &[&format!("{method}:{path}")], &[], &[]);
+                assert_eq!(found.is_empty(), covered, "{routes:?} {path}: {found:?}");
+                assert!(found.iter().all(|d| (d.severity, d.code) == (Severity::Error, "deploy.unreachable_route") && d.message.starts_with(&format!("{method} {path} is not covered by any route"))), "{found:?}");
+            }
+        }
+        // One that is covered does not speak for the others: each path is a problem of its own, with all its methods
+        let found = check(&[API], &[], &["GET:/api/users", "GET:/orders", "POST:/orders", "POST:/hook"], &["/", "/orders"], &["/docs/", "/about"]);
+        let said: Vec<&str> = found.iter().map(|d| d.message.split(" not covered").next().unwrap()).collect();
+        assert_eq!(said, ["GET / is", "POST /hook is", "GET and POST /orders is", "the generated pages /docs/, /about are"]);
+        // The likely mistake is named, and only where it makes sense
+        let fix = |routes: &[&str], path: &str| check(routes, &[], &[&format!("GET:{path}")], &[], &[])[0].fix.clone().unwrap();
+        assert!(fix(&[API], "/users").starts_with("Did you mean /api/users? "));
+        assert!(fix(&[API, "example.com/v2/*", "example.org/api/*", "example.com/assets/*", "example.com/hook"], "/users/{id}").starts_with("Did you mean /api/users/{id} or /v2/users/{id}? "));
+        assert!(fix(&[API], "/users/{id}").contains("triggers::fetch(\"example.com/users/*\")"));
+        assert!(fix(&[API], "/api").starts_with("Add a route that covers it (such as triggers::fetch(\"example.com/api\"))"));
+        // Outside the routes on purpose
+        for unrouted in ["/internal/*", "/internal/{id}"] {
+            assert!(check(&[API], &[unrouted], &["POST:/internal/{id}"], &[], &[]).is_empty());
+            assert_eq!(check(&[API], &[unrouted], &["POST:/internals"], &[], &[]).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_route_with_nothing_under_it() {
+        let files = list(&["/assets/app.1.js"]);
+        let check = |routes: &[&str], endpoints: &[&str], rendered: &[&str]| {
+            let generated = [("/docs/".to_string(), String::new())];
+            unused(&list(routes), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &files }).iter().map(|d| (d.severity, d.message.contains("nothing under its route example.com/api/*:"))).collect::<Vec<_>>()
+        };
+        assert_eq!(check(&["example.com/api/*"], &["GET:/users"], &["/"]), [(Severity::Warning, true)]);
+        assert!(check(&["example.com/api/*", "example.com/assets/*", "example.com/docs/*"], &["GET:/api/users"], &[]).is_empty());
+        assert!(check(&["example.com/api/*"], &[], &["/api/{page}"]).is_empty());
+    }
+
+    #[test]
     fn files_of_pages_under_a_route() {
         let files = list(&["/assets/app.1.js", "/static/fonts.2.css", "/static/logo.3.svg", "/robots.txt", "/docs/index.html"]);
         let check = |domains: &[&str], routes: &[&str], rendered: &[&str], generated: &[(&str, &str)]| {
@@ -483,7 +604,7 @@ mod tests {
         assert!(stops(&[], &["example.com/api/*"], &["example.com"]).is_none());
         // Another host is another decision
         let found = stops(&["shop.example.com"], &["example.com/api/*", "example.org/api/*", "example.org/hook"], &["example.com"]).unwrap();
-        assert_eq!((found.severity, found.code), (hermet_build::Severity::Error, "deploy.route_sessions"));
+        assert_eq!((found.severity, found.code), (Severity::Error, "deploy.route_sessions"));
         assert!(found.message.contains("a route at example.org, and") && found.fix.as_ref().unwrap().contains(".shared_session_hosts([\"example.com\", \"example.org\"])"), "{found:?}");
     }
 }

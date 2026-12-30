@@ -7170,6 +7170,27 @@ impl<L: SiteLocale> App<L> {
         list
     }
 
+    /// What else the manifest has at a path, for [`hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER`]. None of it is in a
+    /// language: such a path is as it is written.
+    fn endpoints(&self) -> String {
+        let core = &self.core;
+        let mut list = String::new();
+        let mut add = |method: &str, path: &str| {
+            if path.is_ascii() && !path.contains(' ') {
+                for part in [if list.is_empty() { "" } else { " " }, method, ":", path] {
+                    list.push_str(part);
+                }
+            }
+        };
+        core.apis.iter().for_each(|api| add(if api.is_get() { "GET" } else { "POST" }, &api.pattern.source()));
+        core.cached.iter().map(|api| &api.pattern).chain(core.logged_in.iter().map(|api| &api.pattern)).for_each(|pattern| add("GET", &pattern.source()));
+        core.forms.iter().map(|form| &form.pattern).chain(core.services.iter().map(|service| &service.pattern)).for_each(|pattern| add("POST", &pattern.source()));
+        if let Some(hooks) = core.websocket_hooks {
+            (hooks.paths)(core.websockets).iter().for_each(|path| add("GET", path));
+        }
+        list
+    }
+
     /// Whether the site has languages and a prefix on every one of them (on the default one too)
     #[cfg(feature = "locales")]
     fn prefix_on_every_language(&self) -> bool {
@@ -10507,6 +10528,7 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
             let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
             response.headers().set(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER, if app.core.sessions.is_some() { "1" } else { "0" })?;
             response.headers().set(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER, &app.rendered_pages())?;
+            response.headers().set(hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER, &app.endpoints())?;
             if !app.core.access_apps.is_empty() {
                 response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
             }
@@ -15481,6 +15503,9 @@ mod tests {
             .api(Api::post("/api/only-post", post_api))
             .form(Form::at("/contact", form_handle))
             .webhook(Webhook::at("/hooks/stripe", Verify::hmac_sha256("x-sig", "SECRET"), hook_handle));
+        // What `hermet build` compares the site's routes with (#88)
+        assert_eq!(app.endpoints(), "GET:/api/ping POST:/api/ping POST:/api/only-post POST:/contact POST:/hooks/stripe");
+        assert_eq!(app.rendered_pages(), "/ /docs/{slug} /docs/search");
 
         // Precedence: fixed beats param regardless of registration order
         let (page, _) = app.find("/docs/search").unwrap();

@@ -41,12 +41,21 @@ pub(crate) const FOLDER: &str = ".hermet/manifest-check";
 /// How long the Worker has to answer, from the start of `workerd`.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What a built Worker says it answers, as its manifest has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paths {
+    /// The pages it renders (`/docs/{slug}`)
+    pub(crate) pages: Vec<String>,
+    /// Everything else, with the method (`GET:/api/users`)
+    pub(crate) endpoints: Vec<String>,
+}
+
 /// What the check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// The Worker answered with this check's value: its manifest was completed
-    /// `pages`: the ones it renders. `None`: it does not say, as it was built with a Hermet older than the list
-    Passed { sessions: bool, pages: Option<Vec<String>> },
+    /// `paths`: what it answers. `None`: it does not say, as it was built with a Hermet older than the lists
+    Passed { sessions: bool, paths: Option<Paths> },
     /// The Worker's Wasm has no answer to the check, or to an older version of it: it was built with an older Hermet
     Unsupported,
     /// The site's manifest stopped (a panic while it was being built): the message, as the Worker printed it
@@ -186,7 +195,7 @@ fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome 
     };
     let log = fs::read_to_string(&log).unwrap_or_default();
     match answer {
-        Ok((200, body, sessions, pages)) if body == value => return Outcome::Passed { sessions, pages },
+        Ok((200, body, sessions, paths)) if body == value => return Outcome::Passed { sessions, paths },
         _ => {}
     }
     if let Some(message) = panic_message(&log) {
@@ -281,8 +290,8 @@ enum Asked {
     Other(String),
 }
 
-/// The status, the body, whether to provision a session key, and the pages the Worker renders, if it says.
-type Answer = (u16, String, bool, Option<Vec<String>>);
+/// The status, the body, whether to provision a session key, and what the Worker answers, if it says.
+type Answer = (u16, String, bool, Option<Paths>);
 
 /// One GET of the check's path.
 fn ask(port: u16, timeout: Duration) -> Result<Answer, Asked> {
@@ -296,8 +305,9 @@ fn ask(port: u16, timeout: Duration) -> Result<Answer, Asked> {
             let status = r.status().as_u16();
             // Older Workers omit this header. Keep making their first key, as before.
             let sessions = !r.headers().get(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER).is_some_and(|v| v == "0");
-            let pages = r.headers().get(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER).and_then(|v| v.to_str().ok()).map(|v| v.split_ascii_whitespace().map(str::to_string).collect());
-            r.text().map(|body| (status, body, sessions, pages))
+            let list = |header: &str| r.headers().get(header).and_then(|v| v.to_str().ok()).map(|v| v.split_ascii_whitespace().map(str::to_string).collect::<Vec<_>>());
+            let paths = list(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER).zip(list(hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER)).map(|(pages, endpoints)| Paths { pages, endpoints });
+            r.text().map(|body| (status, body, sessions, paths))
         }) {
             Ok(answer) => return Ok(answer),
             Err(e) if e.is_timeout() => return Err(Asked::Timeout),
@@ -390,7 +400,7 @@ mod tests {
             }
         "#.to_vec();
         for _ in 0..2 {
-            assert_eq!(run(&bin, &base, &site(&modules), Duration::from_secs(10)), Outcome::Passed { sessions: true, pages: None });
+            assert_eq!(run(&bin, &base, &site(&modules), Duration::from_secs(10)), Outcome::Passed { sessions: true, paths: None });
             assert!(!base.exists(), "the check left files in {}", base.display());
         }
     }
@@ -553,8 +563,8 @@ time.sleep(600)
         #[test]
         fn the_value_it_was_given_passes() {
             let fake = Fake::new("pass");
-            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, pages: None });
-            assert_eq!(fake.run("no-sessions", LONG), Outcome::Passed { sessions: false, pages: None });
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, paths: None });
+            assert_eq!(fake.run("no-sessions", LONG), Outcome::Passed { sessions: false, paths: None });
             fake.assert_cleaned_up();
             // The value is in the configuration, never in the request
             let value = value_in(&fake.seen("config.capnp"));
@@ -563,7 +573,7 @@ time.sleep(600)
             assert!(!request.contains(&value), "{request}");
             // Each check makes its own value
             let first = value;
-            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, pages: None });
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed { sessions: true, paths: None });
             assert_ne!(value_in(&fake.seen("config.capnp")), first);
         }
 
@@ -606,11 +616,11 @@ time.sleep(600)
             });
             std::thread::sleep(Duration::from_millis(400));
             assert_eq!(fs::read_dir(&base).unwrap().count(), 1, "the slow check has its folder");
-            assert_eq!(quick.run_in("pass", LONG, &base), Outcome::Passed { sessions: true, pages: None });
+            assert_eq!(quick.run_in("pass", LONG, &base), Outcome::Passed { sessions: true, paths: None });
             // The quick one is done and its folder gone; the slow one's is still there
             assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
             let (slow, outcome) = running.join().unwrap();
-            assert_eq!(outcome, Outcome::Passed { sessions: true, pages: None }, "the slow check lost its files to the other one");
+            assert_eq!(outcome, Outcome::Passed { sessions: true, paths: None }, "the slow check lost its files to the other one");
             slow.assert_cleaned_up();
             assert!(!base.exists());
         }
