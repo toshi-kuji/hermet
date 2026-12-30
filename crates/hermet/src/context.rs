@@ -12,7 +12,7 @@
 //! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
 //! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
-//! | [`Form`] | the handler of a form (`Form::at`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
+//! | [`Form`] | the handler of a form (`Form::at`, `Form::upload`), beside the form's values | `session()`, `shared()`, the methods of `Deps`, and, on a site with languages, `locale()`, `invalid_page(…)` |
 //! | [`ApiGet`] | the handler of a GET API at a path alone (`Api::get`) | `session()`, `query()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`ApiPost`] | the handler of a POST API (`Api::post`) at a path alone, beside the body | `session()`, `shared()`, and the methods of `Deps` |
 //! | [`LoggedInApiPost`] | the handler of a POST API for a logged-in user (`Api::post` at [`logged_in(…)`](crate::logged_in) or [`only_for(…)`](crate::only_for)), beside the body | the same; `session()` is a `&Session` |
@@ -21,6 +21,8 @@
 //! | [`BundledApiGet`] | the same, from what is in the Worker alone (`Api::get` at [`bundled(…)`](crate::bundled)) | `params()` |
 //! | [`WebSocket`] | the function of a WebSocket route that chooses the room (`websocket_route!`) | `session()`, `params()`, `bindings()`, `shared()`, `cookie()` |
 //! | [`Webhook`] | the handler of a webhook (`Webhook::at`), beside the verified body | `bindings()`, `shared()`, `purge(…)`, `email(…)`, `queue(…)`, `room(…)`, `revoke_user(…)` |
+//! | [`ProgramApi`] | the handler of an API for programs (`ProgramApi::at`), beside the body | the same as [`Webhook`], and `caller()`, `header(…)`, `limit(…)`, `limit_exact(…)` |
+//! | [`CallerCheck`] | the function that says who a token's sender is (`Callers::checked`), beside the token | `bindings()`, `shared()` |
 //! | [`Queue`] | a queue's consumer (`App::consumer`, `App::consumer_concurrent`), beside the message | the same as [`Webhook`] |
 //! | [`Cron`] | the scheduled job (`App::cron`) | `shared_d1(…)`, `shared_kv(…)`, `bindings()`, `purge_later(…)`, `email(…)`, `queue(…)`, `room(…)` |
 //! | [`Room`] | the callbacks of a WebSocket route (`.opened(…)`, `.message(…)`, `.closed(…)`, `.from_handler(…)`), beside the connection and the message | `route_id()`, `room_name()`, `send_to_room(…)`, `storage()` |
@@ -281,6 +283,24 @@
 //! ```compile_fail,E0614
 //! // There is no way from it to what a form or a POST API has
 //! fn deps(ctx: &hermet::context::Webhook) { let _: &hermet::Deps = &**ctx; }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Nor is a program that calls an API: no session, no control of one, no cookie
+//! fn call(ctx: hermet::context::ProgramApi) { let _ = ctx.session(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::ProgramApi) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn call(ctx: hermet::context::ProgramApi) { let _ = ctx.cookie("cart"); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // Whoever asks is not let in yet while the token is checked: nothing is sent from there
+//! fn call(ctx: hermet::context::CallerCheck) { let _ = ctx.queue("JOBS"); }
 //! ```
 //!
 //! ```compile_fail,E0599
@@ -1255,6 +1275,122 @@ impl Webhook {
     /// `SessionCtl::retry_session_disconnect`).
     pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
         self.deps.sessions().retry_session_disconnect(value).await
+    }
+}
+
+/// What the handler of an API for programs receives ([`crate::ProgramApi::at`]), beside the body ([`crate::ApiBody`]).
+///
+/// The caller is a program and not a user of the site, so there is no session, no control of one and no cookie. `C` is
+/// what [`Callers::checked`](crate::Callers::checked) found for the token; with the other callers it is `()`, and the type
+/// is written `context::ProgramApi`. The rest is what [`Webhook`] has.
+pub struct ProgramApi<C = ()> {
+    deps: crate::Deps,
+    headers: crate::program::ReadHeaders,
+    caller: C,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl<C> ProgramApi<C> {
+    pub(crate) fn new(deps: crate::Deps, headers: crate::program::ReadHeaders, caller: C) -> Self {
+        ProgramApi { deps, headers, caller, shared: std::cell::OnceCell::new() }
+    }
+
+    /// Who calls: what the function of [`Callers::checked`](crate::Callers::checked) returned for the token.
+    pub fn caller(&self) -> &C {
+        &self.caller
+    }
+
+    /// The value of a request header the route declares ([`crate::ProgramApi::reads_headers`]), and `None` when the request
+    /// has no such header. The case of the name does not matter. The program chose the value: check it as any input.
+    ///
+    /// A header the route does not declare is an error (`Reject::Internal`: 500, with the reason in the log), so that a
+    /// name that was forgotten or misspelled in the manifest does not look like a request without the header.
+    pub fn header(&self, name: &str) -> Result<Option<&str>, crate::Reject> {
+        crate::program::declared_header(&self.headers, name).map_err(|why| crate::Reject::Internal(worker::Error::RustError(why)))
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// Counts this call against a Rate Limiting binding (same as [`Deps::limit`](crate::Deps::limit)).
+    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> Result<(), crate::Reject> {
+        self.deps.limit(name, key).await
+    }
+
+    /// Counts this call against an exact limit (same as [`Deps::limit_exact`](crate::Deps::limit_exact)): a quota per
+    /// customer, whichever of their tokens was sent.
+    pub async fn limit_exact(&self, exact: crate::Exact, key: &str) -> Result<(), crate::Reject> {
+        self.deps.limit_exact(exact, key).await
+    }
+
+    /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
+    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+        self.deps.purge(items).await
+    }
+
+    /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)).
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+        self.deps.email(name)
+    }
+
+    /// The binding that sends to a queue (same as [`Deps::queue`](crate::Deps::queue)): answer 202 at once and do the work
+    /// in a consumer.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> crate::Result<worker::Queue> {
+        self.deps.queue(name)
+    }
+
+    /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.deps.room(route, room)
+    }
+
+    /// Revokes all of a user's sessions (same as `SessionCtl::revoke_user`).
+    pub async fn revoke_user(&self, user: &crate::User) -> Result<(), crate::Reject> {
+        self.deps.sessions().revoke_user(user).await
+    }
+
+    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
+    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    }
+
+    /// Goes on with the closing of an ended session's WebSocket connections (same as
+    /// `SessionCtl::retry_session_disconnect`).
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+        self.deps.sessions().retry_session_disconnect(value).await
+    }
+}
+
+/// What the function of [`Callers::checked`](crate::Callers::checked) receives, beside the token: what it may look the
+/// caller up in. Nobody is let in yet, so it cannot purge, send, or read a header or the body.
+pub struct CallerCheck {
+    bindings: Bindings,
+    /// As [`ServerIsland::shared`]: made on the first call, for this request alone
+    shared: std::cell::OnceCell<Shared>,
+}
+
+impl CallerCheck {
+    pub(crate) fn new(bindings: Bindings) -> Self {
+        CallerCheck { bindings, shared: std::cell::OnceCell::new() }
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// The data shared outside the deploy, read only. As [`ServerIsland::shared`].
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.bindings.shared())
     }
 }
 

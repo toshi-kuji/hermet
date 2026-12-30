@@ -23,7 +23,7 @@ Hermet is a Rust web framework for Cloudflare Workers.
   for request-time rendering and `.prerender()` for static generation.
 - A page can be a closure. Name its kind on the path, and `ctx` needs no type:
   `Page::at(shared("/x"), |ctx| async move { … })`. The others are `bundled`,
-  `per_member` and `per_member_bundled`. With languages, use `site.routes()`.
+  `per_member`, `per_member_bundled`. With locales, `site.routes()`, forms too.
 - `.markdown(…)` builds pages from Markdown. Raw HTML stops the build.
   Use the folder's `style.css` for CSS and `layout.html` for the page layout.
   The layout can have its own `<style>` and Client Island `<script>`.
@@ -31,8 +31,8 @@ Hermet is a Rust web framework for Cloudflare Workers.
   per HTML file. Use `textContent` for text. Do not use `innerHTML`.
 - Use `<style>` for scoped CSS and `src/global.css` for site-wide rules.
   Hermet renames scoped classes. Toggle `data-*` attributes from JS instead.
-- Forms go in `.form(…)`, APIs in `.api(…)`. Form and POST API paths are fixed:
-  send IDs in the body. With languages, a form closure uses `routes.form(…)`.
+- `.form(…)` takes forms, `.api(…)` the pages' APIs, `.program_api(…)` APIs for
+  other programs. POST paths are fixed: send IDs in the body.
 - Configure Cloudflare in `cloudflare.rs`. Adding `wrangler.toml` stops the CLI.
   Let Hermet manage session keys. Do not set `HERMET_SESSION_KEY_*` yourself.
 
@@ -46,6 +46,6 @@ Hermet is a Rust web framework for Cloudflare Workers.
   Do not edit Hermet dependency versions by hand.
 
 Read [the guide](https://hermet.build/llms-full.txt) before adding features
-such as login, cache purging, Queues, Durable Objects or WebSockets, or
-deploying. If `hermet check` fails, follow its diagnostics. See the
-[Hermet README](https://github.com/toshi-kuji/hermet) for the full rules.
+such as login, file uploads, cache purging, Queues, Durable Objects or
+WebSockets, or deploying. If `hermet check` fails, follow its diagnostics.
+See the [Hermet README](https://github.com/toshi-kuji/hermet) for all the rules.

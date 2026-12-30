@@ -111,6 +111,11 @@ impl FormData {
         Some(FormData(pairs))
     }
 
+    /// The values of a form that did not come as one string (`Form::upload`)
+    pub(crate) fn from_pairs(pairs: Vec<(String, String)>) -> FormData {
+        FormData(pairs)
+    }
+
     /// The first value.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())

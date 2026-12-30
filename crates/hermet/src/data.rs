@@ -67,7 +67,7 @@ pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &
         return Some(format!("{name} is a Hermet session signing key and cannot be read here (Hermet owns session keys)"));
     }
     if webhook_secrets.contains(&name) {
-        return Some(format!("{name} is a webhook signing secret and cannot be read here (Hermet verifies the signature)"));
+        return Some(format!("{name} is a webhook signing secret or the token of a program API and cannot be read here (Hermet checks who sends)"));
     }
     if login_secrets.contains(&name) {
         return Some(format!("{name} is the secret of the login flow and cannot be read here (Hermet reads it for the codes)"));

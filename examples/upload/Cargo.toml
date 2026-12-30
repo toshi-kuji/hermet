@@ -1,0 +1,24 @@
+[package]
+name = "hermet-upload"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A photo wall: an HTML form with a file, stored in R2 as it arrives, and shown again by the site"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }
+
+# The policy of the pages lets them show images of this site: the photos come from its own API
+[package.metadata.hermet]
+images = ["self"]
