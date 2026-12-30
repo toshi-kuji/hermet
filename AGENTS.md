@@ -4,6 +4,34 @@ These notes are for coding agents that change this repository. The notes for
 building a site with Hermet are a different file,
 `crates/hermet-cli/templates/AGENTS.md`, which `hermet new` copies into a site.
 
+## What Hermet cares about
+
+This is a summary. Before you design a feature or change a public API, read the
+guide's philosophy chapter
+(`website/src/components/guide/chapters/philosophy.html`), and "How it works" and
+"Design philosophy" in the README.
+
+- **Code that is easy to follow**, whether a person or an AI agent wrote it. The
+  caching choice stays next to the route, even when a default would save a few
+  words.
+- **Shared pages and personal content stay apart.** The code that renders a
+  shared page never receives the visitor's session. A Server Island renders what
+  is personal.
+- **Mistakes are found early**, at build time where we can.
+- **Built on the web.** HTML forms, links and redirects come first, and the
+  server keeps the one copy of the data. A Client Island adds a little
+  JavaScript for interactions.
+- **Small sites stay small.** A feature is also judged by what it adds to a site
+  that leaves it off, from extra setup to the size of the Worker.
+
+When you propose or review a change, ask:
+
+- Would the code make sense to someone new to Hermet?
+- Does each part have access only to what it needs?
+- Could a mistake be caught earlier?
+- What does this cost a site that doesn't use it?
+- Is the added complexity worth the benefit?
+
 ## Wait for the maintainer
 
 - Changes reach `main` through a pull request. Do not merge a pull request,
