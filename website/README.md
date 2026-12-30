@@ -37,8 +37,8 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 |---|---|
 | `cloudflare.rs` | The configuration: a static generation site, no storage. `.public_origin("https://hermet.build")` puts a canonical URL on every page and makes static generation write `sitemap.xml` |
 | `src/pages/home.rs`, `home.html` | The landing page: its words by language, its HTML and the CSS of its layout |
-| `src/pages/faq.rs`, `faq.html`, `faq/en.html` | Questions and answers: the questions, their answers and the list of links at the top are in `faq/en.html` |
-| `src/pages/security.rs`, `security.html`, `security/en.html` | The security page: its text is in `security/en.html` |
+| `src/pages/faq.rs`, `faq.html`, `faq/` | Questions and answers: the questions and their answers are in `faq/questions.rs`, in both languages, and the page and the list of links at the top are made from them |
+| `src/pages/security.rs`, `security.html`, `security/` | The security page: its text is in `security.rs`, by language |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/manifest.rs` | The pages, and the languages of the site (`Lang`) with the links between them |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header outside the book |
@@ -121,8 +121,10 @@ contents, search and page links, the Copy button, the controls of the demos) hav
   one.
 - **To publish a chapter of the guide in Japanese**, add its slug and its text to `JAPANESE` in `src/pages/guide.rs`. Its
   URL, the contents, the previous and next links and the link in the header follow from that.
-- **The words of a page** are in the arms of its `match` on the language, `Lang::En` and `Lang::Ja`. For the Q&A and the
-  security page the text is a file for each language, `en.html` and `ja.html`. Change both languages together.
+- **A page is one HTML file for both languages**, and its words are in Rust: in the arms of a `match` on the language, or
+  side by side for the Q&A (`src/pages/faq/questions.rs`). Change both languages together. In the running text of the Q&A
+  and the security page, write `` `code` ``, `**strong**` and `[a link](/path)` (`src/components/text.rs`): a link's path
+  has no language, and goes to the Japanese page where there is one.
 - **A new page in both languages** also has its path in `TRANSLATED` in `src/manifest.rs`. One in English only takes
   `.unlocalized()` there instead.
 - Keep the `id` of each heading and the code samples as they are in English. Hermet writes the `hreflang` links and the

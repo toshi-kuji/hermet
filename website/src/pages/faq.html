@@ -26,7 +26,11 @@
 {header}
 <div class="wrap page">
   <main class="doc" id="main-content" tabindex="-1">
-    {text}
+    <h1>{heading}</h1>
+    <p class="doc-intro">{intro}</p>
+    <a class="hm-skip-link" href="#faq-answers">{skip}</a>
+    <nav class="faq-questions" aria-label="{questions_label}">{links}</nav>
+    <div class="faq-answers" id="faq-answers" tabindex="-1">{answers}</div>
   </main>
 </div>
 <footer class="wrap foot">{foot}<code>toshi-kuji/hermet</code>{foot_end}</footer>

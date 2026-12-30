@@ -26,7 +26,24 @@
 {header}
 <div class="wrap page">
   <main class="doc" id="main-content" tabindex="-1">
-    {text}
+    <!-- It is short on purpose: the README holds the rules, and each part links to its section. How far Hermet has been
+         reviewed is in SECURITY.md alone. -->
+    <h1>{heading}</h1>
+    <p class="doc-intro">{intro}</p>
+
+    <h2 id="mechanisms">{mechanisms_title}</h2>
+    {mechanisms}
+
+    <h2 id="application">{application_title}</h2>
+    <p>{application}</p>
+    {points}
+
+    <h2 id="tests">{tests_title}</h2>
+    <p>{tests}</p>
+    <p>{reviews}</p>
+
+    <h2 id="report">{report_title}</h2>
+    <p>{report}</p>
   </main>
 </div>
 

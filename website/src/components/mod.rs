@@ -5,13 +5,15 @@
 //! - Client Islands that are a script alone (their element is written where it is used): `stage` (`<x-stage>`: the
 //!   clock every demo plays on, and its play button) and `headline` (`<x-headline>`: which headline shows).
 //! - Client Islands that are a script alone, continued: `code_copy` (`<x-code>`: the Copy button of a code sample).
-//! - Plain components: `font_preload` (in the `<head>` of every page), `site_header` (the header outside the book), `language_link` (in it), `play_button`, and the guide's parts (`guide`).
+//! - Plain components: `font_preload` (in the `<head>` of every page), `site_header` (the header outside the book), `language_link` (in it), `play_button`, the guide's parts (`guide`), and the
+//!   running text of a page (`text`).
 
 use hermet::{Markup, Url};
 
 use crate::manifest::Lang;
 
 pub mod guide;
+pub mod text;
 
 /// The header outside the book: the logo, the theme switch, the other language and the links.
 pub struct SiteHeader {
