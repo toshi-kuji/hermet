@@ -400,7 +400,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 | Served by | The Worker | Static Assets (the Worker does not run) | Static Assets (the Worker does not run) |
 | Server Islands, members-only pages (`only_for`), `cloudflare_access`, `redirect_with` | Supported | Not supported | Not supported |
 | Client Islands | Supported | Supported (the Worker build writes their JS) | Supported (the render program writes their JS with the pages) |
-| Images and fonts under `static/` | Supported | Supported | Not supported in the render package yet |
+| Images and fonts of `assets/` | Supported | Supported | Not supported in the render package yet |
 | Rendering code in the production Wasm | Yes | No for a page given as `Page::at(pattern, load)`, with or without `.layout(f)` after it (its `load`, the layout's function and the templates only they use are left out of the Worker); a `PageBody` is kept, and the build warns | No |
 | Files at a fixed URL (`/favicon.ico`, `/robots.txt` and the like) | Supported (`public/`) | Supported (`public/`; also from the post-processing step or the render program) | Supported (`public/` of the site, not of the render package; also from the post-processing step or the render program) |
 | Node.js and Wrangler needed to build | No | No | No |
@@ -573,7 +573,7 @@ npx wrangler@4.177.0 dev --config .hermet/wrangler/default.json    # run in the 
 | **Shared Renderer** (`exports.SharedRenderer`) | In the Worker, behind Workers Cache (cache on; does not run on a HIT) | Renders the shared HTML (SSR) and checks its `data-island` placeholders and `{hermet:head}` (a mismatch returns 500 and is not stored); serves shared public files and public text; purges the cache when the Gate asks (`POST /__hermet/purge`) |
 | **Patcher** (`hermet-patch`) | In the visitor's browser | Moves each `<hermet-patch>` that arrives later in the stream into its `data-island` element |
 
-Files served by Static Assets (images and fonts in `static/`, Client Island JS, statically generated pages) never reach the Worker, so the Gate does not run for them.
+Files served by Static Assets (images and fonts of `assets/`, Client Island JS, statically generated pages) never reach the Worker, so the Gate does not run for them.
 
 **The Gate and the Shared Renderer are two entrypoints of one Worker**, not two Workers (`#[event(fetch)]` and `#[event(fetch, entrypoint = "SharedRenderer")]` in `src/lib.rs`):
 
@@ -789,7 +789,7 @@ A site with many pages made from data (articles, statutes, a catalog) renders ea
 An entry made before a deploy is used after it when all of these hold:
 
 - **The page chose it.** Nothing changes for a page that did not.
-- **The new build is the same in what the page's HTML depends on**: the files the site serves (`static/`, `public/`, the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet. The build makes one value from them, and the page is cached under it: a deploy that changes a `<style>`, a Client Island's JS, a file in `static/` or a template renders the page again. It is one value for the whole site, so a change to CSS that the page does not use ends its entry too (which page uses which file is not followed).
+- **The new build is the same in what the page's HTML depends on**: the files the site serves (the files of `assets/` that the site names, `public/`, the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet. The build makes one value from them, and the page is cached under it: a deploy that changes a `<style>`, a Client Island's JS, an image the site names or a template renders the page again (a file of `assets/` that nothing names does not). It is one value for the whole site, so a change to CSS that the page does not use ends its entry too (which page uses which file is not followed).
   - The version of Hermet is its release number (the `version` of the `hermet-build` crate the site builds with), not a commit. A site that names Hermet at a tag, as `hermet new` writes it, gets another number with each release. A site that names Hermet by a path, a branch or a commit can build with two different Hermets under one number: the value stays the same, and HTML the earlier one rendered is still served. Raise the page's version when that HTML must not be shown any longer.
 - **The page's version is the same.** The build does not see what the site's Rust does, so this part is the site's (the table below).
 - **The page's seconds are the same** (`Cache::Ttl`, and `not_found_ttl`). After a deploy that changes one hour to five minutes, the entries made under the hour are not used.
@@ -806,7 +806,7 @@ An entry made before a deploy is used after it when all of these hold:
 | Hermet itself at another commit under the same release number (a site that names Hermet by a path, a branch or a commit) | Raise it |
 | A form's handler, an API, a scheduled job, another page | Leave it |
 | A Server Island of the page (its Rust, the data it reads) | Leave it: the Islands are not kept |
-| A template, the CSS, a Client Island's JS, a file in `static/` or `public/`, the public origin, the release of Hermet (another release number) | Leave it: Hermet sees these |
+| A template, the CSS, a Client Island's JS, a file of `assets/` that the site names, a file in `public/`, the public origin, the release of Hermet (another release number) | Leave it: Hermet sees these |
 | The names of the page's Server Islands (an Island added, removed or renamed; a layout whose Islands have other names) | Leave it: Hermet sees these |
 
 **The seconds still decide how long an entry is used.** They count from the time the page was rendered, and a deploy neither extends nor shortens them: what the choice removes is the deploy as a second reason for an entry to end. With `Cache::Ttl` of one month and deploys in weeks 1, 2 and 5, an entry made on day 0 is used through the first two deploys and ends after a month; the entry made then is used through the third. So the seconds are, as before, how old a page may be shown. Each entry counts from its own render, so entries end at different times per page and per data center. To show changed data at once, purge the page, as without this choice.
@@ -1093,7 +1093,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - **One file in place of the `<style>`: `[package.metadata.hermet] css = "external"`** in Cargo.toml (default `"inline"`). The same stylesheet goes into a content-hashed file, `/assets/site.<hash>.css`, and `{hermet:head}` links to it (`<link rel="stylesheet">` with the file's `integrity`). `'self'` is added to `style-src` in the CSP, in place of the stylesheet's hash.
   - It is for a site with many generated pages. With the `<style>`, every generated file carries the whole stylesheet: on a test site of 468 generated pages with 18 KB of CSS, the pages were 19.7 MB with it and 11.1 MB with the file. A site's Service Worker then stores the CSS once, as a file the pages name, not once per page.
   - The cost: on a first visit the first paint waits for one more file. For pages the Worker renders and caches, the `<style>` saves that request, which is why it is the default.
-  - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a file in `static/` (an image, or a font in `@font-face`), which the build has rewritten to the file's served path (`/static/…`), not a path relative to the page.
+  - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a file in `assets/` (an image, or a font in `@font-face`), which the build has rewritten to the file's served path (`/static/…`), not a path relative to the page.
   - With `font_css` (below), which decides whether the `@font-face` rules are split off: with `"inline"` they stay in the stylesheet, so they are in `/assets/site.<hash>.css`; with `"external"` or `"deferred"` they are in their own file as before, and the page links to both.
   - In a render package of its own the setting goes in that package's Cargo.toml, as its templates and CSS are there; the render program writes the file with the pages. The check site `examples/search` is built this way.
 - **Splitting per-template CSS (opt-in): `[package.metadata.hermet] css = "split"`** in Cargo.toml. Emits a shared base stylesheet `/assets/site.<hash>.css` (`@layer` order, `src/global.css`, and all `@keyframes` rules so cross-file animations always resolve) plus one `/assets/style-<slug>.<hash>.css` per template with scoped rules. Each page links only the scoped stylesheets whose local classes appear in that page's HTML (pruned at render time or after `assemble` for static generation), and streamed Server Island fragments prepend any missing scoped stylesheets not already linked in `<head>`.
@@ -1126,22 +1126,25 @@ The build fails on:
 - A sibling combinator (`+`, `~`) before an element without a class from the same file: `.row + .row` is accepted, `.note + p` is not (the element beside a component can belong to the template around it)
 - A pseudo-class or pseudo-element the build does not know (so a typo is found)
 - CSS nesting
-- `url(…)` for anything but an image in `static/` (see [Static files](#static-files-images-and-fonts)): another site, `data:`, a path that starts with `/`, a URL without quotes
+- `url(…)` for anything but an image in `assets/` (see [Static files](#static-files-images-and-fonts)): another site, `data:`, a path that starts with `/`, a URL without quotes
 - At-rules other than `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`: the ones for the whole site (`@font-face`, `@property`) go in `global.css`
 
 ### Static files (images and fonts)
 
-Images and fonts placed under the site's `static/` directory are served from the same site (Cloudflare Static Assets).
+The images and fonts of the site go in its `assets/` directory, and the ones that the site names are served from the same site (Cloudflare Static Assets).
 
 ```
-static/
+assets/
   fonts/serif-0.woff2
   img/logo.png
 ```
 
-- **Only for files that are public without authentication.** A request that matches a file is answered without going through the Gate, so members-only images and private documents must not go here.
-- Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed. Anything that could act as a document on the same site, such as HTML, fails the build.
-- An SVG opened directly by URL is a document in which scripts can run on the site's origin (they do not run when the SVG is loaded through `<img>` or as a favicon). For that reason, when a site serves SVGs, Hermet adds one rule for them to `_headers`. SVGs under `static/` get the rule at build time; SVGs that static generation places in the site (such as `/favicon.svg`) get it when the output is applied. You do not write anything.
+- **Naming a file is what publishes it.** The build publishes the files named by `hermet::asset_url!("…")` in Rust or by `url("…")` in the site's CSS, and no other file of `assets/`: the source of a drawing or a photo not used yet can stay beside the finished image. There is nothing to configure, and a file that nothing names is not an error. `hermet check --full` lists the files that nothing names. On a site with static generation, it lists the files that the Worker's code and the CSS do not name, and it cannot tell which of them the render program names, because it does not run that program: do not delete a file because it is in that list. `hermet build` does run it, and what it published is in `.hermet/public/static/`.
+  - What counts is what the compiler compiles, not what runs. `asset_url!` in a function that is never called can publish its file too, and Hermet does not promise to leave it out. Code taken out by `cfg`, and a comment, publish nothing.
+  - An `asset_url!` in code that only the render program of static generation compiles (`#[cfg(not(target_arch = "wasm32"))]`) publishes its file when the program reaches it.
+- **Only for files that are public without authentication.** A request that matches a file is answered without going through the Gate, so do not name a members-only image or a private document.
+- Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) can be named. Anything that could act as a document on the same site, such as HTML, fails the build.
+- An SVG opened directly by URL is a document in which scripts can run on the site's origin (they do not run when the SVG is loaded through `<img>` or as a favicon). For that reason, when a site serves SVGs, Hermet adds one rule for them to `_headers`. SVGs of `assets/` get the rule at build time; SVGs that static generation places in the site (such as `/favicon.svg`) get it when the output is applied. You do not write anything.
   ```
   /*.svg
     Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
@@ -1149,27 +1152,43 @@ static/
   ```
   - With this rule, scripts (`<script>`, `onload=`, and so on) do not run even when the SVG is opened directly, and the document is isolated from the site's origin. `<style>` elements and `style` attributes inside the SVG still work.
   - Use a lowercase `.svg` extension (rule URLs are case-sensitive).
-  - SVGs under `static/` are served with content-hashed names like every other static file. To serve one at a fixed URL such as `/favicon.svg`, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
+  - SVGs of `assets/` are served with content-hashed names like every other static file. To serve one at a fixed URL such as `/favicon.svg`, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
   - If you add your own rules to `_headers`, do not remove these two headers (`! Content-Security-Policy`) or set `X-Content-Type-Options` to another value in a rule that matches SVGs. The public-directory check (`hermet-check-public`, `hermet deploy`, including `--no-build`) verifies that the restriction applies to every SVG and stops if it does not (`public.svg`).
   - If you produce the output without Hermet's build or static generation, add the rule above yourself.
   - The verification record and the exact rules of the check are in [docs/verification.md](docs/verification.md#svg-rules).
-- Symbolic links are not allowed (including `static/` itself), because a link could expose a file outside `static/` without authentication. The build fails.
-- The build writes each file to `.hermet/public/` under a content-hashed name and has it cached for one year (`immutable`). Hermet serves `.hermet/public` itself (the configuration need not, and may not, name it).
-- In templates, use `hermet::static_url!("img/logo.png")`. It returns the content-hashed `Url`, and a missing file is a compile error.
-- In CSS, name a file by its path relative to `static/`, in quotes. The build checks that the file is there and rewrites the path to the served one.
+- A named file cannot be a symbolic link or be in one (including `assets/` itself), because a link could expose a file outside `assets/` without authentication. The build fails.
+- The build writes each named file to `.hermet/public/` under a content-hashed name and has it cached for one year (`immutable`). Hermet serves `.hermet/public` itself (the configuration need not, and may not, name it).
+- In templates, use `hermet::asset_url!("img/logo.png")`. It returns the content-hashed `Url` (`/static/img/logo.<hash>.png`), and a missing file is a compile error. Write it in the site's own package, in a `.rs` file under `src/`.
+- In CSS, name a file by its path relative to `assets/`, in quotes. The build checks that the file is there and rewrites the path to the served one.
   - A font: only inside a top-level `@font-face` in `global.css`, for example `url("fonts/serif-0.woff2")`.
   - An image: anywhere else, in the CSS of a component or a page and in `global.css`, for example `background: url("img/pattern.png")`.
   - Any other `url()` stops the build: another site, `data:`, a path that starts with `/`, a URL without quotes.
-- If the site has images, the CSP gets `img-src 'self'`; if it has fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded.
+- If the site names images, the CSP gets `img-src 'self'`; if it names fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded. What counts is what the compiler compiles, as for publishing: a file that nothing names, or an `asset_url!` in a comment, does not change the policy.
 - Choose where the `@font-face` CSS goes with `[package.metadata.hermet] font_css` in Cargo.toml. Japanese fonts are split into many files, each with its own character range, so the CSS for one typeface approaches 100 KB (measured in `examples/law`).
   - `"inline"` (default): included in each page's `<style>` with the rest of the CSS, so it is sent with every HTML response.
   - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
   - `"deferred"`: the same file as `external`, loaded without blocking rendering (fetched with `<link rel="preload">`, then a small script allowed by hash adds the stylesheet; without JS, a `<link>` inside `<noscript>` is used). With `font-display: swap`, text is shown in a system font until the web font arrives. In a site where Hermet emits no JS, this loads the same way as `external`.
 - A page opened just before a deploy may request a file from the previous version and get a 404. For a font, the text is shown in a system font, and reloading fixes it.
 
+#### `static/`, the older directory
+
+Before 0.16.0 these files went in `static/`, and `hermet::static_url!` gave their URLs. **Both are deprecated and will be removed in Hermet 1.0.0.** They work as before in every 0.x version, and **every** file of `static/` is published, whether or not something names it.
+
+- **When a site has both directories, `static/` is used and `assets/` is not**: nothing of `assets/` is published, `url("…")` in CSS reads `static/`, and `hermet::asset_url!` stops the build. A site that already keeps files of its own in a directory named `assets/` publishes none of them by updating Hermet. This is so with or without `static/`, because nothing in the site names them.
+- `hermet check`, `hermet build`, `hermet deploy` and `hermet update` say once that `static/` is deprecated (`static.deprecated`), and `hermet dev` says it when it starts. It is a warning, by the directory: also when only the CSS uses it.
+
+To move a site:
+
+1. If the site already has an `assets/` directory, look at what is in it, and move what is not for the site to a directory of another name.
+2. Rename `static/` to `assets/`.
+3. Replace `static_url!` with `asset_url!`. `url("…")` in CSS stays as it is.
+4. Run `hermet check --full`. It lists the files of `assets/` that nothing names, which are no longer published (with static generation, the list can have files that the render program names, which are published). If one is used by its URL from outside the site, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
+
+The URLs do not change: a file keeps `/static/<name>.<hash>.<extension>`.
+
 #### Images in several sizes (`srcset`)
 
-A template can offer one image in several sizes or formats, and the browser fetches the one that fits its screen. Each file is in `static/`, and its URL goes in a field of type `SrcsetUrl`:
+A template can offer one image in several sizes or formats, and the browser fetches the one that fits its screen. Each file is in `assets/`, and its URL goes in a field of type `SrcsetUrl`:
 
 ```rust
 pub struct Header {
@@ -1179,8 +1198,8 @@ pub struct Header {
 hermet::template!(Header, "components/header.html");
 
 Header {
-    logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
-    logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+    logo_1x: SrcsetUrl::new(hermet::asset_url!("img/logo.png"))?,
+    logo_2x: SrcsetUrl::new(hermet::asset_url!("img/logo-2x.png"))?,
 }
 ```
 
@@ -1188,10 +1207,10 @@ Header {
 <img src="{logo_1x}" srcset="{logo_1x} 1x, {logo_2x} 2x" width="141" height="40" alt="Hermet">
 ```
 
-- Hermet does not make the sizes: put a file for each in `static/`.
+- Hermet does not make the sizes: put a file for each in `assets/`.
 - For an image whose width follows the page, write the width of each file, and how wide the image is shown in `sizes`: `srcset="{small} 640w, {large} 1280w" sizes="100vw"`. For formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
 - Each candidate is one `{field}` and then an optional descriptor written as text: a pixel density (`2x`) or a width (`640w`). The template does not compile when a list mixes the two, has a descriptor twice (no descriptor is `1x`), or mixes fields with URLs written as text. A `srcset` without any field is left as it is written.
-- `SrcsetUrl::new` takes any `Url` and returns an error when it contains ASCII whitespace or a comma, which separate the candidates of a list. The URL is refused and not encoded, because a server may answer `%2C` with another file than `,`. With `?` in a page's Load, the page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither character.
+- `SrcsetUrl::new` takes any `Url` and returns an error when it contains ASCII whitespace or a comma, which separate the candidates of a list. The URL is refused and not encoded, because a server may answer `%2C` with another file than `,`. With `?` in a page's Load, the page is answered 500 and not cached, and static generation stops. A URL of `hermet::asset_url!` has neither character.
 - A `SrcsetUrl` can also fill `src` and the other attributes that take a `Url`.
 
 ### Files at a fixed URL (`public/`)
@@ -1207,13 +1226,13 @@ public/
   .well-known/security.txt     → /.well-known/security.txt
 ```
 
-- **Only for files that are public without authentication**, as in `static/`: Static Assets answers them before the Gate runs.
-- Allowed kinds: images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`), with a lowercase extension. HTML, JS, CSS, JSON and files without an extension fail the build, so a page, a Service Worker, `_headers` or `_redirects` cannot be placed from here. Fonts go in `static/`.
-- Names follow the rules of `static/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there), and no path may start with `_worker.js` (the upload of public files stops on it). Symbolic links are not allowed, including `public/` itself. At most 30 files.
-- When to use which: a file referenced only from your own pages goes in `static/` (the content-hashed name lets browsers keep it for a year). `public/` is for files whose URL someone else decides.
+- **Every file in `public/` is published**, named by the site or not, and without authentication: Static Assets answers them before the Gate runs.
+- Allowed kinds: images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`), with a lowercase extension. HTML, JS, CSS, JSON and files without an extension fail the build, so a page, a Service Worker, `_headers` or `_redirects` cannot be placed from here. Fonts go in `assets/`.
+- Names follow the rules of `assets/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there), and no path may start with `_worker.js` (the upload of public files stops on it). Symbolic links are not allowed, including `public/` itself. At most 30 files.
+- When to use which: a file referenced only from your own pages goes in `assets/` (the content-hashed name lets browsers keep it for a year). `public/` is for files whose URL someone else decides.
 - The build copies each file to `.hermet/public/` under its own name. There is no long cache: the name does not change with the content, so the browser asks again each time and Static Assets answers 304 when nothing changed. Every file is served with `X-Content-Type-Options: nosniff`. A `.txt` is also served as `text/plain; charset=utf-8`: the build writes that type into the file's rule, because Static Assets otherwise answers `text/plain` without a charset, and plain text has no way to name its encoding inside the file. A `.txt` that is not UTF-8 stops the build, with its path.
 - The CSP follows what the folder holds, with no declaration: `img-src 'self'` when it holds images, `manifest-src 'self'` when it holds a `.webmanifest`. The page template can include a `<link rel="icon">` or `<link rel="manifest">` to reference these files.
-- SVGs get the same `/*.svg` rule as in `static/`. XML gets a rule of the same kind, because XML opened directly is also a document that can run script (`<script xmlns="http://www.w3.org/1999/xhtml">`). Crawlers and feed readers do not apply a CSP, so a sitemap or a feed is read as before. The public-directory check verifies it for every XML file (`public.xml`), as it does for SVGs.
+- SVGs get the same `/*.svg` rule as in `assets/`. XML gets a rule of the same kind, because XML opened directly is also a document that can run script (`<script xmlns="http://www.w3.org/1999/xhtml">`). Crawlers and feed readers do not apply a CSP, so a sitemap or a feed is read as before. The public-directory check verifies it for every XML file (`public.xml`), as it does for SVGs.
   ```
   /*.xml
     Content-Security-Policy: default-src 'none'; sandbox
@@ -1222,7 +1241,7 @@ public/
 - A route written at the same URL as a file (`Page::at("/robots.txt", …)` beside `public/robots.txt`) stops the Worker when the manifest is built: the file would answer and the route would never be reached. A route with a `{param}` that also matches (`/{slug}`) is allowed; the file answers its own URL. A statically generated page at a file's URL stops static generation.
 - Text that is built in code or read from D1 (a sitemap of the articles) is still `Api::get` at `bundled(…)` or `shared(…)` ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). `public/` is for files that are the same until the next deploy.
 - In a site whose pages are rendered natively by a package of its own, `public/` belongs to the site (beside `cloudflare.rs`), not to the render package. The render package cannot see it, so the pages it renders still declare `images = ["self"]` or `manifest = ["self"]` in its Cargo.toml ([Web app manifest and icons](#web-app-manifest-and-icons)).
-- After creating or removing `public/` or `static/` itself, build with `hermet build`, `hermet dev` or `hermet deploy` (`hermet check --full` notices too): they tell the build which of the two folders are there (`HERMET_PUBLIC_FOLDERS`), and cargo runs the site's build script again when that changes. Cargo is told to watch only the folders that are there (a missing one would recompile the site on every build), so a build started with cargo directly (`cargo build`, `cargo test`, `worker-build`) may pick up a new folder only at the next change to the sources, and each switch from one way of building to the other (the commands, then an editor's `cargo check` of the same target and profile, and back) runs the build script again. Changes inside a folder that is already there are seen either way. A render package of its own (`run_static`) watches both names always, as it may have neither.
+- After creating or removing `public/` or `assets/` (or `static/`) itself, build with `hermet build`, `hermet dev` or `hermet deploy` (`hermet check --full` notices too): they tell the build which of the folders are there (`HERMET_PUBLIC_FOLDERS`), and cargo runs the site's build script again when that changes. Cargo is told to watch only the folders that are there (a missing one would recompile the site on every build), so a build started with cargo directly (`cargo build`, `cargo test`, `worker-build`) may pick up a new folder only at the next change to the sources, and each switch from one way of building to the other (the commands, then an editor's `cargo check` of the same target and profile, and back) runs the build script again. Changes inside a folder that is already there are seen either way. A file of `assets/` that nothing names is not watched, so changing it compiles nothing again. A render package of its own (`run_static`) always watches `public/` and `static/`, as it may have neither.
 - The samples are `examples/min-form` (`public/favicon.svg`, `public/robots.txt`, `public/.well-known/security.txt`) and `examples/guide` (`public/favicon.svg`, `public/icons/`, `public/manifest.webmanifest`, on a site with static generation).
 
 ### Audio and video
@@ -1249,7 +1268,7 @@ manifest = ["self"]
 images = ["self"]
 ```
 
-- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever `static/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
+- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever the site names images of `assets/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
 - Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
 - The site supplies the files and the corresponding `<link>` elements. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
 - **When the manifest's URL needs a login to be fetched** (the site is behind Cloudflare Access, for one), write `crossorigin="use-credentials"` on the link, although the manifest is on the page's own origin:
@@ -1367,7 +1386,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - The exact rules of the checks, how restore works, the details of collapsing, and the production verification records are in [docs/verification.md](docs/verification.md).
   - The same checks can be run on the whole folder before serving: `hermet-check-public [folder]` (default `.hermet/public`; install with `cargo install --path crates/hermet-build --bin hermet-check-public`). Use it when your own build places finished HTML without going through static generation, or as a last check before deploying. It exits with 0 if there are no problems and 1 otherwise; the warnings about links (`public.fragment`) are printed and do not change that. From Rust, `hermet_build::prerender::diagnose_public(folder)` returns the list of diagnostics, and `diagnose_fragments(folder)` the warnings about links.
   - The whole flow from generation to applying the output is callable from Rust: `hermet_build::prerender::generate_resolved(site_dir, &Options { progress }, None, &resolved)`, with the resolved configuration of the mode (`hermet build` and `hermet deploy` call it). Static generation needs neither Node.js nor Wrangler. On failure it returns the step that failed (`Step`: configuration, build, render, post-processing, check, apply, and so on), the page URL when known, and a list of reasons. Progress lines are passed to `progress`, so the caller decides whether to print them.
-  - Only what static generation applied last time is removed (recorded in `.hermet/prerender-manifest`). Files written by hermet-build, such as `static/` files and their rules, are left alone. This cleanup also runs when you switch to a mode that builds the Worker without static generation. If static generation was interrupted, Hermet first restores the previous output and requests a rebuild of the public files.
+  - Only what static generation applied last time is removed (recorded in `.hermet/prerender-manifest`). Files written by hermet-build, such as the files of `assets/` and their rules, are left alone. This cleanup also runs when you switch to a mode that builds the Worker without static generation. If static generation was interrupted, Hermet first restores the previous output and requests a rebuild of the public files.
   - In production, Static Assets serves the finished HTML. If a request matching the page's path pattern reaches the Gate (for example, a URL that was not generated), the Gate returns 404 without calling Load. There is no fallback to dynamic rendering. The endpoint that lists URLs to generate also returns 404 in production.
   - Pages with a Server Island, `only_for`, `cloudflare_access`, or `redirect_with` cannot be prerendered (neither the Gate nor the Shared Renderer entrypoint runs for them in production). Passing one to the manifest stops the Worker at startup.
   - Child processes started by static generation (the build, the render program, post-processing) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL`. Site commands (including `build.rs`) do not inherit those variables. Rendering does not need them.
@@ -1489,7 +1508,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - **The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, code blocks and tables that scroll, footnotes and quotes. No JavaScript. Its selectors have no specificity (each is inside `:where()`), and it is in the first layer of the page (below).
     - **The language.** On a site without languages, the standard layout says `<html lang="en">`; a site in another language sets `lang` in a `layout.html`. On a site with languages, it says the language of each page ([A folder of Markdown](#serving-a-site-in-its-languages)). By default, the words Hermet writes in `{nav}` and `{pagination}` (`Pages`, `Previous and next`, `Previous`, `Next`) are English; on a non-English page Hermet tags them with `lang="en"` and restores the page's language on the links (below). To write them in the folder's language, pass `.labels(hermet::markdown::Labels::new().nav("…").pagination("…").previous("…").next("…"))` on a site without languages, or `.labels(|lang| …)` on a site with languages. `Labels` uses setter methods so labels added in future releases keep their defaults without breaking existing code. On a folder with a page function of the site's own (instead of `hermet::markdown::page`), `.labels(…)` is not used and the build writes a warning. The standard skip link (`Skip to main content`) and footnote labels (`Footnotes` and `Back to reference N`) are marked as English. The notes inherit the document language.
   - **`style.css`** at the folder's root is the CSS of the folder's pages, and of no other page of the site: two folders can look different (`content/blog/style.css`, `content/docs/style.css`). It works alone, with the standard layout, and it also applies to the pages of a page function of the site's own. Its class names keep their names, as those of `src/global.css` do.
-    - It cannot have `url(…)`, `@import`, `@charset` or `@namespace`: each stops the build, with the file and the line. A font or an image is named in `src/global.css`, which reads it from `static/`. What a comment or a string holds is not read.
+    - It cannot have `url(…)`, `@import`, `@charset` or `@namespace`: each stops the build, with the file and the line. A font or an image is named in `src/global.css`, which reads it from `assets/`. What a comment or a string holds is not read.
     - **A `@keyframes` of `style.css` cannot have the name of one in another file on the same pages.** A `@keyframes` of `style.css` with the name of one in `src/global.css`, in a template of the site, or in the folder's own `layout.html` stops the build: the names are not renamed, and the second would take the place of the first on the folder's pages. The name is compared as the browser reads it: `appear`, `"appear"` and the one after `@KEYFRAMES` are one name, and `APPEAR` is another. Another folder of Markdown can have the same name: its CSS is on other pages. The check is between files: a second `@keyframes` of a name in `style.css` itself takes the place of the first, as CSS has it. A class is another matter: a class of `global.css` written in `style.css` changes that class on the folder's pages, which is what the file is for.
     - **The layers.** The CSS of a page is in layers, in this order, and a later one wins:
 
@@ -1694,7 +1713,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - A code block: ` ```rust ` is `<pre tabindex="0"><code class="language-rust">`, with the text escaped (`tabindex="0"` lets keyboard users scroll a wide block horizontally without JavaScript). The language is letters, digits, `-` and `_` (`c++` stops the build: write `cpp`); what follows it on the line is not read.
     - A table is wrapped in `<div class="md-table" role="region" aria-label="…" tabindex="0">`, so a wide table can scroll horizontally from the keyboard without JavaScript while `<table>` keeps native table semantics (`aria-label` is the plain text of its non-empty header cells joined by `, `, or `Table` when every header cell is empty). The alignment of a column (`:--`, `:-:`, `--:`) is a class on its cells, `align-left`, `align-center` or `align-right` (a page's policy has no inline styles). A cell of the head is `<th scope="col">`.
     - Footnotes: `[^note]` is a numbered link to the note (`<sup id="c-fnref:1"><a href="#c-fn:1" role="doc-noteref">1</a></sup>`), and the notes are a list at the end, in a `<section class="footnotes" role="doc-endnotes" aria-labelledby="c-fn:label">` named by `<span id="c-fn:label" lang="en" aria-label="Footnotes" aria-hidden="true"></span>` (so the notes inherit the page's language), each with a link back (`<a href="#c-fnref:1" role="doc-backlink" lang="en" aria-label="Back to reference 1"><span aria-hidden="true">↩︎</span></a>`). Names are compared without regard to case, as the parser does (`[^Note]` and `[^note]` are one note). A note written and never referenced stops the build, and so does a note written twice, with the lines of both.
-    - An image is a file of the site by its path from the root (`![A cat](/images/cat.png)`), with its text as `alt` (as plain text: an image or a link inside that text is part of the `alt`, as CommonMark has it). A relative path or another site's image stops the build. A page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]` ([Web app manifest and icons](#web-app-manifest-and-icons)).
+    - An image is a file of the site by its path from the root (`![A cat](/images/cat.png)`), with its text as `alt` (as plain text: an image or a link inside that text is part of the `alt`, as CommonMark has it). A relative path or another site's image stops the build. A page loads images from the site alone, and only when its policy has `img-src 'self'`: the site names images of `assets/`, or declares `images = ["self"]` ([Web app manifest and icons](#web-app-manifest-and-icons)).
   - **Links**, each checked when the page is written:
 
     | Written in the file | Written in the page |
@@ -1770,7 +1789,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Static generation runs `cargo run --locked -p <name> -- <temporary directory>`. Post-processing (`assemble`), checks, and applying the output are the same in both forms.
   - `hermet::write_prerendered` writes the same HTML and the same header rules (CSP and so on) as the Worker would answer the page with.
   - Static Assets serves the generated URLs; for any other URL the Gate returns 404 because no route matches.
-  - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. `static/` files are not supported in the render package yet (the build fails).
+  - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. The files of `assets/` are not supported in the render package yet (the build fails).
   - **Client Islands and modules of the render package.** A component of the render package with a `<script>` is a Client Island as in a site's own package, and a `.js` file in the render package's `src/modules/` is a module: the same checks, the same names (`/assets/<name>.<hash>.js`), the same `<head>` and policy. The render package is built for the build machine and has no public folder, so its build puts the files into the generated code and `hermet::write_prerendered` writes them into the temporary directory with the pages. They are served with the one-year cache of `/assets/*`, and the site's Service Worker, when it has one, stores them as it stores the JS the Worker build writes.
   - **A module made at build time** (`hermet::built_modules`): data that exists only once the pages are read, such as a search index made from their text, has no file in `src/modules/`. The render program hands it over as a module, before it writes the first page, and writes every page with what it gets back:
 
@@ -1867,7 +1886,7 @@ let row: Option<(Row, TrustedHtml)> = shared.first_html("DB", "SELECT name, deta
 - IDs starting with `c-` are reserved for `TrustedHtml` content. Use other IDs in templates and Client Islands. The page's JavaScript can reach an element by its `id`, so an `id` in the content could take the place of an element a template or a Client Island looks for (DOM clobbering); the prefix keeps the two apart. For HTML from a converter, `hermet::rewrite_content_anchors` adds the prefix to each `id` and to each link to it (**The `c-` prefix on ids and links**, under static generation above). A fragment alone (`#…`) is allowed only for a `c-` id, so a link from the content to an id of a template or a Client Island is written with the page's path, also on that page itself: `/about#team`, not `#team`.
 - After `c-`, an `id` may hold anything but what is listed here: whitespace, control characters, `"` `'` `<` `>` `&` `` ` ``, the characters that change the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), `%` and `:~:`. It cannot be empty. So a heading as people write it gives an `id` that passes, in any script: with an emoji (`c-お問い合わせ-☎️`), a combining mark (a voiced sound mark, a Devanagari virama, an accent), or a footnote's colon (`c-fn:1`). A link to a place on the page is `#` and that `id`, written with the same characters (`href="#c-fn:1"`, not percent-encoded), so every `id` can be linked to. `%` and `:~:` are refused because a browser reads them in a link as something else than the `id` (`Url::fragment`, for a link in a template, takes them and encodes them). Until 2026-12-08 the rest was letters and digits of any script and `-` `_` `.` `:`.
 - `aria-label` is allowed on every tag, as `title` is (text; `<section aria-label="Footnotes">`).
-- `<img>` is allowed: `src` is a same-site path starting with `/` (a page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]`, see [Web app manifest and icons](#web-app-manifest-and-icons)), `alt` is required (`alt=""` for a decorative image), and `width`, `height` (digits) and `title` may be given. Nothing else: no `srcset`, no `loading`.
+- `<img>` is allowed: `src` is a same-site path starting with `/` (a page loads images from the site alone, and only when its policy has `img-src 'self'`: the site names images of `assets/`, or declares `images = ["self"]`, see [Web app manifest and icons](#web-app-manifest-and-icons)), `alt` is required (`alt=""` for a decorative image), and `width`, `height` (digits) and `title` may be given. Nothing else: no `srcset`, no `loading`.
 - `role` is allowed with four values, each on its own tags: `doc-noteref` (the link to a note) and `doc-backlink` (the link back from a note) on an `<a>` that has `href`, `doc-endnotes` (the section of notes) on a `<div>` or `<section>`, and `region` (a named scrollable region such as a wrapped Markdown table) on a `<div>`. They tell a screen reader what the element is. No other value and no other tag passes. The check is of the HTML's form: whether a role describes the content well is for the author to see.
 - `tabindex` is allowed with `"0"` only, and only on `<div>` and `<pre>`, so a scrollable table wrapper or code block can be focused and scrolled from the keyboard without JavaScript. No other value and no other tag passes.
 - The `c-` id rules, `aria-label`, `<img>`, and the three footnote `role` values were added on 2026-12-06, and `role="region"` on `<div>` and `tabindex="0"` on `<div>` and `<pre>` were added for scrollable Markdown tables and code blocks; all apply to HTML read from D1 and KV as well: HTML that passed before still passes, and stored HTML may now use them.
@@ -2112,7 +2131,7 @@ customElements.define("x-menu", class extends HTMLElement { /* … */ });
 
 By default each Client Island is served as its own file (`/assets/<name>.<hash>.js`), and `{hermet:head}` contains one `<script type="module">` per Client Island. The files are served with a one-year `immutable` cache lifetime and `nosniff`, so a browser that has fetched one does not fetch it again until its content changes.
 
-The build writes the JS files to `.hermet/public/assets/`, and Cloudflare Static Assets serves them ahead of the Gate (the Gate never returns JS). This is the same mechanism as static files (`static/`): Hermet adds `.hermet/public` to the configuration it deploys. Put `.hermet/` in `.gitignore` (`hermet new` does).
+The build writes the JS files to `.hermet/public/assets/`, and Cloudflare Static Assets serves them ahead of the Gate (the Gate never returns JS). This is the same mechanism as static files (`assets/`): Hermet adds `.hermet/public` to the configuration it deploys. Put `.hermet/` in `.gitignore` (`hermet new` does).
 
 Requests for JS do not run the Worker, so they use no Gate CPU time (the measurements are in [docs/verification.md](docs/verification.md)).
 
@@ -4088,6 +4107,7 @@ The build fails on mistakes like these:
 - `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
 - Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
 - A value in `form_redirects` that is not an HTTPS origin
+- `hermet::asset_url!` or `url("…")` for a file that is not in `assets/`, that is a symbolic link, or whose kind or name is not allowed; `hermet::asset_url!` on a site that has a `static/` directory
 - In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
 - Routes in `cloudflare.rs` (every mode): a pattern that is not a host name and a path, with a `*` anywhere but at the end; a pattern written twice, or both added and detached; a host in `shared_session_hosts` that no route has. With `--deploy`, a site with sessions and a route whose host is not in `shared_session_hosts` (`deploy.route_sessions`)
@@ -4207,7 +4227,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Public text (`/robots.txt`, `/sitemap.xml`) | `src/feeds.rs` | `tests/text.cjs` | Local |
 | Webhooks (`Webhook::at`, `Verify::stripe`) and entitlements decided at read time | `src/api/billing.rs` | `tests/webhook.cjs`, `tests/webhook-or-only.cjs` (build `--mode local-checks`) | Local |
 | Form redirects to another site (`form_redirects`, `Redirect::external`) | `src/api/auth.rs`, `[package.metadata.hermet]` in `Cargo.toml` | `tests/form-redirect.cjs` | Local |
-| Fonts from `static/` | `static/fonts/` (`tools/fonts.sh`) | `tests/fonts.cjs`, `tests/fonts-timing.cjs` (measurement) | Local |
+| Fonts from `assets/` | `assets/fonts/` (`tools/fonts.sh`) | `tests/fonts.cjs`, `tests/fonts-timing.cjs` (measurement) | Local |
 
 #### `examples/guide`: static generation, rendered natively
 
@@ -4485,6 +4505,8 @@ hermet agents                               # prints the notes for AI coding age
 - Hermet's runtime is not released on crates.io (the crates named `hermet` and `hermet-macros` there are placeholders without code; only the `hermet` command and the three crates it is made of are released there). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
 
 ### Moving a site to a newer version (`hermet update`)
+
+**Upgrading from 0.15.0.** The images and fonts of a site now go in `assets/`, and `hermet::asset_url!` gives their URLs. `static/` and `hermet::static_url!` are deprecated: they work as before in every 0.x version, and are removed in 1.0.0. Nothing has to change now. To move a site, see [`static/`, the older directory](#static-the-older-directory): it is a rename, and one difference to know before it. Only the files of `assets/` that the site names are published, where every file of `static/` was.
 
 **Upgrading from 0.14.4.** A site with [queues](#queues-background-jobs-and-retries) says once which type each queue carries, and the compiler checks what is sent and what the consumer reads against it. `hermet update` does not make this edit; until it is made, `hermet check --full` and `hermet build` stop and show the line to add for each queue. In `src/lib.rs`:
 
@@ -5004,7 +5026,7 @@ Page checks and the Service Worker look up assets only among regular files in th
 
 | Request | Answer |
 |---|---|
-| A file whose URL carries a hash of its contents (a file of `static/`, Client Island JS and modules, the site's CSS file, the font CSS file) | From the stored copy; from the network when there is none (a new page names new files) |
+| A file whose URL carries a hash of its contents (a file of `assets/`, Client Island JS and modules, the site's CSS file, the font CSS file) | From the stored copy; from the network when there is none (a new page names new files) |
 | A stored page, or a stored file at a fixed URL (a file of `public/`, a file the render program placed) | From the network; from the stored copy only when the network cannot be reached |
 | Everything else | The network, untouched |
 

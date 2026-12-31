@@ -1,5 +1,5 @@
 //! Two pages generated at build time (`Page::prerender_each`): `/docs/a/` and `/docs/b/`. Each has a text in the site's font,
-//! an image of `static/`, an image of `public/` (another one in its `srcset`), and a Client Island whose JS is loaded later.
+//! an image of `assets/`, an image of `public/` (another one in its `srcset`), and a Client Island whose JS is loaded later.
 
 use hermet::{context, Markup, Result, Url};
 
@@ -32,7 +32,7 @@ pub async fn load(ctx: context::BundledPage) -> Result<Option<Doc>> {
     Ok(Some(Doc {
         title,
         edition: "edition one",
-        mark: hermet::static_url!("img/mark.png"),
+        mark: hermet::asset_url!("img/mark.png"),
         note,
     }))
 }

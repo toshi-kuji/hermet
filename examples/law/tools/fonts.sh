@@ -1,9 +1,9 @@
 #!/bin/sh
-# Puts the serif typeface for the body text (Noto Serif JP, 400) into static/fonts/ (plan 11.2). Uses neither Node.js nor npm
+# Puts the serif typeface for the body text (Noto Serif JP, 400) into assets/fonts/ (plan 11.2). Uses neither Node.js nor npm
 # (since 2026-11-22; before that, tools/fonts.cjs copied the files from npm's node_modules).
 #   - Fetches the @fontsource/noto-serif-jp tarball from the npm registry and checks its SHA-512 (same value as the integrity in the old package-lock.json)
-#   - Extracts into static/fonts/ only the woff2 files referenced by the @font-face rules in src/global.css (/* fonts:begin */ … /* fonts:end */)
-# The fonts are under the SIL Open Font License 1.1. They are not committed (static/fonts/ is in .gitignore).
+#   - Extracts into assets/fonts/ only the woff2 files referenced by the @font-face rules in src/global.css (/* fonts:begin */ … /* fonts:end */)
+# The fonts are under the SIL Open Font License 1.1. They are not committed (assets/fonts/ is in .gitignore).
 # To upgrade, change FONT_VERSION and FONT_SHA512, and regenerate the @font-face rules in global.css from that version's 400.css.
 # Usage (in examples/law): sh tools/fonts.sh [where to keep the tarball; defaults to a temp directory; CI passes a cached location]
 # Requires: curl, tar, sha512sum (shasum on macOS), grep, sed.
@@ -31,11 +31,11 @@ grep -o 'url("fonts/[^"]*\.woff2")' src/global.css | sed 's#url("fonts/##; s#")#
 n=$(wc -l < "$TMP/want" | tr -d ' ')
 if [ "$n" -eq 0 ]; then echo "no @font-face fonts in src/global.css" >&2; exit 1; fi
 
-rm -rf static/fonts
-mkdir -p static/fonts "$TMP/x"
+rm -rf assets/fonts
+mkdir -p assets/fonts "$TMP/x"
 sed 's#^#package/files/#' "$TMP/want" > "$TMP/members"
 tar -xzf "$TGZ" -C "$TMP/x" -T "$TMP/members"
 while read -r f; do
-  mv "$TMP/x/package/files/$f" static/fonts/
+  mv "$TMP/x/package/files/$f" assets/fonts/
 done < "$TMP/want"
-echo "static/fonts/: $n files (@fontsource/noto-serif-jp $FONT_VERSION)"
+echo "assets/fonts/: $n files (@fontsource/noto-serif-jp $FONT_VERSION)"

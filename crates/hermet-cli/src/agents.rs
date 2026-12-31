@@ -280,7 +280,7 @@ mod tests {
         assert!(notes.ends_with(" -->\n") && !notes.contains('\r'));
         // Short enough to be read whole each time: the rules, the commands, where the guide is
         assert!(
-            lines.len() <= 53
+            lines.len() <= 57
                 && lines[1..lines.len() - 1]
                     .iter()
                     .all(|l| l.chars().count() <= 80),

@@ -584,7 +584,7 @@ mod tests {
             &(OK.to_string()
                 + "<style>\nbody { margin: 0 }\nbody { background: url(/a.png) }\n</style>\n"),
         );
-        assert_eq!(url, [(16, "url(…) is not allowed in the <style> of layout.html. Name a font or an image in src/global.css, which reads it from static/".to_string())]);
+        assert_eq!(url, [(16, "url(…) is not allowed in the <style> of layout.html. Name a font or an image in src/global.css, which reads it from assets/".to_string())]);
         let import = problems(&(OK.to_string() + "<style>@import \"a.css\";</style>\n"));
         assert_eq!(import, [(14, "@import is not allowed (it is invalid inside @layer and would be silently ignored)".to_string())]);
         // CSS the parser of the site's CSS does not read, and a <style> of a declarative Shadow DOM

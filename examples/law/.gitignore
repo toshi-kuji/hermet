@@ -1,5 +1,5 @@
 build/
 dist/
 .hermet/
-static/fonts/
+assets/fonts/
 .dev.vars

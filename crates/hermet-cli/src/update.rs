@@ -263,6 +263,9 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
             }
         }
     };
+    // What the site has to change by hand before a later version: static/ becomes assets/
+    let deprecated =
+        || crate::print_text(hermet_build::assets::static_deprecated(&site).as_slice());
     if decided.changes.is_empty() && old_notes.is_empty() && moved.is_empty() {
         let nothing = if old_entries.is_empty() {
             " Nothing to change."
@@ -276,6 +279,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         );
         kept_notes();
         kept_entries();
+        deprecated();
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -322,6 +326,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     kept_entries();
     if plan_only {
         println!("Nothing was written (--plan).");
+        deprecated();
         return Ok(ExitCode::SUCCESS);
     }
     // Every file to write, with its text before and after: the manifests, then the files with notes
@@ -381,6 +386,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     println!("Changed {}.", done.join(", and "));
     if decided.changes.is_empty() {
         // The dependencies were at this version already: there is no new version to read about or to build
+        deprecated();
         return Ok(ExitCode::SUCCESS);
     }
     println!("Next:");
@@ -392,6 +398,7 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     // The commands are named with where to run them: after `hermet update --dir sites/blog` the current folder is another one
     println!("  2. In the updated site's folder: hermet check --full   (it compiles the site's code with the new version; Cargo downloads the new crates the first time)");
     println!("     Then, in the same folder: hermet build");
+    deprecated();
     Ok(ExitCode::SUCCESS)
 }
 

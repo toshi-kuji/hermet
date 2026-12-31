@@ -4,26 +4,32 @@ Static files and static generation
 Static files and static generation
 静的ファイルとプリレンダリング
 
-Images and fonts in `static/`, files at a fixed URL in `public/`, rendering pages to HTML files at build time, and letting them open offline.
-`static/`に置く画像とフォント、`public/`に置く固定のURLのファイル、ビルド時にページをHTMLファイルにする方法、オフラインでも開けるようにする方法。
+Images and fonts in `assets/`, files at a fixed URL in `public/`, rendering pages to HTML files at build time, and letting them open offline.
+`assets/`に置く画像とフォント、`public/`に置く固定のURLのファイル、ビルド時にページをHTMLファイルにする方法、オフラインでも開けるようにする方法。
 
 Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.
 画像、フォント、あらかじめファイルとして作っておいたHTMLは、CloudflareのStatic Assetsから配信できます。これらのファイルへのリクエストには、Workerを通らずに応答します。
 
-Images and fonts (static/)
-画像とフォント（static/）
+Images and fonts (assets/)
+画像とフォント（assets/）
 
 Site folder
 サイトのフォルダ
 
-Put **only files that anyone may see** here. They are served without going through the Gate, so do not put members-only images here.
-ここに置くのは、**誰が見てもよいファイルだけ**です。Gateを通らずに配信されるので、会員限定の画像は置かないでください。
+**Only the files that the site names are published.** A file is named with `hermet::asset_url!` in Rust, or with `url("…")` in the site's CSS. The other files in `assets/` stay out, and need no setting. `hermet check --full` lists them. If your site generates pages at build time, the list can also have files that only those pages use, and those are published. Do not delete a file only because it is in the list.
+**公開されるのは、サイトから参照したファイルだけです。** 参照には、Rustでは`hermet::asset_url!`、サイトのCSSでは`url("…")`を使います。`assets/`のほかのファイルは、設定しなくても公開されません。どのファイルが参照されていないかは、`hermet check --full`で確認できます。ビルド時にページを生成するサイトでは、生成するページだけが使うファイルもこの一覧に出ることがあります。そのファイルは公開されるので、一覧にあるという理由だけで削除しないでください。
 
-Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed.
-置けるのは、画像（png、jpg、webp、avif、gif、ico、svg）とフォント（woff2、woff）だけです。
+Name **only files that anyone may see**. They are served without going through the Gate, so do not name members-only images.
+参照するのは、**誰が見てもよいファイルだけ**にしてください。Gateを通らずに配信されるので、会員限定の画像は参照しないでください。
 
-In templates, use `hermet::static_url!("img/logo.png")`. A missing file is a compile error.
-テンプレートでは`hermet::static_url!("img/logo.png")`を使います。ファイルがなければコンパイルエラーになります。
+Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) can be named.
+参照できるのは、画像（png、jpg、webp、avif、gif、ico、svg）とフォント（woff2、woff）だけです。
+
+In templates, use `hermet::asset_url!("img/logo.png")`. A missing file is a compile error.
+テンプレートでは`hermet::asset_url!("img/logo.png")`を使います。ファイルがなければコンパイルエラーになります。
+
+A file named in a function that is never called can be published too. Hermet does not promise to leave out what unused code names.
+一度も呼ばれない関数の中で参照したファイルも、公開されることがあります。使っていないコードからの参照が除かれることは、保証していません。
 
 To offer an image in several sizes, put a file for each size here and give their URLs to `srcset`: see [Images in several sizes](#images-in-several-sizes-srcset) below.
 1つの画像を複数のサイズで用意するには、サイズごとのファイルをここに置き、そのURLを`srcset`に渡します。下の[複数のサイズの画像](#images-in-several-sizes-srcset)をご覧ください。
@@ -34,11 +40,29 @@ Fonts are referenced in `global.css`, inside `@font-face`, for example `url("fon
 An image can be used in CSS the same way, in a component, a page or `global.css`: `background: url("img/pattern.png")`. The build checks that the file is there and writes its served path. See [Styles (CSS)](/guide/styles#more).
 画像も、コンポーネント、ページ、`global.css`のCSSで同じように使えます: `background: url("img/pattern.png")`。ビルドは、ファイルがあることを確認し、配信用のパスに書き換えます。[スタイル（CSS）](/guide/styles#more)をご覧ください。
 
-Hermet adds the public directory to the configuration by itself. After you create or remove the `static/` or `public/` folder itself, build with `hermet build`, `hermet dev` or `hermet deploy`. If you use `cargo build` or a similar command directly, the build may not notice a new folder until the next change to the sources.
-公開ディレクトリは、Hermetが設定に加えます。`static/`や`public/`のフォルダ自体を作ったり消したりしたあとは、`hermet build`、`hermet dev`、`hermet deploy`のどれかでビルドしてください。`cargo build`などを直接使うと、次にソースを変えるまで、新しいフォルダに気づかないことがあります。
+Hermet adds the public directory to the configuration by itself. After you create or remove the `assets/` or `public/` folder itself, build with `hermet build`, `hermet dev` or `hermet deploy`. If you use `cargo build` or a similar command directly, the build may not notice a new folder until the next change to the sources.
+公開ディレクトリは、Hermetが設定に加えます。`assets/`や`public/`のフォルダ自体を作ったり消したりしたあとは、`hermet build`、`hermet dev`、`hermet deploy`のどれかでビルドしてください。`cargo build`などを直接使うと、次にソースを変えるまで、新しいフォルダに気づかないことがあります。
 
-Files that you want at a fixed URL, such as `/favicon.ico` or `/robots.txt`, go in `public/` (files in `static/` get a hash in their names, so their URLs change).
-`/favicon.ico`や`/robots.txt`のように、固定のURLで配信したいファイルは`public/`に置きます（`static/`のファイルは、名前にハッシュが付くので、URLが変わります）。
+Files that you want at a fixed URL, such as `/favicon.ico` or `/robots.txt`, go in `public/` (files in `assets/` get a hash in their names, so their URLs change). Every file in `public/` is published, named or not.
+`/favicon.ico`や`/robots.txt`のように、固定のURLで配信したいファイルは`public/`に置きます（`assets/`のファイルは、名前にハッシュが付くので、URLが変わります）。`public/`のファイルは、参照していなくてもすべて公開されます。
+
+Moving from `static/`
+`static/`からの移行
+
+Before 0.16.0, images and fonts went in `static/`, with `hermet::static_url!`. Both are deprecated. They work as before in every 0.x version, and are removed in 1.0.0. The `hermet` commands show a warning while the site has a `static/` folder.
+0.16.0より前は、画像とフォントを`static/`に置き、`hermet::static_url!`で参照していました。どちらも非推奨です。0.xの間はこれまでどおり使えますが、1.0.0でなくなります。サイトに`static/`フォルダがある間、`hermet`のコマンドは警告を出します。
+
+When a site has both folders, `static/` is used and `assets/` is not. `asset_url!` then stops the build.
+両方のフォルダがあるサイトでは、`static/`が使われ、`assets/`は使われません。このとき`asset_url!`を書くと、ビルドが止まります。
+
+If the site already has an `assets/` folder, first look at what is in it, and move what is not for the site to a folder of another name.
+すでに`assets/`フォルダがある場合は、先に中身を確認し、サイトで使わないものを別の名前のフォルダに移してください。
+
+Rename `static/` to `assets/`, and replace `static_url!` with `asset_url!`. The CSS and the served URLs (`/static/…`) stay as they are.
+`static/`を`assets/`に改名し、`static_url!`を`asset_url!`に置き換えます。CSSと、配信されるURL（`/static/…`）は変わりません。
+
+Every file in `static/` was published. In `assets/`, only the named ones are. Run `hermet check --full` to see which are not named. (If your site generates pages at build time, some files in the list may be used by those pages.) If one is used by its URL from outside the site, put it in `public/`.
+`static/`のファイルはすべて公開されていましたが、`assets/`では参照したものだけが公開されます。参照されていないファイルは、`hermet check --full`で確認できます（ビルド時にページを生成するサイトでは、生成するページが使うファイルも一覧に出ることがあります）。サイトの外からURLで使われているファイルは、`public/`に置いてください。
 
 Images in several sizes (`srcset`)
 複数のサイズの画像（`srcset`）
@@ -52,8 +76,8 @@ The view (Rust)
 The template (HTML)
 テンプレート（HTML）
 
-Hermet does not make the sizes. Put a file for each in `static/`.
-Hermetは、サイズ違いの画像を作りません。サイズごとのファイルを`static/`に置いてください。
+Hermet does not make the sizes. Put a file for each in `assets/`.
+Hermetは、サイズ違いの画像を作りません。サイズごとのファイルを`assets/`に置いてください。
 
 Write the descriptor as text in the template: a pixel density (`2x`) or a width (`640w`, together with the `sizes` attribute). A list that mixes the two, or has one twice, is a compile error.
 記述子は、テンプレートに直接書きます。ピクセル密度（`2x`）か、幅（`640w`。`sizes`属性と一緒に使います）です。2つを混ぜたリストや、同じものが2回あるリストは、コンパイルエラーになります。
@@ -61,20 +85,20 @@ Write the descriptor as text in the template: a pixel density (`2x`) or a width 
 For several formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
 複数の形式を用意するには、`<picture>`と`<source type="image/avif" srcset="{avif}">`を使います。
 
-`SrcsetUrl::new` returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of `hermet::static_url!` never contain them.
-空白やコンマはリストの画像を区切る文字なので、これらを含むURLを渡すと`SrcsetUrl::new`はエラーを返します。`hermet::static_url!`のURLに含まれることはありません。
+`SrcsetUrl::new` returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of `hermet::asset_url!` never contain them.
+空白やコンマはリストの画像を区切る文字なので、これらを含むURLを渡すと`SrcsetUrl::new`はエラーを返します。`hermet::asset_url!`のURLに含まれることはありません。
 
 Files at a fixed URL (`public/`)
 固定のURLで配信するファイル（`public/`）
 
-As with `static/`, these files are served without going through the Gate. Put only files that anyone may see here.
-`static/`と同じく、Gateを通らずに配信されます。誰が見てもよいファイルだけを置いてください。
+Every file here is published, and is served without going through the Gate. Put only files that anyone may see here.
+ここに置いたファイルはすべて公開され、Gateを通らずに配信されます。誰が見てもよいファイルだけを置いてください。
 
-Only images, a Web App Manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`) are allowed. Write the extension in lowercase. HTML, JS, CSS and JSON are not allowed. Fonts go in `static/`. At most 30 files are allowed.
-置けるのは、画像、Webアプリマニフェスト（`.webmanifest`）、プレーンテキスト（`.txt`）、XML（`.xml`）だけです。拡張子は小文字で書きます。HTML、JS、CSS、JSONは置けません。フォントは`static/`に置きます。ファイルは30個までです。
+Only images, a Web App Manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`) are allowed. Write the extension in lowercase. HTML, JS, CSS and JSON are not allowed. Fonts go in `assets/`. At most 30 files are allowed.
+置けるのは、画像、Webアプリマニフェスト（`.webmanifest`）、プレーンテキスト（`.txt`）、XML（`.xml`）だけです。拡張子は小文字で書きます。HTML、JS、CSS、JSONは置けません。フォントは`assets/`に置きます。ファイルは30個までです。
 
-The names have no hash, so the browser asks again each time. Put an image that only your own pages reference in `static/`.
-名前にハッシュが付かないので、ブラウザは毎回サーバーに確認します。自分のページからだけ参照する画像は、`static/`に置いてください。
+The names have no hash, so the browser asks again each time. Put an image that only your own pages reference in `assets/`.
+名前にハッシュが付かないので、ブラウザは毎回サーバーに確認します。自分のページからだけ参照する画像は、`assets/`に置いてください。
 
 If you register a page at the same URL as a file in `public/`, the Worker stops at startup.
 `public/`のファイルと同じURLにページを登録すると、Workerが起動時に止まります。
@@ -154,8 +178,8 @@ Sample
 [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide), [`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker), [`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown) (pages from a folder of Markdown)
 [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)、[`examples/prerender-worker`](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker)、[`examples/markdown`](https://github.com/toshi-kuji/hermet/tree/main/examples/markdown)（Markdownのフォルダから作るページ）
 
-If the render program is in a package of its own ([`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)), that package can have Client Islands and modules in `src/modules/` too: the render program writes their JavaScript with the pages. Images and fonts in `static/` are not supported in the render package yet.
-描画プログラムが独立したパッケージにある場合も（[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)）、そのパッケージでClient Islandと`src/modules/`のモジュールを使えます。描画プログラムが、ページと一緒にJavaScriptを書き出します。`static/`の画像とフォントは、描画用のパッケージではまだ使えません。
+If the render program is in a package of its own ([`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)), that package can have Client Islands and modules in `src/modules/` too: the render program writes their JavaScript with the pages. Images and fonts in `assets/` are not supported in the render package yet.
+描画プログラムが独立したパッケージにある場合も（[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)）、そのパッケージでClient Islandと`src/modules/`のモジュールを使えます。描画プログラムが、ページと一緒にJavaScriptを書き出します。`assets/`の画像とフォントは、描画用のパッケージではまだ使えません。
 
 Render at build time (static generation)
 ビルド時に描画する（プリレンダリング）

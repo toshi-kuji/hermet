@@ -190,8 +190,8 @@ Pseudo-elements such as `::before`, `::after`, `::placeholder`, `::file-selector
 `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`
 `@media`、`@supports`、`@container`、`@starting-style`、`@keyframes`
 
-`url("…")` for an image in `static/`: `background: url("img/pattern.png")`
-`static/`の画像を指定する`url("…")`: `background: url("img/pattern.png")`
+`url("…")` for an image in `assets/`: `background: url("img/pattern.png")`
+`assets/`の画像を指定する`url("…")`: `background: url("img/pattern.png")`
 
 **Not allowed (the build stops)**
 **書けないもの（ビルドが止まります）**
@@ -214,8 +214,8 @@ Other at-rules (`@font-face`, `@property`): write them in `global.css`. They are
 CSS nesting, `!important`
 CSSのネスト、`!important`
 
-`url(…)` for anything but an image in `static/`: another site, `data:`, a path that starts with `/`, a URL without quotes
-`static/`の画像以外を指定する`url(…)`: 別のサイト、`data:`、`/`で始まるパス、引用符のないURL
+`url(…)` for anything but an image in `assets/`: another site, `data:`, a path that starts with `/`, a URL without quotes
+`assets/`の画像以外を指定する`url(…)`: 別のサイト、`data:`、`/`で始まるパス、引用符のないURL
 
 **Also**
 **細かい規則**
@@ -262,8 +262,8 @@ A local class cannot have the name of a class in `global.css`. Rename one of the
 Quote the `class` attribute (`class="note"`). The build does not rename an unquoted one, so it stops.
 `class`属性は引用符で囲んでください（`class="note"`）。引用符のないものは名前を変えられないので、ビルドが止まります。
 
-`global.css` is not checked this way: it can have any selector and any other at-rule (`@font-face`, `@property`). `@import`, `@charset` and `@namespace` are allowed nowhere. A `url(…)` in `global.css` is a file in `static/` too: a font inside `@font-face`, an image anywhere else.
-`global.css`には、この検査はありません。どのセレクターも、ほかのアットルール（`@font-face`、`@property`）も書けます。`@import`、`@charset`、`@namespace`は、どこにも書けません。`global.css`の`url(…)`も、`static/`のファイルです。`@font-face`の中ではフォント、それ以外では画像を指定します。
+`global.css` is not checked this way: it can have any selector and any other at-rule (`@font-face`, `@property`). `@import`, `@charset` and `@namespace` are allowed nowhere. A `url(…)` in `global.css` is a file in `assets/` too: a font inside `@font-face`, an image anywhere else.
+`global.css`には、この検査はありません。どのセレクターも、ほかのアットルール（`@font-face`、`@property`）も書けます。`@import`、`@charset`、`@namespace`は、どこにも書けません。`global.css`の`url(…)`も、`assets/`のファイルです。`@font-face`の中ではフォント、それ以外では画像を指定します。
 
 Mistakes the build stops
 ビルドが止まる間違い
@@ -301,8 +301,8 @@ CSSのネスト
 `@font-face` in a file's CSS
 ファイルのCSSに書いた`@font-face`
 
-An image in `url(…)` that is not in `static/`
-`static/`にない画像を指定した`url(…)`
+An image in `url(…)` that is not in `assets/`
+`assets/`にない画像を指定した`url(…)`
 
 A `url(…)` of another site
 別のサイトの`url(…)`
@@ -313,11 +313,11 @@ Other settings and cases
 **The stylesheet as one file, or split per template.** By default the stylesheet is a `<style>` in every page. On a site with many pages generated at build time, write `css = "external"` under `[package.metadata.hermet]` in `Cargo.toml`: the stylesheet becomes one file, `/assets/site.<hash>.css`, and every page links to it. For sites with large per-page or per-component CSS, opt-in `css = "split"` keeps `global.css` and all `@keyframes` in `/assets/site.<hash>.css` and splits each template's scoped rules into its own file linked only on pages that use its classes (trading extra render-blocking requests and cross-page fetches for smaller per-page CSS). See [Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css) in the README.
 **スタイルシートを1つのファイルにする、またはテンプレートごとに分ける。** 既定では、スタイルシートは、すべてのページに`<style>`として入ります。ビルド時に生成するページが多いサイトでは、`Cargo.toml`の`[package.metadata.hermet]`の下に`css = "external"`と書くと、スタイルシートは`/assets/site.<hash>.css`という1つのファイルになり、すべてのページがそれにリンクします。ページごと、コンポーネントごとのCSSが大きいサイトでは、`css = "split"`を選べます。`global.css`とすべての`@keyframes`は`/assets/site.<hash>.css`に入り、各テンプレートの規則は別々のファイルになって、そのクラスを使うページだけがリンクします（ページごとのCSSが小さくなる代わりに、レンダリングをブロックするリクエストと、ページを移ったときの取得が増えます）。READMEの{en:[Styles (CSS)](https://github.com/toshi-kuji/hermet#styles-css)}（英語）をご覧ください。
 
-**Fonts.** `@font-face` goes in `global.css`, and the font files in `static/`. See [Static files](/guide/static).
-**フォント。** `@font-face`は`global.css`に、フォントのファイルは`static/`に置きます。[静的ファイル](/guide/static)をご覧ください。
+**Fonts.** `@font-face` goes in `global.css`, and the font files in `assets/`. See [Static files](/guide/static).
+**フォント。** `@font-face`は`global.css`に、フォントのファイルは`assets/`に置きます。[静的ファイル](/guide/static)をご覧ください。
 
-**Images in CSS.** Put the image in `static/` and name it by its path from there, in quotes: `url("img/pattern.png")` for `static/img/pattern.png`. The build checks that the file is there and writes its served path (`/static/img/pattern.<hash>.png`). It works in a file's CSS and in `global.css`. An image of another site and `data:` are refused: the site's CSP allows images of the same site only.
-**CSSの画像。** 画像を`static/`に置き、そこからのパスを引用符で囲んで指定します。`static/img/pattern.png`なら`url("img/pattern.png")`です。ビルドは、ファイルがあることを確認し、配信用のパス（`/static/img/pattern.<hash>.png`）に書き換えます。ファイルのCSSでも`global.css`でも使えます。別のサイトの画像と`data:`は使えません。サイトのCSPが、同じサイトの画像だけを許可しているからです。
+**Images in CSS.** Put the image in `assets/` and name it by its path from there, in quotes: `url("img/pattern.png")` for `assets/img/pattern.png`. The build checks that the file is there and writes its served path (`/static/img/pattern.<hash>.png`). It works in a file's CSS and in `global.css`. An image of another site and `data:` are refused: the site's CSP allows images of the same site only.
+**CSSの画像。** 画像を`assets/`に置き、そこからのパスを引用符で囲んで指定します。`assets/img/pattern.png`なら`url("img/pattern.png")`です。ビルドは、ファイルがあることを確認し、配信用のパス（`/static/img/pattern.<hash>.png`）に書き換えます。ファイルのCSSでも`global.css`でも使えます。別のサイトの画像と`data:`は使えません。サイトのCSPが、同じサイトの画像だけを許可しているからです。
 
 **A Client Island with Shadow DOM.** A `<style>` inside `<template shadowrootmode="open">` is left as it is: the browser already keeps those styles inside the shadow root, and the styles of the page do not reach in. See [Components that run in the browser](/guide/client).
 **Shadow DOMを使うClient Island。** `<template shadowrootmode="open">`の中の`<style>`は、そのまま残ります。そのスタイルは、ブラウザがもともとshadow rootの中だけに効かせていて、ページのスタイルも中には届きません。[ブラウザで動くパーツ](/guide/client)をご覧ください。

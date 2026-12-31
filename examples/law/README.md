@@ -5,7 +5,7 @@ A partial rebuild in Hermet of the basic ideas behind houbun-app, an app for rea
 - Statute text (the list, tables of contents, articles) is HTML that is the same for everyone: the Worker renders it on request (SSR) and Workers Cache keeps it.
 - Per-user content (login state, favorite articles) is layered on top with Server Islands. No user-derived value goes into the shared HTML.
 - The text is not stored as HTML. The paragraph and item structure is stored as JSON in D1 and rendered with Hermet templates (trusted HTML is not used).
-- The serif typeface for the text (Noto Serif JP) and the mark image are served from the same site as static files under `static/` (Static Assets; no connection to Google or any other site).
+- The serif typeface for the text (Noto Serif JP) and the mark image are served from the same site as static files, from `assets/` (Static Assets; no connection to Google or any other site).
 
 | Path | Contents | Cache |
 |---|---|---|
@@ -59,7 +59,7 @@ The prerequisites are the same as "Prerequisites" in the repository README.
 
 ```sh
 cd examples/law
-sh tools/fonts.sh     # puts the serif fonts in static/fonts/ (fetched from the npm registry, SHA-512 verified; the fonts are not in the repository)
+sh tools/fonts.sh     # puts the serif fonts in assets/fonts/ (fetched from the npm registry, SHA-512 verified; the fonts are not in the repository)
 hermet dev --port 8789                      # builds, applies db/migrations/DB/ to the local database, and serves with workerd alone
 # in another terminal, in this folder:
 hermet dev d1 DB --file db/law-kenpo.sql    # the statute's data (all of the file, or none of it)

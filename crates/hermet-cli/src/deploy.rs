@@ -327,7 +327,12 @@ fn run_build(
             let opts = prerender::Options {
                 progress: &|line| println!("  {line}"),
             };
-            let status = prerender::run_worker_build(dir, build_process(&argv, dir, mode), &opts)?;
+            let status = prerender::run_worker_build(
+                dir,
+                build_process(&argv, dir, mode),
+                me.main(),
+                &opts,
+            )?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
                 return Ok(false);
@@ -460,11 +465,15 @@ fn artifacts(
         .and_then(|n| n.to_str())
         .ok_or("cannot read the name of main")?
         .to_string();
-    // The JS and CSS files the Worker was built with, read from its Wasm, against the public directory: a page would name
+    // The JS and CSS files the Worker was built with, and the files of assets/ it names, read from its Wasm, against the public directory: a page would name
     // a file that is not there, and the browser would get a 404 (Issue #495)
     let mut missing = Vec::new();
     for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
-        match target::public_files_in_wasm(&module.bytes) {
+        let named = target::public_files_in_wasm(&module.bytes).and_then(|mut files| {
+            files.extend(hermet_build::assets::urls_in_wasm(&module.bytes)?);
+            Ok(files)
+        });
+        match named {
             Ok(files) => missing.extend(files.into_iter().filter(|url| {
                 !public
                     .iter()

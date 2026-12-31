@@ -65,10 +65,10 @@ test("a Worker without public files", () => {
 });
 
 test("the law sample's fonts, only when asked for", () => {
-  add("static/fonts/serif.woff2");
+  add("assets/fonts/serif.woff2");
   refused(/Unexpected deploy artifact entry/);
-  const extra = add("static/fonts/notes.txt");
-  refused(/Unexpected deploy artifact entry: "static\/fonts\/notes.txt"/, "--fonts");
+  const extra = add("assets/fonts/notes.txt");
+  refused(/Unexpected deploy artifact entry: "assets\/fonts\/notes.txt"/, "--fonts");
   rmSync(extra);
   staged("--fonts");
 });
