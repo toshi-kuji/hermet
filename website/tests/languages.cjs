@@ -1,6 +1,7 @@
 // Languages of the pages outside the book, on the files hermet build writes (tests/book.cjs has the same for the book):
 //  - every page is in both languages
 //  - every page's <html lang> is the language of its URL, and its canonical and og:url name that URL
+//  - the sharing image and its alternative text match the language of the page
 //  - a page names both languages in hreflang, links to the other in its header, and has the same headings (id)
 //    and the same code samples, apart from their comments and the labels of diagrams, in both
 //  - a link on a Japanese page goes to a Japanese page
@@ -28,6 +29,12 @@ const japanese = (url) => (url === "/" ? "/ja" : "/ja" + url);
 const english = (url) => url.slice(3) || "/";
 const all = (html, pattern) => Array.from(html.matchAll(pattern), (match) => match[1]);
 
+for (const image of ["og-en.png", "og-ja.png"]) {
+  const png = fs.readFileSync(path.join(root, image));
+  assert.equal(png.toString("ascii", 1, 4), "PNG", image);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630], image);
+}
+
 let checked = 0, both = 0, englishLinks = 0, guideFooters = 0;
 for (const [url, html] of pages) {
   if (isBook(url)) continue;
@@ -36,6 +43,10 @@ for (const [url, html] of pages) {
   assert.equal(html.match(/<html lang="([^"]*)"/)?.[1], ja ? "ja" : "en", `${url}: <html lang>`);
   assert.ok(html.includes(`<link rel="canonical" href="${origin}${url}">`), `${url}: canonical`);
   assert.ok(html.includes(`<meta property="og:url" content="${origin}${url}">`), `${url}: og:url`);
+  const image = ja ? "og-ja.png" : "og-en.png";
+  assert.deepEqual(all(html, /<meta property="og:image" content="([^"]+)"/g), [origin + "/" + image], url);
+  const alt = html.match(/<meta property="og:image:alt" content="([^"]+)"/)?.[1];
+  assert.match(alt, ja ? /RustでWebサイトを作る/ : /Build websites with Rust/, url);
   const alternates = all(html, /<link rel="alternate" hreflang="([^"]+)"/g);
   const header = html.match(/<header>[\s\S]*?<\/header>/)[0];
   const switches = all(header, /<a\b([^>]*\shreflang="[^>]*)>/g);

@@ -199,6 +199,7 @@ pub struct Index {
     version: &'static str,
     foot_end: &'static str,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
 }
 hermet::template!(Index, "pages/guide/index.html");
@@ -261,6 +262,7 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
         other_name: other.pick("English", "日本語"),
         toc: toc(lang, None),
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),
         eyebrow: lang.pick("Guide", "ガイド"),
@@ -304,6 +306,7 @@ pub struct ChapterPage {
     /// The path of the page in its language, for `og:url`
     path: String,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
     guide: &'static str,
     guide_url: Url,
@@ -397,6 +400,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         ),
         title: text.title,
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         path: ctx.url().as_str().to_string(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),

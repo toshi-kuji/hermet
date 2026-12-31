@@ -23,6 +23,7 @@ pub struct Home {
     title: &'static str,
     description: &'static str,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
     // The three headlines
     shared_line: &'static str,
@@ -118,6 +119,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
     let guide_what = crate::pages::guide::chapter_url(lang, "what");
     let security_url = lang.link("/security");
     let og_locale = lang.og_locale();
+    let og_image = lang.og_image();
     let og_alt = lang.og_alt();
     let get_started = lang.pick("Get started", "はじめる");
     let view_github = lang.pick("View on GitHub", "GitHubで見る");
@@ -132,7 +134,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
     Ok(Some(match lang {
         Lang::En => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
-            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
+            og_locale, og_image, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
             source,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "A reproduction in your browser, delayed on purpose so you can watch the islands arrive. The ",
@@ -199,7 +201,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
         },
         Lang::Ja => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
-            og_locale, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
+            og_locale, og_image, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
             source,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "ブラウザ上での再現です。Islandが届く様子が見えるよう意図的に遅らせています。実際のストリーミングは、",

@@ -15,6 +15,7 @@ pub struct Faq {
     header: Markup,
     path: String,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
     title: &'static str,
     description: &'static str,
@@ -75,6 +76,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Faq>> {
         header: SiteHeader::markup(lang, "/faq"),
         path: ctx.url().as_str().to_string(),
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         title: lang.pick("Questions and answers · Hermet", "Q&A · Hermet"),
         description: lang.pick(
