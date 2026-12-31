@@ -25,12 +25,34 @@ pub struct Post {
     pub id: u32,
 }
 
-/// The post as it is saved. `None` for one that is empty or longer than the page lets it be.
-pub fn accepted(text: &str) -> Option<String> {
+/// Why a post was not accepted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PostError {
+    Empty,
+    TooLong,
+}
+
+impl PostError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            PostError::Empty => "Enter a post (spaces alone do not count).",
+            PostError::TooLong => "The post is too long: shorten it to 2000 characters or fewer.",
+        }
+    }
+}
+
+/// The post as it is saved, or why it was not accepted.
+pub fn accepted(text: &str) -> Result<String, PostError> {
     // A browser sends each line break of a <textarea> as two characters and counts it as one
     let text = text.replace("\r\n", "\n");
     let text = text.trim();
-    (!text.is_empty() && text.encode_utf16().count() <= LONGEST).then(|| text.to_string())
+    if text.is_empty() {
+        return Err(PostError::Empty);
+    }
+    if text.encode_utf16().count() > LONGEST {
+        return Err(PostError::TooLong);
+    }
+    Ok(text.to_string())
 }
 
 /// What the model is sent (the input of the model's page at Cloudflare; Hermet has no types for models).
@@ -98,8 +120,16 @@ impl Answer {
 #[cfg(target_arch = "wasm32")]
 pub async fn add(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
     use crate::bindings::{JOBS, POSTS};
-    let text = accepted(form.get("text").unwrap_or_default()).ok_or(hermet::Reject::BadRequest)?;
+    let raw = form.get("text").unwrap_or_default();
     let db = ctx.bindings().d1(POSTS)?;
+    let text = match accepted(raw) {
+        Ok(text) => text,
+        Err(error) => {
+            let posts = crate::pages::home::latest_posts(&db).await?;
+            let view = crate::pages::home::HomeView::refused(raw, error.message(), posts);
+            return Err(hermet::Reject::Invalid(hermet::InvalidPage::of(&view)));
+        }
+    };
     let results = db
         .batch(vec![
             db.prepare("INSERT INTO posts (text) VALUES (?1) RETURNING id").bind(&[text.into()])?,
@@ -173,12 +203,15 @@ mod tests {
 
     #[test]
     fn a_post_is_trimmed_and_has_a_longest_length() {
-        assert_eq!(accepted(" one\r\ntwo \r\n").as_deref(), Some("one\ntwo"));
-        assert_eq!(accepted(" \r\n "), None);
+        assert_eq!(accepted(" one\r\ntwo \r\n").as_deref(), Ok("one\ntwo"));
+        assert_eq!(accepted(" \r\n "), Err(PostError::Empty));
         // Counted as the browser counts: a line break is one, a character outside the BMP two
-        assert!(accepted(&"a\r\n".repeat(LONGEST / 2)).is_some());
-        assert!(accepted(&"😀".repeat(LONGEST / 2)).is_some());
-        assert_eq!(accepted(&"a".repeat(LONGEST + 1)), None);
+        assert!(accepted(&"a\r\n".repeat(LONGEST / 2)).is_ok());
+        assert!(accepted(&"😀".repeat(LONGEST / 2)).is_ok());
+        assert_eq!(accepted(&"a".repeat(LONGEST + 1)), Err(PostError::TooLong));
+        assert_eq!(accepted(&format!("{}a", "😀".repeat(LONGEST / 2))), Err(PostError::TooLong));
+        assert_ne!(PostError::Empty.message(), PostError::TooLong.message());
+        assert!(PostError::TooLong.message().contains(&LONGEST.to_string()));
         assert!(include_str!("pages/home.html").contains(&format!("maxlength=\"{LONGEST}\"")));
     }
 
