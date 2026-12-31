@@ -1,7 +1,8 @@
 # For the existing sample, scope Workers Editor to hermet-knowledge-base. Change the scope when copying the site.
 # Review the CLI, locked dependencies and cloudflare.rs before deploying. See docs/ci-examples/README.md.
 # Deploys the knowledge base (examples/knowledge-base) to the Worker hermet-knowledge-base (manual runs only):
-# https://hermet-knowledge-base.zushi323.workers.dev. Uses neither Node.js nor Wrangler:
+# https://hermet-knowledge-base.zushi323.workers.dev. hermet uses neither Node.js nor Wrangler. Node.js runs only the
+# script that checks the outputs and copies them into the checkout of the deploy job (.github/scripts/stage-deploy.mjs).
 #   1. build: the sample's tests, then hermet build (no API token, no API calls): the checks of hermet check --deploy ->
 #      worker-build -> the build record (.hermet/build-record.json) -> save the outputs
 #   2. deploy: upload the outputs of 1 with hermet deploy --no-build (the API token is passed to this job only). It sends

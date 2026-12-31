@@ -7,7 +7,8 @@
 #      Chromium -> the outputs are saved
 #   2. deploy: the outputs of a build are uploaded with hermet deploy --no-build (the API token is passed to this job
 #      only)
-# Uses none of Node.js, npm, or Wrangler.
+# hermet uses none of Node.js, npm, or Wrangler. Node.js runs the test scripts of the build job, and in the deploy job
+# the script that checks the outputs and copies them into the checkout (.github/scripts/stage-deploy.mjs).
 #
 # The site is built with the crates of this repository at the same commit (website/Cargo.toml names them by path): a
 # change to the framework and the change it needs in the site go in one pull request.
