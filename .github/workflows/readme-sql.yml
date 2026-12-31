@@ -1,0 +1,39 @@
+# The SQL of the README's webhook example: is it valid on the table the law sample has (examples/law/tests/readme-sql.mjs)?
+# A workflow of its own because CI (ci.yml) does not start for a change to Markdown files only, and that is how the
+# example changes. It needs Node.js alone and takes seconds.
+name: README SQL
+
+on:
+  push:
+    branches: [main]
+    paths: &readme-sql-paths
+      - "README.md"
+      - "examples/law/tests/readme-sql.mjs"
+      - "examples/law/db/migrations/DB/0002_users.sql"
+      - ".github/workflows/readme-sql.yml"
+  pull_request:
+    paths: *readme-sql-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in CI: a newer commit cancels the run of the commit before it; a run that is run again, and a manual run, get a
+# group of their own
+concurrency:
+  group: readme-sql-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  readme-sql:
+    name: SQL of the README's webhook example
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: node examples/law/tests/readme-sql.mjs

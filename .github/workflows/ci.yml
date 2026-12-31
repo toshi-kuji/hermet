@@ -28,7 +28,8 @@ name: CI
 # The three sample content folders feed the generator, even for Markdown-only changes.
 # Website checks the site and book (including links to practice/). Action pins checks
 # docs/ci-examples. Release steps runs the release scripts' tests when their code or
-# workflows change. Keep new scripts in CI unless another workflow covers them.
+# workflows change. README SQL checks the SQL of the webhook example in README.md. Keep new
+# scripts in CI unless another workflow covers them.
 # Manual runs (workflow_dispatch) always run everything.
 #
 # A push starts it on main only (2026-12-01). A branch is checked by its pull request: every change goes through one
@@ -175,8 +176,6 @@ jobs:
         run: node scripts/check-deps.mjs
       - name: Pinned contrast pairs of the examples
         run: node scripts/check-example-contrast.mjs
-      - name: Law - the SQL of the README's webhook example parses (examples/law/tests/readme-sql.mjs)
-        run: node examples/law/tests/readme-sql.mjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
         run: cargo build --locked -p hermet-build --bin hermet-check-public
       - name: Playwright and Chromium
