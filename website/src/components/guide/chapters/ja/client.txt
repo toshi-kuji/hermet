@@ -58,6 +58,15 @@ A custom element is the recommended form; the build does not enforce it. The rea
 With `<template shadowrootmode="open">`, its CSS does not leak into the page (Shadow DOM).
 `<template shadowrootmode="open">`を使うと、中のCSSはページに漏れません（Shadow DOM）。
 
+Paths of your site in JavaScript
+JavaScriptで自分のサイトのパスを書く
+
+Write `hermet.siteUrl("/api/cart")` where the script needs the URL of a path of your site, for example in `fetch`. There is nothing to import. It returns the path as it is, or with the base path in front when [the whole site is under a path](/guide/deploy#a-whole-site-under-a-path), so the script works wherever the site is.
+`fetch`などで、スクリプトが自分のサイトのパスのURLを必要とするときは、`hermet.siteUrl("/api/cart")`と書きます。importは要りません。返すのは、そのままのパスです。[サイト全体をパスの下に置いた](/guide/deploy#a-whole-site-under-a-path)ときは、ベースパスを前に付けて返します。そのため、サイトをどこに置いても、同じスクリプトが動きます。
+
+It takes a path that starts with one `/`, also with a query or a fragment (`/search?q=rust`, `/about#team`), and throws an error for anything else, such as `https://…`. It works in components and in `src/modules/`. It is not a global variable: if a file that uses it has something else called `hermet`, the build stops.
+渡せるのは、`/`1つで始まるパスです。クエリやフラグメントが付いていてもかまいません（`/search?q=rust`、`/about#team`）。`https://…`など、それ以外を渡すとエラーになります。コンポーネントと`src/modules/`で使えます。グローバル変数ではありません。使っているファイルに、`hermet`という名前の別のものがあれば、ビルドが止まります。
+
 How the JS is served
 JSの配信
 
@@ -247,8 +256,8 @@ The field and the button are `disabled` in the HTML, and the script enables them
 To keep the list after a reload, it has to be stored somewhere: in the browser's storage, from the same script, or in a database, through a form or an API of the site (see [Forms, APIs, and cache purge](/guide/forms)). The template stores nothing.
 再読み込みしても一覧が残るようにするには、どこかに保存する必要があります。同じスクリプトからブラウザのストレージに保存するか、サイトのフォームかAPIを通してデータベースに保存します（[フォーム、API、キャッシュのパージ](/guide/forms)をご覧ください）。このテンプレートは、何も保存しません。
 
-/* on submit, fetch("/api/cart", …); without JS, the form submits normally */
-/* 送信時にfetch("/api/cart", …)を呼び出す。JSがなければ、ふつうにフォームが送信される */
+/* on submit, fetch(hermet.siteUrl("/api/cart"), …); without JS, the form submits normally */
+/* 送信時にfetch(hermet.siteUrl("/api/cart"), …)を呼び出す。JSがなければ、ふつうにフォームが送信される */
 
 // another Client Island (the quantity counter) nested inside
 // 別のClient Island（個数を変えるカウンター）を中に入れる

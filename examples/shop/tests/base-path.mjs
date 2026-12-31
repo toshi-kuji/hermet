@@ -13,10 +13,10 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const self = fileURLToPath(import.meta.url);
 let failed = 0;
@@ -130,7 +130,6 @@ async function oneSite() {
   }
 
   // 5. The JS of a Client Island
-  const { chromium } = createRequire(import.meta.url)("playwright");
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();

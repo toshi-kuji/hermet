@@ -300,7 +300,8 @@ Options:
   --dir <folder>            Site folder (default: the current folder)
 
 The command runs in the current folder, with these variables:
-  HERMET_DEV_URL            Address of the site (http://127.0.0.1:<port>)
+  HERMET_DEV_URL            Address of the site, with its base path if it
+                            has one (http://127.0.0.1:<port>)
   HERMET_MODE               The mode
 hermet dev d1, kv, r2, cron, queue and email reach the site from it, with the
 same --mode.
