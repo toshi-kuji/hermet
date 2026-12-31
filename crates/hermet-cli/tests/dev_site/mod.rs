@@ -89,125 +89,101 @@ printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\002' >
     let fake_workerd = tools.join("fake-workerd");
     write_executable(
         &fake_workerd,
-        r#"#!/usr/bin/env python3
-import http.server, os, re, ssl, socket, socketserver, sys, threading, time
+        r#"#!/usr/bin/env node
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const net = require("node:net");
+const path = require("node:path");
 
-if sys.argv[1:] == ["--version"]:
-    print("workerd 2026-12-07")
-    sys.exit(0)
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("workerd 2026-12-07");
+  process.exit(0);
+}
 
-spawn_log = os.environ.get("FAKE_WORKERD_SPAWNS")
-events_log = os.environ.get("FAKE_WORKERD_EVENTS")
-if spawn_log:
-    with open(spawn_log, "a") as f:
-        f.write("spawn\n")
+const append = (file, line) => file && fs.appendFileSync(file, line + "\n");
+const { FAKE_WORKERD_SPAWNS, FAKE_WORKERD_EVENTS, FAKE_WORKERD_PIDS } = process.env;
+append(FAKE_WORKERD_SPAWNS, "spawn");
 
-config = open("config.capnp").read()
-site = os.path.join("..", "..", "..")
+const config = fs.readFileSync("config.capnp", "utf8");
+const workerJs = fs.readFileSync("worker/index.js", "utf8");
+const site = path.join("..", "..", "..");
+const fdOf = (name) => {
+  const arg = args.find((arg) => arg.startsWith(`--socket-fd=${name}=`));
+  return arg && Number(arg.split("=")[2]);
+};
 
-check_fds = [a for a in sys.argv if a.startswith("--socket-fd=check=")]
-if check_fds:
-    if events_log:
-        with open(events_log, "a") as f:
-            f.write("check\n")
-    if "fail-record-write" in open("worker/index.js").read():
-        os.makedirs(os.path.join(site, ".hermet", "build-record.json"), exist_ok=True)
-    value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
-    fd = int(check_fds[0].split("=")[2])
-    conn, _ = socket.socket(fileno=fd).accept()
-    req = b""
-    while b"\r\n\r\n" not in req:
-        req += conn.recv(4096)
-    if os.path.exists(os.path.join(site, "manifest-panics")):
-        print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
-        conn.sendall(b"HTTP/1.1 500 Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-    else:
-        conn.sendall(("HTTP/1.1 200 OK\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(value), value)).encode())
-    conn.close()
-    time.sleep(600)
-    sys.exit(0)
+if (fdOf("check") !== undefined) check();
+else serve();
 
-http_port = int(re.search(r'name = "http", address = "127\.0\.0\.1:(\d+)"', config).group(1))
-admin_port = int(re.search(r'name = "admin", address = "127\.0\.0\.1:(\d+)"', config).group(1))
-token = re.search(r'name = "TOKEN", text = "([^"]+)"', config).group(1)
-worker_js = open(os.path.join("worker", "index.js")).read()
-ready = False
+// Answers one request, and stays until it is stopped, as workerd does
+function check() {
+  append(FAKE_WORKERD_EVENTS, "check");
+  if (workerJs.includes("fail-record-write")) fs.mkdirSync(path.join(site, ".hermet", "build-record.json"), { recursive: true });
+  const value = config.match(/name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"/)[1];
+  const server = net.createServer((conn) => {
+    let req = "";
+    conn.on("data", (part) => {
+      req += part;
+      if (!req.includes("\r\n\r\n")) return;
+      if (fs.existsSync(path.join(site, "manifest-panics"))) {
+        console.error("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a\n    at stack");
+        conn.end("HTTP/1.1 500 Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+      } else {
+        conn.end(`HTTP/1.1 200 OK\r\ncontent-length: ${value.length}\r\nconnection: close\r\n\r\n${value}`);
+      }
+    });
+  });
+  server.listen({ fd: fdOf("check") });
+}
 
-pid_log = os.environ.get("FAKE_WORKERD_PIDS")
-if pid_log:
-    with open(pid_log, "a") as f:
-        f.write("%d %s\n" % (os.getpid(), worker_js.strip().splitlines()[-1]))
+function serve() {
+  const portOf = (name) => Number(config.match(new RegExp(`name = "${name}", address = "127\\.0\\.0\\.1:(\\d+)"`))[1]);
+  const adminPort = portOf("admin");
+  const token = config.match(/name = "TOKEN", text = "([^"]+)"/)[1];
+  let ready = false;
 
-if "// fail-startup" in worker_js:
-    print("simulated workerd startup failure", file=sys.stderr, flush=True)
-    sys.exit(2)
+  append(FAKE_WORKERD_PIDS, `${process.pid} ${workerJs.trim().split("\n").at(-1)}`);
+  if (workerJs.includes("// fail-startup")) {
+    console.error("simulated workerd startup failure");
+    process.exit(2);
+  }
 
-def log_event(evt):
-    if events_log:
-        with open(events_log, "a") as f:
-            f.write(evt + "\n")
+  const answer = (res, status, body) => res.writeHead(status, { "content-length": Buffer.byteLength(body), connection: "close" }).end(body);
+  const pub = http.createServer((req, res) => {
+    if (req.method !== "GET") answer(res, 501, "");
+    else if (ready) answer(res, 200, workerJs);
+    else answer(res, 503, "starting");
+  });
+  const tls = { cert: fs.readFileSync("admin-cert.pem"), key: fs.readFileSync("admin-key.pem") };
+  const admin = https.createServer(tls, (req, res) => {
+    if (req.method !== "POST") return answer(res, 501, "");
+    console.error("fake-workerd: POST", req.url);
+    req.resume();
+    req.on("end", () => {
+      if (req.headers["x-hermet-dev-token"] !== token) return answer(res, 403, "");
+      if (req.url === "/ready") {
+        append(FAKE_WORKERD_EVENTS, "ready");
+        ready = true;
+      }
+      answer(res, 200, req.url === "/whoami" ? "hermet dev\n" : "{}");
+    });
+  });
 
-class PublicHandler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        if not ready:
-            body = b"starting"
-            self.send_response(503)
-        else:
-            body = worker_js.encode()
-            self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-
-class AdminHandler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        global ready
-        print("fake-workerd: POST", self.path, file=sys.stderr, flush=True)
-        length = int(self.headers.get("Content-Length", "0"))
-        if length:
-            self.rfile.read(length)
-        if self.headers.get("x-hermet-dev-token") != token:
-            self.send_response(403)
-            self.end_headers()
-            return
-        if self.path == "/ready":
-            log_event("ready")
-            ready = True
-            body = b"{}"
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        body = b"hermet dev\n" if self.path == "/whoami" else b"{}"
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-
-# HTTPServer calls getfqdn at bind time, once per port, before either can serve.
-# These handlers use only the numeric loopback address. Keep port reuse for restarts.
-class LoopbackServer(socketserver.TCPServer):
-    allow_reuse_address = True
-
-pub = LoopbackServer(("127.0.0.1", http_port), PublicHandler)
-# The admin socket is given open, on the port of the configuration (hermet dev never releases that port)
-adm = LoopbackServer(("127.0.0.1", admin_port), AdminHandler, bind_and_activate=False)
-adm.socket.close()
-adm.socket = socket.socket(fileno=int([a for a in sys.argv if a.startswith("--socket-fd=admin=")][0].split("=")[2]))
-if adm.socket.getsockname() != ("127.0.0.1", admin_port):
-    sys.exit("the admin socket is not on the port of the configuration")
-# As workerd says it, with the port it was given when the configuration has 0
-print(f"Listening on http://127.0.0.1:{pub.server_address[1]}\nListening on https://127.0.0.1:{admin_port}", file=sys.stderr, flush=True)
-threading.Thread(target=pub.serve_forever, daemon=True).start()
-tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-tls.load_cert_chain("admin-cert.pem", "admin-key.pem")
-adm.socket = tls.wrap_socket(adm.socket, server_side=True)
-adm.serve_forever()
+  pub.listen(portOf("http"), "127.0.0.1", () => {
+    // The admin socket is given open, on the port of the configuration (hermet dev never releases that port)
+    admin.listen({ fd: fdOf("admin") }, () => {
+      const { address, port } = admin.address();
+      if (address !== "127.0.0.1" || port !== adminPort) {
+        console.error("the admin socket is not on the port of the configuration");
+        process.exit(1);
+      }
+      // As workerd says it, with the port it was given when the configuration has 0
+      console.error(`Listening on http://127.0.0.1:${pub.address().port}\nListening on https://127.0.0.1:${adminPort}`);
+    });
+  });
+}
 "#,
     );
 

@@ -95,10 +95,12 @@ fn assert_gone(pid: &str) {
 #[test]
 fn a_command_that_succeeds() {
     let site = Site::new("exec-succeeds");
-    let test = r#"import os, urllib.request
-answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(os.environ["HERMET_DEV_URL"]).read().decode()
-print("the command got", answer.strip().splitlines()[-1], "in mode", os.environ["HERMET_MODE"])"#;
-    let (code, out) = site.exec(&["--", "python3", "-c", test]);
+    let test = r#"require("node:http").get(process.env.HERMET_DEV_URL, { agent: false }, async (answer) => {
+  const text = (await answer.toArray()).join("");
+  require("node:assert").equal(answer.statusCode, 200);
+  console.log("the command got", text.trim().split("\n").at(-1), "in mode", process.env.HERMET_MODE);
+})"#;
+    let (code, out) = site.exec(&["--", "node", "-e", test]);
     assert_eq!(code, Some(0), "{out}");
     assert!(
         out.contains("the command got export default {}; // v1 in mode default"),

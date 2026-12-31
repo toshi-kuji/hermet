@@ -91,19 +91,26 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
     let check_workerd = tools.join("check-workerd");
     write_executable(
         &check_workerd,
-        r#"#!/usr/bin/env python3
-import re, socket, sys
-if sys.argv[1:] == ["--version"]:
-    print("workerd 2026-12-07")
-    sys.exit(0)
-value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', open("config.capnp").read()).group(1)
-fd = int([a for a in sys.argv if a.startswith("--socket-fd=check=")][0].split("=")[2])
-conn, _ = socket.socket(fileno=fd).accept()
-req = b""
-while b"\r\n\r\n" not in req:
-    req += conn.recv(4096)
-conn.sendall(("HTTP/1.1 200 OK\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(value), value)).encode())
-conn.close()
+        r#"#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("workerd 2026-12-07");
+  process.exit(0);
+}
+const value = fs.readFileSync("config.capnp", "utf8").match(/name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"/)[1];
+const fd = Number(args.find((arg) => arg.startsWith("--socket-fd=check=")).split("=")[2]);
+const server = net.createServer((conn) => {
+  let req = "";
+  conn.on("data", (part) => {
+    req += part;
+    if (!req.includes("\r\n\r\n")) return;
+    conn.end(`HTTP/1.1 200 OK\r\ncontent-length: ${value.length}\r\nconnection: close\r\n\r\n${value}`);
+    server.close();
+  });
+});
+server.listen({ fd });
 "#,
     );
     let mut paths = vec![tools.clone()];
@@ -132,57 +139,34 @@ conn.close()
     let sigterm_log = root.0.join("sigterms.log");
     write_executable(
         &fake_workerd,
-        r#"#!/usr/bin/env python3
-import http.server, os, re, ssl, signal, socket, socketserver, sys
+        r#"#!/usr/bin/env node
+const fs = require("node:fs");
+const https = require("node:https");
+const args = process.argv.slice(2);
 
-if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("workerd 2026-12-07")
-    sys.exit(0)
+if (args[0] === "--version") {
+  console.log("workerd 2026-12-07");
+  process.exit(0);
+}
 
-sigterm_log = os.environ["FAKE_WORKERD_SIGTERM_LOG"]
-def on_term(_signum, _frame):
-    with open(sigterm_log, "a") as f:
-        f.write("TERM\n")
+process.on("SIGTERM", () => fs.appendFileSync(process.env.FAKE_WORKERD_SIGTERM_LOG, "TERM\n"));
+fs.writeFileSync(process.env.FAKE_WORKERD_PID_FILE, String(process.pid));
 
-signal.signal(signal.SIGTERM, on_term)
+if (!/name = "admin", address = "127\.0\.0\.1:(\d+)"/.test(fs.readFileSync("config.capnp", "utf8"))) {
+  console.error("admin port not found in config.capnp");
+  process.exit(2);
+}
 
-with open(os.environ["FAKE_WORKERD_PID_FILE"], "w") as f:
-    f.write(str(os.getpid()))
-
-with open("config.capnp") as f:
-    text = f.read()
-m = re.search(r'name = "admin", address = "127\.0\.0\.1:(\d+)"', text)
-if not m:
-    sys.stderr.write("admin port not found in config.capnp\n")
-    sys.exit(2)
-port = int(m.group(1))
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if length:
-            self.rfile.read(length)
-        body = b"hermet dev\n" if self.path == "/whoami" else b"{}"
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-
-# Avoid HTTPServer's getfqdn lookup before the CLI can reach the admin port.
-class LoopbackServer(socketserver.TCPServer):
-    allow_reuse_address = True
-
-# The admin socket is given open
-adm = LoopbackServer(("127.0.0.1", port), Handler, bind_and_activate=False)
-adm.socket.close()
-adm.socket = socket.socket(fileno=int([a for a in sys.argv if a.startswith("--socket-fd=admin=")][0].split("=")[2]))
-tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-tls.load_cert_chain("admin-cert.pem", "admin-key.pem")
-adm.socket = tls.wrap_socket(adm.socket, server_side=True)
-adm.serve_forever()
+const tls = { cert: fs.readFileSync("admin-cert.pem"), key: fs.readFileSync("admin-key.pem") };
+const admin = https.createServer(tls, (req, res) => {
+  req.resume();
+  req.on("end", () => {
+    const body = req.url === "/whoami" ? "hermet dev\n" : "{}";
+    res.writeHead(200, { "content-type": "application/json", "content-length": body.length, connection: "close" }).end(body);
+  });
+});
+// The admin socket is given open
+admin.listen({ fd: Number(args.find((arg) => arg.startsWith("--socket-fd=admin=")).split("=")[2]) });
 "#,
     );
 

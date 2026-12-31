@@ -2420,7 +2420,7 @@ mod tests {
                     .into_iter()
                     .map(|m| m.sql)
                     .collect();
-                assert!(now == files, "the migration files of examples/{sample} changed: run python3 crates/hermet-cli/tests/fixtures/mark-applied-sqlite.py");
+                assert!(now == files, "the migration files of examples/{sample} changed: run node crates/hermet-cli/tests/fixtures/mark-applied-sqlite.mjs");
             }
             let states: Vec<Vec<(String, String)>> = case
                 .get("states")
