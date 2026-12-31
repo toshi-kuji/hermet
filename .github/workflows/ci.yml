@@ -11,9 +11,10 @@
 #   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.cjs; Node.js runs that
 #   script only). Deploys are in deploy-guide.yml (manual runs)
 #
-# The jobs (2026-12-06): `test` (cargo test and the differential tests), `guide`, and four that were one job until then,
-# named after the shop it began with: `samples` (the samples in a running Worker), `browser` (the samples that need
-# Chromium), `generator` (the static generator and hermet dev's stand-ins) and `deploy_mock`. That one job ran its
+# The jobs (2026-12-06): `test` (cargo test and the differential tests), `guide`, and five that were one job until then,
+# named after the shop it began with: `samples` (the samples in a running Worker), `websocket` (the WebSocket routes and
+# the sessions; part of `samples` until 2026-12-31), `browser` (the samples that need Chromium), `generator` (the static
+# generator and hermet dev's stand-ins) and `deploy_mock`. That one job ran its
 # checks one after the other and took about 12 min, which was the wait for a pull request's result; none of its checks
 # needs another's result beyond what its own job now holds (the build of the shop for the shop's checks, the workerd
 # that hermet dev downloads for the stand-ins).
@@ -83,7 +84,7 @@ env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: 1.63.0
 
-# Which jobs run on a push to main: `test` and the tool cache warmup. The others (`guide`, `samples`, `browser`, `generator`, `deploy_mock`)
+# Which jobs run on a push to main: `test` and the tool cache warmup. The others (`guide`, `samples`, `websocket`, `browser`, `generator`, `deploy_mock`)
 # ran on the pull request that was merged, and run on manual runs (workflow_dispatch). `test` runs again on main because a pull request was checked against main as it
 # was at its last run (a pull request run checks the merge of the branch into main, refs/pull/<n>/merge): what main got
 # after that has not been checked together with it.
@@ -432,56 +433,6 @@ jobs:
           hermet build
           node tests/verify.mjs
           node tests/dev.mjs
-      # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
-      # examples/websocket-checks: tests/modes.py builds each of its five modes (on, stopped with the data kept, data
-      # deleted, nothing said, and the record of revocations without the routes) and starts hermet dev on the builds.
-      # The first two Workers export Hermet's two Durable Object classes; the others stop at the build while the code
-      # registers a route. Without the routes, "deleted" and "unsaid" export neither class and are the same size, and
-      # "record" exports the record's class alone. An ID registered at two places stops the build. Nothing reaches
-      # Cloudflare
-      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
-        working-directory: examples/websocket-checks
-        run: python3 tests/modes.py
-      # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode
-      # whose routes are stopped, starts hermet dev on each, and connects with a WebSocket client of its own on a plain
-      # socket (it chooses each header of a handshake and each frame). The handshakes the Gate lets through and
-      # refuses, the rooms and their storage, the messages that do not fit and their Close codes, a handler's send
-      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
-        working-directory: examples/websocket-checks
-        run: python3 tests/rooms.py
-      # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
-      # the same client. Who a route with only_for lets in, and a limit on handshakes and on a GET API; what a callback reads of the
-      # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
-      # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
-      # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
-      # hermet's `test-faults` feature for that); the rooms a session left (two tabs in one room, a reconnect, closes
-      # that were interrupted, a connection accepted while the others closed): each room that can still hold a
-      # connection is told before Complete, and no other; a mode whose routes are stopped
-      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
-        working-directory: examples/websocket-checks
-        run: python3 tests/members.py
-      # The revocation of a user and the record that orders it, in the same test site: tests/record.py revokes users
-      # in a mode with the routes and in one that has the record alone (Worker::revocation_record), and looks at the
-      # marker in the local session KV. Two revocations that overlap leave the later time, also when the earlier
-      # one's write ends last; a write that fails fails the call and is done again by the record's alarm; a call
-      # again under the same operation ID keeps the first time; the write of a Gate of the version before, which arrives
-      # after a later revocation's, is put right 5 seconds later; a record kept when the rooms are deleted (started on
-      # the storage of the mode with the routes) answers complete and tries no room; a record of a version without the
-      # rooms, beside rooms that run, takes no registration of a connection (503). In a mode without the record the
-      # call writes the marker itself, and refuses an operation ID ahead of the clock
-      - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
-        working-directory: examples/websocket-checks
-        run: python3 tests/record.py
-      # What a user's record is asked and what it writes, counted in the same test site (tests/cost.py; the counts
-      # come from hermet's feature test-faults): the record's alarm is written when the record is made and when its
-      # work moves, and not by every save; a logout sent again where the session KV shows its marker does not reach
-      # the record; a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
-      # MAC) reaches neither the record nor the session KV, at a logout and at a handshake; and a session that visited 0,
-      # 10 and 50 rooms and is in two: its logout tells two rooms, and the record keeps the same size. The numbers in
-      # the README are the ones it prints
-      - name: Sessions - what the record is asked and what it writes (tests/cost.py)
-        working-directory: examples/websocket-checks
-        run: python3 tests/cost.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
@@ -539,6 +490,71 @@ jobs:
           cargo test --locked -p hermet-languages-checks
           hermet build
           sh ../../scripts/with-hermet-dev.sh 8813 /checks/up default python3 tests/local.py 8813
+
+  websocket:
+    name: WebSocket routes and sessions in a running Worker, on hermet dev
+    # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only. A job of
+    # its own because its tests wait for time limits, such as a window of 60 seconds: in `samples` they were 45% of
+    # the job, which was the wait for a pull request's result (Issue #703)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Rust, worker-build and hermet-check-public (on PATH), and hermet
+      - uses: ./.github/actions/hermet-tools
+      # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
+      # examples/websocket-checks: tests/modes.py builds each of its five modes (on, stopped with the data kept, data
+      # deleted, nothing said, and the record of revocations without the routes) and starts hermet dev on the builds.
+      # The first two Workers export Hermet's two Durable Object classes; the others stop at the build while the code
+      # registers a route. Without the routes, "deleted" and "unsaid" export neither class and are the same size, and
+      # "record" exports the record's class alone. An ID registered at two places stops the build. Nothing reaches
+      # Cloudflare
+      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/modes.py
+      # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode
+      # whose routes are stopped, starts hermet dev on each, and connects with a WebSocket client of its own on a plain
+      # socket (it chooses each header of a handshake and each frame). The handshakes the Gate lets through and
+      # refuses, the rooms and their storage, the messages that do not fit and their Close codes, a handler's send
+      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/rooms.py
+      # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
+      # the same client. Who a route with only_for lets in, and a limit on handshakes and on a GET API; what a callback reads of the
+      # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
+      # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
+      # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
+      # hermet's `test-faults` feature for that); the rooms a session left (two tabs in one room, a reconnect, closes
+      # that were interrupted, a connection accepted while the others closed): each room that can still hold a
+      # connection is told before Complete, and no other; a mode whose routes are stopped
+      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/members.py
+      # The revocation of a user and the record that orders it, in the same test site: tests/record.py revokes users
+      # in a mode with the routes and in one that has the record alone (Worker::revocation_record), and looks at the
+      # marker in the local session KV. Two revocations that overlap leave the later time, also when the earlier
+      # one's write ends last; a write that fails fails the call and is done again by the record's alarm; a call
+      # again under the same operation ID keeps the first time; the write of a Gate of the version before, which arrives
+      # after a later revocation's, is put right 5 seconds later; a record kept when the rooms are deleted (started on
+      # the storage of the mode with the routes) answers complete and tries no room; a record of a version without the
+      # rooms, beside rooms that run, takes no registration of a connection (503). In a mode without the record the
+      # call writes the marker itself, and refuses an operation ID ahead of the clock
+      - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/record.py
+      # What a user's record is asked and what it writes, counted in the same test site (tests/cost.py; the counts
+      # come from hermet's feature test-faults): the record's alarm is written when the record is made and when its
+      # work moves, and not by every save; a logout sent again where the session KV shows its marker does not reach
+      # the record; a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
+      # MAC) reaches neither the record nor the session KV, at a logout and at a handshake; and a session that visited 0,
+      # 10 and 50 rooms and is in two: its logout tells two rooms, and the record keeps the same size. The numbers in
+      # the README are the ones it prints
+      - name: Sessions - what the record is asked and what it writes (tests/cost.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/cost.py
 
   browser:
     name: Samples in Chromium, on hermet dev (Client Islands' loading, footnotes, the Service Worker, search, login)
