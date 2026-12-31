@@ -97,6 +97,7 @@ fn a_command_that_succeeds() {
     let site = Site::new("exec-succeeds");
     let test = r#"require("node:http").get(process.env.HERMET_DEV_URL, { agent: false }, async (answer) => {
   const text = (await answer.toArray()).join("");
+  require("node:assert").equal(answer.statusCode, 200);
   console.log("the command got", text.trim().split("\n").at(-1), "in mode", process.env.HERMET_MODE);
 })"#;
     let (code, out) = site.exec(&["--", "node", "-e", test]);
