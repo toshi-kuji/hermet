@@ -2098,16 +2098,17 @@ fn queue_consumers_against_a_mock_api() {
     // 2b. The mode declares that queue as detached: the Worker is removed from it, and from no other, after the
     // public files and before the Worker is sent. (The configuration changed, so this deploy builds.)
     let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
-    let declared = "            triggers::queue(GIVEN_UP).name(DEAD_QUEUE),\n";
+    // One call, with no line break in it: how the sample is laid out does not matter
+    let declared = "triggers::queue(GIVEN_UP)";
     assert_eq!(config.matches(declared).count(), 1);
     let detaching = |queues: &str| {
         config.replace(
             declared,
             &format!(
-                "{declared}{}",
+                "{}{declared}",
                 queues
                     .split(' ')
-                    .map(|q| format!("            triggers::queue_detached({q:?}),\n"))
+                    .map(|q| format!("triggers::queue_detached({q:?}), "))
                     .collect::<String>()
             ),
         )
@@ -2183,17 +2184,11 @@ fn queue_consumers_against_a_mock_api() {
     // 2d. The wait before a retry and the limit on batches at once reach the consumers API under its names (#306), on
     // an update as on an attach. Taken out of cloudflare.rs again (the deploy just below), they are not sent: the update
     // replaces the consumer, so Cloudflare's defaults apply again
-    let run = "triggers::queue(RUN).name(JOBS_QUEUE).max_retries(2).dead_letter_queue(DEAD_QUEUE),";
+    let run = ".max_retries(2)";
     assert_eq!(config.matches(run).count(), 1);
     fs::write(
         site.join("cloudflare.rs"),
-        config.replace(
-            run,
-            &run.replace(
-                "DEAD_QUEUE),",
-                "DEAD_QUEUE).retry_delay(30).max_concurrency(1),",
-            ),
-        ),
+        config.replace(run, &format!("{run}.retry_delay(30).max_concurrency(1)")),
     )
     .unwrap();
     let mock = Mock::start_queues(UPDATED);

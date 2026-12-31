@@ -67,11 +67,18 @@ fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
     };
     // A page rendered on request, a Client Island and a font. The mode default puts the Client Island JS in one file,
     // with a feature; the mode plain, and a build without the feature, leave it in a file of its own
-    change(
-        "src/manifest.rs",
-        ".layout(layout(\"kinds\")).prerender()",
-        ".layout(layout(\"kinds\")).until_deploy()",
-    );
+    // (the comments of the manifest name `.prerender()` too, before the page)
+    let manifest = fs::read_to_string(site.join("src/manifest.rs")).unwrap();
+    let (before, page) = manifest
+        .split_once("Page::at(\"/\", home::load)")
+        .expect("the home page");
+    assert_eq!(page.matches(".prerender()").count(), 1, "{manifest}");
+    let page = page.replace(".prerender()", ".until_deploy()");
+    fs::write(
+        site.join("src/manifest.rs"),
+        format!("{before}Page::at(\"/\", home::load){page}"),
+    )
+    .unwrap();
     change("Cargo.toml", "[build-dependencies]", "[features]\nisland-bundle = [\"hermet-build/experimental-island-bundle\"]\n\n[build-dependencies]");
     change(
         "cloudflare.rs",

@@ -1401,21 +1401,20 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountde
     let text = text.replace(
         generated,
         &format!(
-            "{generated}\n        .page(Page::at(\"/live\", pages::note::load).until_deploy())"
+            "{generated}\n        .page(Page::at(\"/live\", pages::note::load).until_deploy())\n        .page(Page::at(\"/kept\", PageBody::bundled(|_ctx| pages::framed::load()).layout(layout)).prerender())"
         ),
     );
-    // A generated page given as a PageBody, beside the sample's /framed (the same view and layout, `.layout` after `Page::at`)
+    // /kept is a generated page given as a PageBody, beside the sample's /framed (the same view and layout, `.layout`
+    // after `Page::at`)
     let (imports, framed) = (
         "use hermet::{App, Page};",
-        ".page(Page::at(\"/framed\", pages::framed::load).layout(layout).prerender())",
+        "Page::at(\"/framed\", pages::framed::load)",
     );
     assert!(
         text.contains(imports) && text.contains(framed),
         "the sample's manifest changed: {text}"
     );
-    let text = text
-        .replace(imports, "use hermet::{App, Page, PageBody};")
-        .replace(framed, &format!("{framed}\n        .page(Page::at(\"/kept\", PageBody::bundled(|_ctx| pages::framed::load()).layout(layout)).prerender())"));
+    let text = text.replace(imports, "use hermet::{App, Page, PageBody};");
     fs::write(&manifest, text).unwrap();
     (dir, repo, page)
 }
@@ -3253,6 +3252,16 @@ fn hermet_build_runs_the_built_worker_once_to_check_its_manifest() {
     // A Gate with a middleware that stops as soon as it is built, and handlers that stop when they are called
     let gate = "hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await";
     assert!(lib_text.contains(gate), "{lib_text}");
+    // The generated pages of a manifest, outside its languages. Not in its comments, which name `.prerender()` too
+    let unlocalized = |text: &str| {
+        let line = |line: &str| match line.trim_start().starts_with("//") {
+            true => line.to_string(),
+            false => line.replace(".prerender()", ".prerender().unlocalized()"),
+        };
+        let changed = text.split('\n').map(line).collect::<Vec<_>>().join("\n");
+        assert_ne!(changed, text);
+        changed
+    };
     let stopping = lib_text.replace(gate, "hermet::gate_with(hermet::cached_middleware!(middleware), hermet::cached_app!(manifest::app), req, env, ctx).await")
         + "\npub fn middleware() -> hermet::Middleware {\n    panic!(\"the middleware was built\")\n}\n";
     fs::write(&lib, stopping).unwrap();
@@ -3422,8 +3431,8 @@ pub async fn never_post(_ctx: hermet::context::ApiPost, _body: hermet::ApiBody) 
     let languages = with(&only_in_worker("/ja/x"))
         .replace("pub fn app() -> App {", "#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}\n\npub fn app() -> App<Lang> {")
         .replace(start, &format!("{start}        .locales()\n"))
-        .replace(".prerender())", ".prerender().unlocalized())");
-    fs::write(&manifest, languages).unwrap();
+        ;
+    fs::write(&manifest, unlocalized(&languages)).unwrap();
     let (status, output) = run("hermet check --full", "language-check.log");
     assert!(
         status.success(),
@@ -3478,8 +3487,8 @@ pub async fn with_island(_ctx: hermet::context::BundledPage) -> hermet::Result<W
     let other_island = with("        .page(Page::at(\"/island\", crate::with_island).until_deploy())\n")
         .replace("pub fn app() -> App {", "#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}\n\npub fn app() -> App<Lang> {")
         .replace(start, &format!("{start}        .locales()\n"))
-        .replace(".prerender())", ".prerender().unlocalized())");
-    fs::write(&manifest, other_island).unwrap();
+        ;
+    fs::write(&manifest, unlocalized(&other_island)).unwrap();
     let reason = |output: &str| {
         output.contains("page /island: the Server Island \"who\" takes the language type")
             && output.contains("::Other, and the site's is")

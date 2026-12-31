@@ -138,6 +138,8 @@ ${list(regions.map(([language, region, rtl]) => `("${language}", "${region}", ${
 ];
 `;
   fs.writeFileSync(TABLE, out);
+  // The table is formatted as the rest of the repository is (the edition is that of crates/hermet-macros/Cargo.toml)
+  execFileSync("rustfmt", ["--edition", "2021", TABLE], { stdio: "inherit" });
   fs.writeFileSync(NOTICE, notice);
   console.log(`wrote ${path.relative(ROOT, TABLE)} (CLDR ${cldr}: ${rtlScripts.length} scripts, ${rtlLanguages.length} languages, ${regions.length} regions) and ${path.relative(ROOT, NOTICE)}`);
 }

@@ -970,10 +970,11 @@ fn hermet_new_makes_one_page_that_says_hello() {
         assert!(!site.join(gone).exists(), "{gone}");
     }
     let manifest = read("src/manifest.rs");
+    // Without the line breaks and spaces, which depend on the length of the name
+    let code: String = manifest.split_whitespace().collect();
     assert!(
-        manifest
-            .contains(".page(Page::at(\"/\", home::load).layout(layout(\"my-site\")).prerender())")
-            && manifest.matches(".page(Page::at(").count() == 1
+        code.contains(r#".page(Page::at("/",home::load).layout(layout("my-site")).prerender()"#)
+            && code.matches(".page(Page::at(").count() == 1
             && !manifest.contains(".island("),
         "{manifest}"
     );

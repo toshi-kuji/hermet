@@ -476,7 +476,7 @@ pub(crate) fn files(
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
         ("src/bin/render.rs", RENDER_RS.to_string()),
-        ("src/manifest.rs", MANIFEST_RS.replace("{name}", name)),
+        ("src/manifest.rs", manifest(MANIFEST_RS, name)),
         ("src/global.css", GLOBAL_CSS.to_string()),
         ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
         ("src/components/layout.html", LAYOUT_HTML.to_string()),
@@ -484,6 +484,24 @@ pub(crate) fn files(
         ("src/pages/home.rs", HOME_RS.to_string()),
         ("src/pages/home.html", HOME_HTML.to_string()),
     ])
+}
+
+/// `src/manifest.rs` with the line of the home page, laid out as `cargo fmt` does for a name of this length: a chain of
+/// calls over 60 characters has each call on a line of its own.
+fn manifest(text: &str, name: &str) -> String {
+    let page = format!(r#"Page::at("/", home::load).layout(layout("{name}")).prerender()"#);
+    let line = if page.len() <= 60 {
+        format!(".page({page})")
+    } else {
+        format!(
+            r#".page(
+            Page::at("/", home::load)
+                .layout(layout("{name}"))
+                .prerender(),
+        )"#
+        )
+    };
+    text.replace("{home_page}", &line)
 }
 
 /// The files of the template `blog` (Issue #415), by their paths in it.
@@ -502,7 +520,7 @@ pub(crate) fn blog_files(
             "Cargo.toml",
             cargo_toml_with(name, hermet_path, &["markdown"])?,
         ),
-        ("src/manifest.rs", BLOG_MANIFEST_RS.replace("{name}", name)),
+        ("src/manifest.rs", manifest(BLOG_MANIFEST_RS, name)),
         ("src/pages/mod.rs", BLOG_PAGES_MOD_RS.to_string()),
         ("src/pages/home.html", BLOG_HOME_HTML.to_string()),
     ] {
@@ -817,7 +835,7 @@ pub fn app() -> App {
         // For a page the Worker renders when it is asked for, write `.until_deploy()` (kept until the next deploy) or
         // `.cache(…)` (kept for a time) in its place.
         // The next page, a form or an API is one more line of this chain: `.page(…)`, `.form(…)`, `.api(…)`
-        .page(Page::at("/", home::load).layout(layout("{name}")).prerender())
+        {home_page}
 }
 "#;
 
@@ -878,7 +896,10 @@ hermet::template!(Layout, "components/layout.html");
 /// Puts a page into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
 pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
     let title = title.into();
-    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup() }
+    move |main: PageMain<V>| Layout {
+        title: title.clone(),
+        main: main.into_markup(),
+    }
 }
 "#;
 
@@ -941,7 +962,7 @@ pub fn app() -> App {
         // The home page. `home::load` (src/pages/home.rs) makes what src/pages/home.html shows, and `.layout(…)` puts
         // the page into the shared layout (src/components/layout.html) with its <title>.
         // `.prerender()`: `hermet build` writes the HTML to a file, and Cloudflare serves the file
-        .page(Page::at("/", home::load).layout(layout("{name}")).prerender())
+        {home_page}
         // The blog. Each .md file of content/blog/ becomes a page when the site is built: content/blog/index.md is
         // /blog/, and content/blog/first-post.md is /blog/first-post/. `post::page` (src/pages/post.rs) puts each
         // file into src/pages/post.html.
@@ -985,9 +1006,20 @@ hermet::template!(PostLink, "pages/post_link.html");
 pub fn page(page: &MarkdownPage) -> Post {
     // The pages of the folder are in the order of `order` at the top of each file: index.md, then the posts.
     // The words of the links are here: change "Next" to "Next article", and every page follows
-    let link = |label, to: &MarkdownEntry| PostLink { label, href: Url::local(to.url()).expect("a page's URL is a path of the site"), title: to.title().to_string() };
-    let turn = [page.previous().map(|to| link("Previous", to)), page.next().map(|to| link("Next", to))];
-    Post { title: page.title().to_string(), body: page.body(), turn: Markup::each(turn.into_iter().flatten()) }
+    let link = |label, to: &MarkdownEntry| PostLink {
+        label,
+        href: Url::local(to.url()).expect("a page's URL is a path of the site"),
+        title: to.title().to_string(),
+    };
+    let turn = [
+        page.previous().map(|to| link("Previous", to)),
+        page.next().map(|to| link("Next", to)),
+    ];
+    Post {
+        title: page.title().to_string(),
+        body: page.body(),
+        turn: Markup::each(turn.into_iter().flatten()),
+    }
 }
 "#;
 
@@ -1461,19 +1493,39 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
     // The language of the file's folder: `Lang::Ja` for content/ja/index.md. The words come from it (src/lang.rs)
     let lang = page.locale();
     let url = |url: &str| Url::local(url).expect("a page's URL is a path of the site");
-    let link = |to: &MarkdownEntry, text: String| Link { href: url(to.url()), text };
+    let link = |to: &MarkdownEntry, text: String| Link {
+        href: url(to.url()),
+        text,
+    };
     // The pages of this language, in the order of `order` at the top of each file
     let pages = page.pages().iter().map(|to| {
         if to.url() == page.url() {
-            Markup::of(&CurrentLink { href: url(to.url()), text: to.title().to_string() })
+            Markup::of(&CurrentLink {
+                href: url(to.url()),
+                text: to.title().to_string(),
+            })
         } else {
             Markup::of(&link(to, to.title().to_string()))
         }
     });
     // The other languages that have this page: `url_in` is `None` where the file is missing, and no link is written
-    let languages = Lang::ALL.iter().filter(|other| **other != lang).filter_map(|other| page.url_in(*other).map(|to| LanguageLink { href: url(to), tag: other.tag(), name: other.name() }));
+    let languages = Lang::ALL
+        .iter()
+        .filter(|other| **other != lang)
+        .filter_map(|other| {
+            page.url_in(*other).map(|to| LanguageLink {
+                href: url(to),
+                tag: other.tag(),
+                name: other.name(),
+            })
+        });
     // The pages before and after, in this language: each is a page, or `None` at an end
-    let turn = [page.previous().map(|to| link(to, lang.previous_article(to.title()))), page.next().map(|to| link(to, lang.next_article(to.title())))];
+    let turn = [
+        page.previous()
+            .map(|to| link(to, lang.previous_article(to.title()))),
+        page.next()
+            .map(|to| link(to, lang.next_article(to.title()))),
+    ];
     Article {
         title: page.title().to_string(),
         skip_label: lang.skip_to_content(),
@@ -1636,7 +1688,10 @@ hermet::template!(Layout, "components/layout.html");
 /// Puts a page into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
 pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
     let title = title.into();
-    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup() }
+    move |main: PageMain<V>| Layout {
+        title: title.clone(),
+        main: main.into_markup(),
+    }
 }
 
 /// The list of tasks (`todo.html`): a Client Island. Its work is the `<script>` of its HTML file, which runs in the
@@ -1718,7 +1773,9 @@ hermet::template!(HomeView, "pages/home.html");
 /// Makes the page. The list starts empty for every visitor: the tasks are added in the browser, and are not sent to
 /// the Worker.
 pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
-    Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))
+    Ok(Some(HomeView {
+        todo: Markup::of(&TodoList {}),
+    }))
 }
 "#;
 
@@ -1738,6 +1795,46 @@ mod template;
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The text without its spaces and line breaks, which depend on the length of the project's name.
+    fn unspaced(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    /// The Rust files of a new site are as `cargo fmt` writes them, with every template: a site's first `cargo fmt`
+    /// changes nothing. For names of up to 34 characters: with a longer one a line of `cloudflare.rs` passes 100.
+    #[test]
+    fn the_rust_files_of_a_new_site_are_formatted() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let makers = TEMPLATES.iter().map(|t| (t.name, t.files));
+        let mut seen = std::collections::BTreeSet::new();
+        for (template, make) in std::iter::once(("no template", files as _)).chain(makers) {
+            for length in 1..=34 {
+                for (path, text) in make(&"a".repeat(length), None).unwrap() {
+                    if !path.ends_with(".rs") || !seen.insert(text.clone()) {
+                        continue;
+                    }
+                    let mut rustfmt = Command::new("rustfmt")
+                        .args(["--check", "--edition", "2021"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .expect("rustfmt runs (rustup component add rustfmt)");
+                    let mut stdin = rustfmt.stdin.take().unwrap();
+                    stdin.write_all(text.as_bytes()).unwrap();
+                    drop(stdin);
+                    let out = rustfmt.wait_with_output().unwrap();
+                    // For code on stdin the exit code is 0 with a difference too: the difference is what it prints
+                    assert!(
+                        out.status.success() && out.stdout.is_empty(),
+                        "{template}, a name of {length} characters, {path}:\n{}",
+                        String::from_utf8_lossy(&out.stdout)
+                    );
+                }
+            }
+        }
+    }
 
     /// What a new site deploys: its Worker, built by static generation (the home page is rendered at build time), with the Gate and Shared Renderer cache settings Hermet adds, no
     /// cron, and workers.dev on.
@@ -1871,8 +1968,8 @@ mod tests {
         // The home page as without a template, and after it the folder at /blog/ with the site's own page
         let manifest = text("src/manifest.rs");
         assert!(
-            manifest.contains(
-                ".page(Page::at(\"/\", home::load).layout(layout(\"my-blog\")).prerender())"
+            unspaced(manifest).contains(
+                r#".page(Page::at("/",home::load).layout(layout("my-blog")).prerender()"#
             ) && manifest.contains(
                 ".markdown(hermet::markdown!(\"content/blog\").at(\"/blog/\"), post::page)"
             ),
@@ -2268,8 +2365,8 @@ mod tests {
             ) && components.contains("hermet::template!(Layout, \"components/layout.html\");"),
             "{components}"
         );
-        assert!(text("src/pages/home.rs")
-            .contains("Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))"));
+        assert!(unspaced(text("src/pages/home.rs"))
+            .contains("Ok(Some(HomeView{todo:Markup::of(&TodoList{})"));
         let home = text("src/pages/home.html");
         assert!(
             home.starts_with("<h1>Tasks</h1>\n")
@@ -2285,7 +2382,7 @@ mod tests {
         assert_eq!(text("Cargo.toml"), cargo_toml("my-list", None).unwrap());
         assert_eq!(
             text("src/manifest.rs"),
-            MANIFEST_RS.replace("{name}", "my-list")
+            super::manifest(MANIFEST_RS, "my-list")
         );
         assert_eq!(
             text("cloudflare.rs"),
@@ -2472,8 +2569,8 @@ mod tests {
         let manifest = text("src/manifest.rs");
         assert_eq!(manifest.matches("\n        .").count(), 1, "{manifest}");
         assert!(
-            manifest.contains(
-                r#".page(Page::at("/", home::load).layout(layout("my-site")).prerender())"#
+            unspaced(manifest).contains(
+                r#".page(Page::at("/",home::load).layout(layout("my-site")).prerender()"#
             ),
             "{manifest}"
         );
