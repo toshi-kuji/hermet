@@ -17,6 +17,20 @@
 /// (other subdomains cannot overwrite it).
 pub const SESSION_COOKIE: &str = "__Host-hermet-session";
 
+/// The name of this site's session cookie: [`SESSION_COOKIE`], with a part made from the base path on a site that has one.
+/// Two sites under one host then have a cookie each. It keeps them from replacing each other's; it is no wall between them: a
+/// browser sends both cookies to both.
+pub(crate) fn session_cookie() -> std::borrow::Cow<'static, str> {
+    cookie_at(SESSION_COOKIE, crate::__base_path())
+}
+
+pub(crate) fn cookie_at(name: &'static str, base: &str) -> std::borrow::Cow<'static, str> {
+    match base {
+        "" => name.into(),
+        base => (name.to_string() + &hermet_syntax::base_path::cookie_suffix(base)).into(),
+    }
+}
+
 /// Limit on the total size of settings in a session (`Session::value`) (bytes). It is read every time a page opens, so keep it small.
 pub const SESSION_VALUES_LIMIT: usize = 2048;
 
@@ -325,6 +339,24 @@ pub fn set_target(
 
 #[cfg(test)]
 mod tests {
+    /// Two sites under one host have a session cookie and a login cookie each (Issue #625), and a site without a base path keeps
+    /// its names. Written out: another name would log every visitor out.
+    #[test]
+    fn the_cookies_are_named_by_the_base_path() {
+        let names = |base| {
+            crate::with_base_path(base, || {
+                (super::session_cookie().into_owned(), crate::login::login_cookie().into_owned())
+            })
+        };
+        assert_eq!(names(""), ("__Host-hermet-session".into(), "__Host-hermet-login".into()));
+        assert_eq!(
+            names("/blog"),
+            ("__Host-hermet-session-8caafe4386f95803".into(), "__Host-hermet-login-8caafe4386f95803".into())
+        );
+        assert_ne!(names("/a/b"), names("/a-b"));
+        assert!(crate::Cookie::new(&names("/blog").0, "x").is_some());
+    }
+
     #[test]
     fn set_changes_the_cookies_session_and_no_other() {
         // Logged in, nothing else happened: the cookie's session

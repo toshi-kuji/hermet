@@ -152,6 +152,10 @@ pub struct Generated {
     /// declares none, and in a render package of its own (`run_static`), which reads no configuration: there, static
     /// generation passes the origin to the render program (`HERMET_PUBLIC_ORIGIN`)
     pub public_origin: Option<&'static str>,
+    /// The path of its host the site is served under (`Config::base_path` in cloudflare.rs, for the mode that was
+    /// built): `/blog`, or empty for a site at the root. In a render package of its own it is what the build of the
+    /// site gave (`HERMET_BASE_PATH`)
+    pub base_path: &'static str,
     /// The Client Island JS that is loaded only on the pages that have its element (`<script for="x-chart">`): the
     /// Shared Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
     /// that has the element. Empty for a site that declares none: its pages are sent as they were rendered
@@ -224,6 +228,43 @@ pub(crate) fn with_head<T>(head: Option<&'static str>, f: impl FnOnce() -> T) ->
         }
     }
     let _put_back = PutBack(HEAD_OF_PAGES.replace(head));
+    f()
+}
+
+static BASE_PATH: OnceLock<&'static str> = OnceLock::new();
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// The base path of a test, which shares its process with the others
+    static BASE_PATH_OF_TEST: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// The path the site is served under (`/blog`), or empty at the root of its host. Called by templates, and where a URL of
+/// the site is written ([`hermet_syntax::base_path`]). Not an API.
+#[doc(hidden)]
+pub fn __base_path() -> &'static str {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let Some(base) = BASE_PATH_OF_TEST.get() {
+        return base;
+    }
+    BASE_PATH.get().copied().unwrap_or("")
+}
+
+#[doc(hidden)]
+pub fn set_base_path(base: &'static str) {
+    let _ = BASE_PATH.set(base);
+}
+
+/// Runs a test of a site at `base`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn with_base_path<T>(base: &'static str, f: impl FnOnce() -> T) -> T {
+    struct PutBack(Option<&'static str>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            BASE_PATH_OF_TEST.set(self.0);
+        }
+    }
+    let _put_back = PutBack(BASE_PATH_OF_TEST.replace(Some(base)));
     f()
 }
 

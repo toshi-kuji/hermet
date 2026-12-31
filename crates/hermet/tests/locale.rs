@@ -346,6 +346,7 @@ fn a_page_in_one_language_writes_the_default_one() {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",

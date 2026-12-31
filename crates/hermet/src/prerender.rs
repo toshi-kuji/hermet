@@ -80,11 +80,12 @@ pub fn write_prerendered(
 ) -> Result<(), String> {
     // Before the page is rendered: {hermet:head} in its template reads this
     crate::set_head(generated.head);
+    crate::set_base_path(generated.base_path);
     // {hermet:head} is set once: a page written with another Generated would carry the first one's <head> under its own policy
     if crate::head() != generated.head {
         return Err(format!("{path}: this page is written with another Generated than the first page. Call hermet::built_modules once, before the first page, and write every page with what it returns"));
     }
-    let canonical = public_origin(generated).map(|origin| format!("{origin}{path}"));
+    let canonical = public_address(generated).map(|origin| format!("{origin}{path}"));
     // A render program writes in no language: {hermet:lang-field} in the page, or in a part rendered before it (recorded
     // outside any work, and taken here), stops static generation
     #[cfg(feature = "locales")]
@@ -187,6 +188,7 @@ pub fn built_modules(
         form_redirects: generated.form_redirects,
         fixed_files: generated.fixed_files,
         public_origin: generated.public_origin,
+        base_path: generated.base_path,
         page_scripts: generated.page_scripts,
         files: files.leak(),
         html_key: generated.html_key,
@@ -290,6 +292,7 @@ pub(crate) fn with_folder(
         form_redirects: generated.form_redirects,
         fixed_files: generated.fixed_files,
         public_origin: generated.public_origin,
+        base_path: generated.base_path,
         page_scripts: generated.page_scripts,
         files: files.leak(),
         html_key: generated.html_key,
@@ -525,7 +528,13 @@ impl<'a> PrerenderWriter<'a> {
             }
         };
         writer
-            .write_all(format_rule(path, &headers).as_bytes())
+            .write_all(
+                format_rule(
+                    &hermet_syntax::base_path::public_url(crate::__base_path(), path),
+                    &headers,
+                )
+                .as_bytes(),
+            )
             .map_err(io)
     }
 
@@ -561,6 +570,12 @@ pub const PUBLIC_ORIGIN_ENV: &str = "HERMET_PUBLIC_ORIGIN";
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn public_origin(generated: &crate::Generated) -> Option<String> {
     origin_from(std::env::var(PUBLIC_ORIGIN_ENV).ok(), generated)
+}
+
+/// [`public_origin`] with the site's base path: what a path of the site is added to for its absolute URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn public_address(generated: &crate::Generated) -> Option<String> {
+    public_origin(generated).map(|origin| origin + crate::__base_path())
 }
 
 /// `passed` is the variable's value. Set and empty means the mode being built declares no origin: nothing is taken from
@@ -603,7 +618,7 @@ pub fn write_sitemap_dated(
     generated: &crate::Generated,
     urls: &[PrerenderUrl],
 ) -> Result<(), String> {
-    let origin = public_origin(generated);
+    let origin = public_address(generated);
     let mut listed = Vec::with_capacity(urls.len());
     for PrerenderUrl { path, modified } in urls {
         if let Some(date) = modified {
@@ -911,6 +926,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -975,6 +991,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -1041,6 +1058,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &SCRIPTS,
             files: &[],
             html_key: "",
@@ -1156,6 +1174,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -1244,6 +1263,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -1351,6 +1371,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[("/assets/search.0123456789abcdef.js", "search()")],
             html_key: "",
@@ -1468,6 +1489,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",
@@ -1560,6 +1582,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: Some("https://example.com"),
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",
@@ -2470,6 +2493,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_styles: &[],
             page_scripts: &[],
             files: &ASSETS,
@@ -2537,6 +2561,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_styles: &[],
             page_scripts: &SCRIPTS,
             files: &ASSETS,
@@ -2628,6 +2653,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_styles: &[],
             page_scripts: &[],
             files: &[("/assets/shared.js", "export const v = 1;")],
@@ -2641,6 +2667,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_styles: &[],
             page_scripts: &[],
             files: &[("/assets/shared.js", "export const v = 2;")],
@@ -2654,6 +2681,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_styles: &[],
             page_scripts: &[],
             files: &[("assets/shared.js", "export const v = 2;")],

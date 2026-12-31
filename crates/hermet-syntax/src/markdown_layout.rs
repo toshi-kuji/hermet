@@ -30,6 +30,8 @@ pub enum Piece {
     Nav,
     /// `{pagination}`: the links to the pages before and after
     Pagination,
+    /// The start of a path of the site in an attribute that takes a URL: where the base path goes ([`Part::BasePath`])
+    BasePath,
     /// `{hermet:head}`
     Head,
     /// `{hermet:lang}` in `<html lang>`: the language tag of the page, on a site with languages
@@ -157,7 +159,7 @@ fn html_lang(parts: &[Part]) -> Option<String> {
             | Part::Attr(_)
             | Part::Url(_)
             | Part::SrcsetUrl(_) => text.push(MARK),
-            Part::Head | Part::LangField => {}
+            Part::Head | Part::LangField | Part::BasePath => {}
         }
     }
     let masked = mask_html(&text, false, true);
@@ -285,6 +287,7 @@ fn parse_html(
         }
         match part {
             Part::Lit(text) => pieces.push(Piece::Lit(text)),
+            Part::BasePath => pieces.push(Piece::BasePath),
             Part::Head => {
                 heads.push(line(at));
                 pieces.push(Piece::Head);

@@ -4,6 +4,7 @@
 //! and in quoted attribute values (plan 10.3). Writing it anywhere else is an error.
 
 mod anchors;
+pub mod base_path;
 pub mod css;
 pub mod fragments;
 mod html;
@@ -62,6 +63,9 @@ pub enum Part {
     Url(String),
     /// The URL of one candidate of a `srcset`. Only accepts the SrcsetUrl type, which is a Url that stands as one candidate
     SrcsetUrl(String),
+    /// The start of a path of the site written as text in an attribute that takes a URL (`href="/about"`): where the
+    /// site's base path goes. Nothing is written there for a site without one
+    BasePath,
     /// `{hermet:head}`. Where the `<script>` decided at build time goes
     Head,
     /// `{hermet:lang}`: the language tag of the page being rendered, as the value of `lang` on `<html>`
@@ -140,6 +144,43 @@ fn flush(lit: &mut String, parts: &mut Vec<Part>) {
 
 /// When `at` is `{`, if it starts `{field}`, `{hermet:head}`, `{hermet:lang}` or `{hermet:dir}`, returns the content
 /// and the position after the closing brace.
+/// Where the base path goes in a value written as text of the attribute `attr` ([`base_path`]).
+fn base_path_places(attr: &str, value: &str, refresh: bool) -> Vec<usize> {
+    if !value.contains('/') {
+        Vec::new()
+    } else if attr == "ping" {
+        base_path::places_in_words(value)
+    } else if URL_LIST_ATTRS.contains(&attr) {
+        base_path::places_in_srcset(value)
+    } else if URL_ATTRS.contains(&attr) {
+        base_path::place_in_url(value).into_iter().collect()
+    } else if refresh && attr == "content" {
+        base_path::place_in_refresh(value).into_iter().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Adds a value written as text, which starts at `at` in the source, with a [`Part::BasePath`] at each of `places`.
+fn push_with_base_path(
+    value: &str,
+    at: usize,
+    places: Vec<usize>,
+    lit: &mut String,
+    parts: &mut Vec<Part>,
+    offsets: &mut Vec<usize>,
+) {
+    let mut from = 0;
+    for place in places {
+        lit.push_str(&value[from..place]);
+        flush(lit, parts);
+        parts.push(Part::BasePath);
+        offsets.push(at + place);
+        from = place;
+    }
+    lit.push_str(&value[from..]);
+}
+
 fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
     let rest = &src[at..];
     if !rest.starts_with('{') {
@@ -2931,7 +2972,7 @@ pub fn page_language(parts: &[Part]) -> u8 {
             Part::Lit(s) => text.push_str(s),
             Part::PageLang | Part::PageDir => text.push(MARK),
             Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push('x'),
-            Part::Head | Part::LangField => {}
+            Part::Head | Part::LangField | Part::BasePath => {}
         }
     }
     let masked = mask_html(&text, false, true);
@@ -2996,7 +3037,7 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => {
                 text.push('x')
             }
-            Part::Head => {}
+            Part::Head | Part::BasePath => {}
             // A void element: what it writes holds no placeholder
             Part::LangField => text.push_str("<input>"),
         }
@@ -3696,6 +3737,10 @@ fn parse_tag(
     let meta_equiv = !closing
         && name == "meta"
         && html::start_tag(lower, start).is_some_and(|t| t.attr("http-equiv").is_some());
+    let refresh = meta_equiv
+        && html::start_tag(lower, start)
+            .and_then(|t| t.attr("http-equiv").and_then(|a| a.value))
+            .is_some_and(|(from, to)| lower[from..to].trim() == "refresh");
     // SVG animation elements can change the values of other attributes, including the link target (href). Both the target (attributeName) and the values (to, values, etc.)
     // are attributes, so these 4 elements cannot take an interpolated value in any attribute. Animations with fixed values are allowed (2026-11-21, added after review)
     let svg_animation = !closing
@@ -3837,8 +3882,15 @@ fn parse_tag(
                     _ if has_placeholder(value) => {
                         return err(src, value_start, "for an attribute that takes a URL, the whole value must be a single {field} (of type Url)");
                     }
-                    _ => lit.push_str(value),
+                    _ => {
+                        let places = base_path_places(&attr_lower, value, false);
+                        push_with_base_path(value, value_start, places, lit, parts, offsets);
+                    }
                 }
+            } else if refresh || URL_LIST_ATTRS.contains(&attr_lower.as_str()) {
+                // No value is interpolated here (refused above, or read as the candidates of a srcset)
+                let places = base_path_places(&attr_lower, value, refresh);
+                push_with_base_path(value, value_start, places, lit, parts, offsets);
             } else {
                 let mut k = 0;
                 while k < value.len() {
@@ -3908,7 +3960,9 @@ fn parse_tag(
                     "a value cannot be interpolated into an unquoted attribute value",
                 );
             }
-            lit.push_str(&src[value_start..i]);
+            let value = &src[value_start..i];
+            let places = base_path_places(&attr_lower, value, refresh);
+            push_with_base_path(value, value_start, places, lit, parts, offsets);
         }
     }
 }
@@ -4933,6 +4987,7 @@ mod tests {
                     Some(f.as_str())
                 }
                 Part::Head => Some("hermet:head"),
+                Part::BasePath => Some("(base path)"),
                 Part::PageLang => Some("hermet:lang"),
                 Part::PageDir => Some("hermet:dir"),
                 Part::LangField => Some("hermet:lang-field"),
@@ -7342,7 +7397,11 @@ mod tests {
         assert!(parse_template(r#"<a href="/p/{id}">x</a>"#).is_err());
         assert_eq!(
             parse_template(r#"<a href="/fixed">x</a>"#).unwrap(),
-            vec![lit(r#"<a href="/fixed">x</a>"#)]
+            vec![
+                lit(r#"<a href=""#),
+                Part::BasePath,
+                lit(r#"/fixed">x</a>"#)
+            ]
         );
     }
 
@@ -7393,6 +7452,8 @@ mod tests {
                     .map(|part| match part {
                         Part::Lit(s) => s.clone(),
                         Part::SrcsetUrl(f) => format!("{{{f}}}"),
+                        // <img src="/a.png">
+                        Part::BasePath => String::new(),
                         other => panic!("{other:?}"),
                     })
                     .collect();

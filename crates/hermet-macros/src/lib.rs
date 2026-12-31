@@ -611,9 +611,12 @@ fn expand_file(
                 Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => {
                     Some((f, line(html[..*at].matches('\n').count() + 1)))
                 }
-                Part::Lit(_) | Part::Head | Part::PageLang | Part::PageDir | Part::LangField => {
-                    None
-                }
+                Part::Lit(_)
+                | Part::Head
+                | Part::BasePath
+                | Part::PageLang
+                | Part::PageDir
+                | Part::LangField => None,
             });
         if let Some((f, l)) = field {
             return Err(format!(
@@ -682,6 +685,7 @@ fn expand_file(
             | Part::Url(_)
             | Part::SrcsetUrl(_)
             | Part::Head
+            | Part::BasePath
             | Part::PageLang
             | Part::PageDir
             | Part::LangField => {
@@ -695,6 +699,7 @@ fn expand_file(
             Part::Url(f) => format!("::hermet::Url::write_attr_url(&self.{f}, out);"),
             Part::SrcsetUrl(f) => format!("::hermet::SrcsetUrl::write_srcset_url(&self.{f}, out);"),
             Part::Head => "out.push_str(::hermet::head());".to_string(),
+            Part::BasePath => "out.push_str(::hermet::__base_path());".to_string(),
             // The language of the page being rendered: what the Shared Renderer set for it (a site with languages)
             Part::PageLang => {
                 "::hermet::AttrValue::write_attr(&::hermet::locale::__page_lang(), out);"
