@@ -7,8 +7,9 @@ name: Update the crates in the lock files
 # pulldown-cmark, by `=`. The newer versions that a Cargo.toml does not allow are listed in the pull request and in the
 # summary of the run, to be looked at one by one.
 #
-# While its pull request is open, a run proposes nothing more. When the pull request is out of date or conflicts with
-# main, close it and run this workflow by hand on main.
+# When there is nothing to update, there is no pull request. While last week's is open, a run updates that one: it merges
+# main into its branch and takes the versions again. Commits that a person added to the branch stay, except in the lock
+# files, which are made again from those of main.
 #
 # Known vulnerabilities are looked for by audit.yml.
 on:
@@ -37,26 +38,60 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # Reads the crates.io index and builds nothing: no code of a crate runs here or in the job below
+  # Reads the crates.io index and builds nothing: no code of a crate runs in this workflow
   update:
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      changed: ${{ steps.update.outputs.changed }}
+      branch: ${{ steps.update.outputs.branch }}
+      number: ${{ steps.update.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/update"
           report="$RUNNER_TEMP/update/report.md"
-          for dir in . crates/hermet-cli website; do
-            lock="${dir#.}/Cargo.lock"
-            lock="${lock#/}"
+          locks=(Cargo.lock crates/hermet-cli/Cargo.lock website/Cargo.lock)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          branch="automation/crates-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          number=""
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            # Actions string comparisons ignore case. Only main can produce an update.
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            open=$(
+              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main |
+                jq -r --arg repo "$GITHUB_REPOSITORY" '
+                  .[] | select(.head.repo.full_name == $repo and (.head.ref | test("^automation/crates-[0-9]+-[0-9]+$")))
+                  | "\(.number) \(.head.ref)"' | head -n 1
+            )
+            if [[ -n "$open" ]]; then
+              read -r number branch <<< "$open"
+              git checkout --detach "origin/$branch"
+              # A conflict in a lock file is settled by the update below
+              git merge --no-commit --no-ff "$GITHUB_SHA" || true
+              git checkout "$GITHUB_SHA" -- "${locks[@]}"
+              if [[ -n "$(git diff --name-only --diff-filter=U)" ]]; then
+                echo "::error::#$number conflicts with main outside the lock files. Settle that by hand, or close it."
+                exit 1
+              fi
+            fi
+          fi
+          before=$(git rev-parse HEAD)
+
+          for lock in "${locks[@]}"; do
             log="$RUNNER_TEMP/log"
-            if ! cargo update --verbose --manifest-path "$dir/Cargo.toml" 2> "$log"; then
+            if ! cargo update --verbose --manifest-path "${lock%.lock}.toml" 2> "$log"; then
               cat "$log" >&2
               exit 1
             fi
@@ -79,62 +114,92 @@ jobs:
             } >> "$report"
           done
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
-          git diff --binary > "$RUNNER_TEMP/update/locks.patch"
-          if [[ -s "$RUNNER_TEMP/update/locks.patch" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+
+          git add "${locks[@]}"
+          if [[ -f "$(git rev-parse --git-path MERGE_HEAD)" ]] || ! git diff --cached --quiet; then
+            git commit -m "Update the crates in the lock files ($(date -u +%F))"
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          if [[ "$(git rev-parse HEAD)" == "$before" ]]; then
+            echo "Nothing new to propose." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git bundle create "$RUNNER_TEMP/update/commits.bundle" HEAD --not --remotes=origin "$GITHUB_SHA"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - if: github.event_name != 'pull_request' && steps.update.outputs.branch != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crates-update
           path: ${{ runner.temp }}/update
           retention-days: 7
 
   propose:
+    outputs:
+      sha: ${{ steps.pr.outputs.sha }}
     needs: update
-    if: github.event_name != 'pull_request' && needs.update.outputs.changed == 'true'
+    if: github.event_name != 'pull_request' && needs.update.outputs.branch != ''
     permissions:
       contents: write
       pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      BRANCH: ${{ needs.update.outputs.branch }}
+      NUMBER: ${{ needs.update.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crates-update
           path: ${{ runner.temp }}/update
-      - name: Open one pull request for the three lock files
+      - name: Open the pull request, or update the open one
+        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Actions string comparisons ignore case. Only main can produce an update.
-          [[ "$GITHUB_REF" == refs/heads/main ]]
-          open=$(
-            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main |
-              jq -r --arg repo "$GITHUB_REPOSITORY" '
-                .[] | select(.head.repo.full_name == $repo and (.head.ref | startswith("automation/crates-")))
-                | .html_url'
-          )
-          if [[ -n "$open" ]]; then
-            echo "Still open: $open" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git apply --index "$RUNNER_TEMP/update/locks.patch"
-          # The patch holds the lock files and nothing else
-          test -z "$(git diff --cached --name-only | grep -vxE '(crates/hermet-cli/|website/)?Cargo\.lock')"
           title="Update the crates in the lock files ($(date -u +%F))"
-          branch="automation/crates-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "$title"
-          git push origin "HEAD:refs/heads/$branch"
           {
             cat <<EOF
           The newest versions that the \`Cargo.toml\` files allow, from \`cargo update\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). No \`Cargo.toml\` changes.
 
-          **CI and Website start when a maintainer selects "Approve workflows to run" below**: GitHub holds the checks of a pull request that a workflow opened. Merge when they pass. For the CLI on macOS and Windows, run \`cli-os.yml\` on this branch by hand.
+          The workflow starts CI and Website on this branch separately. Check those runs for the latest commit even if GitHub shows pull request workflows waiting for approval. For the CLI on macOS and Windows, run \`cli-os.yml\` on this branch by hand.
 
           EOF
             cat "$RUNNER_TEMP/update/report.md"
           } > "$RUNNER_TEMP/body.md"
-          gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          git fetch "$RUNNER_TEMP/update/commits.bundle" HEAD
+          sha=$(git rev-parse FETCH_HEAD)
+          # Not forced: when someone pushed to the branch meanwhile, this fails and nothing is lost
+          git push origin "$sha:refs/heads/$BRANCH"
+          if [[ -n "$NUMBER" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" -F body=@"$RUNNER_TEMP/body.md" --jq .html_url
+          else
+            gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  dispatch-ci:
+    needs: [update, propose]
+    # Token-created PRs can leave pull_request runs waiting for approval.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Run on the proposed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.update.outputs.branch }}
+          EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/crates-[0-9]+-[0-9]+$ ]]
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
+          for workflow in ci.yml website.yml; do
+            gh workflow run "$workflow" --ref "$BRANCH"
+            echo "[$workflow for $EXPECTED_SHA]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/$workflow?query=branch%3A$BRANCH)" >> "$GITHUB_STEP_SUMMARY"
+          done
