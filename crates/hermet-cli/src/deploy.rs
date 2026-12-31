@@ -322,16 +322,16 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     // Public files: with [assets], check the whole public directory and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
     let public = if me.has_assets() {
-        let problems = prerender::diagnose_public(&public_dir);
-        if !problems.is_empty() {
-            for d in &problems {
+        let report = prerender::diagnose_public_with_fragments(&public_dir);
+        if !report.errors.is_empty() {
+            for d in &report.errors {
                 println!("error [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
             }
-            println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
+            println!("Failed: public-directory check ({} problems). {stopped}", report.errors.len());
             return Ok(None);
         }
         // Links to an id the linked page does not have: said, and nothing is stopped
-        for d in prerender::diagnose_fragments(&public_dir) {
+        for d in &report.warnings {
             println!("warning [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
         }
         let entries = match assets::manifest(&public_dir) {

@@ -21,6 +21,7 @@ use crate::{
 
 /// What the check needs of one finished page ([`page_anchors`]).
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct PageAnchors {
     /// Each `id`, and each `name` of an `<a>`, which a browser looks for as well
     ids: HashSet<String>,
@@ -30,6 +31,7 @@ pub struct PageAnchors {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 struct Link {
     /// As written, with character references decoded
     href: String,
@@ -133,44 +135,60 @@ fn link(url: &str, el: &ScannedElement<'_>) -> Option<Link> {
     Some(Link { path, fragment, href: href.into_owned() })
 }
 
-/// Reads the finished HTML of the page served at `url`.
-pub fn page_anchors(url: &str, html: &str) -> PageAnchors {
-    let mut page = PageAnchors::default();
-    let mut base = false;
+/// Incremental collector for [`PageAnchors`], shared by [`page_anchors`] and the fused page scanner.
+#[derive(Default)]
+pub(crate) struct AnchorCollector {
+    page: PageAnchors,
+    base: bool,
     // The <template>s that are open: whether each is a declarative shadow root
-    let mut templates: Vec<bool> = Vec::new();
-    let _ = scan_tags(html, None, |tag| {
+    templates: Vec<bool>,
+}
+
+impl AnchorCollector {
+    pub(crate) fn visit(&mut self, url: &str, tag: &Tag<'_>) {
         let el = match tag {
             Tag::Start(el) => el,
             Tag::End(name) => {
                 if name.eq_ignore_ascii_case("template") {
-                    templates.pop();
+                    self.templates.pop();
                 }
-                return ControlFlow::<()>::Continue(());
+                return;
             }
         };
         let is = |name: &str| el.name.eq_ignore_ascii_case(name);
-        if templates.is_empty() {
+        if self.templates.is_empty() {
             for name in ["id", "name"].into_iter().filter(|name| *name == "id" || is("a")) {
                 if let Some(value) = el.attr(name) {
-                    page.ids.insert(value.into_owned());
-                    page.unread_id |= raw_attr(&el, name).is_some_and(has_unread_ref);
+                    self.page.ids.insert(value.into_owned());
+                    self.page.unread_id |= raw_attr(el, name).is_some_and(has_unread_ref);
                 }
             }
-            base |= is("base") && el.has_attr("href");
+            self.base |= is("base") && el.has_attr("href");
         }
-        if (is("a") || is("area")) && templates.iter().all(|shadow| *shadow) {
-            page.links.extend(link(url, &el));
+        if (is("a") || is("area")) && self.templates.iter().all(|shadow| *shadow) {
+            self.page.links.extend(link(url, el));
         }
         if is("template") {
-            templates.push(el.attr("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("open") || mode.eq_ignore_ascii_case("closed")));
+            self.templates.push(el.attr("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("open") || mode.eq_ignore_ascii_case("closed")));
         }
-        ControlFlow::Continue(())
-    });
-    if base {
-        page.links.clear();
     }
-    page
+
+    pub(crate) fn finish(mut self) -> PageAnchors {
+        if self.base {
+            self.page.links.clear();
+        }
+        self.page
+    }
+}
+
+/// Reads the finished HTML of the page served at `url`.
+pub fn page_anchors(url: &str, html: &str) -> PageAnchors {
+    let mut collector = AnchorCollector::default();
+    let _ = scan_tags(html, None, |tag| {
+        collector.visit(url, &tag);
+        ControlFlow::<()>::Continue(())
+    });
+    collector.finish()
 }
 
 /// The links of `pages` (each under the URL it is served at) that name an `id` the linked page does not have. The same

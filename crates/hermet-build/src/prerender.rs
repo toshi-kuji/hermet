@@ -35,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hermet_syntax::prerender::{check_page, header_blocks, headers_problems, parse_headers, served_url};
+use hermet_syntax::prerender::{check_page, check_page_with_anchors, header_blocks, headers_problems, parse_headers, served_url};
 
 use crate::Diagnostic;
 
@@ -903,9 +903,55 @@ fn supported_public_file(rel: &str) -> bool {
         "pdf" | "csv" | "md" | "zip" | "gz" | "bin" | "mp3" | "mp4" | "ogg" | "wav" | "webm" | "vtt")
 }
 
-/// Runs `check_page` on the HTML files among `files` (paths relative to `base`) under `base`.
+/// Result of validating a public directory in one pass ([`diagnose_public_with_fragments`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PublicDiagnostics {
+    /// Blocking errors matching [`diagnose_public`].
+    pub errors: Vec<Diagnostic>,
+    /// Non-blocking fragment warnings matching [`diagnose_fragments`].
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Anchors and file paths collected during a single-pass public validation walk.
+#[derive(Default)]
+struct AnchorPages<'a> {
+    pages: std::collections::BTreeMap<String, hermet_syntax::fragments::PageAnchors>,
+    file_of: std::collections::HashMap<String, &'a str>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PublicValidationCounters {
+    walks: usize,
+    html_reads: usize,
+    html_scans: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static VALIDATION_COUNTERS: std::cell::Cell<PublicValidationCounters> = const {
+        std::cell::Cell::new(PublicValidationCounters { walks: 0, html_reads: 0, html_scans: 0 })
+    };
+}
+
+#[cfg(test)]
+fn bump_validation_counter(f: impl FnOnce(&mut PublicValidationCounters)) {
+    VALIDATION_COUNTERS.with(|c| {
+        let mut v = c.get();
+        f(&mut v);
+        c.set(v);
+    });
+}
+
+/// Runs `check_page` (or `check_page_with_anchors` when `anchors` is `Some`) on the HTML files among `files` (paths relative to `base`) under `base`.
 /// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
-fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerender::HeaderValidator, exists: &dyn Fn(&str) -> bool) -> Pages {
+fn check_pages_inner<'a>(
+    base: &Path,
+    files: &'a [String],
+    validator: &hermet_syntax::prerender::HeaderValidator,
+    exists: &dyn Fn(&str) -> bool,
+    mut anchors: Option<&mut AnchorPages<'a>>,
+) -> Pages {
     let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
     for rel in files {
         if !supported_public_file(rel) {
@@ -923,6 +969,8 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
     }
     for rel in files {
         let Some(url) = served_url(rel) else { continue };
+        #[cfg(test)]
+        bump_validation_counter(|c| c.html_reads += 1);
         let text = match fs::read_to_string(base.join(rel)) {
             Ok(t) => t,
             Err(e) => {
@@ -934,12 +982,104 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
         // In that case, print only the message naming the removing rule (not also "no CSP is attached")
         let detached = validator.csp_detach_problem(&url);
         let page_rules = rules_by_url.get(&url).map(Vec::as_slice).unwrap_or(&[]);
-        let found: Vec<String> = check_page(&url, &text, page_rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
+        #[cfg(test)]
+        bump_validation_counter(|c| c.html_scans += 1);
+        // A file named .html alone is not the page of its folder, which served_url would give for it: exclude it from fragment anchors
+        let raw_problems = if let Some(anchor_pages) = anchors.as_deref_mut().filter(|_| rel.rsplit('/').next() != Some(".html")) {
+            let (found, page_anchors) = check_page_with_anchors(&url, &text, page_rules, exists);
+            anchor_pages.pages.insert(url.clone(), page_anchors);
+            anchor_pages.file_of.insert(url.clone(), rel.as_str());
+            found
+        } else {
+            check_page(&url, &text, page_rules, exists)
+        };
+        let found: Vec<String> = raw_problems.into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
         pages.problems.extend(detached.into_iter().chain(found).map(|m| Diagnostic::new("public.page", rel.as_str(), m)));
         pages.html += 1;
         pages.bytes += text.len();
     }
     pages
+}
+
+/// Runs `check_page` on the HTML files among `files` (paths relative to `base`) under `base`.
+/// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
+fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerender::HeaderValidator, exists: &dyn Fn(&str) -> bool) -> Pages {
+    check_pages_inner(base, files, validator, exists, None)
+}
+
+fn fragment_warnings_from_anchors(dir: &Path, files: &[String], anchor_pages: &AnchorPages<'_>) -> Vec<Diagnostic> {
+    if anchor_pages.pages.is_empty() {
+        return Vec::new();
+    }
+    let others: HashSet<&str> = files.iter().map(String::as_str).filter(|rel| !rel.ends_with(".html")).collect();
+    let redirects = fs::read_to_string(dir.join("_redirects")).unwrap_or_default();
+    hermet_syntax::fragments::missing_fragments(&anchor_pages.pages, &|rel| others.contains(rel), &redirects)
+        .into_iter()
+        .map(|link| Diagnostic::new("public.fragment", anchor_pages.file_of[link.pages[0].as_str()], link.message()).warning())
+        .collect()
+}
+
+fn collect_anchors_for_files<'a>(dir: &Path, files: &'a [String]) -> AnchorPages<'a> {
+    let mut anchor_pages = AnchorPages::default();
+    for rel in files {
+        // A file named .html alone is not the page of its folder, which served_url would give for it
+        let Some(url) = served_url(rel).filter(|_| rel.rsplit('/').next() != Some(".html")) else { continue };
+        #[cfg(test)]
+        bump_validation_counter(|c| c.html_reads += 1);
+        let Ok(html) = fs::read_to_string(dir.join(rel)) else { continue };
+        #[cfg(test)]
+        bump_validation_counter(|c| c.html_scans += 1);
+        anchor_pages.pages.insert(url.clone(), hermet_syntax::fragments::page_anchors(&url, &html));
+        anchor_pages.file_of.insert(url, rel.as_str());
+    }
+    anchor_pages
+}
+
+/// Checks the public directory (`dir`, usually `.hermet/public`) for both blocking errors ([`diagnose_public`])
+/// and broken fragment warnings ([`diagnose_fragments`]) in a single directory walk and single HTML scan per page.
+pub fn diagnose_public_with_fragments(dir: &Path) -> PublicDiagnostics {
+    let mut files = Vec::new();
+    #[cfg(test)]
+    bump_validation_counter(|c| c.walks += 1);
+    if let Err(e) = walk(dir, dir, &mut files) {
+        let code = if e.contains("symbolic link") { "public.symlink" } else { "public.unreadable" };
+        return PublicDiagnostics {
+            errors: vec![Diagnostic::new(code, "", e)],
+            warnings: Vec::new(),
+        };
+    }
+    let headers = match fs::read_to_string(dir.join("_headers")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            let anchor_pages = collect_anchors_for_files(dir, &files);
+            let warnings = fragment_warnings_from_anchors(dir, &files, &anchor_pages);
+            return PublicDiagnostics {
+                errors: vec![Diagnostic::new("public.unreadable", "_headers", format!("cannot read _headers: {e}"))],
+                warnings,
+            };
+        }
+    };
+    let mut errors: Vec<Diagnostic> = headers_problems(&headers).into_iter().map(|m| Diagnostic::new("public.headers", "_headers", m)).collect();
+    let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
+    let file_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let exists = |rel: &str| indexed_file_exists(rel, &file_set, None);
+    let mut anchor_pages = AnchorPages::default();
+    errors.extend(check_pages_inner(dir, &files, &validator, &exists, Some(&mut anchor_pages)).problems);
+    // Whether each SVG gets the required restrictions (the SVG CSP and nosniff) (`public.svg`)
+    for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
+        if let Some(why) = validator.svg_problem(&format!("/{rel}")) {
+            errors.push(Diagnostic::new("public.svg", rel.as_str(), why));
+        }
+    }
+    // The same for each XML file (the XML CSP and nosniff) (`public.xml`)
+    for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+        if let Some(why) = validator.xml_problem(&format!("/{rel}")) {
+            errors.push(Diagnostic::new("public.xml", rel.as_str(), why));
+        }
+    }
+    let warnings = fragment_warnings_from_anchors(dir, &files, &anchor_pages);
+    PublicDiagnostics { errors, warnings }
 }
 
 /// Checks the finished HTML and `_headers` in the public directory before deploy (`dir`, usually `.hermet/public`) and returns every problem. Empty means no problems.
@@ -1033,12 +1173,11 @@ pub fn check_public(args: &[String], name: &str) -> std::process::ExitCode {
         eprintln!("{name}: {} does not exist (run this in the site folder or pass the public directory)", dir.display());
         return std::process::ExitCode::from(2);
     }
-    let problems = diagnose_public(&dir);
+    let PublicDiagnostics { errors: problems, warnings } = diagnose_public_with_fragments(&dir);
     for d in &problems {
         let at = if d.file.is_empty() { dir.display().to_string() } else { dir.join(&d.file).display().to_string() };
         println!("error [{}] {at}: {}", d.code, d.message);
     }
-    let warnings = diagnose_fragments(&dir);
     for d in &warnings {
         println!("warning [{}] {}: {}", d.code, dir.join(&d.file).display(), d.message);
     }
@@ -3217,6 +3356,185 @@ https://one.example/detached/*
         eprintln!(
             "[indexed_lookup]      pages={pages} refs={refs_per_page} disk={disk_ms:7.2} ms  mem={mem_ms:7.2} ms  speedup={speedup:5.2}x"
         );
+    }
+
+    #[test]
+    fn diagnose_public_with_fragments_matches_separate_passes_across_edge_cases() {
+        let assert_parity = |label: &str, dir: &Path| -> PublicDiagnostics {
+            let expected = PublicDiagnostics {
+                errors: diagnose_public(dir),
+                warnings: diagnose_fragments(dir),
+            };
+            let actual = diagnose_public_with_fragments(dir);
+            assert_eq!(actual, expected, "{label}: combined diagnostics diverged from separate passes");
+            actual
+        };
+
+        // 1. Rich fixture combining valid pages, missing CSP, detached CSP, unreadable HTML,
+        //    .html dotfile, <template> + shadowrootmode, <base href>, _redirects, missing fragments,
+        //    SVG/XML/unsupported types.
+        let dir = tmp("public-fused-parity");
+        write(&dir.join("assets/app.js"), "console.log(1);");
+        write(&dir.join("notes.unknown"), "unsupported");
+        write(&dir.join("icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        write(&dir.join("feed.xml"), "<feed/>");
+        write(
+            &dir.join("ok/index.html"),
+            "<!doctype html><title>ok</title><script type=\"module\" src=\"/assets/app.js\"></script>\
+             <h2 id=\"sec\">S</h2><a href=\"#sec\">ok</a><a href=\"/ok/#gone\">broken</a><a href=\"/old/#gone\">redir</a>",
+        );
+        write(
+            &dir.join("missing-csp/index.html"),
+            "<!doctype html><p id=\"m\"></p><a href=\"#missing-on-no-csp\">broken</a><img src=\"/nope.png\">",
+        );
+        write(
+            &dir.join("detached/index.html"),
+            "<!doctype html><a href=\"/ok/#sec\">ok</a><a href=\"/ok/#detached-gone\">broken</a>",
+        );
+        write(
+            &dir.join("templates/index.html"),
+            "<!doctype html><p id=\"doc-id\"></p>\
+             <template><p id=\"tpl-id\"></p><a href=\"#ignored\">i</a></template>\
+             <a href=\"#tpl-id\">misses tpl</a>\
+             <x-card><template shadowrootmode=\"open\"><p id=\"shadow-id\"></p><a href=\"#shadow-id\">misses shadow</a><a href=\"#doc-id\">hits doc</a></template></x-card>",
+        );
+        write(
+            &dir.join("base/index.html"),
+            "<!doctype html><base href=\"/sub/\"><p id=\"b\"></p><a href=\"#gone\">suppressed by base</a>",
+        );
+        write(&dir.join("old/index.html"), "<!doctype html><p>old</p>");
+        // Dotfile named `.html` alone: checked by check_pages, excluded from fragment anchors
+        write(&dir.join("ok/.html"), "<p id=\"gone\"></p>");
+        // Unreadable (invalid UTF-8) HTML file
+        fs::create_dir_all(dir.join("bad-utf8")).unwrap();
+        fs::write(dir.join("bad-utf8/index.html"), [0xff, 0xfe]).unwrap();
+        write(&dir.join("_redirects"), "/old/ /ok/ 301\n");
+        write(
+            &dir.join("_headers"),
+            "\
+/ok/
+  Content-Security-Policy: default-src 'none'
+/detached/
+  Content-Security-Policy: default-src 'none'
+https://one.example/detached/*
+  ! Content-Security-Policy
+/templates/
+  Content-Security-Policy: default-src 'none'
+/base/
+  Content-Security-Policy: default-src 'none'
+/old/
+  Content-Security-Policy: default-src 'none'
+",
+        );
+
+        let report = assert_parity("mixed-fixture", &dir);
+        assert!(report.errors.iter().any(|d| d.code == "public.type" && d.file == "notes.unknown"));
+        assert!(report.errors.iter().any(|d| d.code == "public.svg" && d.file == "icon.svg"));
+        assert!(report.errors.iter().any(|d| d.code == "public.xml" && d.file == "feed.xml"));
+        assert!(report.errors.iter().any(|d| d.code == "public.unreadable" && d.file == "bad-utf8/index.html"));
+        assert!(report.errors.iter().any(|d| d.code == "public.page" && d.file == "missing-csp/index.html" && d.message.contains("no content-security-policy")));
+        assert!(!report.errors.iter().any(|d| d.file == "missing-csp/index.html" && d.message.contains("/nope.png")));
+        assert!(report.errors.iter().any(|d| d.code == "public.page" && d.file == "detached/index.html" && d.message.contains("removes content-security-policy")));
+        assert!(report.warnings.iter().all(|d| d.code == "public.fragment" && d.severity == crate::Severity::Warning));
+        assert!(report.warnings.iter().any(|d| d.file == "ok/index.html" && d.message.contains("/ok/#gone")));
+        assert!(report.warnings.iter().any(|d| d.file == "missing-csp/index.html" && d.message.contains("#missing-on-no-csp")));
+        assert!(report.warnings.iter().any(|d| d.file == "detached/index.html" && d.message.contains("/ok/#detached-gone")));
+        assert!(report.warnings.iter().any(|d| d.file == "templates/index.html" && d.message.contains("#tpl-id")));
+        assert!(report.warnings.iter().any(|d| d.file == "templates/index.html" && d.message.contains("#shadow-id")));
+        assert!(!report.warnings.iter().any(|d| d.file == "base/index.html"));
+        assert!(!report.warnings.iter().any(|d| d.message.contains("/old/#gone")));
+
+        // 2. Unreadable `_headers`: error for `_headers` AND fragment warnings still reported
+        let bad_headers_dir = tmp("public-fused-bad-headers");
+        write(&bad_headers_dir.join("a/index.html"), "<h1 id=\"ok\">A</h1><a href=\"#broken\">b</a>");
+        fs::write(bad_headers_dir.join("_headers"), [0xff, 0xfe]).unwrap();
+        let bad_headers_report = assert_parity("unreadable-headers", &bad_headers_dir);
+        assert_eq!(bad_headers_report.errors.len(), 1);
+        assert_eq!(bad_headers_report.errors[0].code, "public.unreadable");
+        assert_eq!(bad_headers_report.errors[0].file, "_headers");
+        assert_eq!(bad_headers_report.warnings.len(), 1);
+        assert_eq!(bad_headers_report.warnings[0].code, "public.fragment");
+
+        // 3. Symlink (walk failure): single walk error and empty warning list
+        #[cfg(unix)]
+        {
+            let link_dir = tmp("public-fused-symlink");
+            std::os::unix::fs::symlink(dir.join("assets/app.js"), link_dir.join("link.js")).unwrap();
+            let link_report = assert_parity("symlink", &link_dir);
+            assert_eq!(link_report.errors.len(), 1);
+            assert_eq!(link_report.errors[0].code, "public.symlink");
+            assert!(link_report.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn diagnose_public_with_fragments_walks_reads_and_scans_once() {
+        let (dir, _, _) = build_public_fixture("single-pass-regression", 12, 3, false);
+
+        VALIDATION_COUNTERS.with(|c| c.set(PublicValidationCounters::default()));
+        let report = diagnose_public_with_fragments(&dir);
+        let counts = VALIDATION_COUNTERS.with(|c| c.get());
+        assert!(report.errors.is_empty(), "unexpected errors: {:?}", report.errors);
+        assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+        assert_eq!(
+            counts,
+            PublicValidationCounters { walks: 1, html_reads: 12, html_scans: 12 },
+            "combined validation must walk once, read each HTML file once, and scan each HTML document once"
+        );
+
+        // Even when `_headers` is unreadable, walk/read/scan happen at most once per page
+        fs::write(dir.join("_headers"), [0xff, 0xfe]).unwrap();
+        VALIDATION_COUNTERS.with(|c| c.set(PublicValidationCounters::default()));
+        let report = diagnose_public_with_fragments(&dir);
+        let counts = VALIDATION_COUNTERS.with(|c| c.get());
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].code, "public.unreadable");
+        assert_eq!(
+            counts,
+            PublicValidationCounters { walks: 1, html_reads: 12, html_scans: 12 },
+            "unreadable _headers fallback must still walk once and read/scan each HTML file once"
+        );
+    }
+
+    /// Reproducible release benchmark comparing sequential `diagnose_public` + `diagnose_fragments`
+    /// vs single-pass `diagnose_public_with_fragments` at 200, 350, and 500 pages.
+    /// Run: `cargo test --release -p hermet-build diagnose_public_with_fragments_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn diagnose_public_with_fragments_bench() {
+        for (pages, folders) in [(200, 10), (350, 18), (500, 25)] {
+            let (dir, _, _) = build_public_fixture(&format!("public-fused-bench-{pages}"), pages, folders, true);
+
+            // Warm up OS page cache
+            let _ = diagnose_public_with_fragments(&dir);
+
+            let iters = 5usize;
+            let mut seq_total = Duration::ZERO;
+            let mut fused_total = Duration::ZERO;
+            let mut expected = PublicDiagnostics::default();
+            let mut actual = PublicDiagnostics::default();
+
+            for _ in 0..iters {
+                let t_seq = Instant::now();
+                expected = PublicDiagnostics {
+                    errors: diagnose_public(&dir),
+                    warnings: diagnose_fragments(&dir),
+                };
+                seq_total += t_seq.elapsed();
+
+                let t_fused = Instant::now();
+                actual = diagnose_public_with_fragments(&dir);
+                fused_total += t_fused.elapsed();
+            }
+
+            assert_eq!(actual, expected);
+            let seq_ms = (seq_total.as_secs_f64() * 1000.0) / iters as f64;
+            let fused_ms = (fused_total.as_secs_f64() * 1000.0) / iters as f64;
+            let speedup = seq_ms / fused_ms.max(0.001);
+            eprintln!(
+                "[diagnose_public_all] pages={pages:3} folders={folders:2} seq={seq_ms:7.2} ms  fused={fused_ms:7.2} ms  speedup={speedup:5.2}x"
+            );
+        }
     }
 }
 

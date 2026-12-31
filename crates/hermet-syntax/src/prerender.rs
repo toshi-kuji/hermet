@@ -1525,6 +1525,99 @@ pub fn headers_problems(text: &str) -> Vec<String> {
     out
 }
 
+type Allowed = Option<Vec<String>>;
+type PageCheckResponses = Vec<Vec<(Allowed, Allowed)>>;
+
+/// Prepares CSP allowlists for [`check_page`] / [`check_page_with_anchors`], or returns the missing-CSP error message.
+fn prepare_page_check(url: &str, rules: &[Rule]) -> Result<PageCheckResponses, String> {
+    let served: Vec<&Rule> = rules.iter().filter(|(u, _)| u == url).collect();
+    let policies: Vec<Vec<String>> = served.iter().map(|(_, h)| h.iter().filter(|(k, _)| k == "content-security-policy").flat_map(|(_, v)| v.split(',').map(|p| p.trim().to_string())).filter(|p| !p.is_empty()).collect()).collect();
+    if served.is_empty() || policies.iter().any(|p| p.is_empty()) {
+        return Err(format!("{url}: no content-security-policy is applied to this URL by _headers (there is no rule for it, or another rule removes it)"));
+    }
+    // For each policy, the directive that actually applies to the element (for `<script>`, the first of script-src-elem → script-src → default-src; for `<style>`,
+    // style-src-elem → style-src → default-src). A policy with none of them does not restrict that element (e.g. only frame-ancestors)
+    let directive = |csp: &str, names: [&str; 3]| -> Option<Vec<String>> {
+        let ds: Vec<Vec<&str>> = csp.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>()).collect();
+        names.iter().find_map(|name| ds.iter().find(|d| d.first().is_some_and(|n| n.eq_ignore_ascii_case(name)))).map(|d| d[1..].iter().map(|s| s.to_string()).collect())
+    };
+    // For each response (host case), per policy (allowlist applying to <script>, allowlist applying to <style>). None means the element is not restricted.
+    // Responses are checked separately (policies from different hosts' responses are not mixed. 2026-11-23. Review of 2b775c4)
+    Ok(policies
+        .iter()
+        .map(|ps| ps.iter().map(|p| (directive(p, ["script-src-elem", "script-src", "default-src"]), directive(p, ["style-src-elem", "style-src", "default-src"]))).collect())
+        .collect())
+}
+
+/// Checks one start tag for [`check_page`] / [`check_page_with_anchors`].
+fn check_page_element(
+    url: &str,
+    el: &ScannedElement<'_>,
+    responses: &[Vec<(Allowed, Allowed)>],
+    exists: &dyn Fn(&str) -> bool,
+    out: &mut Vec<String>,
+) {
+    let tag = if el.name.eq_ignore_ascii_case("script") {
+        "script"
+    } else if el.name.eq_ignore_ascii_case("style") {
+        "style"
+    } else if el.name.eq_ignore_ascii_case("img") {
+        "img"
+    } else if el.name.eq_ignore_ascii_case("source") {
+        "source"
+    } else if el.name.eq_ignore_ascii_case("link") {
+        "link"
+    } else {
+        return;
+    };
+    let src = if matches!(tag, "script" | "img" | "source") { el.attr("src") } else { None };
+    let inline = match tag {
+        "script" if src.is_none() && executable_script(el.attr("type").as_deref()) => Some(("script-src", true)),
+        "style" => Some(("style-src", false)),
+        _ => None,
+    };
+    if let (Some((dir, script)), Some(content)) = (inline, el.content) {
+        let hash = format!("'sha256-{}'", crate::base64(&crate::sha256(content.as_bytes())));
+        // For every response: at least one policy restricts it, and every such policy allows the hash
+        // (inline content that no policy restricts is also rejected. Hermet's CSP allows by hash)
+        let refused = responses.iter().any(|lists| {
+            let applied: Vec<&Vec<String>> = lists.iter().filter_map(|(scripts, styles)| if script { scripts.as_ref() } else { styles.as_ref() }).collect();
+            applied.is_empty() || applied.iter().any(|allowed| !allowed.contains(&hash))
+        });
+        if refused {
+            let head: String = content.chars().take(40).collect();
+            out.push(format!("{url}: the content of <{tag}> is not covered by a hash in the CSP {dir} ({head:?}…)"));
+        }
+    }
+    let mut check = |name: &str, value: &str| {
+        if let Some(rel) = resolve(url, value) {
+            if !servable(&rel, exists) {
+                out.push(format!("{url}: <{tag} {name}=\"{value}\"> refers to a file that does not exist (/{rel})"));
+            }
+        }
+    };
+    match tag {
+        "script" | "img" | "source" => {
+            if let Some(value) = src.as_deref() {
+                check("src", value);
+            }
+        }
+        "link" => {
+            if let Some(value) = el.attr("href") {
+                check("href", &value);
+            }
+        }
+        _ => {}
+    }
+    if matches!(tag, "img" | "source") {
+        if let Some(list) = el.attr("srcset") {
+            for candidate in srcset_urls(&list) {
+                check("srcset", candidate);
+            }
+        }
+    }
+}
+
 /// Checks the final HTML actually served. `url` is the URL that returns this page, `rules` are the headers actually attached to this URL ([`served_rules`];
 /// if the same URL appears more than once, every one is checked). With multiple CSPs (joined with `, `), every policy is checked.
 /// `exists` tells whether a file exists at a relative path in the public directory (`guide/a/index.html` etc.).
@@ -1536,87 +1629,45 @@ pub fn headers_problems(text: &str) -> Vec<String> {
 /// Handles the HTML forms listed here, such as tag and attribute name case and quoting (names are case-insensitive, quotes are `"`, `'`, or none, comments are not read,
 /// the content of `<script>`, `<style>`, `<textarea>`, `<title>` is not read as tags, character references in attribute values are decoded, the first of duplicate attributes wins).
 pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut out = Vec::new();
-    let served: Vec<&Rule> = rules.iter().filter(|(u, _)| u == url).collect();
-    let policies: Vec<Vec<String>> = served.iter().map(|(_, h)| h.iter().filter(|(k, _)| k == "content-security-policy").flat_map(|(_, v)| v.split(',').map(|p| p.trim().to_string())).filter(|p| !p.is_empty()).collect()).collect();
-    if served.is_empty() || policies.iter().any(|p| p.is_empty()) {
-        out.push(format!("{url}: no content-security-policy is applied to this URL by _headers (there is no rule for it, or another rule removes it)"));
-        return out;
-    }
-    // For each policy, the directive that actually applies to the element (for `<script>`, the first of script-src-elem → script-src → default-src; for `<style>`,
-    // style-src-elem → style-src → default-src). A policy with none of them does not restrict that element (e.g. only frame-ancestors)
-    let directive = |csp: &str, names: [&str; 3]| -> Option<Vec<String>> {
-        let ds: Vec<Vec<&str>> = csp.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>()).collect();
-        names.iter().find_map(|name| ds.iter().find(|d| d.first().is_some_and(|n| n.eq_ignore_ascii_case(name)))).map(|d| d[1..].iter().map(|s| s.to_string()).collect())
+    let responses = match prepare_page_check(url, rules) {
+        Ok(responses) => responses,
+        Err(msg) => return vec![msg],
     };
-    // For each response (host case), per policy (allowlist applying to <script>, allowlist applying to <style>). None means the element is not restricted.
-    // Responses are checked separately (policies from different hosts' responses are not mixed. 2026-11-23. Review of 2b775c4)
-    type Allowed = Option<Vec<String>>;
-    let responses: Vec<Vec<(Allowed, Allowed)>> = policies
-        .iter()
-        .map(|ps| ps.iter().map(|p| (directive(p, ["script-src-elem", "script-src", "default-src"]), directive(p, ["style-src-elem", "style-src", "default-src"]))).collect())
-        .collect();
+    let mut out = Vec::new();
     let _ = scan_filtered(html, &["script", "style", "img", "source", "link"], |el| {
-        let tag = if el.name.eq_ignore_ascii_case("script") {
-            "script"
-        } else if el.name.eq_ignore_ascii_case("style") {
-            "style"
-        } else if el.name.eq_ignore_ascii_case("img") {
-            "img"
-        } else if el.name.eq_ignore_ascii_case("source") {
-            "source"
-        } else {
-            "link"
-        };
-        let src = if matches!(tag, "script" | "img" | "source") { el.attr("src") } else { None };
-        let inline = match tag {
-            "script" if src.is_none() && executable_script(el.attr("type").as_deref()) => Some(("script-src", true)),
-            "style" => Some(("style-src", false)),
-            _ => None,
-        };
-        if let (Some((dir, script)), Some(content)) = (inline, el.content) {
-            let hash = format!("'sha256-{}'", crate::base64(&crate::sha256(content.as_bytes())));
-            // For every response: at least one policy restricts it, and every such policy allows the hash
-            // (inline content that no policy restricts is also rejected. Hermet's CSP allows by hash)
-            let refused = responses.iter().any(|lists| {
-                let applied: Vec<&Vec<String>> = lists.iter().filter_map(|(scripts, styles)| if script { scripts.as_ref() } else { styles.as_ref() }).collect();
-                applied.is_empty() || applied.iter().any(|allowed| !allowed.contains(&hash))
-            });
-            if refused {
-                let head: String = content.chars().take(40).collect();
-                out.push(format!("{url}: the content of <{tag}> is not covered by a hash in the CSP {dir} ({head:?}…)"));
-            }
-        }
-        let mut check = |name: &str, value: &str| {
-            if let Some(rel) = resolve(url, value) {
-                if !servable(&rel, exists) {
-                    out.push(format!("{url}: <{tag} {name}=\"{value}\"> refers to a file that does not exist (/{rel})"));
-                }
-            }
-        };
-        match tag {
-            "script" | "img" | "source" => {
-                if let Some(value) = src.as_deref() {
-                    check("src", value);
-                }
-            }
-            "link" => {
-                if let Some(value) = el.attr("href") {
-                    check("href", &value);
-                }
-            }
-            _ => {}
-        }
-        if matches!(tag, "img" | "source") {
-            if let Some(list) = el.attr("srcset") {
-                for candidate in srcset_urls(&list) {
-                    check("srcset", candidate);
-                }
-            }
-        }
+        check_page_element(url, &el, &responses, exists, &mut out);
         ControlFlow::<()>::Continue(())
     });
     out
+}
+
+/// Runs [`check_page`] and [`crate::fragments::page_anchors`] in a single [`scan_tags`] pass over `html`.
+///
+/// When `rules` has no active CSP for `url`, per-tag [`check_page`] checks are skipped (matching [`check_page`]),
+/// while fragment anchors are still collected.
+pub fn check_page_with_anchors(
+    url: &str,
+    html: &str,
+    rules: &[Rule],
+    exists: &dyn Fn(&str) -> bool,
+) -> (Vec<String>, crate::fragments::PageAnchors) {
+    let mut out = Vec::new();
+    let responses = match prepare_page_check(url, rules) {
+        Ok(responses) => Some(responses),
+        Err(msg) => {
+            out.push(msg);
+            None
+        }
+    };
+    let mut anchors = crate::fragments::AnchorCollector::default();
+    let _ = scan_tags(html, None, |tag| {
+        if let (Some(responses), Tag::Start(el)) = (&responses, &tag) {
+            check_page_element(url, el, responses, exists, &mut out);
+        }
+        anchors.visit(url, &tag);
+        ControlFlow::<()>::Continue(())
+    });
+    (out, anchors.finish())
 }
 
 /// Read candidate URLs without interpreting density or width descriptors. A comma may
@@ -1873,12 +1924,19 @@ fn scan_core<'a, B>(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCAN_TAGS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The start tags of `html` (with `filter`, those of the names in it) and every end tag, in the order they are written.
 pub(crate) fn scan_tags<'a, B>(
     html: &'a str,
     filter: Option<&[&str]>,
     mut visit: impl FnMut(Tag<'a>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
+    #[cfg(test)]
+    SCAN_TAGS_CALLS.with(|c| c.set(c.get() + 1));
     let b = html.as_bytes();
     let mut i = 0;
     while let Some(off) = html[i..].find('<') {
@@ -3577,5 +3635,50 @@ https://two.example/docs/v:ver/:file.html
         });
         assert_eq!(visited, 2);
         assert_eq!(result, ControlFlow::Break("/p".to_string()));
+    }
+
+    #[test]
+    fn check_page_with_anchors_matches_separate_passes_and_scans_once() {
+        let style = "body{color:red}";
+        let style_hash = format!("'sha256-{}'", crate::base64(&crate::sha256(style.as_bytes())));
+        let headers = format!(
+            "/a/\n  Content-Security-Policy: default-src 'none'; style-src {style_hash}\n"
+        );
+        let rules_with_csp = served_rules(&headers, &["/a/".to_string()]);
+        let rules_no_csp: Vec<Rule> = Vec::new();
+        let exists = |rel: &str| matches!(rel, "assets/app.js" | "img/ok.png");
+
+        let cases = [
+            // Valid page with style hash, script src, img src/srcset, ids, name, and links
+            format!(
+                "<!doctype html><style>{style}</style><script type=\"module\" src=\"/assets/app.js\"></script>\
+                 <img src=\"/img/ok.png\" srcset=\"/img/ok.png 1x\"><h1 id=\"top-h\">T</h1><a name=\"old\" href=\"#top-h\">ok</a><a href=\"/b/#gone\">b</a>"
+            ),
+            // Violations: unhashed inline script, missing asset, missing srcset candidate, plus <template> and shadowrootmode
+            "<script>alert(1)</script><img src=\"/missing.png\" srcset=\"/nope.png 2x\"><link href=\"/missing.css\">\
+             <a href=\"#in-tpl\">1</a><template id=\"tpl\"><p id=\"in-tpl\"></p><a href=\"#ignored\">x</a></template>\
+             <x-w><template shadowrootmode=\"open\"><p id=\"shadow-id\"></p><a href=\"#shadow-id\">s</a><a href=\"#doc-id\">d</a></template></x-w>\
+             <p id=\"doc-id\"></p>".to_string(),
+            // <base href> clears collected links while preserving ids and check_page behavior
+            "<base href=\"/sub/\"><h2 id=\"keep\">K</h2><a href=\"#gone\">g</a><img src=\"/missing.png\">".to_string(),
+            // Comments, raw text, character references
+            "<!-- <a href=\"#c\"> --><script type=\"application/json\">{\"a\":\"<a href=#x>\"}</script>\
+             <p id=\"a&amp;b\"></p><p id=\"caf&eacute;\"></p><area href=\"/b/#c-%E7%AF%80\">".to_string(),
+        ];
+
+        for (idx, html) in cases.iter().enumerate() {
+            for (label, rules) in [("with_csp", rules_with_csp.as_slice()), ("no_csp", rules_no_csp.as_slice())] {
+                let expected_problems = check_page("/a/", html, rules, &exists);
+                let expected_anchors = crate::fragments::page_anchors("/a/", html);
+
+                SCAN_TAGS_CALLS.with(|c| c.set(0));
+                let (actual_problems, actual_anchors) = check_page_with_anchors("/a/", html, rules, &exists);
+                let calls = SCAN_TAGS_CALLS.with(|c| c.get());
+
+                assert_eq!(actual_problems, expected_problems, "case {idx} ({label}) problems mismatch");
+                assert_eq!(actual_anchors, expected_anchors, "case {idx} ({label}) anchors mismatch");
+                assert_eq!(calls, 1, "case {idx} ({label}) must scan_tags exactly once, got {calls}");
+            }
+        }
     }
 }
