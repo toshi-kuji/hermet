@@ -12,7 +12,7 @@ counts approximately per location. To check the exact local counters after `herm
 local database (this resets the sample's local default storage).
 
 ```sh
-sh ../../scripts/with-hermet-dev.sh 8788 /products default python3 ../../scripts/check-sample-limits.py
+sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-sample-limits.mjs
 ```
 
 ## Running it

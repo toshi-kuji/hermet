@@ -10,7 +10,7 @@ CREATE TABLE jobs (
   text TEXT NOT NULL,
   PRIMARY KEY (customer, idempotency_key)
 );
--- Two customers to try it with. Their keys are in tests/local.py: a site makes a key of 32 random bytes, shows it to the
+-- Two customers to try it with. Their keys are in tests/local.mjs: a site makes a key of 32 random bytes, shows it to the
 -- customer once and stores its hash
 INSERT INTO api_keys (hash, customer) VALUES
   ('e1f3f2df0c0a1ba17140100938063d5bb7ba233e1e1139fde1518e0ffa469728', 'ann'),

@@ -363,7 +363,7 @@ mod tests {
         }
     }
 
-    // The statements against SQLite are run by the sample's test on hermet dev (examples/login/tests/local.py); here,
+    // The statements against SQLite are run by the sample's test on hermet dev (examples/login/tests/local.mjs); here,
     // that each names the two tables as the migration makes them
     #[test]
     fn the_statements_name_the_tables_of_the_migration() {

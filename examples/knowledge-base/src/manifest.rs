@@ -96,11 +96,11 @@ fn posting(app: App) -> App {
 
 /// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.
 /// - A page whose load requires a name its route does not have, so it always answers 500 (`RouteParams::require`;
-///   tests/reading.py with KB_CHECKS=1)
+///   tests/reading.mjs with KB_CHECKS=1)
 /// - A POST API and a GET API for the editor alone (`only_for(…)`), a POST API for any logged-in user (`logged_in(…)`), and
-///   the count of their handlers' calls (tests/only-for.py)
+///   the count of their handlers' calls (tests/only-for.mjs)
 /// - GET APIs whose path says who gets the answer (`logged_in(…)`, `only_for(…)`), with a text and a file; and
-///   what a handler that returns `None` answers, for JSON, a text and a file (tests/only-for.py)
+///   what a handler that returns `None` answers, for JSON, a text and a file (tests/only-for.mjs)
 /// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page
 #[cfg(feature = "local-checks")]
 fn local_checks(app: App) -> App {

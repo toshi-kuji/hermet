@@ -55,10 +55,10 @@ a form could answer only with a redirect.)
 ```sh
 cargo test --locked -p hermet-min-form   # the checks: blank and missing fields, over the limits, at the limits, valid input
 hermet build                             # the Worker
-sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py   # the 422 answer and the files of public/, with curl (17 checks), on hermet dev
+sh ../../scripts/with-hermet-dev.sh 8791 / default node tests/refused.mjs   # the 422 answer and the files of public/ (17 checks), on hermet dev
 ```
 
-`tests/refused.py`: a name of spaces is answered 422 with the contact page (the same `<head>` as its GET, `private,
+`tests/refused.mjs`: a name of spaces is answered 422 with the contact page (the same `<head>` as its GET, `private,
 no-store`, the CSP), the note, the reason, the field marked, the message kept; markup and quotes typed into either field
 come back as text; 2,001 characters come back whole with the reason; an accepted input is a 303; another site gets 403
 before the input is looked at; the files of `public/` are served under their own names with `nosniff` and no long cache

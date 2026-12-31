@@ -2976,7 +2976,7 @@ pub async fn add_json(ctx: context::LoggedInApiPost, body: ApiBody) -> Result<Js
   - The form is in the HTML as rendered, so it is there **without JS**: forms already worked without JS on the way in (PRG), and this is the same on the way back. The document's Server Islands (a header that shows who is logged in) run and arrive as on any page: they still need JS, so with JS off the header of a 422 page is the guest's.
   - **This is the only place the Gate renders a page**, and it is closed by the types: only the `Err` side of a form's handler reaches it, the status is always 422, and nothing of it is a route of the manifest (no GET, nothing cached). Saving something and then returning it would let a reload save twice: return it only for an input that changed nothing. Hermet cannot check that; the 303 on success is still the rule.
   - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it adds nothing and answers the usual 303, without purging (`examples/shop/src/api/cart.rs` says why).
-  - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.py` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
+  - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.mjs` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
   - `examples/min-form` (no login) and the knowledge base's posting form (in the layout, with the header Island) use it. The knowledge base first kept a refused input in a table and showed it on a second page through a Server Island, because a form could answer only 303: 184 lines of the sample went away with this.
 - **A form's input as a type: `#[derive(hermet::FormInput)]`.** The fields of a form are declared as a struct, with the rules on them. `form.read::<T>()` reads the body into it and checks the rules; the handler gets the checked input, or the values as sent with the reason of each field, ready for the page's template.
 
@@ -4181,7 +4181,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Product list and product pages from the `products` table of the shop's D1, cached | `src/catalog.rs`, `src/pages/product_list.rs`, `src/pages/product.rs`, `src/manifest.rs` | `tests/shop.cjs`, `tests/pages.cjs` | Local |
 | Server Islands (header, cart count, recommendations, recently viewed), each once per page | `src/components/{header,cart,recommend,recent}.rs`, `islands { … }` in `src/components/mod.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
 | The shop keeps the last six distinct products each shopper viewed and shows up to five other products, newest first. | `src/components/recent.rs`, `db/migrations/DB/0006_recent_views.sql` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1) |
-| Login attempts per IP, including signed-in shoppers | `src/lib.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
+| Login attempts per IP, including signed-in shoppers | `src/lib.rs`, `cloudflare.rs` | [`check-sample-limits.mjs`](scripts/check-sample-limits.mjs) | CI, manual and PR (`hermet dev`) |
 | Direct and context page loads in the local test Worker | `src/pages/direct_check.rs` | `tests/direct.cjs` | CI and local (`--mode local-checks`) |
 | A slow Island shows "Could not load." and the rest of the page arrives | `src/pages/island_timeout.rs` | `tests/island-timeout.cjs` | Local (`--mode local-checks`) |
 | Client Islands (quantity counter and contents, both in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
@@ -4200,7 +4200,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 |---|---|---|---|
 | Statute pages from the statute tables of the site's D1, cached with a TTL and tags | `src/laws.rs`, `src/pages/{law_list,law_index,article}.rs`, `src/manifest.rs` | `tests/law.cjs`, `tests/law-big.cjs` (the Civil Code) | Local |
 | Server Islands (header, favorite, my favorites), each once per page, for a guest and a reader | `src/components/{header,favorite,my_favorites}.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
-| Separate limits for login attempts per IP and changes to favorites per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
+| Separate limits for login attempts per IP and changes to favorites per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.mjs`](scripts/check-sample-limits.mjs) | CI, manual and PR (`hermet dev`) |
 | Favorites: a form, and a read-only GET API (`Api::get`) | `src/api/favorites.rs` | `tests/law.cjs`, `tests/api-get.cjs` | Local |
 | Per-user files with Range (`Api::get(only_for(…), …)`) | `src/api/audio.rs` | `tests/audio.cjs`; `tests/audio-playback.cjs` (plays through real HTTPS) | Local; production, by hand |
 | The same file for everyone from a shared R2 location (`Api::get(shared(…), …)`) | `src/api/audio.rs`, `shared_r2` in `src/manifest.rs` | `tests/audio-shared.cjs` | Local |
@@ -4227,7 +4227,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | Two pages registered with `Page::at(path, load)`, cached until the next deploy | `src/manifest.rs`, `src/pages/` | `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-min-form.yml`) |
 | The form's checks (blank, too long, at the limits) match the HTML's `maxlength` | `src/contact.rs`, `src/components/contact_form.html` | `cargo test -p hermet-min-form` (4 tests) | CI, manual and PR; deploy workflow |
-| `Form::at`: 303 to `/thanks`, 403 for a POST from another site; the input is a type with rules (`#[derive(hermet::FormInput)]`); an input that is not accepted answers 422 with the contact page, the text and the reason under each field (`Reject::Invalid`, `FormState`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.py` (curl); Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
+| `Form::at`: 303 to `/thanks`, 403 for a POST from another site; the input is a type with rules (`#[derive(hermet::FormInput)]`); an input that is not accepted answers 422 with the contact page, the text and the reason under each field (`Reject::Invalid`, `FormState`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.mjs`; Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
 | The review step (a Client Island), "Send" going through once, and Back from the back-forward cache (input kept, Review needed again) | `src/components/contact_form.html` | Playwright (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
 
 #### `examples/contact`: a contact form that notifies the owner by email
@@ -4238,9 +4238,9 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | The email binding, restricted to the owner's address and the site's sender, and the D1 of the count | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
 | The checks of the input, the email's text (the visitor's text in the body only), the migration that makes the table of the exact limit | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (6 tests) | CI, manual and PR |
-| `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which keeps each email as a file) |
-| `Deps::limit_exact`: 20 emails in each hour of the clock, counted in D1, then 429 with `Retry-After` and no email | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | CI, manual and PR |
-| The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which counts exactly) |
+| `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`, which keeps each email as a file) |
+| `Deps::limit_exact`: 20 emails in each hour of the clock, counted in D1, then 429 with `Retry-After` and no email | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.mjs` | CI, manual and PR |
+| The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`, which counts exactly) |
 
 #### `examples/queue`: background jobs with Cloudflare Queues
 
@@ -4284,9 +4284,9 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| `ProgramApi`: who is let in (`Callers::checked`, `bearer` with `.or`, `anyone`), 403 for a browser, 405, 413 and 415, a limit per token | `src/manifest.rs`, `src/jobs.rs`, `src/status.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
-| 202 without a body, errors as JSON, a request header, a body limit of 256 KiB | `src/jobs.rs` | `tests/local.py` | CI, manual and PR |
-| A small MCP server: headers compared with the body, errors with 400 or 404 and a JSON-RPC body | `src/mcp.rs` | `tests/local.py` | CI, manual and PR |
+| `ProgramApi`: who is let in (`Callers::checked`, `bearer` with `.or`, `anyone`), 403 for a browser, 405, 413 and 415, a limit per token | `src/manifest.rs`, `src/jobs.rs`, `src/status.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`) |
+| 202 without a body, errors as JSON, a request header, a body limit of 256 KiB | `src/jobs.rs` | `tests/local.mjs` | CI, manual and PR |
+| A small MCP server: headers compared with the body, errors with 400 or 404 and a JSON-RPC body | `src/mcp.rs` | `tests/local.mjs` | CI, manual and PR |
 
 #### `examples/upload`: a form with a file, stored in R2
 
@@ -4294,9 +4294,9 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| `Form::upload`: a file of up to 10 MiB reaches R2 as it was sent, and the site shows it | `src/manifest.rs`, `src/photos.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
-| What is refused leaves nothing in R2: no file, a file over the limit, a refused field, a field after the file, a body that breaks off, a row that D1 refuses after the file was stored | `src/photos.rs` | `tests/local.py` | CI, manual and PR |
-| Refused before the body is read: a POST from another site (403), another content type (415), past the brake (429) | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
+| `Form::upload`: a file of up to 10 MiB reaches R2 as it was sent, and the site shows it | `src/manifest.rs`, `src/photos.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`) |
+| What is refused leaves nothing in R2: no file, a file over the limit, a refused field, a field after the file, a body that breaks off, a row that D1 refuses after the file was stored | `src/photos.rs` | `tests/local.mjs` | CI, manual and PR |
+| Refused before the body is read: a POST from another site (403), another content type (415), past the brake (429) | `src/manifest.rs` | `tests/local.mjs` | CI, manual and PR |
 
 #### `examples/counter`: a Durable Object that counts
 
@@ -4306,9 +4306,9 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | The binding and the class with its storage | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
 | The paths the class answers | `src/counter.rs` | `cargo test -p hermet-counter` (1 test) | CI, manual and PR |
-| `Bindings::durable_object` from a form's handler: the form adds one and answers 303; 20 forms at once are all counted; a POST from another site (403) adds none | `src/counter.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which runs the class in workerd) |
-| `Bindings::durable_object` from a Server Island: the shared page's HTML holds no number, and the island reads it for each request | `src/pages/home.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
-| The object's storage is kept between two runs of `hermet dev`, and `--fresh` empties it | `crates/hermet-cli/src/dev.rs` | `tests/kept.py` | CI, manual and PR |
+| `Bindings::durable_object` from a form's handler: the form adds one and answers 303; 20 forms at once are all counted; a POST from another site (403) adds none | `src/counter.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`, which runs the class in workerd) |
+| `Bindings::durable_object` from a Server Island: the shared page's HTML holds no number, and the island reads it for each request | `src/pages/home.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`) |
+| The object's storage is kept between two runs of `hermet dev`, and `--fresh` empties it | `crates/hermet-cli/src/dev.rs` | `tests/kept.mjs` | CI, manual and PR |
 | `hermet deploy` for this sample: the binding and the classes in the Worker upload; the lines for a class created, renamed and deleted, and for an entry that can be taken out, printed right after the upload (also when the next step, the cron triggers, fails); a class at Cloudflare that the file does not name stops the deploy with what to write; a declared class the built Worker does not export stops it before anything is sent | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, manual and PR (a mock of the API) |
 
 #### `examples/rooms`: rooms on a WebSocket route
@@ -4349,11 +4349,11 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | The email binding that may send to any address, from the site's sender only; the key of the codes is not in the configuration | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
 | The email's text; the migrations make the tables Hermet needs (`LOGIN_TABLES_SQL`, `LIMITS_TABLE_SQL`) | `src/members.rs`, `db/migrations/DB/` | `HERMET_MODE=local cargo test -p hermet-login` (2 tests) | CI, manual and PR |
-| `App::email_login`: an address gets a code by email and the request's cookie; the right code starts a session and the page for members opens; a member is made the first time | `src/manifest.rs`, `src/members.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which keeps each email as a file) |
-| A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
-| The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address, 30 attempts per client per hour for each form (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, manual and PR |
-| A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.py` | CI, manual and PR |
-| The scheduled run removes the requests that expired, with their addresses, and keeps one that can still be answered | `src/lib.rs`, `cloudflare.rs` | `tests/local.py` (it runs `hermet dev cron`) | CI, manual and PR |
+| `App::email_login`: an address gets a code by email and the request's cookie; the right code starts a session and the page for members opens; a member is made the first time | `src/manifest.rs`, `src/members.rs` | `tests/local.mjs` | CI, manual and PR (`hermet dev`, which keeps each email as a file) |
+| A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.mjs` | CI, manual and PR |
+| The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address, 30 attempts per client per hour for each form (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.mjs` | CI, manual and PR |
+| A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.mjs` | CI, manual and PR |
+| The scheduled run removes the requests that expired, with their addresses, and keeps one that can still be answered | `src/lib.rs`, `cloudflare.rs` | `tests/local.mjs` (it runs `hermet dev cron`) | CI, manual and PR |
 
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
@@ -4373,15 +4373,15 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
 | Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (24 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
-| Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
-| Separate limits for login attempts per IP and searches per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.py`](scripts/check-sample-limits.py) | CI, manual and PR (`hermet dev`) |
-| Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
+| Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/reading.mjs` | Production, by hand (2026-11-28) |
+| Separate limits for login attempts per IP and searches per client | `src/lib.rs`, `src/manifest.rs`, `cloudflare.rs` | [`check-sample-limits.mjs`](scripts/check-sample-limits.mjs) | CI, manual and PR (`hermet dev`) |
+| Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/reading.mjs` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
-| Each user's posts as CSV (`Api::get(logged_in(…), …)`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
-| A tag's pages (`/tags/{tag}`): the default view cached by the Shared Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/reading.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
-| Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
-| Posting, review and publishing: a posting limit per connecting IP, a writer's form that returns invalid input with reasons, paginated review of full submissions, rejection that frees space, approval that writes the article and purges cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage and stand-ins for caching, purge and rate limiting, in CI (the first two) and locally. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
-| A POST API at `logged_in(…)`, and a POST API and a GET API at `only_for(…)`: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-12-23) |
+| Each user's posts as CSV (`Api::get(logged_in(…), …)`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/reading.mjs`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| A tag's pages (`/tags/{tag}`): the default view cached by the Shared Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/reading.mjs`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
+| Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/reading.mjs`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| Posting, review and publishing: a posting limit per connecting IP, a writer's form that returns invalid input with reasons, paginated review of full submissions, rejection that frees space, approval that writes the article and purges cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.mjs`, `tests/publishing.mjs`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage and stand-ins for caching, purge and rate limiting, in CI (the first two) and locally. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
+| A POST API at `logged_in(…)`, and a POST API and a GET API at `only_for(…)`: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.mjs` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-12-23) |
 | A text and a file at `logged_in(…)` and `only_for(…)`: 401 for a guest, 403 for another member type, 200 for the right one, for a GET, a HEAD and a Range request; the handler not called for what is refused; never cached. `None`: 200 with `null` for JSON, 404 for a text and a file | the same | the same | `hermet dev` with local storage: CI, local (2026-12-23) |
 | Its tables and sample data, with `hermet d1 migrate` | `db/migrations/DB/` | `--plan` before and after applying | Production, by hand (2026-11-28) |
 

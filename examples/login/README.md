@@ -10,7 +10,7 @@ the site sends a code of six digits to it, and typing the code starts a session.
 | `src/members.rs` | The member type, the text of the email, and who an address is (`of`: the member row of the address, made the first time it logs in) |
 | `src/pages/` | The views and their HTML. The two pages with a form are also the pages shown again when the input is not accepted |
 | `db/migrations/DB/` | The members, the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and the tables of the login requests (`hermet::LOGIN_TABLES_SQL`) |
-| `tests/local.py` | The whole flow on `hermet dev`, reading each code from the email that is kept as a file; then the scheduled run (`hermet dev cron`), which removes a request that expired and keeps one that is open |
+| `tests/local.mjs` | The whole flow on `hermet dev`, reading each code from the email that is kept as a file; then the scheduled run (`hermet dev cron`), which removes a request that expired and keeps one that is open |
 | `src/components/next_field.html` | The hidden field `next` of the login form: the browser fills it from the query (`?next=`), and the page shown again (422) has the value the form sent |
 | `tests/next.cjs` | In Chromium (Playwright): a guest sent here from a members-only page is back on that page after logging in |
 
@@ -81,7 +81,7 @@ is in its `text`. The local mode writes its key in `cloudflare.rs`, since it pro
 ```sh
 HERMET_MODE=local cargo test --locked -p hermet-login   # the email's text, the migrations (2 tests)
 hermet build --mode local
-sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'python3 tests/local.py && node tests/next.cjs http://127.0.0.1:8801'   # next.cjs needs Playwright
+sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'node tests/local.mjs && node tests/next.cjs http://127.0.0.1:8801'   # next.cjs needs Playwright
 ```
 
 ## Deploy it
