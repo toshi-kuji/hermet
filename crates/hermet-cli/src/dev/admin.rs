@@ -234,7 +234,18 @@ mod tests {
             .contains("already running"));
         drop(lock_mode(&site, "other").unwrap());
         drop(first);
-        drop(lock_mode(&site, "default").unwrap());
+        // Other tests start programs at the same time. A process that is just starting has a copy of every open file,
+        // the lock's included, until its program runs: the lock can be held a moment longer
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let again = loop {
+            match lock_mode(&site, "default") {
+                Err(e) if e.contains("already running") && std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                result => break result,
+            }
+        };
+        drop(again.unwrap());
         fs::remove_dir_all(site).unwrap();
     }
 
