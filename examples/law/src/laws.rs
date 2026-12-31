@@ -51,15 +51,33 @@ pub struct Neighbor {
 const LAW_COLUMNS: &str = "slug, title, law_num, enforced, article_count, preamble_json";
 
 pub async fn all(shared: &Shared) -> Result<Vec<Law>> {
-    shared.all(DB, &format!("SELECT {LAW_COLUMNS} FROM laws ORDER BY sort"), &[]).await
+    shared
+        .all(
+            DB,
+            &format!("SELECT {LAW_COLUMNS} FROM laws ORDER BY sort"),
+            &[],
+        )
+        .await
 }
 
 pub async fn find(shared: &Shared, slug: &str) -> Result<Option<Law>> {
-    shared.first(DB, &format!("SELECT {LAW_COLUMNS} FROM laws WHERE slug = ?"), &[slug.into()]).await
+    shared
+        .first(
+            DB,
+            &format!("SELECT {LAW_COLUMNS} FROM laws WHERE slug = ?"),
+            &[slug.into()],
+        )
+        .await
 }
 
 pub async fn toc(shared: &Shared, slug: &str) -> Result<Vec<TocEntry>> {
-    shared.all(DB, "SELECT level, title, first_article FROM toc WHERE slug = ? ORDER BY seq", &[slug.into()]).await
+    shared
+        .all(
+            DB,
+            "SELECT level, title, first_article FROM toc WHERE slug = ? ORDER BY seq",
+            &[slug.into()],
+        )
+        .await
 }
 
 /// Whether the article exists (the favorite form uses this to reject articles that do not exist).
@@ -69,7 +87,13 @@ pub async fn exists(shared: &Shared, slug: &str, num: &str) -> Result<bool> {
         #[allow(dead_code)]
         n: u32,
     }
-    let row: Option<One> = shared.first(DB, "SELECT 1 AS n FROM articles WHERE slug = ? AND num = ?", &[slug.into(), num.into()]).await?;
+    let row: Option<One> = shared
+        .first(
+            DB,
+            "SELECT 1 AS n FROM articles WHERE slug = ? AND num = ?",
+            &[slug.into(), num.into()],
+        )
+        .await?;
     Ok(row.is_some())
 }
 
@@ -81,7 +105,15 @@ pub async fn titles(shared: &Shared, slug: &str, nums: &[String]) -> Result<Vec<
     let marks = vec!["?"; nums.len()].join(", ");
     let mut params: Vec<worker::wasm_bindgen::JsValue> = vec![slug.into()];
     params.extend(nums.iter().map(|n| n.as_str().into()));
-    shared.all(DB, &format!("SELECT num, title FROM articles WHERE slug = ? AND num IN ({marks}) ORDER BY seq"), &params).await
+    shared
+        .all(
+            DB,
+            &format!(
+                "SELECT num, title FROM articles WHERE slug = ? AND num IN ({marks}) ORDER BY seq"
+            ),
+            &params,
+        )
+        .await
 }
 
 /// Everything the article page needs (the statute name, the article, the previous and next articles).
@@ -112,5 +144,6 @@ pub async fn article_page(shared: &Shared, slug: &str, num: &str) -> Result<Opti
 
 /// Parses the text JSON. If it is broken, returns an error (that page is a 500 and is not cached).
 pub fn paragraphs(json: &str) -> Result<Vec<Paragraph>> {
-    serde_json::from_str(json).map_err(|e| worker::Error::RustError(format!("cannot parse the article JSON: {e}")))
+    serde_json::from_str(json)
+        .map_err(|e| worker::Error::RustError(format!("cannot parse the article JSON: {e}")))
 }

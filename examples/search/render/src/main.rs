@@ -52,29 +52,88 @@ fn main() -> ExitCode {
 fn run(out: &Path, content: &Path) -> Result<String, String> {
     // (URL, title, text), sorted by file name
     let mut notes = Vec::new();
-    let mut names: Vec<PathBuf> = fs::read_dir(content).map_err(|e| format!("cannot read {}: {e}", content.display()))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
+    let mut names: Vec<PathBuf> = fs::read_dir(content)
+        .map_err(|e| format!("cannot read {}: {e}", content.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
     names.sort();
     for file in names {
-        let all = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let (title, text) = all.split_once('\n').ok_or_else(|| format!("{}: the first line is the title, the rest the text", file.display()))?;
-        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        notes.push((format!("/notes/{name}/"), title.trim().to_string(), text.trim().to_string()));
+        let all = fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let (title, text) = all.split_once('\n').ok_or_else(|| {
+            format!(
+                "{}: the first line is the title, the rest the text",
+                file.display()
+            )
+        })?;
+        let name = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        notes.push((
+            format!("/notes/{name}/"),
+            title.trim().to_string(),
+            text.trim().to_string(),
+        ));
     }
 
     // The search index: made here, from what the pages say. Before the first page is written
-    let entries: Vec<String> = notes.iter().map(|(url, title, text)| format!("{{\"url\":{},\"title\":{},\"text\":{}}}", json(url), json(title), json(&format!("{title} {text}").to_lowercase()))).collect();
+    let entries: Vec<String> = notes
+        .iter()
+        .map(|(url, title, text)| {
+            format!(
+                "{{\"url\":{},\"title\":{},\"text\":{}}}",
+                json(url),
+                json(title),
+                json(&format!("{title} {text}").to_lowercase())
+            )
+        })
+        .collect();
     let index = format!("export const pages = [{}];\n", entries.join(","));
     let generated = hermet::built_modules(hermet::generated!(), &[("search-index", &index)])?;
 
-    let search = || Markup::of(&SearchBox { label: "Search the notes" });
+    let search = || {
+        Markup::of(&SearchBox {
+            label: "Search the notes",
+        })
+    };
     let mut urls = vec!["/".to_string()];
-    hermet::write_prerendered(out, generated, "/", &NotePage { title: "Notes".to_string(), text: format!("{} notes.", notes.len()), search: search() })?;
+    hermet::write_prerendered(
+        out,
+        generated,
+        "/",
+        &NotePage {
+            title: "Notes".to_string(),
+            text: format!("{} notes.", notes.len()),
+            search: search(),
+        },
+    )?;
     for (url, title, text) in &notes {
-        hermet::write_prerendered(out, generated, url, &NotePage { title: title.clone(), text: text.clone(), search: search() })?;
+        hermet::write_prerendered(
+            out,
+            generated,
+            url,
+            &NotePage {
+                title: title.clone(),
+                text: text.clone(),
+                search: search(),
+            },
+        )?;
         urls.push(url.clone());
     }
-    hermet::write_sitemap(out, generated, &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
-    Ok(format!("wrote {} pages and a search index of {} bytes", urls.len(), index.len()))
+    hermet::write_sitemap(
+        out,
+        generated,
+        &urls.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    Ok(format!(
+        "wrote {} pages and a search index of {} bytes",
+        urls.len(),
+        index.len()
+    ))
 }
 
 /// `text` as a JSON string
@@ -84,7 +143,9 @@ fn json(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c => out.push(c),
         }
     }

@@ -22,7 +22,9 @@ impl TokenInput {
     pub(crate) fn check(&mut self, site: &Path) -> Result<(), String> {
         for name in ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"] {
             if std::env::var_os(name).is_some() {
-                return Err(format!("unset {name} when using --token-prompt or --token-helper"));
+                return Err(format!(
+                    "unset {name} when using --token-prompt or --token-helper"
+                ));
             }
         }
         if let Self::Helper(path) = self {
@@ -35,7 +37,8 @@ impl TokenInput {
         match self {
             // The controlling terminal, even when stdin is the value for 'secret put'.
             Self::Prompt => {
-                let value = rpassword::prompt_password("Cloudflare API token: ").map_err(|_| "cannot read the Cloudflare API token from the terminal")?;
+                let value = rpassword::prompt_password("Cloudflare API token: ")
+                    .map_err(|_| "cannot read the Cloudflare API token from the terminal")?;
                 token(value.into_bytes())
             }
             Self::Helper(path) => from_helper(&path),
@@ -47,21 +50,31 @@ fn helper_path(path: &Path, site: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("--token-helper requires an absolute path".into());
     }
-    let path = path.canonicalize().map_err(|_| "cannot resolve --token-helper")?;
-    let site = site.canonicalize().map_err(|_| "cannot resolve the site folder")?;
+    let path = path
+        .canonicalize()
+        .map_err(|_| "cannot resolve --token-helper")?;
+    let site = site
+        .canonicalize()
+        .map_err(|_| "cannot resolve the site folder")?;
     if !path.is_file() || path.starts_with(&site) {
         return Err("--token-helper must be a trusted executable outside the site folder".into());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if !path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        {
             return Err("--token-helper must be executable".into());
         }
     }
     // Windows Command runs .bat and .cmd through cmd.exe, even without explicit shell arguments.
     #[cfg(windows)]
-    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
         return Err("--token-helper requires an .exe on Windows".into());
     }
     Ok(path)
@@ -109,7 +122,10 @@ fn run_helper(path: &Path, timeout: Duration) -> Result<String, String> {
             return Err("cannot read one token from --token-helper".into());
         }
         loop {
-            if let Some(status) = child.try_wait().map_err(|_| "cannot wait for --token-helper")? {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|_| "cannot wait for --token-helper")?
+            {
                 if !status.success() {
                     return Err("--token-helper did not exit successfully".into());
                 }
@@ -139,7 +155,10 @@ fn token(mut bytes: Vec<u8>) -> Result<String, String> {
         }
     }
     if bytes.is_empty() || bytes.len() > MAX_TOKEN || !bytes.iter().all(u8::is_ascii_graphic) {
-        return Err("expected one nonempty Cloudflare API token (up to 4096 visible ASCII characters)".into());
+        return Err(
+            "expected one nonempty Cloudflare API token (up to 4096 visible ASCII characters)"
+                .into(),
+        );
     }
     Ok(String::from_utf8(bytes).expect("ASCII"))
 }
@@ -156,8 +175,21 @@ mod tests {
         }
         assert_eq!(token(vec![b't'; MAX_TOKEN]).unwrap().len(), MAX_TOKEN);
         assert!(token(vec![b't'; MAX_TOKEN + 1]).is_err());
-        for line in ["", "\n", "example\n\n", "example\r", "example\nsecond", " example", "example value", "example\0", "example\t", "exampleé"] {
-            assert!(!token(line.as_bytes().to_vec()).unwrap_err().contains("example"));
+        for line in [
+            "",
+            "\n",
+            "example\n\n",
+            "example\r",
+            "example\nsecond",
+            " example",
+            "example value",
+            "example\0",
+            "example\t",
+            "exampleé",
+        ] {
+            assert!(!token(line.as_bytes().to_vec())
+                .unwrap_err()
+                .contains("example"));
         }
         assert!(token(vec![0xff]).is_err());
     }
@@ -169,7 +201,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let helper = dir.join(format!("example{}", std::env::consts::EXE_SUFFIX));
         let source = dir.join("example.rs");
-        std::fs::write(&source, r#"
+        std::fs::write(
+            &source,
+            r#"
             fn main() {
                 assert_eq!(std::env::args().count(), 1);
                 assert!(std::env::var_os("CF_API_TOKEN").is_none());
@@ -184,8 +218,16 @@ mod tests {
                     std::process::exit(1);
                 }
             }
-        "#).unwrap();
-        assert!(hermet_build::credentials::command("rustc").arg(&source).arg("-o").arg(&helper).status().unwrap().success());
+        "#,
+        )
+        .unwrap();
+        assert!(hermet_build::credentials::command("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&helper)
+            .status()
+            .unwrap()
+            .success());
         let path = helper_path(&helper, &std::env::current_dir().unwrap()).unwrap();
         for mode in ["ok", "error", "too much"] {
             std::fs::write(dir.join("mode"), mode).unwrap();
@@ -194,7 +236,9 @@ mod tests {
                 assert_eq!(result.unwrap(), "example-value");
             } else {
                 let message = result.unwrap_err();
-                assert!(!message.contains("example-value") && !message.contains("private diagnostics"));
+                assert!(
+                    !message.contains("example-value") && !message.contains("private diagnostics")
+                );
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -204,11 +248,16 @@ mod tests {
     #[test]
     fn helper_deadline_covers_inherited_stdout_and_exit_after_eof() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hermet-helper-timeout-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("hermet-helper-timeout-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let helper = dir.join("helper");
         for script in ["sleep 4 &", "exec 1>&-; exec sleep 4"] {
-            std::fs::write(&helper, format!("#!/bin/sh\necho example-value\n{script}\n")).unwrap();
+            std::fs::write(
+                &helper,
+                format!("#!/bin/sh\necho example-value\n{script}\n"),
+            )
+            .unwrap();
             std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
             let start = Instant::now();
             let message = run_helper(&helper, Duration::from_millis(500)).unwrap_err();

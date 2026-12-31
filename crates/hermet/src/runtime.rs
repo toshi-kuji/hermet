@@ -8,18 +8,21 @@ use futures_util::{
 };
 use worker::{wasm_bindgen::JsCast, *};
 
-use crate::{
-    CachePolicy, Closed, DocumentTemplate, Islands, Markup, cache_tag_header, cookie_value, decide, login_location, origin_allowed, purge_body, same_origin_request, Access, Cache, Cookie, ExtraHeaders, Flow,
-    FormData, Generated, Go, Member, Resolved, Pattern, Purge, RouteParams, Session, Template, Text, TextKind, Url, BODY_LIMIT, PURGE_PATH, TEXT_CSP, ByteRange, FileKind,
-};
-use wasm_bindgen::prelude::*;
 use crate::context;
 #[cfg(feature = "locales")]
 use crate::locale::PageLangs;
 use crate::locale::SiteLocale;
 #[cfg(feature = "locales")]
 use crate::Unlocalized;
+use crate::{
+    cache_tag_header, cookie_value, decide, login_location, origin_allowed, purge_body,
+    same_origin_request, Access, ByteRange, Cache, CachePolicy, Closed, Cookie, DocumentTemplate,
+    ExtraHeaders, FileKind, Flow, FormData, Generated, Go, Islands, Markup, Member, Pattern, Purge,
+    Resolved, RouteParams, Session, Template, Text, TextKind, Url, BODY_LIMIT, PURGE_PATH,
+    TEXT_CSP,
+};
 use crate::{Locale, NoLocale};
+use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(module = "cloudflare:workers")]
 extern "C" {
@@ -66,7 +69,10 @@ impl Shared {
         let env = env.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let env = Some(env.clone());
-        Shared { env, names: names.clone() }
+        Shared {
+            env,
+            names: names.clone(),
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -76,28 +82,51 @@ impl Shared {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn env(&self) -> Result<&Env> {
-        self.env.as_ref().ok_or_else(|| Error::RustError("shared data cannot be read while pages are generated at build time".into()))
+        self.env.as_ref().ok_or_else(|| {
+            Error::RustError(
+                "shared data cannot be read while pages are generated at build time".into(),
+            )
+        })
     }
 
     fn statement(&self, db: &str, sql: &str, params: &[JsValue]) -> Result<D1PreparedStatement> {
         if !crate::is_shared(db, &self.names.d1) {
-            return Err(Error::RustError(format!("Shared: {db} is not a shared-data D1 declared with App::shared_d1")));
+            return Err(Error::RustError(format!(
+                "Shared: {db} is not a shared-data D1 declared with App::shared_d1"
+            )));
         }
         if !crate::read_only_sql(sql) {
-            return Err(Error::RustError(format!("Shared: only reads are accepted (a single statement starting with SELECT): {sql}")));
+            return Err(Error::RustError(format!(
+                "Shared: only reads are accepted (a single statement starting with SELECT): {sql}"
+            )));
         }
         self.env()?.d1(db)?.prepare(sql).bind(params)
     }
 
     /// Reads all matching rows. `params` fill the SQL `?` in order.
     /// `db` (here and below): a typed constant (`hermet::bindings!()`) or a plain name (any string); a KV or R2 constant does not compile.
-    pub async fn all<T: serde::de::DeserializeOwned>(&self, db: impl crate::BindingName<crate::D1>, sql: &str, params: &[JsValue]) -> Result<Vec<T>> {
-        self.statement(db.binding_name(), sql, params)?.all().await?.results::<T>()
+    pub async fn all<T: serde::de::DeserializeOwned>(
+        &self,
+        db: impl crate::BindingName<crate::D1>,
+        sql: &str,
+        params: &[JsValue],
+    ) -> Result<Vec<T>> {
+        self.statement(db.binding_name(), sql, params)?
+            .all()
+            .await?
+            .results::<T>()
     }
 
     /// Reads the first row. `None` if there is none.
-    pub async fn first<T: serde::de::DeserializeOwned>(&self, db: impl crate::BindingName<crate::D1>, sql: &str, params: &[JsValue]) -> Result<Option<T>> {
-        self.statement(db.binding_name(), sql, params)?.first::<T>(None).await
+    pub async fn first<T: serde::de::DeserializeOwned>(
+        &self,
+        db: impl crate::BindingName<crate::D1>,
+        sql: &str,
+        params: &[JsValue],
+    ) -> Result<Option<T>> {
+        self.statement(db.binding_name(), sql, params)?
+            .first::<T>(None)
+            .await
     }
 
     /// Reads the first row and takes the `html_column` column out as trusted HTML (`TrustedHtml`) (plan 10.3, D29).
@@ -109,13 +138,27 @@ impl Shared {
         params: &[JsValue],
         html_column: &str,
     ) -> Result<Option<(T, crate::TrustedHtml)>> {
-        let Some(mut row) = self.statement(db.binding_name(), sql, params)?.first::<serde_json::Value>(None).await? else { return Ok(None) };
+        let Some(mut row) = self
+            .statement(db.binding_name(), sql, params)?
+            .first::<serde_json::Value>(None)
+            .await?
+        else {
+            return Ok(None);
+        };
         let html = row
             .as_object_mut()
             .and_then(|o| o.remove(html_column))
             .and_then(|v| v.as_str().map(str::to_string))
-            .ok_or_else(|| Error::RustError(format!("Shared: column {html_column} is missing or not a string")))?;
-        let html = crate::TrustedHtml::checked(html).map_err(|e| Error::RustError(format!("Shared: column {html_column} does not pass the trusted HTML check: {e}")))?;
+            .ok_or_else(|| {
+                Error::RustError(format!(
+                    "Shared: column {html_column} is missing or not a string"
+                ))
+            })?;
+        let html = crate::TrustedHtml::checked(html).map_err(|e| {
+            Error::RustError(format!(
+                "Shared: column {html_column} does not pass the trusted HTML check: {e}"
+            ))
+        })?;
         let rest = serde_json::from_value::<T>(row).map_err(|e| Error::RustError(e.to_string()))?;
         Ok(Some((rest, html)))
     }
@@ -123,7 +166,9 @@ impl Shared {
     /// The shared-data KV to read from. Kept private: a `KvStore` could also `.put()` and `.delete()`.
     fn kv_store(&self, kv: &str) -> Result<worker::kv::KvStore> {
         if !crate::is_shared(kv, &self.names.kv) {
-            return Err(Error::RustError(format!("Shared: {kv} is not a shared-data KV declared with App::shared_kv")));
+            return Err(Error::RustError(format!(
+                "Shared: {kv} is not a shared-data KV declared with App::shared_kv"
+            )));
         }
         self.env()?.kv(kv)
     }
@@ -136,30 +181,78 @@ impl Shared {
     ///
     /// In production Cloudflare KV is eventually consistent: a render right after a write and a purge may still read the old value
     /// and cache it again. Keep data that must change at once in D1, and data that may lag (notices, settings) in KV.
-    pub async fn kv_text(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<String>> {
+    pub async fn kv_text(
+        &self,
+        kv: impl crate::BindingName<crate::Kv>,
+        key: &str,
+    ) -> Result<Option<String>> {
         let kv = kv.binding_name();
-        self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))
+        self.kv_store(kv)?
+            .get(key)
+            .text()
+            .await
+            .map_err(|e| shared_kv_err(kv, key, e))
     }
 
     /// Reads a JSON value from a shared-data KV as `T`. See `kv_text` for a missing key, errors and consistency.
-    pub async fn kv_json<T: serde::de::DeserializeOwned>(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<T>> {
+    pub async fn kv_json<T: serde::de::DeserializeOwned>(
+        &self,
+        kv: impl crate::BindingName<crate::Kv>,
+        key: &str,
+    ) -> Result<Option<T>> {
         let kv = kv.binding_name();
-        let Some(text) = self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))? else { return Ok(None) };
-        serde_json::from_str::<T>(&text).map(Some).map_err(|e| Error::RustError(format!("Shared: {kv} key {key} is not the expected JSON: {e}")))
+        let Some(text) = self
+            .kv_store(kv)?
+            .get(key)
+            .text()
+            .await
+            .map_err(|e| shared_kv_err(kv, key, e))?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str::<T>(&text).map(Some).map_err(|e| {
+            Error::RustError(format!(
+                "Shared: {kv} key {key} is not the expected JSON: {e}"
+            ))
+        })
     }
 
     /// Reads a value from a shared-data KV as bytes. See `kv_text` for a missing key, errors and consistency.
-    pub async fn kv_bytes(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<Vec<u8>>> {
+    pub async fn kv_bytes(
+        &self,
+        kv: impl crate::BindingName<crate::Kv>,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
         let kv = kv.binding_name();
-        self.kv_store(kv)?.get(key).bytes().await.map_err(|e| shared_kv_err(kv, key, e))
+        self.kv_store(kv)?
+            .get(key)
+            .bytes()
+            .await
+            .map_err(|e| shared_kv_err(kv, key, e))
     }
 
     /// Reads already-converted HTML from a shared-data KV as trusted HTML (`TrustedHtml`; plan 10.3, D29), as `first_html` does for D1.
     /// HTML that fails the allow-list check is an error. See `kv_text` for a missing key, errors and consistency.
-    pub async fn kv_html(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<crate::TrustedHtml>> {
+    pub async fn kv_html(
+        &self,
+        kv: impl crate::BindingName<crate::Kv>,
+        key: &str,
+    ) -> Result<Option<crate::TrustedHtml>> {
         let kv = kv.binding_name();
-        let Some(html) = self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))? else { return Ok(None) };
-        crate::TrustedHtml::checked(html).map(Some).map_err(|e| Error::RustError(format!("Shared: {kv} key {key} does not pass the trusted HTML check: {e}")))
+        let Some(html) = self
+            .kv_store(kv)?
+            .get(key)
+            .text()
+            .await
+            .map_err(|e| shared_kv_err(kv, key, e))?
+        else {
+            return Ok(None);
+        };
+        crate::TrustedHtml::checked(html).map(Some).map_err(|e| {
+            Error::RustError(format!(
+                "Shared: {kv} key {key} does not pass the trusted HTML check: {e}"
+            ))
+        })
     }
 }
 
@@ -199,7 +292,12 @@ impl Bindings {
     }
 
     fn check(&self, name: &str) -> Result<()> {
-        match crate::binding_refusal(name, self.sessions_kv, &self.webhook_secrets, &self.login_secrets) {
+        match crate::binding_refusal(
+            name,
+            self.sessions_kv,
+            &self.webhook_secrets,
+            &self.login_secrets,
+        ) {
             Some(why) => Err(Error::RustError(why)),
             None => Ok(()),
         }
@@ -241,7 +339,10 @@ impl Bindings {
     /// HTML is shared gets `Shared`, which has no Durable Object.
     ///
     /// `name`: a typed constant (`hermet::bindings!()`) or a plain name (any string). A constant of another kind does not compile.
-    pub fn durable_object(&self, name: impl crate::BindingName<crate::DurableObject>) -> Result<worker::ObjectNamespace> {
+    pub fn durable_object(
+        &self,
+        name: impl crate::BindingName<crate::DurableObject>,
+    ) -> Result<worker::ObjectNamespace> {
         let name = name.binding_name();
         self.check(name)?;
         // Hermet's bindings to the two classes of the WebSocket routes: a room is called by Hermet alone
@@ -299,13 +400,21 @@ impl Sessions {
     /// The name of the KV binding. Only Hermet uses this KV; `Deps::bindings` and middleware cannot reach it.
     /// A typed constant (`hermet::bindings!()`) or a plain name; a constant of another kind does not compile.
     pub fn kv(binding: impl Into<crate::Kv>) -> Self {
-        Sessions { kv: binding.into().name(), ttl_days: 30, members: Vec::new() }
+        Sessions {
+            kv: binding.into().name(),
+            ttl_days: 30,
+            members: Vec::new(),
+        }
     }
 
     /// How many days after login a session expires (default 30). From 1 day up to `SESSION_TTL_MAX_DAYS` (400 days).
     /// Revocation and logout markers are kept for the limit, so sessions longer than the limit cannot be created (plan 7.3).
     pub fn ttl_days(mut self, days: u32) -> Self {
-        assert!((1..=crate::SESSION_TTL_MAX_DAYS).contains(&days), "Sessions::ttl_days must be between 1 and {} days (got {days})", crate::SESSION_TTL_MAX_DAYS);
+        assert!(
+            (1..=crate::SESSION_TTL_MAX_DAYS).contains(&days),
+            "Sessions::ttl_days must be between 1 and {} days (got {days})",
+            crate::SESSION_TTL_MAX_DAYS
+        );
         self.ttl_days = days;
         self
     }
@@ -353,7 +462,9 @@ fn kv_ttl(expires: u64) -> u64 {
 pub(crate) fn random_16() -> Result<[u8; 16]> {
     use worker::js_sys::{global, Function, Reflect, Uint8Array};
     let crypto = Reflect::get(&global(), &"crypto".into())?;
-    let get = Reflect::get(&crypto, &"getRandomValues".into())?.dyn_into::<Function>().map_err(|_| Error::RustError("crypto.getRandomValues is not available".into()))?;
+    let get = Reflect::get(&crypto, &"getRandomValues".into())?
+        .dyn_into::<Function>()
+        .map_err(|_| Error::RustError("crypto.getRandomValues is not available".into()))?;
     let buf = Uint8Array::new_with_length(16);
     get.call1(&crypto, &buf)?;
     let mut out = [0u8; 16];
@@ -366,7 +477,9 @@ pub(crate) fn random_16() -> Result<[u8; 16]> {
 /// MACs that can be guessed.
 pub(crate) fn cookie_key(env: &Env, number: u32) -> Option<String> {
     use worker::js_sys::Reflect;
-    let value = Reflect::get(env, &JsValue::from(hermet_syntax::session_key_name(number))).ok()?.as_string()?;
+    let value = Reflect::get(env, &JsValue::from(hermet_syntax::session_key_name(number)))
+        .ok()?
+        .as_string()?;
     hermet_syntax::session_key_value_ok(&value).then_some(value)
 }
 
@@ -376,8 +489,14 @@ pub(crate) fn cookie_key(env: &Env, number: u32) -> Option<String> {
 /// `Err` says what is missing.
 pub(crate) fn newest_cookie_key(env: &Env) -> std::result::Result<(u32, String), String> {
     use worker::js_sys::Reflect;
-    let names = Reflect::own_keys(env).map_err(|_| "the Worker's bindings cannot be listed".to_string())?;
-    let Some(number) = names.iter().filter_map(|name| name.as_string()).filter_map(|name| hermet_syntax::session_key_number(&name)).max() else {
+    let names =
+        Reflect::own_keys(env).map_err(|_| "the Worker's bindings cannot be listed".to_string())?;
+    let Some(number) = names
+        .iter()
+        .filter_map(|name| name.as_string())
+        .filter_map(|name| hermet_syntax::session_key_number(&name))
+        .max()
+    else {
         return Err(format!(
             "the Worker has no session key (a secret named {}): `hermet deploy` makes one, and `hermet dev` keeps one of its own",
             hermet_syntax::session_key_name(1)
@@ -407,10 +526,20 @@ fn extract_session_kv_values(
     ended_key: &str,
     revoked_key: &str,
 ) -> std::result::Result<SessionKvValues, &'static str> {
-    let text = values.remove(session_key).ok_or("KV bulk read omitted session entry")?;
-    let ended = values.remove(ended_key).ok_or("KV bulk read omitted ended entry")?;
-    let revoked = values.remove(revoked_key).ok_or("KV bulk read omitted revoked entry")?;
-    Ok(SessionKvValues { text, ended, revoked })
+    let text = values
+        .remove(session_key)
+        .ok_or("KV bulk read omitted session entry")?;
+    let ended = values
+        .remove(ended_key)
+        .ok_or("KV bulk read omitted ended entry")?;
+    let revoked = values
+        .remove(revoked_key)
+        .ok_or("KV bulk read omitted revoked entry")?;
+    Ok(SessionKvValues {
+        text,
+        ended,
+        revoked,
+    })
 }
 
 /// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, the cookie's MAC is not one this site's
@@ -421,9 +550,18 @@ fn extract_session_kv_values(
 /// for it (`stored`) and whether it has its logout marker (`logged_out`; the session is then `None`, and KV is not looked at for it any
 /// further). `SessionCtl::start` retires only a stored one; `end` retires a stored one, asks the record about a logged-out one, and deletes
 /// the others.
-pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
-    let Some(cfg) = sessions else { return Ok((None, None)) };
-    let Some(parsed) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
+pub(crate) async fn load_session(
+    sessions: Option<&Sessions>,
+    env: &Env,
+    cookie_header: Option<&str>,
+) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
+    let Some(cfg) = sessions else {
+        return Ok((None, None));
+    };
+    let Some(parsed) = cookie_header
+        .and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
+        .and_then(crate::parse_session_cookie)
+    else {
         return Ok((None, None));
     };
     // The MAC is checked before anything is read: only a value this site issued goes further. A key number the
@@ -442,12 +580,33 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
     // Read the session, the logout marker, and the user's revocation marker in a single bulk KV request (the cookie holds the user tag,
     // so the third key is known before the session contents are read. Plan 7.3)
     let kv = env.kv(cfg.kv)?;
-    let keys = [crate::session_key(id), crate::ended_key(id), crate::revoked_key(tag)];
-    let values = kv.get_bulk(&keys).text().await.map_err(|e| Error::RustError(e.to_string()))?;
-    let SessionKvValues { text, ended, revoked } = extract_session_kv_values(values, &keys[0], &keys[1], &keys[2]).map_err(|e| Error::RustError(e.to_string()))?;
+    let keys = [
+        crate::session_key(id),
+        crate::ended_key(id),
+        crate::revoked_key(tag),
+    ];
+    let values = kv
+        .get_bulk(&keys)
+        .text()
+        .await
+        .map_err(|e| Error::RustError(e.to_string()))?;
+    let SessionKvValues {
+        text,
+        ended,
+        revoked,
+    } = extract_session_kv_values(values, &keys[0], &keys[1], &keys[2])
+        .map_err(|e| Error::RustError(e.to_string()))?;
     // The cookie's ID, made once (nothing below waits): what is learned of its session is written into it, and it
     // is handed on behind one pointer, from one place
-    let mut cookie = CookieId { key_number: parsed.key, id: id.to_string(), stored: false, logged_out: false, tag: tag.to_string(), times: None, signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)) };
+    let mut cookie = CookieId {
+        key_number: parsed.key,
+        id: id.to_string(),
+        stored: false,
+        logged_out: false,
+        tag: tag.to_string(),
+        times: None,
+        signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)),
+    };
     // A logged-out ID is not accepted even if the session was written back (plan 7.3). Its ID is kept all the same:
     // a logout sent again asks the record of the user's WebSocket connections for the state of the closing, which
     // the earlier logout may not have told (Issue #308). The tag is the cookie's, which the MAC covers
@@ -460,12 +619,20 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
             break 'session None;
         };
         cookie.stored = true;
-        let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else { break 'session None };
+        let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else {
+            break 'session None;
+        };
         // Even a session refused below may have to be retired on logout or login. Route its closing to
         // the owner KV identified, while still rejecting a mismatch with the original cookie.
         let owner_matches = cookie.bind_owner(&stored.user);
         // The session's own times: when it was created, and the last moment at which it can be used (the expiry below)
-        cookie.times = Some((stored.created, stored.expires.min(stored.created / 1000 + cfg.ttl_secs()).saturating_mul(1000)));
+        cookie.times = Some((
+            stored.created,
+            stored
+                .expires
+                .min(stored.created / 1000 + cfg.ttl_secs())
+                .saturating_mul(1000),
+        ));
         // Sessions created under an earlier protection version are not accepted (markers of the earlier version left in KV do not get the new protection. Plan 7.3)
         if !crate::session_version_ok(stored.v) {
             break 'session None;
@@ -491,11 +658,23 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
                 }
             }
         }
-        let Some(member) = cfg.members.iter().copied().find(|m| m.name() == stored.member) else {
-            console_warn!("session: treating a session with undeclared member type {} as a guest", stored.member);
+        let Some(member) = cfg
+            .members
+            .iter()
+            .copied()
+            .find(|m| m.name() == stored.member)
+        else {
+            console_warn!(
+                "session: treating a session with undeclared member type {} as a guest",
+                stored.member
+            );
             break 'session None;
         };
-        Some(Session { user: crate::User { id: stored.user }, member, values: stored.values })
+        Some(Session {
+            user: crate::User { id: stored.user },
+            member,
+            values: stored.values,
+        })
     };
     Ok((Some(std::rc::Rc::new(cookie)), session))
 }
@@ -563,7 +742,9 @@ pub struct SessionCtl {
 }
 
 fn code_requested_ms(expires: u64, minutes: u32) -> u64 {
-    expires.saturating_sub(u64::from(minutes) * 60).saturating_mul(1000)
+    expires
+        .saturating_sub(u64::from(minutes) * 60)
+        .saturating_mul(1000)
 }
 
 fn session_start_ms(decision_ms: u64, own_revocation: Option<u64>) -> u64 {
@@ -582,7 +763,9 @@ fn awaiting_key(number: u32, newest: Option<u32>) -> bool {
 
 impl SessionCtl {
     fn cfg(&self) -> std::result::Result<&Sessions, Reject> {
-        self.cfg.as_deref().ok_or_else(|| Reject::Internal(Error::RustError("App::sessions is not declared".into())))
+        self.cfg.as_deref().ok_or_else(|| {
+            Reject::Internal(Error::RustError("App::sessions is not declared".into()))
+        })
     }
 
     /// `Err` (500) when the manifest has no `App::sessions`. For Hermet's own handlers that end in `start`: asked
@@ -599,10 +782,13 @@ impl SessionCtl {
         if !crate::session_values_ok(&stored.values) {
             return Err(Reject::BadRequest);
         }
-        let text = serde_json::to_string(stored).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+        let text = serde_json::to_string(stored)
+            .map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 4 {
-            return Err(Reject::Internal(Error::RustError("test fault: the session is not written".into())));
+            return Err(Reject::Internal(Error::RustError(
+                "test fault: the session is not written".into(),
+            )));
         }
         self.kv()?
             .put(&crate::session_key(id), text)
@@ -640,7 +826,12 @@ impl SessionCtl {
     ///
     /// On a site with a WebSocket route, the connections of the earlier session are closed as well, as at a logout.
     /// This call answers nothing about that closing; [`SessionCtl::start_with_disconnect`] does.
-    pub async fn start(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Cookie, Reject> {
+    pub async fn start(
+        &self,
+        user: crate::User,
+        member: Member,
+        values: &[(&str, &str)],
+    ) -> std::result::Result<Cookie, Reject> {
         let ttl_secs = self.cfg()?.ttl_secs();
         Ok(self.start_for(user, member, values, ttl_secs).await?.0)
     }
@@ -656,7 +847,12 @@ impl SessionCtl {
     /// On a site without a WebSocket route the answer is always `Complete`, unless the mode still keeps Hermet's two
     /// classes (`Worker::websockets`): a room can hold the connections of a route taken out of the manifest, so
     /// the record is told there as well, and the answer can be `Pending` or `Unrecorded` as on a site with a route.
-    pub async fn start_with_disconnect(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Started, Reject> {
+    pub async fn start_with_disconnect(
+        &self,
+        user: crate::User,
+        member: Member,
+        values: &[(&str, &str)],
+    ) -> std::result::Result<Started, Reject> {
         let ttl_secs = self.cfg()?.ttl_secs();
         let (cookie, told) = self.start_for(user, member, values, ttl_secs).await?;
         let (closing, retry) = match (told, self.cookie.as_deref()) {
@@ -665,7 +861,11 @@ impl SessionCtl {
             (None, Some(earlier)) if earlier.stored => self.closing_of(earlier).await?,
             (None, _) => (crate::Closing::Complete, None),
         };
-        Ok(Started { cookie, closing, retry })
+        Ok(Started {
+            cookie,
+            closing,
+            retry,
+        })
     }
 
     /// For Hermet's own tests: makes the record of a user's WebSocket connections fail its next calls that tell of
@@ -673,16 +873,27 @@ impl SessionCtl {
     /// their answer is lost.
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
-    pub async fn test_record_fault(&self, user: &crate::User, fault: &str) -> std::result::Result<(), Reject> {
-        crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
+    pub async fn test_record_fault(
+        &self,
+        user: &crate::User,
+        fault: &str,
+    ) -> std::result::Result<(), Reject> {
+        crate::members::test_fault(&self.env, &user.id, fault)
+            .await
+            .map_err(Reject::Internal)
     }
 
     /// For Hermet's own tests: what the record of a user's connections did since it was last asked (JSON: `calls`,
     /// `loads`, `saves`, `record_writes`, `alarm_writes`, `alarm_runs`, `notices`, `stored_bytes`).
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
-    pub async fn test_record_counts(&self, user: &crate::User) -> std::result::Result<String, Reject> {
-        crate::members::test_counts(&self.env, &user.id).await.map_err(Reject::Internal)
+    pub async fn test_record_counts(
+        &self,
+        user: &crate::User,
+    ) -> std::result::Result<String, Reject> {
+        crate::members::test_counts(&self.env, &user.id)
+            .await
+            .map_err(Reject::Internal)
     }
 
     /// For Hermet's own tests: `revoke_user` as the Gate of 0.11.0 carries it out, for the time two versions run
@@ -690,13 +901,19 @@ impl SessionCtl {
     /// itself with the time the record answered, `wait_ms` after the answer (a write that reaches KV late).
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
-    pub async fn test_revoke_user_as_gate_of_before(&self, user: &crate::User, wait_ms: u64) -> std::result::Result<(), Reject> {
+    pub async fn test_revoke_user_as_gate_of_before(
+        &self,
+        user: &crate::User,
+        wait_ms: u64,
+    ) -> std::result::Result<(), Reject> {
         match crate::members::test_user_revoked_as_before(&self.env, &user.id, now_ms()).await {
             crate::members::Told::Done(revoked) => {
                 worker::Delay::from(std::time::Duration::from_millis(wait_ms)).await;
                 self.mark_revoked(user, revoked.latest_ms, None).await
             }
-            _ => Err(Reject::Internal(Error::RustError("test: the record did not take the revocation".into()))),
+            _ => Err(Reject::Internal(Error::RustError(
+                "test: the record did not take the revocation".into(),
+            ))),
         }
     }
 
@@ -721,12 +938,26 @@ impl SessionCtl {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_forget_session(&self) -> std::result::Result<(), Reject> {
-        let Some(cookie) = self.cookie.as_deref() else { return Ok(()) };
+        let Some(cookie) = self.cookie.as_deref() else {
+            return Ok(());
+        };
         let kv = self.kv()?;
-        if let Some(text) = kv.get(&crate::session_key(&cookie.id)).text().await.map_err(kv_err)? {
-            kv.put(&format!("hermet-test:forgotten:{}", cookie.id), text).map_err(kv_err)?.expiration_ttl(3600).execute().await.map_err(kv_err)?;
+        if let Some(text) = kv
+            .get(&crate::session_key(&cookie.id))
+            .text()
+            .await
+            .map_err(kv_err)?
+        {
+            kv.put(&format!("hermet-test:forgotten:{}", cookie.id), text)
+                .map_err(kv_err)?
+                .expiration_ttl(3600)
+                .execute()
+                .await
+                .map_err(kv_err)?;
         }
-        kv.delete(&crate::session_key(&cookie.id)).await.map_err(kv_err)
+        kv.delete(&crate::session_key(&cookie.id))
+            .await
+            .map_err(kv_err)
     }
 
     /// For Hermet's own tests: puts back the stored session `test_forget_session` took out, whatever happened to
@@ -734,41 +965,80 @@ impl SessionCtl {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_remember_session(&self) -> std::result::Result<(), Reject> {
-        let Some(cookie) = self.cookie.as_deref() else { return Ok(()) };
-        let kv = self.kv()?;
-        let Some(text) = kv.get(&format!("hermet-test:forgotten:{}", cookie.id)).text().await.map_err(kv_err)? else {
-            return Err(Reject::Internal(Error::RustError("test: no session was put aside for this cookie".into())));
+        let Some(cookie) = self.cookie.as_deref() else {
+            return Ok(());
         };
-        kv.put(&crate::session_key(&cookie.id), text).map_err(kv_err)?.expiration_ttl(3600).execute().await.map_err(kv_err)
+        let kv = self.kv()?;
+        let Some(text) = kv
+            .get(&format!("hermet-test:forgotten:{}", cookie.id))
+            .text()
+            .await
+            .map_err(kv_err)?
+        else {
+            return Err(Reject::Internal(Error::RustError(
+                "test: no session was put aside for this cookie".into(),
+            )));
+        };
+        kv.put(&crate::session_key(&cookie.id), text)
+            .map_err(kv_err)?
+            .expiration_ttl(3600)
+            .execute()
+            .await
+            .map_err(kv_err)
     }
 
     /// For Hermet's own tests: a session that expires in `seconds`.
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
-    pub async fn start_expiring_in(&self, user: crate::User, member: Member, values: &[(&str, &str)], seconds: u64) -> std::result::Result<Cookie, Reject> {
+    pub async fn start_expiring_in(
+        &self,
+        user: crate::User,
+        member: Member,
+        values: &[(&str, &str)],
+        seconds: u64,
+    ) -> std::result::Result<Cookie, Reject> {
         Ok(self.start_for(user, member, values, seconds).await?.0)
     }
 
     /// The new session's cookie, and what the record of the user's connections answered about the closing of the
     /// session this call retired (`None`: it retired none).
-    async fn start_for(&self, user: crate::User, member: Member, values: &[(&str, &str)], ttl_secs: u64) -> std::result::Result<(Cookie, Option<Told>), Reject> {
+    async fn start_for(
+        &self,
+        user: crate::User,
+        member: Member,
+        values: &[(&str, &str)],
+        ttl_secs: u64,
+    ) -> std::result::Result<(Cookie, Option<Told>), Reject> {
         let cfg = self.cfg()?;
         if !cfg.members.contains(&member) {
-            return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
+            return Err(Reject::Internal(Error::RustError(format!(
+                "{} is not declared in Sessions::members",
+                member.name()
+            ))));
         }
         // The key the cookie will be made with, found before anything is written: a Worker without one stores no
         // session that nobody could use
-        let (key_number, key) = newest_cookie_key(&self.env).map_err(|why| Reject::Internal(Error::RustError(format!("session: {why}"))))?;
+        let (key_number, key) = newest_cookie_key(&self.env)
+            .map_err(|why| Reject::Internal(Error::RustError(format!("session: {why}"))))?;
         let id = crate::session_id_from(&random_16()?);
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
         // can get the same millisecond. The marker means "anything created at or before this time is invalid", so create it 1 ms after the marker
-        let revoked_at = self.revoked.borrow().iter().filter(|(u, _)| *u == user.id).map(|(_, at)| *at).max();
+        let revoked_at = self
+            .revoked
+            .borrow()
+            .iter()
+            .filter(|(u, _)| *u == user.id)
+            .map(|(_, at)| *at)
+            .max();
         let created = session_start_ms(self.decision_ms, revoked_at);
         let expires = session_deadline(created, ttl_secs, now_secs());
         let stored = StoredSession {
             user: user.id.clone(),
             member: member.name().to_string(),
-            values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            values: values
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             expires,
             created,
             v: crate::SESSION_FORMAT_VERSION,
@@ -794,10 +1064,21 @@ impl SessionCtl {
             }
         };
         *self.started.borrow_mut() = Some(id.clone());
-        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key, stored.expires);
+        let value = crate::session_cookie_value(
+            &crate::user_tag(&stored.user),
+            &id,
+            key_number,
+            &key,
+            stored.expires,
+        );
         // Account for time spent saving the session and retiring its predecessor.
         let remaining = stored.expires.saturating_sub(now_secs());
-        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(remaining as u32), told))
+        Ok((
+            Cookie::new(crate::SESSION_COOKIE, &value)
+                .ok_or(Reject::BadRequest)?
+                .max_age(remaining as u32),
+            told,
+        ))
     }
 
     /// Ends the sessions a `start` replaces: the one of the request's cookie, and the one an earlier `start` made
@@ -815,23 +1096,29 @@ impl SessionCtl {
         Ok(told)
     }
 
-    /// Makes an ID unusable. First places the logout marker (`ended:<ID>`), then deletes the stored session.
-    /// Even if a concurrent settings save (`set`) writes the session back after the deletion, the marker means it is not accepted (plan 7.3).
-    ///
-    /// The marker is what ends the ID: if it cannot be placed, this fails. The deletion after it only frees the stored
-    /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
-    /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
-    /// cookie. KV deletes have an allowance of their own (see `end`).
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
+    ///
+    /// The markers are written first: if one of them fails, nothing is deleted and the record is not told. After them,
+    /// the stored session is deleted and the record is told at the same time.
     ///
     /// `Some`: the ID was retired by this call, and this is what the record answered about the closing. The record
     /// is told once for it: a second call right after would carry the same notices to the rooms a second time.
     async fn retire_cookie_id(&self) -> std::result::Result<Option<Told>, Reject> {
-        if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
-            self.retire(&cookie.id, true).await?;
+        if let Some(cookie) = self
+            .cookie
+            .as_deref()
+            .filter(|cookie| cookie.stored && !self.cookie_retired.get())
+        {
+            self.write_retire_markers(&cookie.id, true).await?;
             self.cookie_retired.set(true);
-            return Ok(Some(self.closing_of(cookie).await?));
+            return Ok(Some(
+                delete_and_tell(
+                    self.delete_stored_best_effort(&cookie.id),
+                    self.closing_of(cookie),
+                )
+                .await?,
+            ));
         }
         Ok(None)
     }
@@ -871,7 +1158,15 @@ impl SessionCtl {
         };
         // A retry with a durable logout marker can finish notifying the record.
         let unseen = !cookie.stored && !cookie.logged_out;
-        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, unseen, signed).await;
+        let (closing, value) = (hooks.session_ended)(
+            &self.env,
+            &cookie.tag,
+            &cookie.id,
+            expires_ms,
+            unseen,
+            signed,
+        )
+        .await;
         let Ok(closing) = closing else {
             // The ID is not logged: it may be a credential
             console_warn!(
@@ -880,7 +1175,14 @@ impl SessionCtl {
             );
             return Err(Reject::TooManyRequests);
         };
-        Ok((closing, matches!(closing, crate::Closing::Pending | crate::Closing::Unrecorded).then_some(crate::SessionDisconnect(value))))
+        Ok((
+            closing,
+            matches!(
+                closing,
+                crate::Closing::Pending | crate::Closing::Unrecorded
+            )
+            .then_some(crate::SessionDisconnect(value)),
+        ))
     }
 
     /// Writes the marker a room reads for a session that has ended (`ended_ref_key`): what a room's own check of the
@@ -889,12 +1191,22 @@ impl SessionCtl {
     async fn mark_for_rooms(&self, id: &str, ttl: u64) -> std::result::Result<(), Reject> {
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 1 {
-            return Err(Reject::Internal(Error::RustError("test fault: the marker for the rooms is not written".into())));
+            return Err(Reject::Internal(Error::RustError(
+                "test fault: the marker for the rooms is not written".into(),
+            )));
         }
-        self.kv()?.put(&crate::ended_ref_key(&crate::session_ref(id)), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
+        self.kv()?
+            .put(&crate::ended_ref_key(&crate::session_ref(id)), "1")
+            .map_err(kv_err)?
+            .expiration_ttl(ttl)
+            .execute()
+            .await
+            .map_err(kv_err)
     }
 
-    /// Retires an ID: the logout marker, then the deletion of the stored session.
+    /// Writes the retirement markers for an ID in strict order: `ended_ref_key` (when `for_rooms` is true), then the
+    /// logout marker (`ended:<ID>`). Even if a concurrent settings save (`set`) writes the session back after deletion,
+    /// the marker means it is not accepted (plan 7.3).
     ///
     /// `for_rooms`: the ID can have WebSocket connections (it is the cookie's, not one started in this request). On
     /// deployments with different bindings a room can still be active, so its marker is always
@@ -902,23 +1214,52 @@ impl SessionCtl {
     /// and the logout can be sent again; if the logout marker fails after it, the session is still accepted and a
     /// room closes its connections, and the logout sent again writes both. The other order could leave a session
     /// the Gate refuses whose connections no room would ever learn of, with no cookie left to send the logout again.
-    async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
+    async fn write_retire_markers(
+        &self,
+        id: &str,
+        for_rooms: bool,
+    ) -> std::result::Result<(), Reject> {
         let kv = self.kv()?;
-        let ttl = self.cookie.as_deref().filter(|cookie| cookie.id == id && !cookie.stored)
+        let ttl = self
+            .cookie
+            .as_deref()
+            .filter(|cookie| cookie.id == id && !cookie.stored)
             .and_then(|cookie| cookie.signed_expires_ms)
-            .map_or_else(crate::marker_ttl_secs, |ms| kv_ttl(ms / 1000).min(crate::marker_ttl_secs()));
+            .map_or_else(crate::marker_ttl_secs, |ms| {
+                kv_ttl(ms / 1000).min(crate::marker_ttl_secs())
+            });
         if for_rooms {
             self.mark_for_rooms(id, ttl).await?;
         }
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 2 {
-            return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
+            return Err(Reject::Internal(Error::RustError(
+                "test fault: the logout marker is not written".into(),
+            )));
         }
-        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
+        kv.put(&crate::ended_key(id), "1")
+            .map_err(kv_err)?
+            .expiration_ttl(ttl)
+            .execute()
+            .await
+            .map_err(kv_err)
+    }
+
+    /// Best-effort deletion of a stored session after its logout marker is placed. The deletion only frees the stored
+    /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and retirement still succeeds.
+    /// Before 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live
+    /// session's cookie. KV deletes have an allowance of their own (see `end`).
+    async fn delete_stored_best_effort(&self, id: &str) {
         if let Err(e) = self.delete_stored(id).await {
             // The ID is not logged: it is the credential
             console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(&e));
         }
+    }
+
+    /// Retires an ID: the logout markers, then the best-effort deletion of the stored session.
+    async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
+        self.write_retire_markers(id, for_rooms).await?;
+        self.delete_stored_best_effort(id).await;
         Ok(())
     }
 
@@ -926,9 +1267,14 @@ impl SessionCtl {
     async fn delete_stored(&self, id: &str) -> std::result::Result<(), Reject> {
         #[cfg(feature = "test-faults")]
         if self.marker_fault.get() == 3 {
-            return Err(Reject::Internal(Error::RustError("test fault: the stored session is not deleted".into())));
+            return Err(Reject::Internal(Error::RustError(
+                "test fault: the stored session is not deleted".into(),
+            )));
         }
-        self.kv()?.delete(&crate::session_key(id)).await.map_err(kv_err)
+        self.kv()?
+            .delete(&crate::session_key(id))
+            .await
+            .map_err(kv_err)
     }
 
     /// Call on logout. Ends the cookie's ID and returns a Set-Cookie that deletes the cookie.
@@ -990,7 +1336,10 @@ impl SessionCtl {
         // A pending key applies only to the incoming cookie. It must not prevent retiring
         // a session we just issued in this handler.
         if let Some(number) = self.unchecked_key {
-            if awaiting_key(number, newest_cookie_key(&self.env).ok().map(|(key, _)| key)) {
+            if awaiting_key(
+                number,
+                newest_cookie_key(&self.env).ok().map(|(key, _)| key),
+            ) {
                 return Err(Reject::Unavailable);
             }
         }
@@ -1027,7 +1376,10 @@ impl SessionCtl {
                 // written nowhere a room or the record reads: the logout fails (2026-12-12; before, it was logged
                 // and the logout succeeded). The cookie stays and the logout can be sent again
                 if told.0 == crate::Closing::Unrecorded {
-                    if let Err(e) = self.mark_for_rooms(&cookie.id, crate::marker_ttl_secs()).await {
+                    if let Err(e) = self
+                        .mark_for_rooms(&cookie.id, crate::marker_ttl_secs())
+                        .await
+                    {
                         console_error!("session: logout with an ID KV does not show here: the record of the user's WebSocket connections did not answer, and the marker for the rooms could not be written either. The end of the session is written nowhere that closes a connection of it, so the logout fails and the cookie is kept: send the logout again");
                         return Err(e);
                     }
@@ -1053,7 +1405,13 @@ impl SessionCtl {
             }
             None => (crate::Closing::Complete, None),
         };
-        Ok(Ended { cookie: Cookie::new(crate::SESSION_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0), closing, retry })
+        Ok(Ended {
+            cookie: Cookie::new(crate::SESSION_COOKIE, "")
+                .ok_or(Reject::BadRequest)?
+                .max_age(0),
+            closing,
+            retry,
+        })
     }
 
     /// Goes on with the closing of the WebSocket connections of a session that `end_with_disconnect` ended, from
@@ -1064,11 +1422,16 @@ impl SessionCtl {
     /// expiry has passed without a room's confirmation, so nothing is sent to its connections any more, and there
     /// is nothing left to do. `Unrecorded`: the record did not answer this time either (three tries), so call
     /// again later. `Reject::BadRequest` for text that is not such a value.
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
+    pub async fn retry_session_disconnect(
+        &self,
+        value: &crate::SessionDisconnect,
+    ) -> std::result::Result<crate::Closing, Reject> {
         let Some(hooks) = self.websockets else {
             return Ok(crate::Closing::Complete);
         };
-        (hooks.session_retry)(&self.env, value.as_str()).await.ok_or(Reject::BadRequest)
+        (hooks.session_retry)(&self.env, value.as_str())
+            .await
+            .ok_or(Reject::BadRequest)
     }
 
     /// Changes a setting of the current session (D28). `Reject::Login` if not logged in.
@@ -1094,8 +1457,15 @@ impl SessionCtl {
             }
             Err(crate::SetRefused::NotLoggedIn) => return Err(Reject::Login),
         };
-        let text = self.kv()?.get(&crate::session_key(id)).text().await.map_err(kv_err)?;
-        let mut stored = text.and_then(|t| serde_json::from_str::<StoredSession>(&t).ok()).ok_or(Reject::Login)?;
+        let text = self
+            .kv()?
+            .get(&crate::session_key(id))
+            .text()
+            .await
+            .map_err(kv_err)?;
+        let mut stored = text
+            .and_then(|t| serde_json::from_str::<StoredSession>(&t).ok())
+            .ok_or(Reject::Login)?;
         // Do not write if the value did not change (KV allows one write per second to the same key, so rapid clicks do not use up the quota)
         if stored.values.iter().any(|(k, v)| k == key && v == value) {
             return Ok(());
@@ -1153,7 +1523,12 @@ impl SessionCtl {
 
     /// What the Gate does with the record's answer to a revocation. `unless_from`: for a record that left the write
     /// to the Gate, see [`SessionCtl::mark_revoked`].
-    async fn revoked_by_record(&self, user: &crate::User, revoked: &crate::members::RevokedAt, unless_from: Option<u64>) -> std::result::Result<(), Reject> {
+    async fn revoked_by_record(
+        &self,
+        user: &crate::User,
+        revoked: &crate::members::RevokedAt,
+        unless_from: Option<u64>,
+    ) -> std::result::Result<(), Reject> {
         match revoked.store {
             Some(crate::members::Stored::Stored) => {
                 self.revoked.borrow_mut().push((user.id.clone(), revoked.latest_ms));
@@ -1177,15 +1552,30 @@ impl SessionCtl {
     /// Worker has no record of the user's revocations, or the record left the write to the Gate. `unless_from`:
     /// reads the marker first and leaves one that says this time or a later one (a call under an operation ID that
     /// may be a retry: KV takes one write a second to a key, and the first call's time is to stay).
-    async fn mark_revoked(&self, user: &crate::User, at: u64, unless_from: Option<u64>) -> std::result::Result<(), Reject> {
+    async fn mark_revoked(
+        &self,
+        user: &crate::User,
+        at: u64,
+        unless_from: Option<u64>,
+    ) -> std::result::Result<(), Reject> {
         let key = crate::revoked_key(&crate::user_tag(&user.id));
         let kv = self.kv()?;
         let there = match unless_from {
-            Some(from) => kv.get(&key).text().await.map_err(kv_err)?.is_some_and(|marker| marker.trim().parse::<u64>().is_ok_and(|have| have >= from)),
+            Some(from) => kv
+                .get(&key)
+                .text()
+                .await
+                .map_err(kv_err)?
+                .is_some_and(|marker| marker.trim().parse::<u64>().is_ok_and(|have| have >= from)),
             None => false,
         };
         if !there {
-            kv.put(&key, at.to_string()).map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)?;
+            kv.put(&key, at.to_string())
+                .map_err(kv_err)?
+                .expiration_ttl(crate::marker_ttl_secs())
+                .execute()
+                .await
+                .map_err(kv_err)?;
         }
         self.revoked.borrow_mut().push((user.id.clone(), at));
         Ok(())
@@ -1227,10 +1617,15 @@ impl SessionCtl {
     /// machine whose clock is ahead is therefore refused for that moment: call again. The answer is `Complete` on
     /// a site without a WebSocket route, and `Unrecorded` where the manifest has a route and the Worker has no
     /// binding to the record.
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
+    pub async fn revoke_user_with_disconnect(
+        &self,
+        user: &crate::User,
+        operation: Option<&crate::OperationId>,
+    ) -> std::result::Result<Revoked, RevokeError> {
         let operation = match operation {
             Some(operation) => operation.clone(),
-            None => crate::OperationId::generate().map_err(|e| RevokeError::Failed(Reject::Internal(e)))?,
+            None => crate::OperationId::generate()
+                .map_err(|e| RevokeError::Failed(Reject::Internal(e)))?,
         };
         let at = now_ms();
         let closing = match self.websockets {
@@ -1250,10 +1645,19 @@ impl SessionCtl {
         // No record: the time in the ID stands for the operation. A marker from it on is the first call's, or a
         // later revocation's, and stays. That holds only for an ID whose time is not ahead of this call's: the
         // call writes its own time, which has to be at or after the ID's
-        let from = crate::registry::operation_time_without_record(operation.as_str(), at).map_err(RevokeError::Operation)?;
-        self.mark_revoked(user, at, Some(from)).await.map_err(RevokeError::Failed)?;
+        let from = crate::registry::operation_time_without_record(operation.as_str(), at)
+            .map_err(RevokeError::Operation)?;
+        self.mark_revoked(user, at, Some(from))
+            .await
+            .map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
+}
+
+/// Deletes a retired session and tells the connection record at the same time: the answer of the record, once both are
+/// done.
+async fn delete_and_tell<T>(delete: impl Future<Output = ()>, tell: impl Future<Output = T>) -> T {
+    futures_util::future::join(delete, tell).await.1
 }
 
 /// What the record of the user's connections answered about the closing of a session's WebSocket connections: the
@@ -1317,7 +1721,9 @@ impl std::fmt::Display for RevokeError {
 impl From<RevokeError> for Reject {
     fn from(e: RevokeError) -> Self {
         match e {
-            RevokeError::Operation(refused) => Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: {refused}"))),
+            RevokeError::Operation(refused) => Reject::Internal(Error::RustError(format!(
+                "revoke_user_with_disconnect: {refused}"
+            ))),
             RevokeError::Failed(reject) => reject,
         }
     }
@@ -1343,7 +1749,6 @@ fn kv_err(e: impl std::fmt::Display) -> Reject {
     Reject::Internal(Error::RustError(message))
 }
 
-
 /// What the contexts of the GET entry points hold: [`context::ServerIsland`], [`context::ApiGet`], [`context::LoggedInApiGet`] and
 /// [`context::WebSocket`] (split out of `Deps` 2026-11-21 after review; Hermet's own since #317: a site has the contexts).
 ///
@@ -1368,7 +1773,12 @@ pub(crate) struct GetDeps {
 impl GetDeps {
     /// For the function of a WebSocket route, which receives what a GET handler receives.
     pub(crate) fn new(bindings: Bindings, cookie_header: Option<String>) -> Self {
-        GetDeps { bindings, cookie_header, login_url: None, access: None }
+        GetDeps {
+            bindings,
+            cookie_header,
+            login_url: None,
+            access: None,
+        }
     }
 
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
@@ -1394,7 +1804,10 @@ impl GetDeps {
 
     /// A request cookie value (a cart, etc.). Login state is decided from the session.
     pub(crate) fn cookie(&self, name: &str) -> Option<String> {
-        self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
+        self.cookie_header
+            .as_deref()
+            .and_then(|h| cookie_value(h, name))
+            .map(str::to_string)
     }
 }
 
@@ -1425,7 +1838,11 @@ impl Deps {
     /// The message arrives at the route's `from_handler` callback, in the room ([`crate::RoomCall::send`]).
     ///
     /// Sending is a side effect, so it is here and on `context::Webhook`, `context::Queue`, `context::IncomingEmail` and `context::Cron`, and not on `GetDeps`.
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
 
@@ -1487,7 +1904,11 @@ impl Deps {
     /// Cloudflare counts approximately and per location, so more calls than the limit can pass: this slows down
     /// repeated tries, and does not hold a number. If the binding is there and fails to answer, the call passes and the
     /// error is logged. A name that is not a Rate Limiting binding of the Worker is `Reject::Internal` (500).
-    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> std::result::Result<(), Reject> {
+    pub async fn limit(
+        &self,
+        name: impl crate::BindingName<crate::RateLimit>,
+        key: &str,
+    ) -> std::result::Result<(), Reject> {
         let name = name.binding_name();
         self.bindings.check(name).map_err(Reject::Internal)?;
         match brake_passes(&self.bindings.env, name, key).await {
@@ -1509,11 +1930,21 @@ impl Deps {
     /// The database needs the table `hermet::LIMITS_TABLE_SQL`, from the site's migrations. If D1 fails (the table is
     /// missing, say), the call is refused with 503 (`Reject::Unavailable`) and the reason goes to the log: a limit
     /// that cannot be counted does not let the request pass.
-    pub async fn limit_exact(&self, exact: crate::Exact, key: &str) -> std::result::Result<(), Reject> {
-        self.count_exact(exact, crate::limit::Source::Site, key).await
+    pub async fn limit_exact(
+        &self,
+        exact: crate::Exact,
+        key: &str,
+    ) -> std::result::Result<(), Reject> {
+        self.count_exact(exact, crate::limit::Source::Site, key)
+            .await
     }
 
-    async fn count_exact(&self, exact: crate::Exact, source: crate::limit::Source, key: &str) -> std::result::Result<(), Reject> {
+    async fn count_exact(
+        &self,
+        exact: crate::Exact,
+        source: crate::limit::Source,
+        key: &str,
+    ) -> std::result::Result<(), Reject> {
         let name = exact.db().name();
         self.bindings.check(name).map_err(Reject::Internal)?;
         match exact_passes(&self.bindings.env, exact, source, key).await {
@@ -1534,7 +1965,10 @@ impl Deps {
     /// A request cookie value. Read it when cookies are used to store data (such as the sample's cart).
     /// Not for authentication (who the person is and which member type is decided by App::session).
     pub fn cookie(&self, name: &str) -> Option<String> {
-        self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
+        self.cookie_header
+            .as_deref()
+            .and_then(|h| cookie_value(h, name))
+            .map(str::to_string)
     }
 
     /// Purges the Shared Renderer cache (plan 7.4). Purge only affects the cache of the entrypoint that calls it, so
@@ -1558,7 +1992,11 @@ impl Deps {
         // Purging everything takes one request
         // Each target once, before the split: the same URL in two batches would be sent twice (Issue #302: a page purged
         // in each language and in one of them, or a URL written with and without its / at the end)
-        let items = if items.contains(&Purge::Everything) { vec![Purge::Everything] } else { crate::cache::distinct_purges(items) };
+        let items = if items.contains(&Purge::Everything) {
+            vec![Purge::Everything]
+        } else {
+            crate::cache::distinct_purges(items)
+        };
         let items = &items[..];
         // One request can carry up to 100 targets, and the body up to the Shared Renderer's limit. Split by both
         // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Shared Renderer refused with 413. 2026-11-18)
@@ -1591,14 +2029,18 @@ impl Deps {
 }
 
 /// Asks the Shared Renderer to purge.
-async fn purge_via(shared_renderer: &Fetcher, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+async fn purge_via(
+    shared_renderer: &Fetcher,
+    items: &[Purge],
+) -> std::result::Result<PurgeOutcome, Reject> {
     let body = purge_body(items).ok_or(Reject::BadRequest)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post).with_body(Some(body.into()));
     let req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{PURGE_PATH}"), &init)?;
     let mut res = shared_renderer.fetch_request(req).await?;
     let text = res.text().await?;
-    let result: serde_json::Value = serde_json::from_str(&text).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+    let result: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
     if result.get("available") == Some(&serde_json::Value::Bool(false)) {
         console_warn!("purge skipped: cache.purge is not available here (wrangler dev)");
         return Ok(PurgeOutcome::Skipped);
@@ -1610,11 +2052,17 @@ async fn purge_via(shared_renderer: &Fetcher, items: &[Purge]) -> std::result::R
         console_warn!("purge rate limited: {text}");
         return Ok(PurgeOutcome::RateLimited(text));
     }
-    Err(Reject::Internal(Error::RustError(format!("purge failed: {text}"))))
+    Err(Reject::Internal(Error::RustError(format!(
+        "purge failed: {text}"
+    ))))
 }
 
 /// Adds to the purge queue (plan 7.4, D38). The table is written only by Hermet, so this is not a write by site code to shared data.
-pub(crate) async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result::Result<(), Reject> {
+pub(crate) async fn enqueue(
+    env: &Env,
+    db: &str,
+    items: &[Purge],
+) -> std::result::Result<(), Reject> {
     let d1 = env.d1(db)?;
     // Nothing to purge: succeed without doing anything (so the site's scheduled job can call it with nothing when nothing changed)
     if items.is_empty() {
@@ -1629,15 +2077,27 @@ pub(crate) async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result
     }
     let insert = |rows: &[(&str, String)]| -> Result<Vec<D1PreparedStatement>> {
         rows.iter()
-            .map(|(kind, value)| d1.prepare(format!("INSERT INTO {} (kind, value) VALUES (?, ?)", crate::PURGE_QUEUE_TABLE)).bind(&[(*kind).into(), value.as_str().into()]))
+            .map(|(kind, value)| {
+                d1.prepare(format!(
+                    "INSERT INTO {} (kind, value) VALUES (?, ?)",
+                    crate::PURGE_QUEUE_TABLE
+                ))
+                .bind(&[(*kind).into(), value.as_str().into()])
+            })
             .collect()
     };
     match d1.batch(insert(&rows)?).await {
         Ok(_) => Ok(()),
         // The table has the old shape (kind does not allow 'everything'): only the purge-everything row was refused, and the whole batch was rolled back.
         // Write the other rows again (so they go in as in the previous version), and clearly return an error saying the purge-everything target was not queued
-        Err(e) if e.to_string().contains("CHECK") && rows.iter().any(|(k, _)| *k == "everything") => {
-            let rest: Vec<(&str, String)> = rows.iter().filter(|(k, _)| *k != "everything").cloned().collect();
+        Err(e)
+            if e.to_string().contains("CHECK") && rows.iter().any(|(k, _)| *k == "everything") =>
+        {
+            let rest: Vec<(&str, String)> = rows
+                .iter()
+                .filter(|(k, _)| *k != "everything")
+                .cloned()
+                .collect();
             if !rest.is_empty() {
                 d1.batch(insert(&rest)?).await?;
             }
@@ -1693,42 +2153,85 @@ async fn drain_queue(env: &Env, db: &str, shared_renderer: &Fetcher) -> Result<S
     }
     let mut done = 0;
     for _ in 0..QUEUE_CALLS_PER_RUN {
-        let rows: Vec<QueueRow> = d1.prepare(format!("SELECT id, kind, value FROM {table} ORDER BY id LIMIT {QUEUE_BATCH}")).all().await?.results()?;
+        let rows: Vec<QueueRow> = d1
+            .prepare(format!(
+                "SELECT id, kind, value FROM {table} ORDER BY id LIMIT {QUEUE_BATCH}"
+            ))
+            .all()
+            .await?
+            .results()?;
         if rows.is_empty() {
             break;
         }
         // A purge-everything row arrived after counting: switch to the purge-everything path instead of purging the remaining rows one by one
         if rows.iter().any(|r| r.kind == "everything") {
-            let rest: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
+            let rest: QueueCount = d1
+                .prepare(format!(
+                    "SELECT count(*) AS n, max(id) AS max_id FROM {table}"
+                ))
+                .first(None)
+                .await?
+                .unwrap_or(QueueCount {
+                    n: 0,
+                    max_id: None,
+                    everything: 0,
+                });
             let summary = purge_everything_and_clear(&d1, shared_renderer, rest.n).await?;
             return Ok(format!("queue: {done} done, then {summary}"));
         }
         // From the front, take only what fits in one purge (up to 100, body up to the Shared Renderer's limit). Mark only the rows taken as done.
         // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Shared Renderer's limit and it stopped at the same first row every time (2026-11-18)
         // A row naming the same pages as a row before it (the same URL, or another spelling of it) is taken, and deleted with it
-        let crate::cache::QueueTake { items, taken, unreadable } = crate::cache::take_from_queue(rows.iter().map(|r| Purge::from_row(&r.kind, &r.value)));
+        let crate::cache::QueueTake {
+            items,
+            taken,
+            unreadable,
+        } = crate::cache::take_from_queue(rows.iter().map(|r| Purge::from_row(&r.kind, &r.value)));
         let bad: Vec<i64> = unreadable.iter().map(|&i| rows[i].id).collect();
         let rows = &rows[..taken];
         if !bad.is_empty() {
             console_warn!("queue: discarding unreadable rows: {bad:?}");
         }
-        let outcome = if items.is_empty() { PurgeOutcome::Done } else { purge_via(shared_renderer, &items).await.map_err(|e| Error::RustError(format!("{e:?}")))? };
+        let outcome = if items.is_empty() {
+            PurgeOutcome::Done
+        } else {
+            purge_via(shared_renderer, &items)
+                .await
+                .map_err(|e| Error::RustError(format!("{e:?}")))?
+        };
         match outcome {
             // Records are deleted only when the purge is accepted (D38)
             PurgeOutcome::Done => {
                 let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
-                d1.prepare(format!("DELETE FROM {table} WHERE id IN ({})", ids.join(","))).run().await?;
+                d1.prepare(format!(
+                    "DELETE FROM {table} WHERE id IN ({})",
+                    ids.join(",")
+                ))
+                .run()
+                .await?;
                 done += rows.len();
             }
             // An environment without purge (local wrangler dev): nothing was purged, so keep the rows (only unreadable rows are dropped)
             PurgeOutcome::Skipped => {
                 if !bad.is_empty() {
                     let ids: Vec<String> = bad.iter().map(|id| id.to_string()).collect();
-                    d1.prepare(format!("DELETE FROM {table} WHERE id IN ({})", ids.join(","))).run().await?;
+                    d1.prepare(format!(
+                        "DELETE FROM {table} WHERE id IN ({})",
+                        ids.join(",")
+                    ))
+                    .run()
+                    .await?;
                 }
-                return Ok(format!("queue: {done} done; purge is not available here, {} rows kept", rows.len() - bad.len()));
+                return Ok(format!(
+                    "queue: {done} done; purge is not available here, {} rows kept",
+                    rows.len() - bad.len()
+                ));
             }
-            other => return Ok(format!("queue: {done} done, stopped ({other:?}); the rest stays for the next run")),
+            other => {
+                return Ok(format!(
+                    "queue: {done} done, stopped ({other:?}); the rest stays for the next run"
+                ))
+            }
         }
     }
     Ok(format!("queue: {done} done"))
@@ -1736,15 +2239,36 @@ async fn drain_queue(env: &Env, db: &str, shared_renderer: &Fetcher) -> Result<S
 
 /// Purges the whole Shared Renderer cache and, if accepted, marks rows up to the largest id seen before the purge as done (rows added after that remain).
 /// If not accepted (limit, environment without purge, etc.), the rows remain.
-async fn purge_everything_and_clear(d1: &D1Database, shared_renderer: &Fetcher, n: u64) -> Result<String> {
+async fn purge_everything_and_clear(
+    d1: &D1Database,
+    shared_renderer: &Fetcher,
+    n: u64,
+) -> Result<String> {
     let table = crate::PURGE_QUEUE_TABLE;
-    let max: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
-    let outcome = purge_via(shared_renderer, &[Purge::Everything]).await.map_err(|e| Error::RustError(format!("{e:?}")))?;
+    let max: QueueCount = d1
+        .prepare(format!(
+            "SELECT count(*) AS n, max(id) AS max_id FROM {table}"
+        ))
+        .first(None)
+        .await?
+        .unwrap_or(QueueCount {
+            n: 0,
+            max_id: None,
+            everything: 0,
+        });
+    let outcome = purge_via(shared_renderer, &[Purge::Everything])
+        .await
+        .map_err(|e| Error::RustError(format!("{e:?}")))?;
     if outcome == PurgeOutcome::Done {
-        d1.prepare(format!("DELETE FROM {table} WHERE id <= ?")).bind(&[(max.max_id.unwrap_or(0) as f64).into()])?.run().await?;
+        d1.prepare(format!("DELETE FROM {table} WHERE id <= ?"))
+            .bind(&[(max.max_id.unwrap_or(0) as f64).into()])?
+            .run()
+            .await?;
         return Ok(format!("queue: {n} items, purged everything"));
     }
-    Ok(format!("queue: {n} items, purge everything was not accepted ({outcome:?}); rows kept"))
+    Ok(format!(
+        "queue: {n} items, purge everything was not accepted ({outcome:?}); rows kept"
+    ))
 }
 
 /// The result of a purge. Being refused by the limit is returned separately from failure (`Reject`).
@@ -1766,7 +2290,11 @@ type CronFn = Box<dyn Fn(context::Cron) -> Boxed<Result<()>>>;
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
 /// Runs the site's jobs (`App::cron`), then removes the login requests that are over (`App::email_login`) and
 /// processes the purge queue together.
-pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: ScheduleContext) -> Result<()> {
+pub async fn scheduled(
+    app: impl std::borrow::Borrow<App>,
+    env: Env,
+    ctx: ScheduleContext,
+) -> Result<()> {
     scheduled_inner(app.borrow(), env, ctx).await
 }
 
@@ -1836,7 +2364,12 @@ where
 async fn sweep_logins(env: &Env, db: crate::D1) -> Result<()> {
     let now = JsValue::from(now_secs() as f64);
     let db = env.d1(db.name())?;
-    db.batch(vec![db.prepare(crate::LOGIN_SWEEP_ANSWERS_SQL).bind(&[now.clone()])?, db.prepare(crate::LOGIN_SWEEP_SQL).bind(&[now])?]).await?;
+    db.batch(vec![
+        db.prepare(crate::LOGIN_SWEEP_ANSWERS_SQL)
+            .bind(&[now.clone()])?,
+        db.prepare(crate::LOGIN_SWEEP_SQL).bind(&[now])?,
+    ])
+    .await?;
     Ok(())
 }
 
@@ -1878,7 +2411,8 @@ impl From<Reject> for Retry {
 }
 
 /// A consumer as the manifest holds it: reads the message (JSON text) as the handler's type and calls the handler.
-type ConsumerFn = std::rc::Rc<dyn Fn(context::Queue, &str) -> Boxed<std::result::Result<(), Retry>>>;
+type ConsumerFn =
+    std::rc::Rc<dyn Fn(context::Queue, &str) -> Boxed<std::result::Result<(), Retry>>>;
 
 struct Registered {
     /// The site's name for the consumer, and the queue's name at Cloudflare (`crate::Consumer` without its type)
@@ -1922,7 +2456,9 @@ where
     F: FnMut(T) -> Fut,
     Fut: Future<Output = ()>,
 {
-    stream::iter(messages).for_each_concurrent(concurrency.max(1), handle).await;
+    stream::iter(messages)
+        .for_each_concurrent(concurrency.max(1), handle)
+        .await;
 }
 
 /// The queue entry point. Called from the site's `#[event(queue)]`, with the batch Cloudflare delivers.
@@ -1940,7 +2476,12 @@ where
 ///
 /// Cloudflare delivers a message at least once: the same message can arrive again after it was handled, so a
 /// consumer must be safe to run twice for one message.
-pub async fn queue(app: impl std::borrow::Borrow<App>, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
+pub async fn queue(
+    app: impl std::borrow::Borrow<App>,
+    batch: QueueBatch,
+    env: Env,
+    ctx: Context,
+) -> Result<()> {
     queue_inner(app.borrow(), batch, env, ctx).await
 }
 
@@ -1958,15 +2499,31 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
     let name = &name;
     let handle = &handle;
     dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
-        let ctx = context::Queue::new(Deps { bindings: app.bindings(env), cookie_header: None, shared_renderer: shared_renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None, access: None });
-        let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
+        let ctx = context::Queue::new(Deps {
+            bindings: app.bindings(env),
+            cookie_header: None,
+            shared_renderer: shared_renderer.clone(),
+            sessions: app.session_ctl(env, None, None),
+            queue: app.core.purge_queue,
+            ip: None,
+            access: None,
+        });
+        let done = match js_sys::JSON::stringify(&message.body())
+            .ok()
+            .and_then(|text| text.as_string())
+        {
             Some(text) => handle(ctx, &text).await,
             None => Err(Retry("the message is not JSON".into())),
         };
         match done {
             Ok(()) => message.ack(),
             Err(Retry(why)) => {
-                console_error!("queue {name}, consumer {}: message {} (delivery {}) is retried: {why}", consumer, message.id(), message.attempts());
+                console_error!(
+                    "queue {name}, consumer {}: message {} (delivery {}) is retried: {why}",
+                    consumer,
+                    message.id(),
+                    message.attempts()
+                );
                 message.retry();
             }
         }
@@ -1976,7 +2533,10 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
 }
 
 /// The handler of incoming email as the manifest holds it (`App::incoming_email`).
-type IncomingEmailFn = dyn Fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Boxed<std::result::Result<(), Retry>>;
+type IncomingEmailFn = dyn Fn(
+    context::IncomingEmail,
+    worker::ForwardableEmailMessage,
+) -> Boxed<std::result::Result<(), Retry>>;
 
 /// A handler of incoming email with what names it: its type as a function pointer, and its address, as [`Registered`]
 /// has them.
@@ -1997,24 +2557,46 @@ thread_local! {
 /// failure too.
 ///
 /// The same message can arrive more than once, also after it was accepted: a handler must be safe to run again.
-pub async fn incoming_email(app: impl std::borrow::Borrow<App>, message: worker::ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+pub async fn incoming_email(
+    app: impl std::borrow::Borrow<App>,
+    message: worker::ForwardableEmailMessage,
+    env: Env,
+    ctx: Context,
+) -> Result<()> {
     incoming_email_inner(app.borrow(), message, env, ctx).await
 }
 
-async fn incoming_email_inner(app: &App, message: worker::ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+async fn incoming_email_inner(
+    app: &App,
+    message: worker::ForwardableEmailMessage,
+    env: Env,
+    ctx: Context,
+) -> Result<()> {
     let done = match app.core.incoming_email {
         Some(handle) => {
             let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get("SharedRenderer")?);
-            let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
+            let deps = Deps {
+                bindings: app.bindings(&env),
+                cookie_header: None,
+                shared_renderer,
+                sessions: app.session_ctl(&env, None, None),
+                queue: app.core.purge_queue,
+                ip: None,
+                access: None,
+            };
             handle(context::IncomingEmail::new(deps), message).await
         }
         None => Err(Retry("the manifest has no App::incoming_email".into())),
     };
     done.map_err(|Retry(why)| {
         // Neither the addresses nor the subject: they are the sender's and the recipient's
-        console_error!("incoming email: a message was not accepted, and its sender may send it again: {why}");
+        console_error!(
+            "incoming email: a message was not accepted, and its sender may send it again: {why}"
+        );
         // What is thrown says nothing of the reason, whatever becomes of its text outside the Worker
-        Error::RustError("the message was not accepted for now (the reason is in the Worker's log)".into())
+        Error::RustError(
+            "the message was not accepted for now (the reason is in the Worker's log)".into(),
+        )
     })
 }
 
@@ -2087,7 +2669,14 @@ impl InvalidPage {
     pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands, #[cfg(feature = "locales")] language: crate::locale::rendering_lang(), #[cfg(feature = "locales")] other_language: None }
+        InvalidPage {
+            html: Markup::wired(document).into_html(),
+            islands: registry.islands,
+            #[cfg(feature = "locales")]
+            language: crate::locale::rendering_lang(),
+            #[cfg(feature = "locales")]
+            other_language: None,
+        }
     }
 
     /// A view put in the site's layout, as `PageBody::layout` does for a page: `layout` receives the view as a
@@ -2107,12 +2696,22 @@ impl InvalidPage {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         V::wire(&mut registry);
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands, #[cfg(feature = "locales")] language: crate::locale::rendering_lang(), #[cfg(feature = "locales")] other_language: None }
+        InvalidPage {
+            html: Markup::wired(&layout(PageMain(view))).into_html(),
+            islands: registry.islands,
+            #[cfg(feature = "locales")]
+            language: crate::locale::rendering_lang(),
+            #[cfg(feature = "locales")]
+            other_language: None,
+        }
     }
 
     /// [`InvalidPage::of`] in a form's language (`context::Form::invalid_page`): its Islands may take the language.
     #[cfg(feature = "locales")]
-    pub(crate) fn of_in<L: Locale, U: Template + DocumentTemplate>(locale: L, document: &U) -> Self {
+    pub(crate) fn of_in<L: Locale, U: Template + DocumentTemplate>(
+        locale: L,
+        document: &U,
+    ) -> Self {
         Self::written_in(locale, |registry| {
             U::wire(registry);
             Markup::wired(document)
@@ -2146,12 +2745,24 @@ impl InvalidPage {
     /// compare them, since the template is written apart from the site's type, and its index of languages would name
     /// another language in its own type.
     #[cfg(feature = "locales")]
-    fn written_in<L: Locale>(locale: L, write: impl FnOnce(&mut IslandRegistry<OnPage>) -> Markup) -> Self {
+    fn written_in<L: Locale>(
+        locale: L,
+        write: impl FnOnce(&mut IslandRegistry<OnPage>) -> Markup,
+    ) -> Self {
         let language = crate::locale::locale_index(locale);
         let mut registry = IslandRegistry::<OnPage>::with(Vec::new());
         let html = crate::locale::render_in(Some(language), || write(&mut registry).into_html());
-        let other_language = other_language(&registry.islands, std::any::TypeId::of::<L>(), std::any::type_name::<L>());
-        InvalidPage { html, islands: registry.islands, language: Some(language), other_language }
+        let other_language = other_language(
+            &registry.islands,
+            std::any::TypeId::of::<L>(),
+            std::any::type_name::<L>(),
+        );
+        InvalidPage {
+            html,
+            islands: registry.islands,
+            language: Some(language),
+            other_language,
+        }
     }
 }
 
@@ -2159,7 +2770,11 @@ impl InvalidPage {
 /// first Island that takes another language type. Not generic, so that one copy is in the Worker.
 #[cfg(feature = "locales")]
 #[inline(never)]
-fn other_language(islands: &[Island], site: std::any::TypeId, site_name: &'static str) -> Option<String> {
+fn other_language(
+    islands: &[Island],
+    site: std::any::TypeId,
+    site_name: &'static str,
+) -> Option<String> {
     islands.iter().find_map(|island| match island.locale {
         Some((of, name)) if of != site => Some(format!(
             "the Server Island \"{}\" takes the language type {name}, and the form's is {site_name}: an Island takes context::ServerIsland<{site_name}>, or context::ServerIsland without a language",
@@ -2227,13 +2842,19 @@ pub struct Redirect {
 impl Redirect {
     /// To a same-site path. A user-specified return destination (`next` etc.) is accepted with `LocalUrl::new` and passed here.
     pub fn to(to: crate::LocalUrl) -> Self {
-        Redirect { to: to.as_str().to_string(), cookies: Vec::new() }
+        Redirect {
+            to: to.as_str().to_string(),
+            cookies: Vec::new(),
+        }
     }
 
     /// To an external site (payment page, external identity provider, etc.). Pass a destination the site decided, explicitly.
     /// Do not use a value the user sent as the destination as is (that would be an open redirect).
     pub fn external(to: crate::ExternalUrl) -> Self {
-        Redirect { to: to.as_str().to_string(), cookies: Vec::new() }
+        Redirect {
+            to: to.as_str().to_string(),
+            cookies: Vec::new(),
+        }
     }
 
     pub fn set_cookie(mut self, cookie: Cookie) -> Self {
@@ -2250,7 +2871,10 @@ pub struct Json<T> {
 
 impl<T: serde::Serialize> Json<T> {
     pub fn new(value: T) -> Self {
-        Json { value, cookies: Vec::new() }
+        Json {
+            value,
+            cookies: Vec::new(),
+        }
     }
 
     pub fn set_cookie(mut self, cookie: Cookie) -> Self {
@@ -2283,18 +2907,35 @@ struct AccessGuard {
     /// Adds the application to the ones the manifest names ([`AppCore::access_apps`]). Reached through the guard, so that
     /// it is in the Worker of a site with a guard alone
     name: fn(crate::AccessApp, &mut String),
-    check: fn(crate::AccessApp, Option<String>, String, &Context) -> futures_util::future::LocalBoxFuture<'_, Admission>,
+    check: fn(
+        crate::AccessApp,
+        Option<String>,
+        String,
+        &Context,
+    ) -> futures_util::future::LocalBoxFuture<'_, Admission>,
 }
 
 impl AccessGuard {
     fn new(app: crate::AccessApp) -> Self {
-        fn check(app: crate::AccessApp, token: Option<String>, path: String, ctx: &Context) -> futures_util::future::LocalBoxFuture<'_, Admission> {
+        fn check(
+            app: crate::AccessApp,
+            token: Option<String>,
+            path: String,
+            ctx: &Context,
+        ) -> futures_util::future::LocalBoxFuture<'_, Admission> {
             Box::pin(async move {
-                crate::identity::identify(app, token.as_deref(), now_secs(), ctx).await.map(std::rc::Rc::new).map_err(|why| {
-                    // The reason goes to the log alone, without anything of the token
-                    console_warn!("{path}: no one from Cloudflare Access ({why:?})");
-                    if why == crate::identity::NoIdentity::Keys { plain(503, "Service Unavailable") } else { plain(403, "Forbidden") }
-                })
+                crate::identity::identify(app, token.as_deref(), now_secs(), ctx)
+                    .await
+                    .map(std::rc::Rc::new)
+                    .map_err(|why| {
+                        // The reason goes to the log alone, without anything of the token
+                        console_warn!("{path}: no one from Cloudflare Access ({why:?})");
+                        if why == crate::identity::NoIdentity::Keys {
+                            plain(503, "Service Unavailable")
+                        } else {
+                            plain(403, "Forbidden")
+                        }
+                    })
             })
         }
         let name = |app: crate::AccessApp, named: &mut String| {
@@ -2310,9 +2951,11 @@ impl AccessGuard {
     }
 }
 
-type WriteFn = Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::Result<Response, Reject>>>;
+type WriteFn =
+    Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::Result<Response, Reject>>>;
 /// As [`WriteFn`], for a form with a file: it reads the body itself
-type UploadFn = Box<dyn Fn(Deps, Option<Session>, Request) -> Boxed<std::result::Result<Response, Reject>>>;
+type UploadFn =
+    Box<dyn Fn(Deps, Option<Session>, Request) -> Boxed<std::result::Result<Response, Reject>>>;
 
 /// What a form's body is, with the site's handler. The code of an upload is behind the function, which is made where a
 /// site writes `Form::upload`: a site that does not write it has none of it in its Worker.
@@ -2408,7 +3051,9 @@ impl<Lc: SiteLocale, T: AsRef<str> + ?Sized> FormRoutePath<Lc> for &T {
     }
 }
 /// `P` is a path of its own, not another `cloudflare_access(…)`: a form has one application.
-impl<Lc: SiteLocale, P: FormRoutePath<Lc, Context = context::Form<Lc>>> FormRoutePath<Lc> for AccessRoute<P> {
+impl<Lc: SiteLocale, P: FormRoutePath<Lc, Context = context::Form<Lc>>> FormRoutePath<Lc>
+    for AccessRoute<P>
+{
     type Context = context::AccessForm<Lc>;
     fn form_path(&self) -> &str {
         self.path.form_path()
@@ -2469,7 +3114,9 @@ impl<Lc: FormLocale> Form<Lc> {
     /// On a site with languages it says whether it reads the language: with the path from [`Routes::form`] it does, and
     /// `ctx` has `locale()`. One that reads none names its context, `|ctx: context::Form, form|`. A form registered before
     /// `.locales::<Lang>()` reads none either, and needs no type. After it, the path alone and no type does not compile:
-    #[cfg_attr(feature = "locales", doc = r#"
+    #[cfg_attr(
+        feature = "locales",
+        doc = r#"
 ```
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
 use hermet::{context, App, Form, Reject};
@@ -2488,7 +3135,8 @@ fn add_before(site: App) -> App<Lang> {
 use hermet::{App, Form, Reject};
 fn add(site: App<Lang>) -> App<Lang> { site.form(Form::at("/contact", |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) })) }
 ```
-"#)]
+"#
+    )]
     ///
     /// **At [`cloudflare_access`]`(STAFF, "/staff/price")`** the form is for the people an application of Cloudflare Access
     /// lets in: anyone else gets 403 before the body is read. The handler receives [`context::AccessForm`], whose
@@ -2514,7 +3162,9 @@ fn add(site: App<Lang>) -> App<Lang> { site.form(Form::at("/contact", |ctx, _for
     ///     app.form(Form::at(cloudflare_access(STAFF, "/staff/price"), |ctx, _form| async move { let _ = ctx.session(); Err(Reject::BadRequest) }))
     /// }
     /// ```
-    #[cfg_attr(feature = "locales", doc = r#"
+    #[cfg_attr(
+        feature = "locales",
+        doc = r#"
 ```
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
 use hermet::{cloudflare_access, AccessApp, App, Form, Reject};
@@ -2527,7 +3177,8 @@ fn add(site: App<Lang>) -> App<Lang> {
     }))
 }
 ```
-"#)]
+"#
+    )]
     pub fn at<R, F, Fut>(route: R, handle: F) -> Self
     where
         R: FormRoutePath<Lc>,
@@ -2537,10 +3188,13 @@ fn add(site: App<Lang>) -> App<Lang> {
         // Only the part that calls the handler and boxes the result is duplicated per handler type.
         // The 400 for an unreadable body and building the 303 response live in one place, form_response (keeps the Wasm small. 2026-11-21)
         let handle: WriteFn = Box::new(move |deps, session, body| {
-            form_response(Lc::read_form(FormData::parse(&body), |locale, form| match R::context(deps, session, locale) {
-                Some(ctx) => Box::pin(handle(ctx, form)),
-                None => Box::pin(async { Err(Reject::Forbidden) }),
-            }))
+            form_response(Lc::read_form(
+                FormData::parse(&body),
+                |locale, form| match R::context(deps, session, locale) {
+                    Some(ctx) => Box::pin(handle(ctx, form)),
+                    None => Box::pin(async { Err(Reject::Forbidden) }),
+                },
+            ))
         });
         Self::of(&route, FormHandle::Fields(handle))
     }
@@ -2593,7 +3247,9 @@ fn add(site: App<Lang>) -> App<Lang> {
     /// ```compile_fail,E0277
     /// let _ = hermet::Upload::to(hermet::Kv::binding("PHOTOS"), "photo", hermet::BodyLimit::mib(1));
     /// ```
-    #[cfg_attr(feature = "locales", doc = r#"
+    #[cfg_attr(
+        feature = "locales",
+        doc = r#"
 ```
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
 use hermet::{App, BodyLimit, Form, Reject, Upload, R2};
@@ -2603,7 +3259,8 @@ fn add(site: App<Lang>) -> App<Lang> {
     site.form(Form::upload(routes.form("/photos"), to, |ctx, _form, _file| async move { let _: Lang = ctx.locale(); Err(Reject::BadRequest) }))
 }
 ```
-"#)]
+"#
+    )]
     pub fn upload<R, F, Fut>(route: R, upload: crate::Upload, handle: F) -> Self
     where
         R: FormRoutePath<Lc>,
@@ -2616,9 +3273,11 @@ fn add(site: App<Lang>) -> App<Lang> {
             Box::pin(async move {
                 let bucket = deps.bindings().env.bucket(upload.bucket.name())?;
                 let call: crate::upload::Call = Box::new(move |form, file| {
-                    form_response(Lc::read_form(Some(form), |locale, form| match R::context(deps, session, locale) {
-                        Some(ctx) => Box::pin(handle(ctx, form, file)),
-                        None => Box::pin(async { Err(Reject::Forbidden) }),
+                    form_response(Lc::read_form(Some(form), |locale, form| {
+                        match R::context(deps, session, locale) {
+                            Some(ctx) => Box::pin(handle(ctx, form, file)),
+                            None => Box::pin(async { Err(Reject::Forbidden) }),
+                        }
                     }))
                 });
                 crate::upload::run(upload, req, bucket, call).await
@@ -2628,7 +3287,16 @@ fn add(site: App<Lang>) -> App<Lang> {
     }
 
     fn of<R: FormRoutePath<Lc>>(route: &R, handle: FormHandle) -> Self {
-        Form { route: FormRoute { pattern: fixed_write_path(route.form_path()), handle, access: route.guard().0, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+        Form {
+            route: FormRoute {
+                pattern: fixed_write_path(route.form_path()),
+                handle,
+                access: route.guard().0,
+                only_for: None,
+                limits: Vec::new(),
+            },
+            _locale: std::marker::PhantomData,
+        }
     }
 }
 
@@ -2637,18 +3305,27 @@ fn add(site: App<Lang>) -> App<Lang> {
 pub trait FormLocale: SiteLocale + Sized {
     /// Makes the handler's work for a form's values. `None`, a 400, for a body that could not be read (`None`) or is not such a form.
     #[doc(hidden)]
-    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce(Self::Current, FormData) -> Boxed<T>) -> Option<Boxed<T>>;
+    fn read_form<T: 'static>(
+        form: Option<FormData>,
+        call: impl FnOnce(Self::Current, FormData) -> Boxed<T>,
+    ) -> Option<Boxed<T>>;
 }
 
 impl FormLocale for NoLocale {
-    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce((), FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+    fn read_form<T: 'static>(
+        form: Option<FormData>,
+        call: impl FnOnce((), FormData) -> Boxed<T>,
+    ) -> Option<Boxed<T>> {
         form.map(|form| call((), form))
     }
 }
 
 #[cfg(feature = "locales")]
 impl<L: Locale> FormLocale for L {
-    fn read_form<T: 'static>(form: Option<FormData>, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+    fn read_form<T: 'static>(
+        form: Option<FormData>,
+        call: impl FnOnce(L, FormData) -> Boxed<T>,
+    ) -> Option<Boxed<T>> {
         in_form_language(form, call)
     }
 }
@@ -2668,13 +3345,18 @@ fn form_language<L: Locale>(form: Option<FormData>) -> Option<(L, FormData)> {
 /// may render a view before it returns its future, and that view is in the language too. `None`, a 400, as
 /// [`form_language`].
 #[cfg(feature = "locales")]
-fn in_form_language<L: Locale, T: 'static>(form: Option<FormData>, call: impl FnOnce(L, FormData) -> Boxed<T>) -> Option<Boxed<T>> {
+fn in_form_language<L: Locale, T: 'static>(
+    form: Option<FormData>,
+    call: impl FnOnce(L, FormData) -> Boxed<T>,
+) -> Option<Boxed<T>> {
     let (locale, form) = form_language::<L>(form)?;
-    Some(crate::locale::made_in_language(Some(crate::locale::locale_index(locale)), || call(locale, form)))
+    Some(crate::locale::made_in_language(
+        Some(crate::locale::locale_index(locale)),
+        || call(locale, form),
+    ))
 }
 
 impl<Lc> Form<Lc> {
-
     /// A limit at the form's entrance: `Limit::brake(BRAKE).per_client()` or `.per_route()`. The Gate applies it after
     /// the Origin check, `only_for` and the checks of the body's size and type from the headers, before the body is read.
     /// A request over the limit gets 429 and the handler is not called. Several limits are applied in the order written.
@@ -2699,7 +3381,9 @@ impl<Lc> Form<Lc> {
 }
 
 /// Turns a form handler's result into a 303 response (shared by every `Form::at`). 400 if the body could not be read (`None`).
-fn form_response(fut: Option<Boxed<std::result::Result<Redirect, Reject>>>) -> Boxed<std::result::Result<Response, Reject>> {
+fn form_response(
+    fut: Option<Boxed<std::result::Result<Redirect, Reject>>>,
+) -> Boxed<std::result::Result<Response, Reject>> {
     Box::pin(async move {
         let redirect = fut.ok_or(Reject::BadRequest)?.await?;
         let headers = write_headers()?;
@@ -2721,7 +3405,11 @@ pub struct LoggedIn {
 
 impl LoggedIn {
     pub fn new(user: crate::User, member: Member) -> Self {
-        LoggedIn { user, member, values: Vec::new() }
+        LoggedIn {
+            user,
+            member,
+            values: Vec::new(),
+        }
     }
 
     /// A value of the session (`Session::value`), as the third argument of `sessions().start` gives.
@@ -2733,9 +3421,11 @@ impl LoggedIn {
 
 // The site's functions of a login flow, as the flow keeps them: with the context of its language type. A flow that
 // reads no language ([`NoLocale`]) keeps a function of the earlier form behind one that drops the context
-type AskPageFn<L> = Box<dyn Fn(crate::context::Login<L>, &str, Option<&crate::LocalUrl>) -> InvalidPage>;
+type AskPageFn<L> =
+    Box<dyn Fn(crate::context::Login<L>, &str, Option<&crate::LocalUrl>) -> InvalidPage>;
 type CodePageFn<L> = Box<dyn Fn(crate::context::Login<L>, crate::CodeRefused) -> InvalidPage>;
-type LoginMessageFn<L> = Box<dyn Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage>;
+type LoginMessageFn<L> =
+    Box<dyn Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage>;
 type LoginMemberFn = Box<dyn Fn(Deps, String) -> Boxed<std::result::Result<LoggedIn, Reject>>>;
 
 /// [`EmailLogin`] marker: this page of the flow has not been given yet.
@@ -2806,14 +3496,42 @@ impl EmailLogin {
     /// and `hermet::LIMITS_TABLE_SQL`). `mail`: the binding that sends (`bindings::send_email()`), which must be
     /// allowed to send to any address.
     pub fn new(db: impl Into<crate::D1>, mail: impl Into<crate::Email>) -> Self {
-        EmailLogin { db: db.into(), mail: mail.into(), secret: None, from_var: None, ask: None, code: None, message: None, member: None, then: None, minutes: crate::LOGIN_MINUTES, send_limits: None, limits: Vec::new(), _pages: std::marker::PhantomData }
+        EmailLogin {
+            db: db.into(),
+            mail: mail.into(),
+            secret: None,
+            from_var: None,
+            ask: None,
+            code: None,
+            message: None,
+            member: None,
+            then: None,
+            minutes: crate::LOGIN_MINUTES,
+            send_limits: None,
+            limits: Vec::new(),
+            _pages: std::marker::PhantomData,
+        }
     }
 }
 
 impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// The same flow at another stage of its two pages.
     fn stage<A, C>(self) -> EmailLogin<A, C, L> {
-        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: self.ask, code: self.code, message: self.message, member: self.member, then: self.then, minutes: self.minutes, send_limits: self.send_limits, limits: self.limits, _pages: std::marker::PhantomData }
+        EmailLogin {
+            db: self.db,
+            mail: self.mail,
+            secret: self.secret,
+            from_var: self.from_var,
+            ask: self.ask,
+            code: self.code,
+            message: self.message,
+            member: self.member,
+            then: self.then,
+            minutes: self.minutes,
+            send_limits: self.send_limits,
+            limits: self.limits,
+            _pages: std::marker::PhantomData,
+        }
     }
 }
 
@@ -2888,7 +3606,21 @@ impl EmailLogin<NoPage, NoPage, NoLocale> {
     /// ```
     pub fn with_locale<L: Locale>(self) -> EmailLogin<NoPage, NoPage, L> {
         assert!(self.message.is_none(), "EmailLogin::with_locale comes after message here: give with_locale first, right after EmailLogin::new, so that the function given to message takes the language (context::Login<Lang>)");
-        EmailLogin { db: self.db, mail: self.mail, secret: self.secret, from_var: self.from_var, ask: None, code: None, message: None, member: self.member, then: self.then, minutes: self.minutes, send_limits: self.send_limits, limits: self.limits, _pages: std::marker::PhantomData }
+        EmailLogin {
+            db: self.db,
+            mail: self.mail,
+            secret: self.secret,
+            from_var: self.from_var,
+            ask: None,
+            code: None,
+            message: None,
+            member: self.member,
+            then: self.then,
+            minutes: self.minutes,
+            send_limits: self.send_limits,
+            limits: self.limits,
+            _pages: std::marker::PhantomData,
+        }
     }
 }
 
@@ -2912,7 +3644,11 @@ impl<Code> EmailLogin<NoPage, Code, NoLocale> {
     ///
     /// The page must be one a guest can open at one path: a path with `{param}` or a page with `only_for` stops at
     /// startup.
-    pub fn ask<F: Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage + 'static>(mut self, page: Page, refused: F) -> EmailLogin<WithPage, Code> {
+    pub fn ask<F: Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage + 'static>(
+        mut self,
+        page: Page,
+        refused: F,
+    ) -> EmailLogin<WithPage, Code> {
         login_page_check("ask", &page);
         self.ask = Some((page, Box::new(move |_, typed, next| refused(typed, next))));
         self.stage()
@@ -2943,7 +3679,11 @@ impl<Ask> EmailLogin<Ask, NoPage, NoLocale> {
     /// makes the page shown again (422) for a wrong code and for a code that is gone.
     ///
     /// The page must be one a guest can open at one path, as for [`EmailLogin::ask`].
-    pub fn code<F: Fn(crate::CodeRefused) -> InvalidPage + 'static>(mut self, page: Page, refused: F) -> EmailLogin<Ask, WithPage> {
+    pub fn code<F: Fn(crate::CodeRefused) -> InvalidPage + 'static>(
+        mut self,
+        page: Page,
+        refused: F,
+    ) -> EmailLogin<Ask, WithPage> {
         login_page_check("code", &page);
         self.code = Some((page, Box::new(move |_, why| refused(why))));
         self.stage()
@@ -2952,7 +3692,10 @@ impl<Ask> EmailLogin<Ask, NoPage, NoLocale> {
 
 impl<Ask, Code> EmailLogin<Ask, Code, NoLocale> {
     /// The email that carries the code: its subject and its plain text, from the code and the minutes it can be used.
-    pub fn message<F: Fn(&crate::LoginCode) -> crate::LoginMessage + 'static>(mut self, message: F) -> Self {
+    pub fn message<F: Fn(&crate::LoginCode) -> crate::LoginMessage + 'static>(
+        mut self,
+        message: F,
+    ) -> Self {
         self.message = Some(Box::new(move |_, code| message(code)));
         self
     }
@@ -2978,7 +3721,12 @@ impl<Ask, L: Locale> EmailLogin<Ask, NoPage, L> {
 impl<Ask, Code, L: Locale> EmailLogin<Ask, Code, L> {
     /// The email that carries the code, in the language of the form that sent the address:
     /// `fn message(ctx: context::Login<Lang>, code: &LoginCode) -> LoginMessage`.
-    pub fn message<F: Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage + 'static>(mut self, message: F) -> Self {
+    pub fn message<
+        F: Fn(crate::context::Login<L>, &crate::LoginCode) -> crate::LoginMessage + 'static,
+    >(
+        mut self,
+        message: F,
+    ) -> Self {
         self.message = Some(Box::new(message));
         self
     }
@@ -3009,13 +3757,17 @@ impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
         F: Fn(Deps, String) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<LoggedIn, Reject>> + 'static,
     {
-        self.member = Some(Box::new(move |deps, address| Box::pin(member(deps, address))));
+        self.member = Some(Box::new(move |deps, address| {
+            Box::pin(member(deps, address))
+        }));
         self
     }
 
     /// Where the browser goes once logged in, when the first form named no `next`.
     pub fn then(mut self, path: &str) -> Self {
-        self.then = Some(crate::LocalUrl::new(path).unwrap_or_else(|| panic!("EmailLogin::then: the path must be a same-site path: {path:?}")));
+        self.then = Some(crate::LocalUrl::new(path).unwrap_or_else(|| {
+            panic!("EmailLogin::then: the path must be a same-site path: {path:?}")
+        }));
         self
     }
 
@@ -3023,7 +3775,10 @@ impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// A session counts from the code request for revocation and expiry. Let outstanding codes
     /// expire before changing this setting, since the request time is derived from the expiry.
     pub fn minutes(mut self, minutes: u32) -> Self {
-        assert!((1..=60).contains(&minutes), "EmailLogin::minutes must be between 1 and 60 (got {minutes})");
+        assert!(
+            (1..=60).contains(&minutes),
+            "EmailLogin::minutes must be between 1 and 60 (got {minutes})"
+        );
         self.minutes = minutes;
         self
     }
@@ -3033,8 +3788,14 @@ impl<Ask, Code, L: SiteLocale> EmailLogin<Ask, Code, L> {
     /// count for an address pauses new sends without invalidating outstanding codes.
     /// Keep a separate entrance limit on both forms with `limit`.
     pub fn send_limits(mut self, per_address_per_day: u32, per_network_per_hour: u32) -> Self {
-        assert!(per_address_per_day > 0 && per_network_per_hour > 0, "EmailLogin::send_limits needs two positive counts");
-        self.send_limits = Some(SendLimits { per_address_per_day, per_network_per_hour });
+        assert!(
+            per_address_per_day > 0 && per_network_per_hour > 0,
+            "EmailLogin::send_limits needs two positive counts"
+        );
+        self.send_limits = Some(SendLimits {
+            per_address_per_day,
+            per_network_per_hour,
+        });
         self
     }
 
@@ -3054,9 +3815,14 @@ struct SendLimits {
 
 fn login_source(ip: Option<&str>) -> String {
     use std::net::{IpAddr, Ipv6Addr};
-    match ip.and_then(|s| s.parse::<IpAddr>().ok()).map(|ip| ip.to_canonical()) {
+    match ip
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+    {
         Some(IpAddr::V4(ip)) => ip.to_string(),
-        Some(IpAddr::V6(ip)) => format!("{}/64", Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64))),
+        Some(IpAddr::V6(ip)) => {
+            format!("{}/64", Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64)))
+        }
         None => "unknown".into(),
     }
 }
@@ -3117,7 +3883,12 @@ enum InLanguages {
     /// A page generated from a list: the languages its URL was written in are in the Worker's record, read when the
     /// browser is sent there. `path` without its query and fragment (`rest`) and without a `/` at its end, and the URL
     /// as it was written, for when the record gives none
-    Listed { path: String, rest: String, langs: PageLangs, written: crate::LocalUrl },
+    Listed {
+        path: String,
+        rest: String,
+        langs: PageLangs,
+        written: crate::LocalUrl,
+    },
 }
 
 #[cfg(feature = "locales")]
@@ -3135,10 +3906,21 @@ impl LoginTargets {
 
 #[cfg(feature = "locales")]
 impl InLanguages {
-    fn at(&self, index: usize, listed: fn(&str, PageLangs, usize) -> Option<String>) -> crate::LocalUrl {
+    fn at(
+        &self,
+        index: usize,
+        listed: fn(&str, PageLangs, usize) -> Option<String>,
+    ) -> crate::LocalUrl {
         match self {
             InLanguages::Each(urls) => urls[index].clone(),
-            InLanguages::Listed { path, rest, langs, written } => listed(path, *langs, index).and_then(|url| crate::LocalUrl::new(&format!("{url}{rest}"))).unwrap_or_else(|| written.clone()),
+            InLanguages::Listed {
+                path,
+                rest,
+                langs,
+                written,
+            } => listed(path, *langs, index)
+                .and_then(|url| crate::LocalUrl::new(&format!("{url}{rest}")))
+                .unwrap_or_else(|| written.clone()),
         }
     }
 }
@@ -3203,18 +3985,28 @@ impl<L: Locale> LoginLocale for L {
 /// The flow's secret. Read from the Worker directly: `Bindings` refuses the name to the site's code (as it does a
 /// webhook's signing secret), so a handler or a Server Island cannot give it away. An empty value is refused (500):
 /// an HMAC under an empty key would protect nothing.
-fn login_secret<L: SiteLocale>(flow: &LoginFlow<L>, deps: &Deps) -> std::result::Result<String, Reject> {
+fn login_secret<L: SiteLocale>(
+    flow: &LoginFlow<L>,
+    deps: &Deps,
+) -> std::result::Result<String, Reject> {
     let name = flow.secret;
     let secret = deps.bindings.env.secret(name)?.to_string();
     if secret.is_empty() {
-        return Err(Reject::Internal(Error::RustError(format!("login: the secret {name} is empty"))));
+        return Err(Reject::Internal(Error::RustError(format!(
+            "login: the secret {name} is empty"
+        ))));
     }
     Ok(secret)
 }
 
 /// The first form of [`EmailLogin`]: stores a request and sends its code. The same work for every address. `locale`:
 /// the language of the form, for its page, the email and the code page.
-async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, locale: L::Current, form: FormData) -> std::result::Result<Redirect, Reject> {
+async fn login_ask<L: LoginLocale>(
+    flow: std::rc::Rc<LoginFlow<L>>,
+    deps: Deps,
+    locale: L::Current,
+    form: FormData,
+) -> std::result::Result<Redirect, Reject> {
     // Without sessions the second form could not log anyone in: stop before a code is counted and sent
     deps.sessions().declared()?;
     let typed = form.get("email").unwrap_or_default();
@@ -3222,7 +4014,11 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
     let next = form.get("next").and_then(crate::LocalUrl::new);
     let Some(address) = crate::login_address(typed) else {
         let page = &flow.ask_page;
-        return Err(Reject::Invalid(page(crate::context::Login { locale }, typed, next.as_ref())));
+        return Err(Reject::Invalid(page(
+            crate::context::Login { locale },
+            typed,
+            next.as_ref(),
+        )));
     };
     let secret = login_secret(&flow, &deps)?;
     let from = deps.bindings.var(flow.from_var)?;
@@ -3232,8 +4028,19 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
     let destination = format!("hermet login code to {address}");
     if let Some(limits) = flow.send_limits {
         // Count validated requests at the source even when the destination is full.
-        let network = format!("hermet login code from {}", login_source(deps.ip.as_deref()));
-        login_send_place(&deps, flow.db, limits.per_network_per_hour, crate::Per::Hour, &network, now).await?;
+        let network = format!(
+            "hermet login code from {}",
+            login_source(deps.ip.as_deref())
+        );
+        login_send_place(
+            &deps,
+            flow.db,
+            limits.per_network_per_hour,
+            crate::Per::Hour,
+            &network,
+            now,
+        )
+        .await?;
         // Only pause issuance. Each outstanding request keeps its own tries and expiry.
         let hour = crate::ExactWindow::at(now, crate::Per::Hour);
         let wrong = crate::limit::Source::Login.hash(&wrong_address_key(&address));
@@ -3246,9 +4053,25 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
             return Err(Reject::RetryAfter(hour.seconds_left));
         }
     }
-    login_send_place(&deps, flow.db, crate::LOGIN_CODES_PER_HOUR, crate::Per::Hour, &destination, now).await?;
+    login_send_place(
+        &deps,
+        flow.db,
+        crate::LOGIN_CODES_PER_HOUR,
+        crate::Per::Hour,
+        &destination,
+        now,
+    )
+    .await?;
     if let Some(limits) = flow.send_limits {
-        login_send_place(&deps, flow.db, limits.per_address_per_day, crate::Per::Day, &destination, now).await?;
+        login_send_place(
+            &deps,
+            flow.db,
+            limits.per_address_per_day,
+            crate::Per::Day,
+            &destination,
+            now,
+        )
+        .await?;
     }
 
     let id = crate::session_id_from(&random_16()?);
@@ -3261,38 +4084,68 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
     let now = now_secs();
     let db = deps.bindings.d1(flow.db)?;
     let store = vec![
-        db.prepare(crate::LOGIN_SWEEP_ANSWERS_SQL).bind(&[JsValue::from(now as f64)])?,
-        db.prepare(crate::LOGIN_SWEEP_SQL).bind(&[JsValue::from(now as f64)])?,
+        db.prepare(crate::LOGIN_SWEEP_ANSWERS_SQL)
+            .bind(&[JsValue::from(now as f64)])?,
+        db.prepare(crate::LOGIN_SWEEP_SQL)
+            .bind(&[JsValue::from(now as f64)])?,
         db.prepare(crate::LOGIN_ASK_SQL).bind(&[
             JsValue::from(key.as_str()),
             JsValue::from(address.as_str()),
             JsValue::from((now + flow.minutes as u64 * 60) as f64),
-            next.as_ref().map_or(JsValue::NULL, |n| JsValue::from(n.as_str())),
+            next.as_ref()
+                .map_or(JsValue::NULL, |n| JsValue::from(n.as_str())),
         ])?,
         db.prepare(crate::LOGIN_ANSWER_SQL).bind(&[
             JsValue::from(key.as_str()),
             JsValue::from(crate::LOGIN_KIND_CODE),
-            JsValue::from(crate::login_mac(&secret, &key, crate::LOGIN_KIND_CODE, &digits)),
+            JsValue::from(crate::login_mac(
+                &secret,
+                &key,
+                crate::LOGIN_KIND_CODE,
+                &digits,
+            )),
         ])?,
     ];
     db.batch(store).await.map_err(|e| login_d1_error(&e))?;
 
-    let message = (flow.message)(crate::context::Login { locale }, &crate::LoginCode::new(digits, flow.minutes));
-    let email = SendEmailBuilder::builder(&from, &address, &message.subject).text(&message.text).build();
-    if let Err(error) = deps.bindings.email(flow.mail.name())?.send_with_builder(&email).await {
+    let message = (flow.message)(
+        crate::context::Login { locale },
+        &crate::LoginCode::new(digits, flow.minutes),
+    );
+    let email = SendEmailBuilder::builder(&from, &address, &message.subject)
+        .text(&message.text)
+        .build();
+    if let Err(error) = deps
+        .bindings
+        .email(flow.mail.name())?
+        .send_with_builder(&email)
+        .await
+    {
         // The request cannot be answered: its code never left. The address is not logged
         login_drop(&db, &key).await;
-        let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code")).ok().and_then(|c| c.as_string()).unwrap_or_else(|| "no code".to_string());
-        return Err(Reject::Internal(Error::RustError(format!("login: the code was not sent ({code})"))));
+        let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code"))
+            .ok()
+            .and_then(|c| c.as_string())
+            .unwrap_or_else(|| "no code".to_string());
+        return Err(Reject::Internal(Error::RustError(format!(
+            "login: the code was not sent ({code})"
+        ))));
     }
     let to = flow.code_to(L::login_index(locale));
-    let cookie = Cookie::new(crate::LOGIN_COOKIE, &id).ok_or(Reject::BadRequest)?.max_age(flow.minutes * 60);
+    let cookie = Cookie::new(crate::LOGIN_COOKIE, &id)
+        .ok_or(Reject::BadRequest)?
+        .max_age(flow.minutes * 60);
     Ok(Redirect::to(to).set_cookie(cookie))
 }
 
 /// The second form of [`EmailLogin`]: counts the answer, compares it, and on the right code uses the request and
 /// starts the session. `locale`: the language of the form, for its page and the page of `then`.
-async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, locale: L::Current, form: FormData) -> std::result::Result<Redirect, Reject> {
+async fn login_check<L: LoginLocale>(
+    flow: std::rc::Rc<LoginFlow<L>>,
+    deps: Deps,
+    locale: L::Current,
+    form: FormData,
+) -> std::result::Result<Redirect, Reject> {
     #[derive(serde::Deserialize)]
     struct Tried {
         expires: u64,
@@ -3312,8 +4165,12 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     // Without sessions the right code would be used and no one logged in: stop before an answer is counted
     deps.sessions().declared()?;
     let page = &flow.code_page;
-    let refused = |why: crate::CodeRefused| Reject::Invalid(page(crate::context::Login { locale }, why));
-    let Some(id) = deps.cookie(crate::LOGIN_COOKIE).filter(|id| crate::login_id_ok(id)) else {
+    let refused =
+        |why: crate::CodeRefused| Reject::Invalid(page(crate::context::Login { locale }, why));
+    let Some(id) = deps
+        .cookie(crate::LOGIN_COOKIE)
+        .filter(|id| crate::login_id_ok(id))
+    else {
         return Err(refused(crate::CodeRefused::Gone));
     };
     // Not six digits: not an answer, and not counted
@@ -3327,7 +4184,10 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     // Concurrent checks share the same allowance. Only a wrong answer keeps its place.
     let now = now_secs();
     let hour = crate::ExactWindow::at(now, crate::Per::Hour);
-    let client_key = format!("hermet login wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"));
+    let client_key = format!(
+        "hermet login wrong code from {}",
+        deps.ip.as_deref().unwrap_or("unknown")
+    );
     let limit = crate::Limit::exact(flow.db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
     // Release in the original window even if the hour changes during verification.
     let release = db.prepare("UPDATE hermet_limits SET count = count - 1 WHERE period = ?1 AND window = ?2 AND key = ?3 AND count > 0")
@@ -3339,15 +4199,33 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     // The answer is counted before it is compared, in the statement that checks the number
     let results = db
         .batch(vec![
-            db.prepare(crate::LOGIN_TRY_SQL).bind(&[JsValue::from(key.as_str()), JsValue::from(now_secs() as f64), JsValue::from(crate::LOGIN_CODE_TRIES)])?,
-            db.prepare(crate::LOGIN_READ_ANSWER_SQL).bind(&[JsValue::from(key.as_str()), JsValue::from(crate::LOGIN_KIND_CODE)])?,
+            db.prepare(crate::LOGIN_TRY_SQL).bind(&[
+                JsValue::from(key.as_str()),
+                JsValue::from(now_secs() as f64),
+                JsValue::from(crate::LOGIN_CODE_TRIES),
+            ])?,
+            db.prepare(crate::LOGIN_READ_ANSWER_SQL).bind(&[
+                JsValue::from(key.as_str()),
+                JsValue::from(crate::LOGIN_KIND_CODE),
+            ])?,
         ])
         .await
         .map_err(|e| login_d1_error(&e))?;
-    let tried: Option<Tried> = results.first().map(|r| r.results::<Tried>()).transpose()?.and_then(|rows| rows.into_iter().next());
-    let answer: Option<Answer> = results.get(1).map(|r| r.results::<Answer>()).transpose()?.and_then(|rows| rows.into_iter().next());
+    let tried: Option<Tried> = results
+        .first()
+        .map(|r| r.results::<Tried>())
+        .transpose()?
+        .and_then(|rows| rows.into_iter().next());
+    let answer: Option<Answer> = results
+        .get(1)
+        .map(|r| r.results::<Answer>())
+        .transpose()?
+        .and_then(|rows| rows.into_iter().next());
     let release_error = |e: Error| {
-        console_error!("login: cannot release the client reservation in {}: {e}", flow.db.name());
+        console_error!(
+            "login: cannot release the client reservation in {}: {e}",
+            flow.db.name()
+        );
         Reject::Unavailable
     };
     let Some(tried) = tried else {
@@ -3380,29 +4258,56 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     // The right code. The request is used by the statement that removes it: of two at once, one gets it
     let results = db
         .batch(vec![
-            db.prepare(crate::LOGIN_USE_SQL).bind(&[JsValue::from(key.as_str())])?,
-            db.prepare(crate::LOGIN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key.as_str())])?,
+            db.prepare(crate::LOGIN_USE_SQL)
+                .bind(&[JsValue::from(key.as_str())])?,
+            db.prepare(crate::LOGIN_DROP_ANSWERS_SQL)
+                .bind(&[JsValue::from(key.as_str())])?,
             release,
         ])
         .await
         .map_err(|e| login_d1_error(&e))?;
-    let used = results.first().map(|r| r.results::<Used>()).transpose()?.unwrap_or_default();
+    let used = results
+        .first()
+        .map(|r| r.results::<Used>())
+        .transpose()?
+        .unwrap_or_default();
     if used.is_empty() {
         return Err(refused(crate::CodeRefused::Gone));
     }
     // Include the time spent waiting for the code, using the D1 expiry in whole seconds.
     let mut sessions = deps.sessions().clone();
-    sessions.decision_ms = sessions.decision_ms.min(code_requested_ms(tried.expires, flow.minutes));
+    sessions.decision_ms = sessions
+        .decision_ms
+        .min(code_requested_ms(tried.expires, flow.minutes));
     let logged_in = (flow.member)(deps.clone(), tried.address).await?;
-    let values: Vec<(&str, &str)> = logged_in.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let session = sessions.start(logged_in.user, logged_in.member, &values).await?;
+    let values: Vec<(&str, &str)> = logged_in
+        .values
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let session = sessions
+        .start(logged_in.user, logged_in.member, &values)
+        .await?;
     // `next` is the page the visitor was sent from, with its language: it is kept as it is
-    let to = tried.next.as_deref().and_then(crate::LocalUrl::new).unwrap_or_else(|| flow.then_to(L::login_index(locale)));
-    let done = Cookie::new(crate::LOGIN_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0);
+    let to = tried
+        .next
+        .as_deref()
+        .and_then(crate::LocalUrl::new)
+        .unwrap_or_else(|| flow.then_to(L::login_index(locale)));
+    let done = Cookie::new(crate::LOGIN_COOKIE, "")
+        .ok_or(Reject::BadRequest)?
+        .max_age(0);
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
 
-async fn login_send_place(deps: &Deps, db: crate::D1, max: u32, per: crate::Per, key: &str, now: u64) -> std::result::Result<(), Reject> {
+async fn login_send_place(
+    deps: &Deps,
+    db: crate::D1,
+    max: u32,
+    per: crate::Per,
+    key: &str,
+    now: u64,
+) -> std::result::Result<(), Reject> {
     deps.bindings.check(db.name()).map_err(Reject::Internal)?;
     match login_limit_at(deps, crate::Limit::exact(db, max, per), key, now).await? {
         Some(seconds) => Err(Reject::RetryAfter(seconds)),
@@ -3411,8 +4316,21 @@ async fn login_send_place(deps: &Deps, db: crate::D1, max: u32, per: crate::Per,
 }
 
 // Use the same clock reading for both counters and for the release on success.
-async fn login_limit_at(deps: &Deps, limit: crate::Exact, key: &str, now: u64) -> std::result::Result<Option<u32>, Reject> {
-    exact_passes_at(&deps.bindings.env, limit, crate::limit::Source::Login, key, now).await.map_err(|e| login_limit_error(limit.db(), e))
+async fn login_limit_at(
+    deps: &Deps,
+    limit: crate::Exact,
+    key: &str,
+    now: u64,
+) -> std::result::Result<Option<u32>, Reject> {
+    exact_passes_at(
+        &deps.bindings.env,
+        limit,
+        crate::limit::Source::Login,
+        key,
+        now,
+    )
+    .await
+    .map_err(|e| login_limit_error(limit.db(), e))
 }
 
 fn login_limit_error(db: crate::D1, error: Error) -> Reject {
@@ -3423,7 +4341,12 @@ fn login_limit_error(db: crate::D1, error: Error) -> Reject {
 /// Removes a request and what answers it. A failure is logged and not passed on: the request ends at its time anyway.
 async fn login_drop(db: &D1Database, key: &str) {
     let removed = async {
-        let statements = vec![db.prepare(crate::LOGIN_USE_SQL).bind(&[JsValue::from(key)])?, db.prepare(crate::LOGIN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key)])?];
+        let statements = vec![
+            db.prepare(crate::LOGIN_USE_SQL)
+                .bind(&[JsValue::from(key)])?,
+            db.prepare(crate::LOGIN_DROP_ANSWERS_SQL)
+                .bind(&[JsValue::from(key)])?,
+        ];
         db.batch(statements).await.map(|_| ())
     };
     if let Err(e) = removed.await {
@@ -3435,7 +4358,8 @@ fn login_d1_error(e: &Error) -> Reject {
     Reject::Internal(Error::RustError(format!("login: {e} (the tables hermet_logins and hermet_login_answers come from the site's migrations: hermet::LOGIN_TABLES_SQL)")))
 }
 
-type ReadFn = Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
+type ReadFn =
+    Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
 
 enum ApiHandle {
     Post(WriteFn, Caller),
@@ -3493,8 +4417,14 @@ where
     V: serde::Serialize + 'static,
 {
     fn post_at(self, handle: F) -> Api {
-        let handle: WriteFn = Box::new(move |deps, session, body| json_answer(handle(context::ApiPost::new(deps, session), ApiBody(body))));
-        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Post(handle, Caller::Anyone), limits: Vec::new() }
+        let handle: WriteFn = Box::new(move |deps, session, body| {
+            json_answer(handle(context::ApiPost::new(deps, session), ApiBody(body)))
+        });
+        Api {
+            pattern: fixed_write_path(self.as_ref()),
+            handle: ApiHandle::Post(handle, Caller::Anyone),
+            limits: Vec::new(),
+        }
     }
 }
 
@@ -3506,11 +4436,18 @@ where
 {
     fn post_at(self, handle: F) -> Api {
         let handle: WriteFn = Box::new(move |deps, session, body| match session {
-            Some(session) => json_answer(handle(context::LoggedInApiPost::new(deps, session), ApiBody(body))),
+            Some(session) => json_answer(handle(
+                context::LoggedInApiPost::new(deps, session),
+                ApiBody(body),
+            )),
             // The Gate has answered a guest before the body was read (`write`): this is not reached
             None => Box::pin(async { Err(Reject::Login) }),
         });
-        Api { pattern: fixed_write_path(self.path), handle: ApiHandle::Post(handle, Caller::LoggedIn(self.only_for)), limits: Vec::new() }
+        Api {
+            pattern: fixed_write_path(self.path),
+            handle: ApiHandle::Post(handle, Caller::LoggedIn(self.only_for)),
+            limits: Vec::new(),
+        }
     }
 }
 
@@ -3522,16 +4459,25 @@ where
 {
     fn post_at(self, handle: F) -> Api {
         let handle: WriteFn = Box::new(move |mut deps, _, body| match deps.access.take() {
-            Some(identity) => json_answer(handle(context::AccessApiPost::new(deps, identity), ApiBody(body))),
+            Some(identity) => json_answer(handle(
+                context::AccessApiPost::new(deps, identity),
+                ApiBody(body),
+            )),
             // The Gate has answered everyone else before the body was read (`write`): this is not reached
             None => Box::pin(async { Err(Reject::Forbidden) }),
         });
-        Api { pattern: fixed_write_path(self.path.as_ref()), handle: ApiHandle::Post(handle, Caller::Access(AccessGuard::new(self.app))), limits: Vec::new() }
+        Api {
+            pattern: fixed_write_path(self.path.as_ref()),
+            handle: ApiHandle::Post(handle, Caller::Access(AccessGuard::new(self.app))),
+            limits: Vec::new(),
+        }
     }
 }
 
 /// The answer of a POST API from what its handler returns.
-fn json_answer<V: serde::Serialize + 'static>(answer: impl Future<Output = std::result::Result<Json<V>, Reject>> + 'static) -> Boxed<std::result::Result<Response, Reject>> {
+fn json_answer<V: serde::Serialize + 'static>(
+    answer: impl Future<Output = std::result::Result<Json<V>, Reject>> + 'static,
+) -> Boxed<std::result::Result<Response, Reject>> {
     Box::pin(async move {
         let json = answer.await?;
         json_reply(false, serde_json::to_string(&json.value), &json.cookies)
@@ -3656,7 +4602,11 @@ impl Api {
 
 /// Turns a JSON string and cookies into an API response (shared by every `Api::post` and `Api::get`).
 /// `private` is for GET (`Cache-Control: private, no-store`).
-fn json_reply(private: bool, text: serde_json::Result<String>, cookies: &[Cookie]) -> std::result::Result<Response, Reject> {
+fn json_reply(
+    private: bool,
+    text: serde_json::Result<String>,
+    cookies: &[Cookie],
+) -> std::result::Result<Response, Reject> {
     let text = text.map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
     let headers = write_headers()?;
     if private {
@@ -3672,7 +4622,9 @@ fn json_reply(private: bool, text: serde_json::Result<String>, cookies: &[Cookie
 /// Reads the body. Stops reading and returns `None` as soon as it exceeds `limit` bytes (it does not load everything into memory before measuring).
 /// Bytes that cannot be read as text are replaced, as in `Request::text`.
 pub(crate) async fn read_limited(req: &mut Request, limit: usize) -> Result<Option<String>> {
-    Ok(read_limited_bytes(req, limit).await?.map(|buf| String::from_utf8_lossy(&buf).into_owned()))
+    Ok(read_limited_bytes(req, limit)
+        .await?
+        .map(|buf| String::from_utf8_lossy(&buf).into_owned()))
 }
 
 /// Reads the body as raw bytes (webhook signatures are computed over the raw body).
@@ -3706,16 +4658,11 @@ fn check_fixed_file(kind: &str, pattern: &Pattern, fixed_files: &[&'static str])
     }
     let source = pattern.source();
     if let Ok(idx) = fixed_files.binary_search(&source.as_str()) {
-        panic!("{}", crate::route::fixed_file_problem(kind, fixed_files[idx]));
+        panic!(
+            "{}",
+            crate::route::fixed_file_problem(kind, fixed_files[idx])
+        );
     }
-}
-
-fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item = &'a Pattern>, fixed_files: &[&'static str]) {
-    check_reserved(kind, pattern);
-    if let Some(same) = existing.into_iter().find(|p| p.same_shape(pattern)) {
-        panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
-    }
-    check_fixed_file(kind, pattern, fixed_files);
 }
 
 /// Paths for forms and APIs. Fixed paths only (`{param}` is not allowed). Handlers do not receive path values, so
@@ -3736,16 +4683,34 @@ pub(crate) fn write_headers() -> Result<Headers> {
 pub(crate) fn plain(status: u16, message: &str) -> Result<Response> {
     let headers = write_headers()?;
     headers.set("content-type", "text/plain; charset=utf-8")?;
-    Ok(Response::ok(message)?.with_status(status).with_headers(headers))
+    Ok(Response::ok(message)?
+        .with_status(status)
+        .with_headers(headers))
 }
 
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
 /// [`load_in_language`], as a hook of a site with languages
 #[cfg(feature = "locales")]
-type LoadPage = fn(Option<crate::locale::PageLocale>, &str, &std::sync::Arc<crate::locale::Available>, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
+type LoadPage = fn(
+    Option<crate::locale::PageLocale>,
+    &str,
+    &std::sync::Arc<crate::locale::Available>,
+    &LoadFn<Closed>,
+    Shared,
+    RouteParams,
+    Option<Member>,
+) -> Boxed<Result<Option<Closed>>>;
 /// `None`: the Island leaves its placeholder as the Shared Renderer rendered it (only an Island that takes the query can)
-type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query, crate::locale::IslandLang) -> Boxed<Result<Option<String>>>>;
+type IslandFn = std::rc::Rc<
+    dyn Fn(
+        GetDeps,
+        Option<Session>,
+        RouteParams,
+        Query,
+        crate::locale::IslandLang,
+    ) -> Boxed<Result<Option<String>>>,
+>;
 
 /// A Server Island. Runs in the Gate and streams after the Shared Renderer. Wired by the template that has its placeholder
 /// (`hermet::template!(…, islands { … })`), when its page is put together (`.layout`, `.map`, `Page::at`).
@@ -3817,7 +4782,14 @@ pub type BundledMemberPageBody<V = Closed> = PageBody<V, PerMember, Bundled>;
 
 impl<V: 'static, K, D> PageBody<V, K, D> {
     fn from_load(load: LoadFn<V>, per_member: bool) -> Self {
-        PageBody { load, per_member, islands: Vec::new(), #[cfg(feature = "locales")] language: 0, _kind: std::marker::PhantomData }
+        PageBody {
+            load,
+            per_member,
+            islands: Vec::new(),
+            #[cfg(feature = "locales")]
+            language: 0,
+            _kind: std::marker::PhantomData,
+        }
     }
 
     /// Adds the Islands that template `W` wires in its `islands { … }` block (prototype, 2026-11-26).
@@ -3846,7 +4818,10 @@ pub struct IslandRegistry<K: IslandWiring = OnPage> {
 
 impl<K: IslandWiring> IslandRegistry<K> {
     fn with(islands: Vec<Island>) -> Self {
-        IslandRegistry { islands, _on: std::marker::PhantomData }
+        IslandRegistry {
+            islands,
+            _on: std::marker::PhantomData,
+        }
     }
 }
 
@@ -3881,7 +4856,11 @@ const fn island_locale<L: SiteLocale>() -> Option<fn() -> (std::any::TypeId, &'s
     fn of<L: 'static>() -> (std::any::TypeId, &'static str) {
         (std::any::TypeId::of::<L>(), std::any::type_name::<L>())
     }
-    if L::LOCALIZED { Some(of::<L>) } else { None }
+    if L::LOCALIZED {
+        Some(of::<L>)
+    } else {
+        None
+    }
 }
 
 impl<K: IslandWiring> IslandRegistry<K> {
@@ -3906,7 +4885,13 @@ impl<K: IslandWiring> IslandRegistry<K> {
             let fut = render(context::ServerIsland::new(deps, session, params, lang));
             Box::pin(async move { Ok(Some(fut.await?.to_html())) })
         });
-        self.islands.push(Island { name, query_keys: &[], #[cfg(feature = "locales")] locale: island_locale::<L>().map(|of| of()), render });
+        self.islands.push(Island {
+            name,
+            query_keys: &[],
+            #[cfg(feature = "locales")]
+            locale: island_locale::<L>().map(|of| of()),
+            render,
+        });
     }
 
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
@@ -3917,8 +4902,12 @@ impl<K: IslandWiring> IslandRegistry<K> {
     ///
     /// The Shared Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
     /// function returns depends on it.
-    pub fn add_with_query<F, Fut, T, L>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
-    where
+    pub fn add_with_query<F, Fut, T, L>(
+        &mut self,
+        name: &'static str,
+        query: &'static [&'static str],
+        render: F,
+    ) where
         F: Fn(context::ServerIslandWithQuery<L>) -> Fut + 'static,
         Fut: Future<Output = Result<Option<T>>> + 'static,
         T: crate::EmbeddableTemplate,
@@ -3929,10 +4918,19 @@ impl<K: IslandWiring> IslandRegistry<K> {
             assert!(K::LANGUAGES || !L::LOCALIZED, "{}", INVALID_PAGE_LANGUAGE)
         };
         let render: IslandFn = std::rc::Rc::new(move |deps, session, params, query, lang| {
-            let fut = render(context::ServerIslandWithQuery { island: context::ServerIsland::new(deps, session, params, lang), query });
+            let fut = render(context::ServerIslandWithQuery {
+                island: context::ServerIsland::new(deps, session, params, lang),
+                query,
+            });
             Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
         });
-        self.islands.push(Island { name, query_keys: query, #[cfg(feature = "locales")] locale: island_locale::<L>().map(|of| of()), render });
+        self.islands.push(Island {
+            name,
+            query_keys: query,
+            #[cfg(feature = "locales")]
+            locale: island_locale::<L>().map(|of| of()),
+            render,
+        });
     }
 }
 
@@ -3944,11 +4942,23 @@ fn sends_something(fragment: &Result<Vec<u8>>) -> bool {
 
 /// The first name registered twice in a page's Islands, if any.
 fn registered_twice(islands: &[Island]) -> Option<&'static str> {
-    islands.iter().enumerate().find(|(i, island)| islands[..*i].iter().any(|before| before.name == island.name)).map(|(_, island)| island.name)
+    islands
+        .iter()
+        .enumerate()
+        .find(|(i, island)| {
+            islands[..*i]
+                .iter()
+                .any(|before| before.name == island.name)
+        })
+        .map(|(_, island)| island.name)
 }
 
 fn member_missing<V: 'static>() -> Boxed<Result<Option<V>>> {
-    Box::pin(async { Err(Error::RustError("a per_member page did not receive the member type".into())) })
+    Box::pin(async {
+        Err(Error::RustError(
+            "a per_member page did not receive the member type".into(),
+        ))
+    })
 }
 
 impl<V: 'static> PageBody<V, Everyone, Live> {
@@ -3959,7 +4969,16 @@ impl<V: 'static> PageBody<V, Everyone, Live> {
         F: Fn(context::Page) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
-        Self::from_load(Box::new(move |shared, params, _member| Box::pin(load(context::Page { params, shared, here: () }))), false)
+        Self::from_load(
+            Box::new(move |shared, params, _member| {
+                Box::pin(load(context::Page {
+                    params,
+                    shared,
+                    here: (),
+                }))
+            }),
+            false,
+        )
     }
 }
 
@@ -3971,7 +4990,12 @@ impl<V: 'static> PageBody<V, Everyone, Bundled> {
         F: Fn(context::BundledPage) -> Fut + 'static,
         Fut: Future<Output = Result<Option<V>>> + 'static,
     {
-        Self::from_load(Box::new(move |_shared, params, _member| Box::pin(load(context::BundledPage { params, here: () }))), false)
+        Self::from_load(
+            Box::new(move |_shared, params, _member| {
+                Box::pin(load(context::BundledPage { params, here: () }))
+            }),
+            false,
+        )
     }
 }
 
@@ -3986,7 +5010,12 @@ impl<V: 'static> PageBody<V, PerMember, Live> {
     {
         Self::from_load(
             Box::new(move |shared, params, member| match member {
-                Some(member) => Box::pin(load(context::MemberPage { params, shared, member, here: () })),
+                Some(member) => Box::pin(load(context::MemberPage {
+                    params,
+                    shared,
+                    member,
+                    here: (),
+                })),
                 None => member_missing(),
             }),
             true,
@@ -4003,7 +5032,11 @@ impl<V: 'static> PageBody<V, PerMember, Bundled> {
     {
         Self::from_load(
             Box::new(move |_shared, params, member| match member {
-                Some(member) => Box::pin(load(context::BundledMemberPage { params, member, here: () })),
+                Some(member) => Box::pin(load(context::BundledMemberPage {
+                    params,
+                    member,
+                    here: (),
+                })),
                 None => member_missing(),
             }),
             true,
@@ -4031,9 +5064,21 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
             let fut = load(shared, params, member);
             let f = f.clone();
             let language = writes_language::<U>();
-            Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<U>(language, &f(view))))) })
+            Box::pin(async move {
+                Ok(fut
+                    .await?
+                    .map(|view| Closed(page_markup::<U>(language, &f(view)))))
+            })
         });
-        PageBody { load, per_member: self.per_member, islands: self.islands, #[cfg(feature = "locales")] language: self.language, _kind: std::marker::PhantomData }.wire_from::<U>()
+        PageBody {
+            load,
+            per_member: self.per_member,
+            islands: self.islands,
+            #[cfg(feature = "locales")]
+            language: self.language,
+            _kind: std::marker::PhantomData,
+        }
+        .wire_from::<U>()
     }
 
     /// Puts a view that is a template in the site's layout `f` (prototype, 2026-11-26): `.map(f)`, and the view's own Server
@@ -4063,9 +5108,21 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
             let fut = load(shared, params, member);
             let f = f.clone();
             let language = writes_language::<U>();
-            Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<U>(language, &f(PageMain(view)))))) })
+            Box::pin(async move {
+                Ok(fut
+                    .await?
+                    .map(|view| Closed(page_markup::<U>(language, &f(PageMain(view))))))
+            })
         });
-        PageBody { load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }.wire_from::<U>()
+        PageBody {
+            load,
+            per_member: body.per_member,
+            islands: body.islands,
+            #[cfg(feature = "locales")]
+            language: body.language,
+            _kind: std::marker::PhantomData,
+        }
+        .wire_from::<U>()
     }
 }
 
@@ -4306,18 +5363,30 @@ where
             let fut = load(shared, params, member);
             let f = f.clone();
             let language = writes_language::<U>();
-            Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<U>(language, &f(PageMain(view)))))) })
+            Box::pin(async move {
+                Ok(fut
+                    .await?
+                    .map(|view| Closed(page_markup::<U>(language, &f(PageMain(view))))))
+            })
         });
         // The view's own Islands and the layout's, as PageBody::layout wires them
-        PageBody::from_load(load, L::PER_MEMBER).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, L::PER_MEMBER)
+            .wire_from::<L::View>()
+            .wire_from::<U>()
     }
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         // Neither `load` nor the layout's function is touched: both, and the templates only they use, stay out of the
         // Worker. The Islands are still wired, so that a generated page that has any is refused at startup
         let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
-            Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
+            Box::pin(async {
+                Err(Error::RustError(
+                    "this page is generated at build time: its load is not in the Worker".into(),
+                ))
+            })
         });
-        PageBody::from_load(load, L::PER_MEMBER).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, L::PER_MEMBER)
+            .wire_from::<L::View>()
+            .wire_from::<U>()
     }
     const BUILD_TIME: bool = L::BUILD_TIME;
 }
@@ -4336,7 +5405,12 @@ pub struct MemberPageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Place
 impl<D, V, L> MemberPageAt<D, V, L> {
     /// The member types allowed into this page. A Shared Renderer per member type is cached once per member type.
     pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V, L> {
-        PageAt { pattern: self.pattern, body: self.body, only_for: Some(members.into_iter().collect()), _data: std::marker::PhantomData }
+        PageAt {
+            pattern: self.pattern,
+            body: self.body,
+            only_for: Some(members.into_iter().collect()),
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
@@ -4359,7 +5433,15 @@ where
                 "the page's template and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
             )
         };
-        MemberPageAt { pattern: self.pattern, body: LaidOut { inner: self.body, layout: f, _document: std::marker::PhantomData }, _data: std::marker::PhantomData }
+        MemberPageAt {
+            pattern: self.pattern,
+            body: LaidOut {
+                inner: self.body,
+                layout: f,
+                _document: std::marker::PhantomData,
+            },
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
@@ -4493,7 +5575,10 @@ pub struct Route<'a, K, D, L = NoLocale> {
 
 impl<'a, K, D, L> Route<'a, K, D, L> {
     fn new(path: &'a str) -> Self {
-        Route { path, _kind: std::marker::PhantomData }
+        Route {
+            path,
+            _kind: std::marker::PhantomData,
+        }
     }
 }
 
@@ -4570,7 +5655,10 @@ impl<L: SiteLocale> Routes<L> {
     where
         L: WithLanguages,
     {
-        FormPath { path, _locale: std::marker::PhantomData }
+        FormPath {
+            path,
+            _locale: std::marker::PhantomData,
+        }
     }
 }
 
@@ -4597,7 +5685,8 @@ impl<L: SiteLocale> PageContext for Route<'_, PerMember, Bundled, L> {
 impl<K, D, L, F, Fut, R> PageRoute<F, (Fut, R)> for Route<'_, K, D, L>
 where
     Self: PageContext,
-    F: Fn(<Self as PageContext>::Context) -> Fut + IntoPageAt<((<Self as PageContext>::Context,), R)>,
+    F: Fn(<Self as PageContext>::Context) -> Fut
+        + IntoPageAt<((<Self as PageContext>::Context,), R)>,
 {
     type At = <F as IntoPageAt<((<Self as PageContext>::Context,), R)>>::At;
     fn page_at(self, load: F) -> Self::At {
@@ -4647,7 +5736,14 @@ impl<V: document::Place> PageDocument for V {}
 impl document::Place for Closed {
     // Already rendered and closed (in the site's layout): kept as it is
     fn place<K, D>(body: PageBody<Closed, K, D>) -> PageBody<Closed, Placed, Placed> {
-        PageBody { load: body.load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }
+        PageBody {
+            load: body.load,
+            per_member: body.per_member,
+            islands: body.islands,
+            #[cfg(feature = "locales")]
+            language: body.language,
+            _kind: std::marker::PhantomData,
+        }
     }
 }
 impl<V: Template + DocumentTemplate + 'static> document::Place for V {
@@ -4657,10 +5753,22 @@ impl<V: Template + DocumentTemplate + 'static> document::Place for V {
         let load: LoadFn<Closed> = Box::new(move |shared, params, member| {
             let fut = load(shared, params, member);
             let language = writes_language::<V>();
-            Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<V>(language, &view)))) })
+            Box::pin(async move {
+                Ok(fut
+                    .await?
+                    .map(|view| Closed(page_markup::<V>(language, &view))))
+            })
         });
         // The document's own Islands (its template's islands { … })
-        PageBody { load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }.wire_from::<V>()
+        PageBody {
+            load,
+            per_member: body.per_member,
+            islands: body.islands,
+            #[cfg(feature = "locales")]
+            language: body.language,
+            _kind: std::marker::PhantomData,
+        }
+        .wire_from::<V>()
     }
 }
 
@@ -4673,14 +5781,23 @@ impl<V: PageDocument, K, D> PageBody<V, K, D> {
 impl<V: PageDocument, D> IntoPageAt for PageBody<V, Everyone, D> {
     type At = PageAt<D>;
     fn into_page_at(self, pattern: Pattern) -> PageAt<D> {
-        PageAt { pattern, body: self.placed(), only_for: None, _data: std::marker::PhantomData }
+        PageAt {
+            pattern,
+            body: self.placed(),
+            only_for: None,
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
 impl<V: PageDocument, D> IntoPageAt for PageBody<V, PerMember, D> {
     type At = MemberPageAt<D>;
     fn into_page_at(self, pattern: Pattern) -> MemberPageAt<D> {
-        MemberPageAt { pattern, body: self.placed(), _data: std::marker::PhantomData }
+        MemberPageAt {
+            pattern,
+            body: self.placed(),
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
@@ -4716,7 +5833,12 @@ where
     O: LoadOutput<R>,
 {
     let language = writes_language::<O::View>();
-    Box::pin(async move { Ok(load.await?.into_view().map(|view| Closed(page_markup::<O::View>(language, &view)))) })
+    Box::pin(async move {
+        Ok(load
+            .await?
+            .into_view()
+            .map(|view| Closed(page_markup::<O::View>(language, &view))))
+    })
 }
 
 /// The language of the page whose `load` is being called, for its document `T` when `T` writes it
@@ -4863,7 +5985,14 @@ macro_rules! direct_load {
     };
 }
 // A page that needs nothing: no argument
-direct_load!(everyone, Bundled, [], NoLocale, (), |load, _shared, _params| load());
+direct_load!(
+    everyone,
+    Bundled,
+    [],
+    NoLocale,
+    (),
+    |load, _shared, _params| load()
+);
 // One context value (#317): four kinds of page, each with what it may read. `Lc` is the site's language type,
 // or `NoLocale`; the context takes the page's language when the `load` is called (`SiteLocale::here`), which is when the
 // Shared Renderer has set it (`crate::locale::with_page`)
@@ -4902,13 +6031,35 @@ where
                 "the page's template and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
             )
         };
-        PageAt { pattern: self.pattern, body: LaidOut { inner: self.body, layout: f, _document: std::marker::PhantomData }, only_for: self.only_for, _data: std::marker::PhantomData }
+        PageAt {
+            pattern: self.pattern,
+            body: LaidOut {
+                inner: self.body,
+                layout: f,
+                _document: std::marker::PhantomData,
+            },
+            only_for: self.only_for,
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page<L::Locale> {
-        Page { limits: Vec::new(), pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
+        Page {
+            limits: Vec::new(),
+            pattern: self.pattern,
+            body: self.body.into_body(),
+            cache,
+            not_found_ttl: 60,
+            tags: |_| Vec::new(),
+            only_for: self.only_for,
+            access: None,
+            redirect: None,
+            build_time: L::BUILD_TIME,
+            prerender: None,
+            canonical: None,
+            kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
             #[cfg(feature = "locales")]
@@ -5020,7 +6171,20 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { limits: Vec::new(), pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, access: None, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
+        Page {
+            limits: Vec::new(),
+            pattern: self.pattern,
+            body,
+            cache: CachePolicy::Chosen(Cache::None),
+            not_found_ttl: 60,
+            tags: |_| Vec::new(),
+            only_for: self.only_for,
+            access: None,
+            redirect: None,
+            build_time: L::BUILD_TIME,
+            prerender: Some(prerender),
+            canonical: None,
+            kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
             #[cfg(feature = "locales")]
@@ -5101,7 +6265,11 @@ impl<Lc> Page<Lc> {
     where
         Lc: crate::locale::TakesUnlocalized,
     {
-        Page { langs: PageLangs::UNLOCALIZED, ..self }.retyped()
+        Page {
+            langs: PageLangs::UNLOCALIZED,
+            ..self
+        }
+        .retyped()
     }
 
     /// The same page, under another language type. `App::page` keeps every page as `Page<NoLocale>`: the language type
@@ -5142,14 +6310,23 @@ impl<Lc> Page<Lc> {
     where
         L: crate::locale::LangsFor<Lc>,
     {
-        const { assert!(N > 0, ".only_in([]) names no language: a page in no language is no page. Remove the page, or name its languages") };
+        const {
+            assert!(N > 0, ".only_in([]) names no language: a page in no language is no page. Remove the page, or name its languages")
+        };
         let mut mask = 0_u64;
         for lang in langs {
-            let index = L::ALL.iter().position(|l| *l == lang).expect("a language of .only_in(…) is one of Locale::ALL");
+            let index = L::ALL
+                .iter()
+                .position(|l| *l == lang)
+                .expect("a language of .only_in(…) is one of Locale::ALL");
             assert!(index < 64, "a site has at most 64 languages");
             mask |= 1 << index;
         }
-        Page { langs: PageLangs::only(mask), ..self }.retyped()
+        Page {
+            langs: PageLangs::only(mask),
+            ..self
+        }
+        .retyped()
     }
 
     /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Shared Renderer.
@@ -5277,8 +6454,15 @@ impl<Lc> Page<Lc> {
             (Some(version), CachePolicy::Chosen(Cache::Ttl(ttl))) if !html_key.is_empty() => {
                 // The Server Islands the page wires: the Shared Renderer compares them with the HTML before it returns it
                 // (check_rendered_html), so they are the placeholders in what the cache holds
-                let placeholders: Vec<&str> = self.body.islands.iter().map(|island| island.name).collect();
-                Some(crate::cache::kept_key(html_key, version, ttl, self.not_found_ttl, &placeholders))
+                let placeholders: Vec<&str> =
+                    self.body.islands.iter().map(|island| island.name).collect();
+                Some(crate::cache::kept_key(
+                    html_key,
+                    version,
+                    ttl,
+                    self.not_found_ttl,
+                    &placeholders,
+                ))
             }
             _ => None,
         }
@@ -5286,11 +6470,24 @@ impl<Lc> Page<Lc> {
 
     /// The URL to write as this page's `rel="canonical"` when it is served at `path` (`None`: write none).
     /// `origin` is the site's public origin, if it declares one.
-    fn canonical_url(&self, origin: Option<&str>, path: &str, params: &RouteParams) -> Option<String> {
+    fn canonical_url(
+        &self,
+        origin: Option<&str>,
+        path: &str,
+        params: &RouteParams,
+    ) -> Option<String> {
         let origin = origin?;
         match self.canonical {
             // A fragment (`Url::fragment`) names no page: nothing is written for it
-            Some(named) => named(params).filter(|url| !url.as_str().starts_with('#')).map(|url| if url.as_str().starts_with('/') { format!("{origin}{}", url.as_str()) } else { url.as_str().to_string() }),
+            Some(named) => named(params)
+                .filter(|url| !url.as_str().starts_with('#'))
+                .map(|url| {
+                    if url.as_str().starts_with('/') {
+                        format!("{origin}{}", url.as_str())
+                    } else {
+                        url.as_str().to_string()
+                    }
+                }),
             // A page that is not for everyone is not a page for search: nothing names it
             None if self.only_for.is_some() || self.access.is_some() => None,
             None => Some(format!("{origin}{path}")),
@@ -5330,7 +6527,11 @@ where
             let fut = handle(context::ApiGet::new(deps, session, query));
             Box::pin(async move { json_reply(true, serde_json::to_string(&fut.await?), &[]) })
         });
-        Api { pattern: fixed_write_path(self.as_ref()), handle: ApiHandle::Get(handle), limits: Vec::new() }
+        Api {
+            pattern: fixed_write_path(self.as_ref()),
+            handle: ApiHandle::Get(handle),
+            limits: Vec::new(),
+        }
     }
 }
 
@@ -5364,8 +6565,13 @@ where
 {
     type At = CachedApiAt<D>;
     fn get_at(self, handle: F) -> CachedApiAt<D> {
-        let load = R::load(move |shared, params| handle(<Self as ApiContext>::context(shared, params)));
-        CachedApiAt { pattern: Pattern::parse(self.path), load, _data: std::marker::PhantomData }
+        let load =
+            R::load(move |shared, params| handle(<Self as ApiContext>::context(shared, params)));
+        CachedApiAt {
+            pattern: Pattern::parse(self.path),
+            load,
+            _data: std::marker::PhantomData,
+        }
     }
 }
 
@@ -5388,26 +6594,57 @@ pub enum CachedLoad {
 )]
 pub trait CachedReply<D>: Sized {
     #[doc(hidden)]
-    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad;
+    fn load<
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Self>> + 'static,
+    >(
+        f: F,
+    ) -> CachedLoad;
 }
 impl<D> CachedReply<D> for Option<Text> {
-    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+    fn load<
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Self>> + 'static,
+    >(
+        f: F,
+    ) -> CachedLoad {
         CachedLoad::Text(Box::new(move |shared, params| Box::pin(f(shared, params))))
     }
 }
 impl<D> CachedReply<D> for Text {
-    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
-        CachedLoad::Text(Box::new(move |shared, params| { let fut = f(shared, params); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Self>> + 'static,
+    >(
+        f: F,
+    ) -> CachedLoad {
+        CachedLoad::Text(Box::new(move |shared, params| {
+            let fut = f(shared, params);
+            Box::pin(async move { fut.await.map(Some) })
+        }))
     }
 }
 impl CachedReply<Live> for Option<File> {
-    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
+    fn load<
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Self>> + 'static,
+    >(
+        f: F,
+    ) -> CachedLoad {
         CachedLoad::File(Box::new(move |shared, params| Box::pin(f(shared, params))))
     }
 }
 impl CachedReply<Live> for File {
-    fn load<F: Fn(Shared, RouteParams) -> Fut + 'static, Fut: Future<Output = Result<Self>> + 'static>(f: F) -> CachedLoad {
-        CachedLoad::File(Box::new(move |shared, params| { let fut = f(shared, params); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Self>> + 'static,
+    >(
+        f: F,
+    ) -> CachedLoad {
+        CachedLoad::File(Box::new(move |shared, params| {
+            let fut = f(shared, params);
+            Box::pin(async move { fut.await.map(Some) })
+        }))
     }
 }
 
@@ -5464,7 +6701,13 @@ impl CachedApi {
 
 impl<D> CachedApiAt<D> {
     fn with(self, cache: CachePolicy) -> CachedApi {
-        CachedApi { pattern: self.pattern, load: self.load, cache, not_found_ttl: 60, tags: |_| Vec::new() }
+        CachedApi {
+            pattern: self.pattern,
+            load: self.load,
+            cache,
+            not_found_ttl: 60,
+            tags: |_| Vec::new(),
+        }
     }
 
     /// How long to keep it in Workers Cache (same as pages; Q4 of the tree in plan chapter 4).
@@ -5498,7 +6741,10 @@ pub struct LoggedInRoute<'a> {
 /// let _ = Api::get(logged_in("/me.json"), |ctx| async move { Ok(Text::json(&ctx.session().user.id)?) }).cache(Cache::Ttl(60));
 /// ```
 pub fn logged_in(path: &str) -> LoggedInRoute<'_> {
-    LoggedInRoute { path, only_for: None }
+    LoggedInRoute {
+        path,
+        only_for: None,
+    }
 }
 
 /// As [`logged_in`], for these member types only: a guest gets 401 and another member type 403, without the handler.
@@ -5513,7 +6759,10 @@ pub fn logged_in(path: &str) -> LoggedInRoute<'_> {
 /// let _ = Api::get(logged_in("/report"), |_ctx| async { Ok(Text::plain("")) }).only_for([EDITOR]);
 /// ```
 pub fn only_for(members: impl IntoIterator<Item = Member>, path: &str) -> LoggedInRoute<'_> {
-    LoggedInRoute { path, only_for: Some(members.into_iter().collect()) }
+    LoggedInRoute {
+        path,
+        only_for: Some(members.into_iter().collect()),
+    }
 }
 
 /// The path of an API or a form for someone Cloudflare Access let in ([`cloudflare_access`]).
@@ -5591,10 +6840,21 @@ where
     type At = AccessApi;
     fn get_at(self, handle: F) -> AccessApi {
         let load = R::load(handle, |call| match call.who {
-            Who::Access(identity) => Some(context::AccessApiGet::new(call.deps, identity, call.params, call.query)),
+            Who::Access(identity) => Some(context::AccessApiGet::new(
+                call.deps,
+                identity,
+                call.params,
+                call.query,
+            )),
             Who::User(_) => None,
         });
-        AccessApi(LoggedInApi { pattern: Pattern::parse(self.path.as_ref()), load, only_for: None, access: Some(AccessGuard::new(self.app)), limits: Vec::new() })
+        AccessApi(LoggedInApi {
+            pattern: Pattern::parse(self.path.as_ref()),
+            load,
+            only_for: None,
+            access: Some(AccessGuard::new(self.app)),
+            limits: Vec::new(),
+        })
     }
 }
 
@@ -5607,10 +6867,21 @@ where
     type At = LoggedInApi;
     fn get_at(self, handle: F) -> LoggedInApi {
         let load = R::load(handle, |call| match call.who {
-            Who::User(session) => Some(context::LoggedInApiGet::new(call.deps, session, call.params, call.query)),
+            Who::User(session) => Some(context::LoggedInApiGet::new(
+                call.deps,
+                session,
+                call.params,
+                call.query,
+            )),
             Who::Access(_) => None,
         });
-        LoggedInApi { pattern: Pattern::parse(self.path), load, only_for: self.only_for, access: None, limits: Vec::new() }
+        LoggedInApi {
+            pattern: Pattern::parse(self.path),
+            load,
+            only_for: self.only_for,
+            access: None,
+            limits: Vec::new(),
+        }
     }
 }
 
@@ -5648,32 +6919,76 @@ pub enum PrivateLoad {
 )]
 pub trait PrivateReply: Sized {
     #[doc(hidden)]
-    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad;
+    fn load<
+        C: 'static,
+        F: Fn(C) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Self, Reject>> + 'static,
+    >(
+        f: F,
+        context: PrivateContext<C>,
+    ) -> PrivateLoad;
 }
-fn private_fn<C: 'static, T: 'static>(context: PrivateContext<C>, call: impl Fn(C) -> Boxed<std::result::Result<Option<T>, Reject>> + 'static) -> PrivateFn<T> {
+fn private_fn<C: 'static, T: 'static>(
+    context: PrivateContext<C>,
+    call: impl Fn(C) -> Boxed<std::result::Result<Option<T>, Reject>> + 'static,
+) -> PrivateFn<T> {
     Box::new(move |asked| match context(asked) {
         Some(ctx) => call(ctx),
         None => Box::pin(async { Err(Reject::Forbidden) }),
     })
 }
 impl PrivateReply for Option<Text> {
-    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+    fn load<
+        C: 'static,
+        F: Fn(C) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Self, Reject>> + 'static,
+    >(
+        f: F,
+        context: PrivateContext<C>,
+    ) -> PrivateLoad {
         PrivateLoad::Text(private_fn(context, move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for Text {
-    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
-        PrivateLoad::Text(private_fn(context, move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<
+        C: 'static,
+        F: Fn(C) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Self, Reject>> + 'static,
+    >(
+        f: F,
+        context: PrivateContext<C>,
+    ) -> PrivateLoad {
+        PrivateLoad::Text(private_fn(context, move |ctx| {
+            let fut = f(ctx);
+            Box::pin(async move { fut.await.map(Some) })
+        }))
     }
 }
 impl PrivateReply for Option<File> {
-    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
+    fn load<
+        C: 'static,
+        F: Fn(C) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Self, Reject>> + 'static,
+    >(
+        f: F,
+        context: PrivateContext<C>,
+    ) -> PrivateLoad {
         PrivateLoad::File(private_fn(context, move |ctx| Box::pin(f(ctx))))
     }
 }
 impl PrivateReply for File {
-    fn load<C: 'static, F: Fn(C) -> Fut + 'static, Fut: Future<Output = std::result::Result<Self, Reject>> + 'static>(f: F, context: PrivateContext<C>) -> PrivateLoad {
-        PrivateLoad::File(private_fn(context, move |ctx| { let fut = f(ctx); Box::pin(async move { fut.await.map(Some) }) }))
+    fn load<
+        C: 'static,
+        F: Fn(C) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Self, Reject>> + 'static,
+    >(
+        f: F,
+        context: PrivateContext<C>,
+    ) -> PrivateLoad {
+        PrivateLoad::File(private_fn(context, move |ctx| {
+            let fut = f(ctx);
+            Box::pin(async move { fut.await.map(Some) })
+        }))
     }
 }
 
@@ -5708,12 +7023,25 @@ impl File {
     /// An R2 object. `bucket` is the R2 binding: a typed constant (`hermet::bindings!()`) or its plain name (any string;
     /// `[[r2_buckets]]` in wrangler.toml); a D1 or KV constant does not compile. 404 if the object does not exist.
     pub fn r2(kind: FileKind, bucket: impl crate::BindingName<crate::R2>, key: &str) -> File {
-        File { kind, source: FileSource::R2 { bucket: bucket.binding_name().to_string(), key: key.to_string() }, inline: kind.inline_by_default(), filename: None }
+        File {
+            kind,
+            source: FileSource::R2 {
+                bucket: bucket.binding_name().to_string(),
+                key: key.to_string(),
+            },
+            inline: kind.inline_by_default(),
+            filename: None,
+        }
     }
 
     /// Bytes built locally.
     pub fn bytes(kind: FileKind, body: Vec<u8>) -> File {
-        File { kind, source: FileSource::Bytes(body), inline: kind.inline_by_default(), filename: None }
+        File {
+            kind,
+            source: FileSource::Bytes(body),
+            inline: kind.inline_by_default(),
+            filename: None,
+        }
     }
 
     /// Returns it as a file to save (`Content-Disposition: attachment`). The name is optional.
@@ -5844,7 +7172,10 @@ impl Text {
     /// Public JSON. Converts the value to JSON.
     pub fn json<T: serde::Serialize>(value: &T) -> Result<Text> {
         let body = serde_json::to_string(value).map_err(|e| Error::RustError(e.to_string()))?;
-        Ok(Text { kind: TextKind::Json, body })
+        Ok(Text {
+            kind: TextKind::Json,
+            body,
+        })
     }
 }
 
@@ -5863,13 +7194,19 @@ enum VerifyKind {
 impl Verify {
     /// Stripe's form (`Stripe-Signature: t=…,v1=…`). Refused if the timestamp is more than 5 minutes from now.
     pub fn stripe(secret: &'static str) -> Verify {
-        Verify { kind: VerifyKind::Stripe, secrets: vec![secret] }
+        Verify {
+            kind: VerifyKind::Stripe,
+            secrets: vec![secret],
+        }
     }
 
     /// A form where `header` carries the HMAC-SHA256 of the body in hex or Base64 (it may start with `sha256=`).
     /// It has no timestamp, so it cannot prevent replay. The handler tells a second delivery of the same event apart.
     pub fn hmac_sha256(header: &'static str, secret: &'static str) -> Verify {
-        Verify { kind: VerifyKind::Hmac(header), secrets: vec![secret] }
+        Verify {
+            kind: VerifyKind::Hmac(header),
+            secrets: vec![secret],
+        }
     }
 
     /// While rotating secrets, also accept another secret (a secret name). The first secret is required (without it, everything is 500);
@@ -5894,7 +7231,8 @@ impl WebhookBody {
     }
 }
 
-type WebhookFn = Box<dyn Fn(context::Webhook, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
+type WebhookFn =
+    Box<dyn Fn(context::Webhook, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
 
 /// A webhook entry point (plan 12.1, D33). Another service reports events by POST.
 ///
@@ -5917,14 +7255,30 @@ impl Webhook {
         F: Fn(context::Webhook, WebhookBody) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<(), Reject>> + 'static,
     {
-        Webhook { pattern: fixed_write_path(pattern), verify, handle: Box::new(move |ctx, body| Box::pin(handle(ctx, body))) }
+        Webhook {
+            pattern: fixed_write_path(pattern),
+            verify,
+            handle: Box::new(move |ctx, body| Box::pin(handle(ctx, body))),
+        }
     }
 }
 
 impl Webhook {
     fn into_route(self) -> ServiceRoute {
-        let (pattern, secrets, hook) = (self.pattern.clone(), self.verify.secrets.clone(), std::rc::Rc::new(self));
-        ServiceRoute { pattern, secrets, bare: false, run: Box::new(move |call| { let hook = hook.clone(); Box::pin(async move { webhook(&hook, call).await }) }) }
+        let (pattern, secrets, hook) = (
+            self.pattern.clone(),
+            self.verify.secrets.clone(),
+            std::rc::Rc::new(self),
+        );
+        ServiceRoute {
+            pattern,
+            secrets,
+            bare: false,
+            run: Box::new(move |call| {
+                let hook = hook.clone();
+                Box::pin(async move { webhook(&hook, call).await })
+            }),
+        }
     }
 }
 
@@ -6017,6 +7371,33 @@ impl GetIndex {
     }
 }
 
+/// Lightweight index into `AppCore`'s POST route vectors (`services`, `forms`, `apis`),
+/// packed into a `usize` so `RouteTrie` stays non-generic.
+#[derive(Clone, Copy)]
+enum PostIndex {
+    Service(usize),
+    Form(usize),
+    Api(usize),
+}
+
+impl PostIndex {
+    fn encode(self) -> usize {
+        match self {
+            Self::Service(i) => i << 2,
+            Self::Form(i) => (i << 2) | 1,
+            Self::Api(i) => (i << 2) | 2,
+        }
+    }
+
+    fn decode(raw: usize) -> Self {
+        match raw & 3 {
+            0 => Self::Service(raw >> 2),
+            1 => Self::Form(raw >> 2),
+            _ => Self::Api(raw >> 2),
+        }
+    }
+}
+
 /// What a manifest holds. Every method is on [`App`]; this type has none, and no name or value of it leaves the
 /// crate: `App` does not dereference to it (a test in its documentation says so), and the crate's code reads it as
 /// `app.core`.
@@ -6029,6 +7410,10 @@ pub(crate) struct AppCore {
     logged_in: Vec<LoggedInApi>,
     /// Segment trie indexing `pages`, `cached`, and `logged_in` for O(depth * log k) shape validation and GET dispatch.
     get_trie: crate::route::RouteTrie,
+    /// Segment trie indexing fixed GET APIs in `apis` for O(depth * log k) shape validation and dispatch.
+    get_api_trie: crate::route::RouteTrie,
+    /// Segment trie indexing POST routes (`services`, `forms`, and POST entries in `apis`) for O(depth * log k) shape validation and dispatch.
+    post_trie: crate::route::RouteTrie,
     /// `generated.fixed_files` sorted once in `App::new` for O(log F) static-file collision checks without `HashSet`.
     fixed_files: Vec<&'static str>,
     /// The applications of Cloudflare Access that pages, forms and APIs name, in the order they were added to the `App`
@@ -6068,7 +7453,14 @@ pub(crate) struct AppCore {
     /// On a site with languages, the login page in a resolved page language ([`App::login_page_in`]). Set
     /// by `App::guest_redirect`, as `prepare_login`
     #[cfg(feature = "locales")]
-    make_login: Option<fn(&App, &crate::locale::LocaleHooks, Option<crate::locale::PageLocale>, &Url) -> Option<Url>>,
+    make_login: Option<
+        fn(
+            &App,
+            &crate::locale::LocaleHooks,
+            Option<crate::locale::PageLocale>,
+            &Url,
+        ) -> Option<Url>,
+    >,
     /// On a site with languages, what the login pages per language read ([`crate::locale::LoginHooks`]). Set by
     /// `App::guest_redirect` and `App::email_login`, as `prepare_login`
     #[cfg(feature = "locales")]
@@ -6116,7 +7508,58 @@ impl App {
             v.sort_unstable();
             v
         };
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), get_trie: crate::route::RouteTrie::new(), fixed_files, access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, incoming_email: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_trie: crate::route::RouteTrie::new(), websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App {
+            _locale: std::marker::PhantomData,
+            core: AppCore {
+                #[cfg(feature = "locales")]
+                locales: None,
+                #[cfg(feature = "locales")]
+                html_key: generated.html_key,
+                #[cfg(feature = "locales")]
+                load_in: None,
+                generated,
+                pages: Vec::new(),
+                forms: Vec::new(),
+                apis: Vec::new(),
+                cached: Vec::new(),
+                logged_in: Vec::new(),
+                get_trie: crate::route::RouteTrie::new(),
+                get_api_trie: crate::route::RouteTrie::new(),
+                post_trie: crate::route::RouteTrie::new(),
+                fixed_files,
+                access_apps: String::new(),
+                services: Vec::new(),
+                sessions: None,
+                login: None,
+                shared: Default::default(),
+                shared_r2: Vec::new(),
+                purge_queue: None,
+                cron: None,
+                incoming_email: None,
+                island_timeout: ISLAND_TIMEOUT_DEFAULT,
+                own_sitemap: false,
+                login_secrets: Vec::new(),
+                #[cfg(feature = "locales")]
+                login_urls: Vec::new(),
+                #[cfg(feature = "locales")]
+                prepare_login: None,
+                #[cfg(feature = "locales")]
+                guest_login_urls: None,
+                #[cfg(feature = "locales")]
+                make_login: None,
+                #[cfg(feature = "locales")]
+                login_hooks: None,
+                #[cfg(all(feature = "locales", feature = "markdown"))]
+                markdown_at: Vec::new(),
+                login_dbs: Vec::new(),
+                consumers: 0,
+                websockets: 0,
+                websocket_trie: crate::route::RouteTrie::new(),
+                websocket_hooks: generated.websocket_classes.map(|classes| classes.0),
+                #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
+                markdown: Vec::new(),
+            },
+        }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -6373,7 +7816,12 @@ impl App {
     #[cfg(feature = "locales")]
     pub fn locales<L: Locale>(mut self) -> App<L> {
         let hooks = crate::locale::HooksOf::<L>::HOOKS;
-        assert!((hooks.count)() <= 64, "a site has at most 64 languages: {} has {}", std::any::type_name::<L>(), (hooks.count)());
+        assert!(
+            (hooks.count)() <= 64,
+            "a site has at most 64 languages: {} has {}",
+            std::any::type_name::<L>(),
+            (hooks.count)()
+        );
         for pattern in self.get_routes().chain(self.post_routes()) {
             refuse_language_path(hooks, "route", pattern);
         }
@@ -6384,9 +7832,13 @@ impl App {
         self.core.locales = Some(hooks);
         self.core.load_in = Some(load_in_language as LoadPage);
         if !self.core.html_key.is_empty() {
-            self.core.html_key = Box::leak((hooks.kept_html_key)(self.core.html_key).into_boxed_str());
+            self.core.html_key =
+                Box::leak((hooks.kept_html_key)(self.core.html_key).into_boxed_str());
         }
-        App { core: self.core, _locale: std::marker::PhantomData }
+        App {
+            core: self.core,
+            _locale: std::marker::PhantomData,
+        }
     }
 
     /// Without the feature `locales`: does not compile, and says how to turn the feature on.
@@ -6396,7 +7848,10 @@ impl App {
     where
         L: crate::locale::LocalesFeature,
     {
-        App { core: self.core, _locale: std::marker::PhantomData }
+        App {
+            core: self.core,
+            _locale: std::marker::PhantomData,
+        }
     }
 }
 
@@ -6406,7 +7861,11 @@ impl App {
 #[inline(never)]
 fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern: &Pattern) {
     let source = pattern.source();
-    let first = source.trim_start_matches('/').split('/').next().unwrap_or("");
+    let first = source
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("");
     if let Some(tag) = (hooks.prefix_of)(first) {
         panic!("{kind} path {source} starts with /{first}/, the path of the language {tag}: the routing per language gives such a path to the pages in {tag}, and never to this {kind}. Use another path");
     }
@@ -6416,7 +7875,11 @@ fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern:
 /// after `App::locales`, and by `App::locales` for the pages added before, so the order of the two does not matter.
 #[cfg(feature = "locales")]
 #[inline(never)]
-fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fixed_files: &[&'static str]) {
+fn refuse_page_in_languages(
+    hooks: &crate::locale::LocaleHooks,
+    page: &Page,
+    fixed_files: &[&'static str],
+) {
     refuse_files_at_language_paths(hooks, &page.pattern, page.langs, fixed_files);
     if page.langs == PageLangs::UNLOCALIZED {
         return;
@@ -6432,7 +7895,12 @@ fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fix
 /// languages (`/ja/about`), which Static Assets would answer before the Worker.
 #[cfg(feature = "locales")]
 #[inline(never)]
-fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &Pattern, langs: PageLangs, fixed_files: &[&'static str]) {
+fn refuse_files_at_language_paths(
+    hooks: &crate::locale::LocaleHooks,
+    pattern: &Pattern,
+    langs: PageLangs,
+    fixed_files: &[&'static str],
+) {
     // A route with {param} is never at a file's path (fixed_file_refusal)
     if fixed_files.is_empty() || langs == PageLangs::UNLOCALIZED || pattern.has_params() {
         return;
@@ -6441,7 +7909,9 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
     let top = source == "/";
     let mut candidate = String::new();
     for index in 0..(hooks.count)() {
-        let Some(prefix) = (hooks.prefix_at)(index) else { continue };
+        let Some(prefix) = (hooks.prefix_at)(index) else {
+            continue;
+        };
         if !langs.has(index) {
             continue;
         }
@@ -6453,7 +7923,11 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
             candidate.push_str(&source);
         }
         if let Ok(idx) = fixed_files.binary_search(&candidate.as_str()) {
-            panic!("{} (the page {} in a language)", crate::route::fixed_file_problem("page", fixed_files[idx]), source);
+            panic!(
+                "{} (the page {} in a language)",
+                crate::route::fixed_file_problem("page", fixed_files[idx]),
+                source
+            );
         }
     }
 }
@@ -6463,10 +7937,16 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
 #[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_language_without_languages(pages: &[Page]) {
-    if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0) {
+    if let Some(page) = pages
+        .iter()
+        .find(|page| page.body.language & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0)
+    {
         panic!("page {} writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages", page.pattern.source());
     }
-    if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANG_FIELD != 0) {
+    if let Some(page) = pages
+        .iter()
+        .find(|page| page.body.language & hermet_syntax::PAGE_LANG_FIELD != 0)
+    {
         panic!("page {} writes {{hermet:lang-field}}, and the site declares no languages (App::locales): a form of a site without languages sends no language. Take the field out of the template, or declare the site's languages", page.pattern.source());
     }
 }
@@ -6477,10 +7957,15 @@ fn refuse_language_without_languages(pages: &[Page]) {
 /// compiler. An Island that takes no language is on every page.
 #[cfg(feature = "locales")]
 #[inline(never)]
-fn refuse_islands_of_other_languages(pages: &[Page], site: Option<(std::any::TypeId, &'static str)>) {
+fn refuse_islands_of_other_languages(
+    pages: &[Page],
+    site: Option<(std::any::TypeId, &'static str)>,
+) {
     for page in pages {
         for island in &page.body.islands {
-            let Some((of, name)) = island.locale else { continue };
+            let Some((of, name)) = island.locale else {
+                continue;
+            };
             match site {
                 Some((site, _)) if site == of => {}
                 Some((_, site)) => panic!(
@@ -6562,7 +8047,12 @@ struct LoginPageAsksForLogin;
 impl App {
     /// Where a guest on the page at `path` (a request's path; `next`: with its query) is sent, reusing the already
     /// resolved `locale` from GET route resolution. `None` without a login page (401).
-    fn guest_location_in(&self, path: &str, next: &str, locale: crate::locale::IslandLang) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
+    fn guest_location_in(
+        &self,
+        path: &str,
+        next: &str,
+        locale: crate::locale::IslandLang,
+    ) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
         let login = self.login_page_in(locale)?;
         if crate::page_path(path) == crate::page_path(login.as_str()) {
             return Some(Err(LoginPageAsksForLogin));
@@ -6571,7 +8061,11 @@ impl App {
     }
 
     #[cfg(all(test, feature = "locales"))]
-    fn guest_location(&self, path: &str, next: &str) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
+    fn guest_location(
+        &self,
+        path: &str,
+        next: &str,
+    ) -> Option<std::result::Result<String, LoginPageAsksForLogin>> {
         self.guest_location_in(path, next, island_lang(self, path))
     }
 
@@ -6597,8 +8091,15 @@ impl App {
 
     /// The login link an Island may show on the page at `path` (`GetDeps::login_url`), reusing the already resolved
     /// `locale` from GET route resolution. `None` without a login page, and on the login page itself.
-    fn login_link_in(&self, path: &str, next: &str, locale: crate::locale::IslandLang) -> Option<Url> {
-        self.login_page_in(locale).filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(&login, next)))
+    fn login_link_in(
+        &self,
+        path: &str,
+        next: &str,
+        locale: crate::locale::IslandLang,
+    ) -> Option<Url> {
+        self.login_page_in(locale)
+            .filter(|login| login.as_str() != path)
+            .and_then(|login| Url::local(&login_location(&login, next)))
     }
 
     #[cfg(test)]
@@ -6618,14 +8119,24 @@ impl App {
     /// The login page is in the language of that page. Also `None` without a login page, and when the form's path or the
     /// page it was sent from is the login page: the link would lead to the page it is on. A form has one path for every
     /// language, the login page's path without a language (`/login` for `/ja/login`).
-    fn form_login_link(&self, form_path: &str, form_next: &str, page_at_form: bool, referer: Option<&str>, self_origin: &str) -> Option<Url> {
+    fn form_login_link(
+        &self,
+        form_path: &str,
+        form_next: &str,
+        page_at_form: bool,
+        referer: Option<&str>,
+        self_origin: &str,
+    ) -> Option<Url> {
         let written = self.core.login.as_ref()?;
         let next = match page_at_form {
             true => form_next,
             false => crate::form_sent_from(referer, self_origin, form_path, false)?,
         };
         let login = self.login_page_for(next.split('?').next().unwrap_or(next))?;
-        if written.as_str() == form_path || login.as_str() == form_path || login.as_str() == crate::page_path(next) {
+        if written.as_str() == form_path
+            || login.as_str() == form_path
+            || login.as_str() == crate::page_path(next)
+        {
             return None;
         }
         Url::local(&login_location(&login, next))
@@ -6637,7 +8148,12 @@ impl App {
 #[cfg(feature = "locales")]
 fn login_in_languages(app: &mut App, hooks: &crate::locale::LocaleHooks) {
     let refuse_prefix = |what: &str, path: &str| {
-        let first = without_query(path).0.trim_start_matches('/').split('/').next().unwrap_or("");
+        let first = without_query(path)
+            .0
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or("");
         if let Some(tag) = (hooks.prefix_of)(first) {
             panic!("{what}: {path} starts with the prefix of the language {tag}. On a site with languages, write the path without a language (/{}): the visitor is sent to the page in their language", path.trim_start_matches('/').split_once('/').map_or("", |(_, rest)| rest));
         }
@@ -6649,7 +8165,15 @@ fn login_in_languages(app: &mut App, hooks: &crate::locale::LocaleHooks) {
     let default = usize::from((hooks.default_locale)().index);
     for (urls, code, then) in &app.core.login_urls {
         refuse_prefix("EmailLogin::then", then);
-        let targets = LoginTargets { default, code: in_languages(app, hooks, code), then: in_languages(app, hooks, then), listed: app.core.login_hooks.map_or(|_, _, _| None, |login| login.listed_url) };
+        let targets = LoginTargets {
+            default,
+            code: in_languages(app, hooks, code),
+            then: in_languages(app, hooks, then),
+            listed: app
+                .core
+                .login_hooks
+                .map_or(|_, _, _| None, |login| login.listed_url),
+        };
         // Made once per manifest: a flow is in one manifest
         let _ = urls.set(targets);
     }
@@ -6667,7 +8191,12 @@ fn login_in_languages(app: &mut App, hooks: &crate::locale::LocaleHooks) {
 /// a URL the record has in no language (or a record that cannot be read: the Gate answers there as it does for any
 /// visit) stay as written.
 #[cfg(feature = "locales")]
-fn url_in_page_language(app: &App, hooks: &crate::locale::LocaleHooks, written: &str, index: usize) -> String {
+fn url_in_page_language(
+    app: &App,
+    hooks: &crate::locale::LocaleHooks,
+    written: &str,
+    index: usize,
+) -> String {
     let (path, rest) = without_query(written);
     let Some((page, _)) = app.find(route_of(path)) else {
         return written.to_string();
@@ -6676,11 +8205,18 @@ fn url_in_page_language(app: &App, hooks: &crate::locale::LocaleHooks, written: 
         return written.to_string();
     }
     if app.listed(page) {
-        let url = app.core.login_hooks.and_then(|login| (login.listed_url)(route_of(path), page.langs, index));
+        let url = app
+            .core
+            .login_hooks
+            .and_then(|login| (login.listed_url)(route_of(path), page.langs, index));
         return url.map_or_else(|| written.to_string(), |url| format!("{url}{rest}"));
     }
     let default = usize::from((hooks.default_locale)().index);
-    let chosen = [index, default].into_iter().chain(0..(hooks.count)()).find(|i| page.langs.has(*i)).unwrap_or(default);
+    let chosen = [index, default]
+        .into_iter()
+        .chain(0..(hooks.count)())
+        .find(|i| page.langs.has(*i))
+        .unwrap_or(default);
     format!("{}{rest}", url_in_language(hooks, chosen, path))
 }
 
@@ -6689,11 +8225,22 @@ fn url_in_page_language(app: &App, hooks: &crate::locale::LocaleHooks, written: 
 /// manifest is also made where there is no record (the check of the manifest when the Worker is built).
 #[cfg(feature = "locales")]
 fn in_languages(app: &App, hooks: &crate::locale::LocaleHooks, written: &str) -> InLanguages {
-    let url = |text: &str| crate::LocalUrl::new(text).expect("a URL of the site with a language's prefix");
+    let url = |text: &str| {
+        crate::LocalUrl::new(text).expect("a URL of the site with a language's prefix")
+    };
     let (path, rest) = without_query(written);
     match app.find(route_of(path)) {
-        Some((page, _)) if app.listed(page) => InLanguages::Listed { path: route_of(path).to_string(), rest: rest.to_string(), langs: page.langs, written: url(written) },
-        _ => InLanguages::Each((0..(hooks.count)()).map(|index| url(&url_in_page_language(app, hooks, written, index))).collect()),
+        Some((page, _)) if app.listed(page) => InLanguages::Listed {
+            path: route_of(path).to_string(),
+            rest: rest.to_string(),
+            langs: page.langs,
+            written: url(written),
+        },
+        _ => InLanguages::Each(
+            (0..(hooks.count)())
+                .map(|index| url(&url_in_page_language(app, hooks, written, index)))
+                .collect(),
+        ),
     }
 }
 
@@ -6725,9 +8272,15 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
         refuse_language_without_languages(&app.core.pages);
     }
     #[cfg(feature = "locales")]
-    refuse_islands_of_other_languages(&app.core.pages, L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())));
+    refuse_islands_of_other_languages(
+        &app.core.pages,
+        L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())),
+    );
     #[cfg_attr(not(feature = "locales"), allow(unused_mut))]
-    let mut app = App { core: app.core, _locale: std::marker::PhantomData };
+    let mut app = App {
+        core: app.core,
+        _locale: std::marker::PhantomData,
+    };
     // Through the function `App::guest_redirect` or `App::email_login` set, once the manifest is complete (a page can
     // be added after the login flow): a site that calls neither has none of this code
     #[cfg(feature = "locales")]
@@ -6760,14 +8313,22 @@ impl<L: SiteLocale> App<L> {
     {
         #[cfg(feature = "locales")]
         self.core.markdown_at.push(folder.served_at());
-        self.core.markdown.push(crate::markdown::MarkdownFolder { folder: folder.erase(), standard: V::__markdown_standard(), render: Box::new(move |p| page(&p.retyped::<L>()).to_html()) });
+        self.core.markdown.push(crate::markdown::MarkdownFolder {
+            folder: folder.erase(),
+            standard: V::__markdown_standard(),
+            render: Box::new(move |p| page(&p.retyped::<L>()).to_html()),
+        });
         self
     }
 
     /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them
     /// but where they are served, on a site with languages.
     #[cfg(all(feature = "markdown", target_arch = "wasm32"))]
-    pub fn markdown<Lc, F, V>(#[allow(unused_mut)] mut self, _folder: crate::Markdown<Lc>, _page: F) -> Self
+    pub fn markdown<Lc, F, V>(
+        #[allow(unused_mut)] mut self,
+        _folder: crate::Markdown<Lc>,
+        _page: F,
+    ) -> Self
     where
         Lc: crate::markdown::MarkdownOf<L>,
         F: Fn(&crate::MarkdownPage<L>) -> V + 'static,
@@ -6791,7 +8352,9 @@ impl<L: SiteLocale> App<L> {
     /// `bindings().d1(…)`, to read and to write (2026-11-28). A site's one database is usually declared here.
     /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A KV or R2 constant does not compile.
     pub fn shared_d1(mut self, binding: impl Into<crate::D1>) -> Self {
-        std::rc::Rc::make_mut(&mut self.core.shared).d1.push(binding.into().name());
+        std::rc::Rc::make_mut(&mut self.core.shared)
+            .d1
+            .push(binding.into().name());
         self
     }
 
@@ -6800,14 +8363,19 @@ impl<L: SiteLocale> App<L> {
     /// it through `bindings().kv(…)`. Stops at startup if it is the session KV (`App::sessions`), in either order.
     /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A D1 or R2 constant does not compile.
     pub fn shared_kv(mut self, binding: impl Into<crate::Kv>) -> Self {
-        std::rc::Rc::make_mut(&mut self.core.shared).kv.push(binding.into().name());
+        std::rc::Rc::make_mut(&mut self.core.shared)
+            .kv
+            .push(binding.into().name());
         self.check_shared_kv();
         self
     }
 
     /// The session KV must not be a shared-data KV. Called by both `App::shared_kv` and `App::sessions`
     fn check_shared_kv(&self) {
-        if let Some(why) = crate::shared_kv_conflict(self.core.sessions.as_ref().map(|s| s.kv), &self.core.shared.kv) {
+        if let Some(why) = crate::shared_kv_conflict(
+            self.core.sessions.as_ref().map(|s| s.kv),
+            &self.core.shared.kv,
+        ) {
             panic!("{why}");
         }
     }
@@ -6822,7 +8390,12 @@ impl<L: SiteLocale> App<L> {
     /// the Worker is larger by code nothing calls. The render program warns for each ([`crate::render_main!`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn generated_pages_kept(&self) -> Vec<String> {
-        self.core.pages.iter().filter(|page| page.generated_kept).map(|page| page.pattern.source()).collect()
+        self.core
+            .pages
+            .iter()
+            .filter(|page| page.generated_kept)
+            .map(|page| page.pattern.source())
+            .collect()
     }
 
     /// Writes every page the manifest declares with `.prerender()` or `.prerender_each(paths)` to `out`, at build time,
@@ -6850,13 +8423,19 @@ impl<L: SiteLocale> App<L> {
     /// in it. Only what is written here is named: a page of another language that the Worker renders is not.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
-        let record = std::env::var_os(hermet_syntax::langs_record::ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
+        let record = std::env::var_os(hermet_syntax::langs_record::ENV)
+            .filter(|file| !file.is_empty())
+            .map(std::path::PathBuf::from);
         self.write_prerendered_with(out, record.as_deref())
     }
 
     /// [`Self::write_prerendered`], with the file to write the record of languages to, when static generation named one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn write_prerendered_with(&self, out: &std::path::Path, langs_record: Option<&std::path::Path>) -> std::result::Result<usize, String> {
+    pub(crate) fn write_prerendered_with(
+        &self,
+        out: &std::path::Path,
+        langs_record: Option<&std::path::Path>,
+    ) -> std::result::Result<usize, String> {
         use crate::PrerenderUrl;
         #[cfg(not(feature = "locales"))]
         let _ = langs_record;
@@ -6876,25 +8455,43 @@ impl<L: SiteLocale> App<L> {
         // the languages and the sitemap cannot say different things
         let mut planned = Vec::new();
         for page in &self.core.pages {
-            let Some(prerender) = page.prerender else { continue };
+            let Some(prerender) = page.prerender else {
+                continue;
+            };
             let at = page.pattern.source();
             // How the manifest named the URL, for the messages below
             let (paths, named, to_do) = match prerender {
-                Prerender::ThisPath => (self.urls_of_path(page, &at), "is generated at this URL with .prerender()", "Change one of the paths"),
-                Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
-                Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
+                Prerender::ThisPath => (
+                    self.urls_of_path(page, &at),
+                    "is generated at this URL with .prerender()",
+                    "Change one of the paths",
+                ),
+                Prerender::Each(paths) => (
+                    paths().into_iter().map(PrerenderUrl::from).collect(),
+                    "lists this URL in .prerender_each(…)",
+                    "Take the URL out of the list, or change one of the paths",
+                ),
+                Prerender::EachDated(paths) => (
+                    paths(),
+                    "lists this URL in .prerender_each_dated(…)",
+                    "Take the URL out of the list, or change one of the paths",
+                ),
             };
             for PrerenderUrl { path, modified } in paths {
                 // Checked for every URL, also one the sitemap leaves out: a wrong date should not wait for the day the page is listed
                 if let Some(date) = &modified {
-                    hermet_syntax::sitemap_lastmod(date).map_err(|why| format!("{path}: the page at {at} {named} with .modified(…), and {why}"))?;
+                    hermet_syntax::sitemap_lastmod(date).map_err(|why| {
+                        format!("{path}: the page at {at} {named} with .modified(…), and {why}")
+                    })?;
                 }
                 // On a site with languages, the URL's language and the URL without it, which is what the page's path is
                 // matched with. A page marked .unlocalized() is at its path, in the default language
                 #[cfg(feature = "locales")]
                 let (language, without) = match self.core.locales {
                     Some(hooks) if page.langs != PageLangs::UNLOCALIZED => {
-                        let (index, without) = language_of_url(hooks, &path).map_err(|why| format!("{path}: the page at {at} {named}, and {why}"))?;
+                        let (index, without) = language_of_url(hooks, &path).map_err(|why| {
+                            format!("{path}: the page at {at} {named}, and {why}")
+                        })?;
                         if !page.langs.has(index) {
                             let tag = (hooks.locale_at)(index).tag;
                             return Err(format!("{path}: the page at {at} {named}, and the page is not in {tag} (.only_in(…)). Take the URL out of the list, or add {tag} to the page's languages"));
@@ -6905,7 +8502,9 @@ impl<L: SiteLocale> App<L> {
                     // language's page. The declaration of the route was checked, a value of a {param} was not
                     Some(hooks) => {
                         if let Some(why) = generated_at_language_path(hooks, &path) {
-                            return Err(format!("{path}: the page at {at} {named}, and {why}. {to_do}"));
+                            return Err(format!(
+                                "{path}: the page at {at} {named}, and {why}. {to_do}"
+                            ));
                         }
                         (Some((hooks.default_locale)()), path.as_str())
                     }
@@ -6920,14 +8519,19 @@ impl<L: SiteLocale> App<L> {
                     _ => without,
                 };
                 let Some(params) = page.pattern.matches(route) else {
-                    return Err(format!("{path}: the page at {at} {named}, and it does not match the page's path"));
+                    return Err(format!(
+                        "{path}: the page at {at} {named}, and it does not match the page's path"
+                    ));
                 };
                 // The route the Gate would choose for this URL must be this page (Pattern::beats: a fixed segment wins)
                 if let Some((kind, pattern)) = self.get_owner(route, Some(page)) {
                     return Err(format!("{path}: the page at {at} {named}, and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). {to_do}"));
                 }
                 let canonical = page.canonical_url(origin.as_deref(), &path, &params);
-                let own = origin.as_deref().map(|origin| format!("{origin}{path}")).filter(|own| canonical.as_deref() == Some(own));
+                let own = origin
+                    .as_deref()
+                    .map(|origin| format!("{origin}{path}"))
+                    .filter(|own| canonical.as_deref() == Some(own));
                 #[cfg(feature = "locales")]
                 let (route, without) = (route.to_string(), without.to_string());
                 planned.push(PlannedPage {
@@ -6950,31 +8554,47 @@ impl<L: SiteLocale> App<L> {
         #[cfg(feature = "locales")]
         let alternates = alternates_of(&planned);
         for planned in planned {
-            let PlannedPage { page, named, params, canonical, own, modified, path, .. } = planned;
+            let PlannedPage {
+                page,
+                named,
+                params,
+                canonical,
+                own,
+                modified,
+                path,
+                ..
+            } = planned;
             #[cfg(feature = "locales")]
             let (language, route, without) = (planned.language, planned.route, planned.without);
             let at = page.pattern.source();
             if let Some(own) = own {
                 listed.push((own, modified));
             }
-            let shared = Shared { env: None, names: self.core.shared.clone() };
+            let shared = Shared {
+                env: None,
+                names: self.core.shared.clone(),
+            };
             // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
-            let render = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // On a site with languages, the page is written in the URL's language, as the Shared Renderer would
-                // render it at that URL: its load reads the language and the URL, and its template writes them
-                #[cfg(feature = "locales")]
-                if let (Some(hooks), Some(language)) = (self.core.locales, language) {
-                    let mut args = Some((shared, params));
-                    let mut finished = None;
-                    (hooks.with_page)(language, &path, &mut || {
-                        if let Some((shared, params)) = args.take() {
-                            finished = crate::prerender::finished((page.body.load)(shared, params, None));
-                        }
-                    });
-                    return finished;
-                }
-                crate::prerender::finished((page.body.load)(shared, params, None))
-            }));
+            let render = || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // On a site with languages, the page is written in the URL's language, as the Shared Renderer would
+                    // render it at that URL: its load reads the language and the URL, and its template writes them
+                    #[cfg(feature = "locales")]
+                    if let (Some(hooks), Some(language)) = (self.core.locales, language) {
+                        let mut args = Some((shared, params));
+                        let mut finished = None;
+                        (hooks.with_page)(language, &path, &mut || {
+                            if let Some((shared, params)) = args.take() {
+                                finished = crate::prerender::finished((page.body.load)(
+                                    shared, params, None,
+                                ));
+                            }
+                        });
+                        return finished;
+                    }
+                    crate::prerender::finished((page.body.load)(shared, params, None))
+                }))
+            };
             // With a record of {hermet:lang-field} written where no language is known (a site without languages
             // whose load renders a part with the field): the page would have a form that sends no language
             #[cfg(feature = "locales")]
@@ -6990,7 +8610,10 @@ impl<L: SiteLocale> App<L> {
             };
             #[cfg(feature = "locales")]
             if field_refused {
-                return Err(format!("{path}: the page at {at}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE));
+                return Err(format!(
+                    "{path}: the page at {at}: {}",
+                    crate::locale::FIELD_WITHOUT_LANGUAGE
+                ));
             }
             #[cfg(feature = "locales")]
             let links = match (self.core.locales, alternates.get(&route)) {
@@ -6999,24 +8622,41 @@ impl<L: SiteLocale> App<L> {
             };
             #[cfg(not(feature = "locales"))]
             let links = Vec::new();
-            writer.write_html_in_languages(self.core.generated, &[], &path, &html, canonical.as_deref(), &links)?;
+            writer.write_html_in_languages(
+                self.core.generated,
+                &[],
+                &path,
+                &html,
+                canonical.as_deref(),
+                &links,
+            )?;
             #[cfg(feature = "locales")]
-            if let (true, Some(language)) = (self.in_record(page) || (self.listed(page) && thens.contains(&route.as_str())), language) {
+            if let (true, Some(language)) = (
+                self.in_record(page) || (self.listed(page) && thens.contains(&route.as_str())),
+                language,
+            ) {
                 *record.entry(without).or_default() |= 1_u64 << language.index;
             }
             written += 1;
         }
         // The languages of the site, as a folder of Markdown has them: a folder per language
         #[cfg(all(feature = "markdown", feature = "locales"))]
-        let languages: Option<Vec<crate::markdown::FolderLanguage>> = self.core.locales.map(|hooks| {
-            let default = usize::from((hooks.default_locale)().index);
-            (0..(hooks.count)())
-                .map(|index| {
-                    let locale = (hooks.locale_at)(index);
-                    crate::markdown::FolderLanguage { index, tag: locale.tag, dir: locale.dir, prefix: (hooks.prefix_at)(index), default: index == default }
-                })
-                .collect()
-        });
+        let languages: Option<Vec<crate::markdown::FolderLanguage>> =
+            self.core.locales.map(|hooks| {
+                let default = usize::from((hooks.default_locale)().index);
+                (0..(hooks.count)())
+                    .map(|index| {
+                        let locale = (hooks.locale_at)(index);
+                        crate::markdown::FolderLanguage {
+                            index,
+                            tag: locale.tag,
+                            dir: locale.dir,
+                            prefix: (hooks.prefix_at)(index),
+                            default: index == default,
+                        }
+                    })
+                    .collect()
+            });
         #[cfg(all(feature = "markdown", not(feature = "locales")))]
         let languages: Option<Vec<crate::markdown::FolderLanguage>> = None;
         // The pages of the folders of Markdown, in each folder's order
@@ -7024,7 +8664,12 @@ impl<L: SiteLocale> App<L> {
         let mut site_cache = crate::markdown::SiteScanCache::default();
         #[cfg(feature = "markdown")]
         for folder in &self.core.markdown {
-            let read = crate::markdown::read_with_cache(&folder.folder, folder.standard, languages.as_deref(), &mut site_cache)?;
+            let read = crate::markdown::read_with_cache(
+                &folder.folder,
+                folder.standard,
+                languages.as_deref(),
+                &mut site_cache,
+            )?;
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
@@ -7032,7 +8677,12 @@ impl<L: SiteLocale> App<L> {
             // (script: the folder's JS when it is for elements, which the pages without them lose)
             let own = read.css.is_some() || read.script.is_some();
             let (generated, script) = match own {
-                true => crate::prerender::with_folder(self.core.generated, read.css.as_deref(), read.script.as_ref()).map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
+                true => crate::prerender::with_folder(
+                    self.core.generated,
+                    read.css.as_deref(),
+                    read.script.as_ref(),
+                )
+                .map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
                 false => (self.core.generated, None),
             };
             let head = own.then_some(generated.head);
@@ -7040,9 +8690,17 @@ impl<L: SiteLocale> App<L> {
                 let path = page.url();
                 // The Gate looks a path up without its language: so is the page's route
                 let bare = page.path();
-                let route = if bare.len() > 1 { bare.strip_suffix('/').unwrap_or(bare) } else { bare };
+                let route = if bare.len() > 1 {
+                    bare.strip_suffix('/').unwrap_or(bare)
+                } else {
+                    bare
+                };
                 #[cfg(feature = "locales")]
-                if let Some(why) = self.core.locales.and_then(|hooks| generated_at_language_path(hooks, bare)) {
+                if let Some(why) = self
+                    .core
+                    .locales
+                    .and_then(|hooks| generated_at_language_path(hooks, bare))
+                {
                     return Err(format!("{path}: a page of the Markdown of {} ({}), and {why}. Rename the folder or the file", folder.folder.shown(), page.entry().source()));
                 }
                 if let Some((kind, pattern)) = self.get_owner(route, None) {
@@ -7050,14 +8708,22 @@ impl<L: SiteLocale> App<L> {
                 }
                 let canonical = origin.as_deref().map(|origin| format!("{origin}{path}"));
                 // The template writes {hermet:head} as it renders, and the written page is checked against the same head
-                let render_page = || crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))));
+                let render_page = || {
+                    crate::with_head(head, || {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            (folder.render)(page)
+                        }))
+                    })
+                };
                 // On a site with languages, the page is written in the language of its folder, as a page above is in the
                 // language of its URL
                 let render = || {
                     #[cfg(feature = "locales")]
                     if let (Some(hooks), Some(language)) = (self.core.locales, page.language()) {
                         let mut html = None;
-                        (hooks.with_page)((hooks.locale_at)(language.index), path, &mut || html = Some(render_page()));
+                        (hooks.with_page)((hooks.locale_at)(language.index), path, &mut || {
+                            html = Some(render_page())
+                        });
                         return html.expect("with_page calls the function");
                     }
                     render_page()
@@ -7068,23 +8734,58 @@ impl<L: SiteLocale> App<L> {
                 let (html, field_refused) = crate::locale::watched(render);
                 #[cfg(not(feature = "locales"))]
                 let html = render();
-                let html = html.map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
+                let html = html.map_err(|panic| {
+                    format!(
+                        "{path}: the function given to App::markdown for {} panicked: {}",
+                        folder.folder.shown(),
+                        crate::prerender::panic_text(&panic)
+                    )
+                })?;
                 #[cfg(feature = "locales")]
                 if field_refused {
-                    return Err(format!("{path}: a page of the Markdown of {} ({}): {}", folder.folder.shown(), page.entry().source(), crate::locale::FIELD_WITHOUT_LANGUAGE));
+                    return Err(format!(
+                        "{path}: a page of the Markdown of {} ({}): {}",
+                        folder.folder.shown(),
+                        page.entry().source(),
+                        crate::locale::FIELD_WITHOUT_LANGUAGE
+                    ));
                 }
                 // The languages the folder has the page in
                 #[cfg(feature = "locales")]
                 let urls: Vec<(usize, String)> = match origin.as_deref() {
-                    Some(origin) => page.urls().iter().enumerate().filter_map(|(index, url)| Some((index, format!("{origin}{}", url.as_deref()?)))).collect(),
+                    Some(origin) => page
+                        .urls()
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, url)| {
+                            Some((index, format!("{origin}{}", url.as_deref()?)))
+                        })
+                        .collect(),
                     None => Vec::new(),
                 };
                 #[cfg(feature = "locales")]
-                let links = self.core.locales.map_or_else(Vec::new, |hooks| alternate_links(hooks, &urls, canonical.as_deref()));
+                let links = self.core.locales.map_or_else(Vec::new, |hooks| {
+                    alternate_links(hooks, &urls, canonical.as_deref())
+                });
                 #[cfg(not(feature = "locales"))]
                 let links = Vec::new();
-                crate::with_head(head, || writer.write_html_in_languages(generated, script.as_slice(), path, &html, canonical.as_deref(), &links))
-                    .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
+                crate::with_head(head, || {
+                    writer.write_html_in_languages(
+                        generated,
+                        script.as_slice(),
+                        path,
+                        &html,
+                        canonical.as_deref(),
+                        &links,
+                    )
+                })
+                .map_err(|why| {
+                    format!(
+                        "{why} (the page of {}/{})",
+                        folder.folder.shown(),
+                        page.entry().source()
+                    )
+                })?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));
                 }
@@ -7103,7 +8804,9 @@ impl<L: SiteLocale> App<L> {
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
         // Only a route written exactly there is a second sitemap. A route with a {param} that also accepts the path
         // (/{slug}) is not: the generated file answers its own URL, as a file in public/ does (fixed_file_refusal)
-        let Some(origin) = origin.filter(|_| !self.core.own_sitemap && !listed.is_empty()) else { return Ok(written) };
+        let Some(origin) = origin.filter(|_| !self.core.own_sitemap && !listed.is_empty()) else {
+            return Ok(written);
+        };
         if let Some((kind, pattern)) = self.get_route_at("/sitemap.xml") {
             return Err(format!("/sitemap.xml: the site declares its public origin, so static generation writes sitemap.xml, and {kind} at {pattern} answers that URL. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
         }
@@ -7116,9 +8819,15 @@ impl<L: SiteLocale> App<L> {
     /// With more URLs than one sitemap file holds, the files the index names (`sitemap-1.xml`, …) are generated files
     /// too: `Err` for a route written exactly at the URL of one of `files`, as for `/sitemap.xml`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn sitemap_parts_routed(&self, files: &[(String, String)]) -> std::result::Result<(), String> {
+    pub(crate) fn sitemap_parts_routed(
+        &self,
+        files: &[(String, String)],
+    ) -> std::result::Result<(), String> {
         let last = files.last().map_or("", |(name, _)| name.as_str());
-        for (name, _) in files.iter().filter(|(name, _)| hermet_syntax::is_sitemap_part(name)) {
+        for (name, _) in files
+            .iter()
+            .filter(|(name, _)| hermet_syntax::is_sitemap_part(name))
+        {
             if let Some((kind, pattern)) = self.get_route_at(&format!("/{name}")) {
                 return Err(format!("/{name}: the site declares its public origin and has more URLs than one sitemap file holds, so static generation writes sitemap.xml as a sitemap index and the files it names, sitemap-1.xml to {last}, and {kind} at {pattern} answers /{name}. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
             }
@@ -7131,8 +8840,15 @@ impl<L: SiteLocale> App<L> {
     #[cfg(not(target_arch = "wasm32"))]
     fn urls_of_path(&self, page: &Page, at: &str) -> Vec<crate::PrerenderUrl> {
         #[cfg(feature = "locales")]
-        if let Some(hooks) = self.core.locales.filter(|_| page.langs != PageLangs::UNLOCALIZED) {
-            return (0..(hooks.count)()).filter(|index| page.langs.has(*index)).map(|index| crate::PrerenderUrl::new(url_in_language(hooks, index, at))).collect();
+        if let Some(hooks) = self
+            .core
+            .locales
+            .filter(|_| page.langs != PageLangs::UNLOCALIZED)
+        {
+            return (0..(hooks.count)())
+                .filter(|index| page.langs.has(*index))
+                .map(|index| crate::PrerenderUrl::new(url_in_language(hooks, index, at)))
+                .collect();
         }
         let _ = page;
         vec![crate::PrerenderUrl::new(at)]
@@ -7150,13 +8866,22 @@ impl<L: SiteLocale> App<L> {
     /// left out: no request has one, and a header cannot hold it.
     fn rendered_pages(&self) -> String {
         let mut list = String::new();
-        for page in self.core.pages.iter().filter(|page| page.prerender.is_none()) {
+        for page in self
+            .core
+            .pages
+            .iter()
+            .filter(|page| page.prerender.is_none())
+        {
             let path = page.pattern.source();
             if !path.is_ascii() || path.contains(' ') {
                 continue;
             }
             #[cfg(feature = "locales")]
-            if let Some(hooks) = self.core.locales.filter(|_| page.langs != PageLangs::UNLOCALIZED) {
+            if let Some(hooks) = self
+                .core
+                .locales
+                .filter(|_| page.langs != PageLangs::UNLOCALIZED)
+            {
                 for index in (0..(hooks.count)()).filter(|index| page.langs.has(*index)) {
                     list.push_str(&url_in_language(hooks, index, &path));
                     list.push(' ');
@@ -7182,11 +8907,26 @@ impl<L: SiteLocale> App<L> {
                 }
             }
         };
-        core.apis.iter().for_each(|api| add(if api.is_get() { "GET" } else { "POST" }, &api.pattern.source()));
-        core.cached.iter().map(|api| &api.pattern).chain(core.logged_in.iter().map(|api| &api.pattern)).for_each(|pattern| add("GET", &pattern.source()));
-        core.forms.iter().map(|form| &form.pattern).chain(core.services.iter().map(|service| &service.pattern)).for_each(|pattern| add("POST", &pattern.source()));
+        core.apis.iter().for_each(|api| {
+            add(
+                if api.is_get() { "GET" } else { "POST" },
+                &api.pattern.source(),
+            )
+        });
+        core.cached
+            .iter()
+            .map(|api| &api.pattern)
+            .chain(core.logged_in.iter().map(|api| &api.pattern))
+            .for_each(|pattern| add("GET", &pattern.source()));
+        core.forms
+            .iter()
+            .map(|form| &form.pattern)
+            .chain(core.services.iter().map(|service| &service.pattern))
+            .for_each(|pattern| add("POST", &pattern.source()));
         if let Some(hooks) = core.websocket_hooks {
-            (hooks.paths)(core.websockets).iter().for_each(|path| add("GET", path));
+            (hooks.paths)(core.websockets)
+                .iter()
+                .for_each(|path| add("GET", path));
         }
         list
     }
@@ -7194,14 +8934,19 @@ impl<L: SiteLocale> App<L> {
     /// Whether the site has languages and a prefix on every one of them (on the default one too)
     #[cfg(feature = "locales")]
     fn prefix_on_every_language(&self) -> bool {
-        self.core.locales.is_some_and(|hooks| (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some())
+        self.core.locales.is_some_and(|hooks| {
+            (hooks.prefix_at)(usize::from((hooks.default_locale)().index)).is_some()
+        })
     }
 
     /// Whether this page is generated from a list in languages: each of its URLs is in the languages the list wrote it in
     #[cfg(feature = "locales")]
     fn listed(&self, page: &Page) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let listed = matches!(page.prerender, Some(Prerender::Each(_) | Prerender::EachDated(_)));
+        let listed = matches!(
+            page.prerender,
+            Some(Prerender::Each(_) | Prerender::EachDated(_))
+        );
         #[cfg(target_arch = "wasm32")]
         let listed = matches!(page.prerender, Some(Prerender::Each(_)));
         listed && page.langs != PageLangs::UNLOCALIZED
@@ -7212,15 +8957,27 @@ impl<L: SiteLocale> App<L> {
     /// was written in, not to a 404.
     #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
     fn listed_thens(&self) -> Vec<&str> {
-        self.core.login_urls.iter().map(|(_, _, then)| route_of(without_query(then).0)).filter(|path| self.find(path).is_some_and(|(page, _)| self.listed(page))).collect()
+        self.core
+            .login_urls
+            .iter()
+            .map(|(_, _, then)| route_of(without_query(then).0))
+            .filter(|path| self.find(path).is_some_and(|(page, _)| self.listed(page)))
+            .collect()
     }
 
     /// Writes the record of the languages each URL of a list was written in to `file` (#302), when the site has pages
     /// that need it (or a login flow's `then` in a list: `thens`). Nothing for a site without them, and nothing without
     /// a file (a render program run by hand).
     #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
-    fn write_langs_record(&self, record: &std::collections::BTreeMap<String, u64>, thens: bool, file: Option<&std::path::Path>) -> std::result::Result<(), String> {
-        let (Some(hooks), Some(file)) = (self.core.locales, file) else { return Ok(()) };
+    fn write_langs_record(
+        &self,
+        record: &std::collections::BTreeMap<String, u64>,
+        thens: bool,
+        file: Option<&std::path::Path>,
+    ) -> std::result::Result<(), String> {
+        let (Some(hooks), Some(file)) = (self.core.locales, file) else {
+            return Ok(());
+        };
         // A folder of Markdown on a site with a prefix on every language: the Worker looks its paths up, even when
         // the folder has no page
         #[cfg(feature = "markdown")]
@@ -7231,7 +8988,12 @@ impl<L: SiteLocale> App<L> {
             return Ok(());
         }
         let bytes = hermet_syntax::langs_record::write((hooks.count)(), record)?;
-        std::fs::write(file, bytes).map_err(|e| format!("cannot write the record of languages to {}: {e}", file.display()))
+        std::fs::write(file, bytes).map_err(|e| {
+            format!(
+                "cannot write the record of languages to {}: {e}",
+                file.display()
+            )
+        })
     }
 
     /// The GET route the Gate would choose for `route`, as (what it is, its path), unless it is `own` (the page being
@@ -7239,13 +9001,22 @@ impl<L: SiteLocale> App<L> {
     #[cfg(not(target_arch = "wasm32"))]
     fn get_owner(&self, route: &str, own: Option<&Page>) -> Option<(&'static str, String)> {
         match self.find_get(route) {
-            Some((GetRoute::Page(chosen), _)) if own.is_some_and(|own| std::ptr::eq(chosen, own)) => None,
+            Some((GetRoute::Page(chosen), _))
+                if own.is_some_and(|own| std::ptr::eq(chosen, own)) =>
+            {
+                None
+            }
             Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
             Some((GetRoute::Cached(a), _)) => Some(("the GET API", a.pattern.source())),
             Some((GetRoute::LoggedIn(a), _)) => Some(("the GET API", a.pattern.source())),
             None => None,
         }
-        .or_else(|| self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
+        .or_else(|| {
+            self.core
+                .get_api_trie
+                .lookup(route)
+                .map(|(index, _)| ("the GET API", self.core.apis[index].pattern.source()))
+        })
     }
 
     /// The GET route written exactly at `path` (no `{param}`), as (what it is, its path).
@@ -7253,9 +9024,23 @@ impl<L: SiteLocale> App<L> {
     fn get_route_at(&self, path: &str) -> Option<(&'static str, String)> {
         let pages = self.core.pages.iter().map(|p| ("the page", &p.pattern));
         let cached = self.core.cached.iter().map(|a| ("the GET API", &a.pattern));
-        let logged_in = self.core.logged_in.iter().map(|a| ("the GET API", &a.pattern));
-        let apis = self.core.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
-        pages.chain(cached).chain(logged_in).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
+        let logged_in = self
+            .core
+            .logged_in
+            .iter()
+            .map(|a| ("the GET API", &a.pattern));
+        let apis = self
+            .core
+            .apis
+            .iter()
+            .filter(|a| a.is_get())
+            .map(|a| ("the GET API", &a.pattern));
+        pages
+            .chain(cached)
+            .chain(logged_in)
+            .chain(apis)
+            .find(|(_, pattern)| pattern.is_path(path))
+            .map(|(kind, pattern)| (kind, pattern.source()))
     }
 
     /// Declares the R2 location that files the same for everyone (a `File` at `shared(…)`) may read: a bucket (binding name) and a key prefix.
@@ -7272,7 +9057,10 @@ impl<L: SiteLocale> App<L> {
     /// Other Islands and the rest of the page arrive as usual. When the Shared Renderer itself is slow, the failure text also arrives after the Shared Renderer.
     /// Even after the cut-off, calls and writes that Island already made may still complete (they cannot be cancelled).
     pub fn island_timeout(mut self, timeout: std::time::Duration) -> Self {
-        assert!(!timeout.is_zero(), "island_timeout must not be 0 (every Island would time out)");
+        assert!(
+            !timeout.is_zero(),
+            "island_timeout must not be 0 (every Island would time out)"
+        );
         self.core.island_timeout = timeout;
         self
     }
@@ -7314,7 +9102,11 @@ impl<L: SiteLocale> App<L> {
     ///
     /// The site's `#[event(queue)]` hands the batches to `hermet::queue`, which calls the consumers of the `App` it is
     /// given and no other. Stops at startup if a consumer is registered twice.
-    pub fn consumer<T, Fut>(self, consumer: crate::Consumer<T>, handle: fn(context::Queue, T) -> Fut) -> Self
+    pub fn consumer<T, Fut>(
+        self,
+        consumer: crate::Consumer<T>,
+        handle: fn(context::Queue, T) -> Fut,
+    ) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -7336,16 +9128,29 @@ impl<L: SiteLocale> App<L> {
     /// multiple concurrent subrequests) is the practical upper bound for I/O-bound consumers.
     ///
     /// Stops at startup if `concurrency` is 0 or if the consumer is registered twice.
-    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer<T>, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
+    pub fn consumer_concurrent<T, Fut>(
+        self,
+        consumer: crate::Consumer<T>,
+        concurrency: usize,
+        handle: fn(context::Queue, T) -> Fut,
+    ) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
     {
-        assert!(concurrency >= 1, "App::consumer_concurrent: concurrency must be at least 1");
+        assert!(
+            concurrency >= 1,
+            "App::consumer_concurrent: concurrency must be at least 1"
+        );
         self.register_consumer(consumer, concurrency, handle)
     }
 
-    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer<T>, concurrency: usize, handle: fn(context::Queue, T) -> Fut) -> Self
+    fn register_consumer<T, Fut>(
+        mut self,
+        consumer: crate::Consumer<T>,
+        concurrency: usize,
+        handle: fn(context::Queue, T) -> Fut,
+    ) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
@@ -7354,7 +9159,10 @@ impl<L: SiteLocale> App<L> {
         // registers it with the same concurrency. (A closure that captures would be a different handler in each `App`;
         // it does not compile here.) The pointer's type is part of what names it: two functions of different types
         // never share an entry
-        let handler = (std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(), handle as usize);
+        let handler = (
+            std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(),
+            handle as usize,
+        );
         self.core.consumers = CONSUMERS.with(|all| {
             let mut all = all.borrow_mut();
             let mut set = match self.core.consumers {
@@ -7429,19 +9237,29 @@ impl<L: SiteLocale> App<L> {
     ///
     /// The handler is a function, or a closure that captures nothing, as a queue's consumer is. The site's
     /// `#[event(email)]` hands each message to `hermet::incoming_email`. Stops at startup if a second handler is given.
-    pub fn incoming_email<Fut>(mut self, handle: fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut) -> Self
+    pub fn incoming_email<Fut>(
+        mut self,
+        handle: fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut,
+    ) -> Self
     where
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
     {
         assert!(self.core.incoming_email.is_none(), "App::incoming_email: one handler gets every message (message.to() is the address it was sent to), and a second one was given");
-        let handler = (std::any::TypeId::of::<fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut>(), handle as usize);
+        let handler = (
+            std::any::TypeId::of::<
+                fn(context::IncomingEmail, worker::ForwardableEmailMessage) -> Fut,
+            >(),
+            handle as usize,
+        );
         self.core.incoming_email = Some(INCOMING_EMAIL.with(|all| {
             let mut all = all.borrow_mut();
             if let Some((_, known)) = all.iter().find(|(known, _)| *known == handler) {
                 return *known;
             }
             // Kept for as long as the isolate lives, once per handler of the site
-            let call: &'static IncomingEmailFn = Box::leak(Box::new(move |ctx, message| Box::pin(handle(ctx, message)) as Boxed<std::result::Result<(), Retry>>));
+            let call: &'static IncomingEmailFn = Box::leak(Box::new(move |ctx, message| {
+                Box::pin(handle(ctx, message)) as Boxed<std::result::Result<(), Retry>>
+            }));
             all.push((handler, call));
             call
         }));
@@ -7449,8 +9267,20 @@ impl<L: SiteLocale> App<L> {
     }
 
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
-        let webhook_secrets = self.core.services.iter().flat_map(|s| s.secrets.iter().copied()).collect();
-        Bindings { env: env.clone(), shared: self.core.shared.clone(), sessions_kv: self.core.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()), websockets: self.core.websockets }
+        let webhook_secrets = self
+            .core
+            .services
+            .iter()
+            .flat_map(|s| s.secrets.iter().copied())
+            .collect();
+        Bindings {
+            env: env.clone(),
+            shared: self.core.shared.clone(),
+            sessions_kv: self.core.sessions.as_ref().map(|s| s.kv),
+            webhook_secrets: std::rc::Rc::new(webhook_secrets),
+            login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()),
+            websockets: self.core.websockets,
+        }
     }
 
     /// The paths of this site's pages with their kind, in the site's language type (#317). Taken once, and used for each
@@ -7484,7 +9314,9 @@ impl<L: SiteLocale> App<L> {
     /// On a site with languages, `routes.form("/contact")` is the path of a form given as a closure that reads the language
     /// ([`Routes::form`]).
     pub fn routes(&self) -> Routes<L> {
-        Routes { _locale: std::marker::PhantomData }
+        Routes {
+            _locale: std::marker::PhantomData,
+        }
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
@@ -7504,23 +9336,44 @@ impl<L: SiteLocale> App<L> {
         }
         if let Some(prerender) = page.prerender {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
-                panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
+                panic!(
+                    "{}",
+                    crate::prerender::prerender_needs_list(&page.pattern.source())
+                );
             }
-            if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.access.is_some(), page.body.per_member, page.redirect.is_some()) {
+            if let Some(why) = crate::prerender_refusal(
+                &page.pattern.source(),
+                page.body.islands.len(),
+                page.only_for.is_some(),
+                page.access.is_some(),
+                page.body.per_member,
+                page.redirect.is_some(),
+            ) {
                 panic!("{why}");
             }
         }
         if page.build_time && page.prerender.is_none() {
-            panic!("{}", crate::prerender::build_time_on_request(&page.pattern.source()));
+            panic!(
+                "{}",
+                crate::prerender::build_time_on_request(&page.pattern.source())
+            );
         }
         if page.kept.is_some() {
-            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.only_for.is_some() || page.body.per_member, page.access.is_some(), page.prerender.is_some()) {
+            if let Some(why) = crate::cache::keep_across_deploys_refusal(
+                &page.pattern.source(),
+                page.cache,
+                page.only_for.is_some() || page.body.per_member,
+                page.access.is_some(),
+                page.prerender.is_some(),
+            ) {
                 panic!("{why}");
             }
         }
         self.guarded(page.access.as_ref());
         let index = self.core.pages.len();
-        self.core.get_trie.insert(&page.pattern, GetIndex::Page(index).encode());
+        self.core
+            .get_trie
+            .insert(&page.pattern, GetIndex::Page(index).encode());
         self.core.pages.push(page);
         self
     }
@@ -7562,6 +9415,14 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
+    fn post_index_pattern(&self, index: PostIndex) -> &Pattern {
+        match index {
+            PostIndex::Service(i) => &self.core.services[i].pattern,
+            PostIndex::Form(i) => &self.core.forms[i].pattern,
+            PostIndex::Api(i) => &self.core.apis[i].pattern,
+        }
+    }
+
     /// The checks of a route that answers GET (a page, a GET API, a file), against the others that do and against
     /// the WebSocket routes: a WebSocket route is asked for with GET as well.
     ///
@@ -7573,8 +9434,8 @@ impl<L: SiteLocale> App<L> {
         if let Some(same) = self.core.get_trie.find_same_shape(pattern) {
             panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.get_index_pattern(GetIndex::decode(same)).source());
         }
-        if let Some(same) = self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern).find(|p| p.same_shape(pattern)) {
-            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
+        if let Some(same) = self.core.get_api_trie.find_same_shape(pattern) {
+            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.core.apis[same].pattern.source());
         }
         check_fixed_file(kind, pattern, &self.core.fixed_files);
         #[cfg(feature = "locales")]
@@ -7586,10 +9447,26 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
+    /// The checks of a route that accepts POST (a form, a POST API, a webhook, a program API), against the others
+    /// that do, and indexing into `post_trie`. Not inlined to keep Wasm size small across manifest registrations.
+    #[inline(never)]
+    fn check_post(&mut self, kind: &str, pattern: &Pattern, index: PostIndex) {
+        check_reserved(kind, pattern);
+        if let Some(same) = self.core.post_trie.find_same_shape(pattern) {
+            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.post_index_pattern(PostIndex::decode(same)).source());
+        }
+        check_fixed_file(kind, pattern, &self.core.fixed_files);
+        #[cfg(feature = "locales")]
+        if let Some(hooks) = L::hooks() {
+            refuse_language_path(hooks, kind, pattern);
+        }
+        self.core.post_trie.insert(pattern, index.encode());
+    }
+
     /// The pattern of the GET API, page or file that answers GET for `path`, if there is one.
     pub(crate) fn get_pattern_for(&self, path: &str) -> Option<&Pattern> {
-        if let Some(api) = self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(path).is_some()) {
-            return Some(&api.pattern);
+        if let Some((index, _)) = self.core.get_api_trie.lookup(path) {
+            return Some(&self.core.apis[index].pattern);
         }
         Some(match self.find_get(path)?.0 {
             GetRoute::Page(p) => &p.pattern,
@@ -7610,11 +9487,8 @@ impl<L: SiteLocale> App<L> {
 
     /// [`App::form`] for a form Hermet made, whose language type its own bound has checked (`App::email_login`).
     fn add_form<Lc>(mut self, form: Form<Lc>) -> Self {
-        check_route("form", &form.route.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "form", &form.route.pattern);
-        }
+        let index = PostIndex::Form(self.core.forms.len());
+        self.check_post("form", &form.route.pattern, index);
         self.guarded(form.route.access.as_ref());
         self.core.forms.push(form.route);
         self
@@ -7633,14 +9507,12 @@ impl<L: SiteLocale> App<L> {
     }
 
     fn add_api(mut self, api: Api) -> Self {
+        let index = self.core.apis.len();
         if api.is_get() {
             self.check_get("GET API", &api.pattern);
+            self.core.get_api_trie.insert(&api.pattern, index);
         } else {
-            check_route("API", &api.pattern, self.post_routes(), &self.core.fixed_files);
-            #[cfg(feature = "locales")]
-            if let Some(hooks) = L::hooks() {
-                refuse_language_path(hooks, "API", &api.pattern);
-            }
+            self.check_post("API", &api.pattern, PostIndex::Api(index));
         }
         if let ApiHandle::Post(_, Caller::Access(guard)) = &api.handle {
             self.guarded(Some(guard));
@@ -7657,10 +9529,23 @@ impl<L: SiteLocale> App<L> {
         self
     }
 
-    fn session_ctl(&self, env: &Env, id: Option<std::rc::Rc<CookieId>>, current: Option<Session>) -> SessionCtl {
+    fn session_ctl(
+        &self,
+        env: &Env,
+        id: Option<std::rc::Rc<CookieId>>,
+        current: Option<Session>,
+    ) -> SessionCtl {
         SessionCtl {
-            decision_ms: now_ms(), unchecked_key: None,
-            cfg: self.core.sessions.clone(), env: env.clone(), cookie: id, websockets: self.core.websocket_hooks, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default(),
+            decision_ms: now_ms(),
+            unchecked_key: None,
+            cfg: self.core.sessions.clone(),
+            env: env.clone(),
+            cookie: id,
+            websockets: self.core.websocket_hooks,
+            current,
+            revoked: Default::default(),
+            started: Default::default(),
+            cookie_retired: Default::default(),
             #[cfg(feature = "test-faults")]
             marker_fault: Default::default(),
         }
@@ -7668,7 +9553,11 @@ impl<L: SiteLocale> App<L> {
 
     /// The member types the manifest declares (`Sessions::members`).
     pub(crate) fn declared_members(&self) -> Vec<Member> {
-        self.core.sessions.as_ref().map(|sessions| sessions.members.clone()).unwrap_or_default()
+        self.core
+            .sessions
+            .as_ref()
+            .map(|sessions| sessions.members.clone())
+            .unwrap_or_default()
     }
 
     /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
@@ -7683,14 +9572,21 @@ impl<L: SiteLocale> App<L> {
     /// to that same page, `/login/?next=/login` (2026-12-01).
     pub fn guest_redirect(mut self, path: &str) -> Self {
         assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
-        self.core.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
+        self.core.login = Some(
+            Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"),
+        );
         #[cfg(feature = "locales")]
         {
             self.core.prepare_login = Some(login_in_languages);
             self.core.login_hooks = L::login_hooks();
             self.core.make_login = Some(|app, hooks, locale, login| {
-                let index = locale.map_or(usize::from((hooks.default_locale)().index), |locale| usize::from(locale.index));
-                let listed: fn(&str, PageLangs, usize) -> Option<String> = app.core.login_hooks.map_or(|_, _, _| None, |login| login.listed_url);
+                let index = locale.map_or(usize::from((hooks.default_locale)().index), |locale| {
+                    usize::from(locale.index)
+                });
+                let listed: fn(&str, PageLangs, usize) -> Option<String> = app
+                    .core
+                    .login_hooks
+                    .map_or(|_, _, _| None, |login| login.listed_url);
                 match &app.core.guest_login_urls {
                     Some(urls) => Url::local(urls.at(index, listed).as_str()),
                     None => Url::local(&url_in_page_language(app, hooks, login.as_str(), index)),
@@ -7746,7 +9642,11 @@ impl<L: SiteLocale> App<L> {
         .into_iter()
         .filter_map(|(name, missing)| missing.then_some(name))
         .collect();
-        assert!(missing.is_empty(), "App::email_login: the EmailLogin has no {}", missing.join(", "));
+        assert!(
+            missing.is_empty(),
+            "App::email_login: the EmailLogin has no {}",
+            missing.join(", ")
+        );
         assert!(flow.send_limits.is_none() || !flow.limits.is_empty(), "EmailLogin::send_limits also needs an entrance limit on both forms (EmailLogin::limit)");
         let (ask_page, ask_refused) = flow.ask.expect("the type says ask was called");
         let (code_page, code_refused) = flow.code.expect("the type says code was called");
@@ -7763,7 +9663,9 @@ impl<L: SiteLocale> App<L> {
             from_var: flow.from_var.expect("checked above"),
             ask_page: ask_refused,
             code_page: code_refused,
-            code_path: crate::LocalUrl::new(&code_path).unwrap_or_else(|| panic!("EmailLogin::code: the page's path cannot be redirected to: {code_path:?}")),
+            code_path: crate::LocalUrl::new(&code_path).unwrap_or_else(|| {
+                panic!("EmailLogin::code: the page's path cannot be redirected to: {code_path:?}")
+            }),
             message: flow.message.expect("checked above"),
             member: flow.member.expect("checked above"),
             then: flow.then.expect("checked above"),
@@ -7774,20 +9676,37 @@ impl<L: SiteLocale> App<L> {
         });
         #[cfg(feature = "locales")]
         {
-            self.core.login_urls.push((run.urls.clone(), run.code_path.as_str().to_string(), run.then.as_str().to_string()));
+            self.core.login_urls.push((
+                run.urls.clone(),
+                run.code_path.as_str().to_string(),
+                run.then.as_str().to_string(),
+            ));
             self.core.prepare_login = Some(login_in_languages);
             self.core.login_hooks = L::login_hooks();
         }
         let (asks, checks) = (run.clone(), run);
-        let mut ask = Form::at(&ask_path, move |ctx: context::Form<Lc>, form| login_ask(asks.clone(), ctx.deps, ctx.locale, form));
-        let mut check = Form::at(&code_path, move |ctx: context::Form<Lc>, form| login_check(checks.clone(), ctx.deps, ctx.locale, form));
-        ask.route.access = ask_page.access.as_ref().map(|guard| AccessGuard::new(guard.app));
-        check.route.access = code_page.access.as_ref().map(|guard| AccessGuard::new(guard.app));
+        let mut ask = Form::at(&ask_path, move |ctx: context::Form<Lc>, form| {
+            login_ask(asks.clone(), ctx.deps, ctx.locale, form)
+        });
+        let mut check = Form::at(&code_path, move |ctx: context::Form<Lc>, form| {
+            login_check(checks.clone(), ctx.deps, ctx.locale, form)
+        });
+        ask.route.access = ask_page
+            .access
+            .as_ref()
+            .map(|guard| AccessGuard::new(guard.app));
+        check.route.access = code_page
+            .access
+            .as_ref()
+            .map(|guard| AccessGuard::new(guard.app));
         for limit in flow.limits {
             ask = ask.limit(limit);
             check = check.limit(limit);
         }
-        self.page(ask_page).add_form(ask).page(code_page).add_form(check)
+        self.page(ask_page)
+            .add_form(ask)
+            .page(code_page)
+            .add_form(check)
     }
 
     /// Picks the one page or GET API with a kind on its path (`shared(…)`, `logged_in(…)`, …) that answers GET for `path`. The one whose fixed segment comes first wins,
@@ -7814,7 +9733,9 @@ impl<L: SiteLocale> App<L> {
     fn add_cached_api(mut self, api: CachedApi) -> Self {
         self.check_get("GET API", &api.pattern);
         let index = self.core.cached.len();
-        self.core.get_trie.insert(&api.pattern, GetIndex::Cached(index).encode());
+        self.core
+            .get_trie
+            .insert(&api.pattern, GetIndex::Cached(index).encode());
         self.core.cached.push(api);
         self
     }
@@ -7830,28 +9751,24 @@ impl<L: SiteLocale> App<L> {
         self.check_get("GET API", &api.pattern);
         self.guarded(api.access.as_ref());
         let index = self.core.logged_in.len();
-        self.core.get_trie.insert(&api.pattern, GetIndex::LoggedIn(index).encode());
+        self.core
+            .get_trie
+            .insert(&api.pattern, GetIndex::LoggedIn(index).encode());
         self.core.logged_in.push(api);
         self
     }
 
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
-    pub fn webhook(self, webhook: Webhook) -> Self {
-        check_route("Webhook", &webhook.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "Webhook", &webhook.pattern);
-        }
+    pub fn webhook(mut self, webhook: Webhook) -> Self {
+        let index = PostIndex::Service(self.core.services.len());
+        self.check_post("Webhook", &webhook.pattern, index);
         self.add_service(webhook.into_route())
     }
 
     /// Adds a POST API for programs ([`crate::ProgramApi`]). Stops at startup if a POST entry point has the same path.
-    pub fn program_api(self, api: crate::ProgramApi) -> Self {
-        check_route("Program API", &api.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "Program API", &api.pattern);
-        }
+    pub fn program_api(mut self, api: crate::ProgramApi) -> Self {
+        let index = PostIndex::Service(self.core.services.len());
+        self.check_post("Program API", &api.pattern, index);
         self.add_service(api.into_route())
     }
 
@@ -7862,40 +9779,60 @@ impl<L: SiteLocale> App<L> {
 
     /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, its within-batch
     /// concurrency, and the handler.
-    fn consumer_of(&self, queue: &str) -> Option<(&'static str, (std::any::TypeId, usize), usize, ConsumerFn)> {
+    fn consumer_of(
+        &self,
+        queue: &str,
+    ) -> Option<(&'static str, (std::any::TypeId, usize), usize, ConsumerFn)> {
         let set = self.core.consumers.checked_sub(1)? as usize;
         CONSUMERS.with(|all| {
             let all = all.borrow();
-            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.queue == queue).map(|e| (e.name, e.handler, e.concurrency, e.call.clone()))
+            all.sets[set]
+                .iter()
+                .map(|&i| &all.entries[i])
+                .find(|e| e.queue == queue)
+                .map(|e| (e.name, e.handler, e.concurrency, e.call.clone()))
         })
     }
 
     /// Paths of entry points that answer POST (forms, POST APIs, webhooks, program APIs). Only one per shape.
+    #[cfg(feature = "locales")]
     fn post_routes(&self) -> impl Iterator<Item = &Pattern> {
-        self.core.forms
+        self.core
+            .forms
             .iter()
             .map(|f| &f.pattern)
-            .chain(self.core.apis.iter().filter(|a| !a.is_get()).map(|a| &a.pattern))
+            .chain(
+                self.core
+                    .apis
+                    .iter()
+                    .filter(|a| !a.is_get())
+                    .map(|a| &a.pattern),
+            )
             .chain(self.core.services.iter().map(|s| &s.pattern))
     }
 
     /// Paths of entry points that answer GET (pages, GET APIs). Only one per shape.
     #[cfg(feature = "locales")]
     fn get_routes(&self) -> impl Iterator<Item = &Pattern> {
-        self.core.pages
+        self.core
+            .pages
             .iter()
             .map(|p| &p.pattern)
-            .chain(self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
+            .chain(
+                self.core
+                    .apis
+                    .iter()
+                    .filter(|a| a.is_get())
+                    .map(|a| &a.pattern),
+            )
             .chain(self.core.cached.iter().map(|a| &a.pattern))
             .chain(self.core.logged_in.iter().map(|a| &a.pattern))
     }
 
     /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
     fn allow_for(&self, path: &str) -> &'static str {
-        let get = self.find_get(path).is_some() || self.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
-        let post = self.core.forms.iter().any(|f| f.pattern.matches(path).is_some())
-            || self.core.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
-            || self.core.services.iter().any(|s| s.pattern.matches(path).is_some());
+        let get = self.find_get(path).is_some() || self.core.get_api_trie.lookup(path).is_some();
+        let post = self.core.post_trie.lookup(path).is_some();
         crate::allow_header(get, post)
     }
 }
@@ -8024,7 +9961,10 @@ impl Incoming {
         Ok((incoming, url))
     }
 
-    #[cfg(all(test, not(all(target_arch = "wasm32", not(target_feature = "atomics")))))]
+    #[cfg(all(
+        test,
+        not(all(target_arch = "wasm32", not(target_feature = "atomics")))
+    ))]
     fn from_snapshot(
         method: impl Into<String>,
         path: impl Into<String>,
@@ -8108,7 +10048,8 @@ impl Middleware {
         F: Fn(Incoming, Bindings) -> Fut + 'static,
         Fut: Future<Output = Result<Flow>> + 'static,
     {
-        self.before.push(Box::new(move |req, env| Box::pin(f(req, env))));
+        self.before
+            .push(Box::new(move |req, env| Box::pin(f(req, env))));
         self
     }
 
@@ -8136,7 +10077,11 @@ fn middleware_redirect(incoming: &Incoming, to: &str) -> Result<Response> {
     } else if incoming.header("sec-fetch-mode") == Some("navigate") {
         303
     } else {
-        console_warn!("{} {}: middleware redirect is not followed for this request; 503", method, incoming.path());
+        console_warn!(
+            "{} {}: middleware redirect is not followed for this request; 503",
+            method,
+            incoming.path()
+        );
         return plain(503, "Service Unavailable");
     };
     let headers = write_headers()?;
@@ -8207,23 +10152,42 @@ pub fn cached_middleware(build: fn() -> Middleware) -> std::rc::Rc<Middleware> {
                 return std::rc::Rc::clone(middleware);
             }
             let middleware = std::rc::Rc::new(build());
-            extra.borrow_mut().push((key, std::rc::Rc::clone(&middleware)));
+            extra
+                .borrow_mut()
+                .push((key, std::rc::Rc::clone(&middleware)));
             middleware
         })
     })
 }
 
 /// Gate: the default entrypoint. Cache disabled; runs every time (plan 5.2). No middleware.
-pub async fn gate(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+pub async fn gate(
+    app: impl std::borrow::Borrow<App>,
+    req: Request,
+    env: Env,
+    ctx: Context,
+) -> Result<Response> {
     run_app(app.borrow(), req, env, ctx, None).await
 }
 
 /// Gate: goes through middleware, then into the App (plan 5.6).
-pub async fn gate_with(middleware: impl std::borrow::Borrow<Middleware>, app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+pub async fn gate_with(
+    middleware: impl std::borrow::Borrow<Middleware>,
+    app: impl std::borrow::Borrow<App>,
+    req: Request,
+    env: Env,
+    ctx: Context,
+) -> Result<Response> {
     gate_with_inner(middleware.borrow(), app.borrow(), req, env, ctx).await
 }
 
-async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn gate_with_inner(
+    middleware: &Middleware,
+    app: &App,
+    req: Request,
+    env: Env,
+    ctx: Context,
+) -> Result<Response> {
     if middleware.before.is_empty() && middleware.after.is_empty() {
         return run_app(app, req, env, ctx, None).await;
     }
@@ -8244,7 +10208,10 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
                 let response = middleware_redirect(&incoming, to.as_str())?;
                 // When returning 303 for a form submission, the CSP form-action applies, so check against the declared origins
                 stopped = Some(if response.status_code() == 303 {
-                    match crate::http::form_redirect_check(to.as_str(), app.core.generated.form_redirects) {
+                    match crate::http::form_redirect_check(
+                        to.as_str(),
+                        app.core.generated.form_redirects,
+                    ) {
                         Ok(()) => response,
                         Err(origin) => {
                             console_error!("{} {}: middleware redirect to {origin} is not declared in form_redirects; 500", incoming.method(), incoming.path());
@@ -8284,7 +10251,6 @@ fn reserved(read: bool, path: &str) -> Result<Response> {
     plain(404, "Not Found")
 }
 
-
 /// The ID of the Worker version this code runs as: Cloudflare's version metadata, read through the binding Hermet's
 /// configuration adds to every Worker ([`hermet_syntax::WORKER_VERSION_BINDING`]). `None` when the binding is not there or
 /// holds no ID (a Worker deployed with a configuration Hermet did not write).
@@ -8297,7 +10263,9 @@ fn worker_version(env: &Env) -> Option<String> {
     if binding.is_undefined() || binding.is_null() {
         return None;
     }
-    member(&binding, "id")?.as_string().filter(|id| !id.is_empty())
+    member(&binding, "id")?
+        .as_string()
+        .filter(|id| !id.is_empty())
 }
 
 /// `object[name]`: how Hermet reads the bindings it gives the Worker itself (the version, and the value of the check of
@@ -8320,7 +10288,14 @@ fn version_missing(path: &str) -> Result<Response> {
 /// Cloudflare can answer the call with an error of its own (Issue #673). Neither has [`SHARED_RENDERER_ANSWERED`]. The
 /// response is then rendered here, by the same code with the same input (the path and the props: nothing of the
 /// visitor), and is not stored in Workers Cache.
-async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, props: serde_json::Value, range: Option<&str>) -> Result<Response> {
+async fn ask_shared_renderer(
+    app: &App,
+    env: &Env,
+    ctx: &Context,
+    path: &str,
+    props: serde_json::Value,
+    range: Option<&str>,
+) -> Result<Response> {
     let headers = Headers::new();
     if let Some(range) = range {
         headers.set("range", range)?;
@@ -8328,14 +10303,21 @@ async fn ask_shared_renderer(app: &App, env: &Env, ctx: &Context, path: &str, pr
     let mut init = RequestInit::new();
     init.with_method(Method::Get).with_headers(headers);
     let req = Request::new_with_init(&format!("{SHARED_RENDERER_ORIGIN}{path}"), &init)?;
-    let shared_renderer = Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", &props)?);
+    let shared_renderer =
+        Fetcher::unchecked_from_js(ctx.exports().get_with_props("SharedRenderer", &props)?);
     let res = shared_renderer.fetch_request(req).await?;
     let status = res.status_code();
     if answered(&res)? {
         return Ok(res);
     }
     // Boxed: this is rare, and every page request would carry the state of the render otherwise
-    let res = Box::pin(render_shared(app, path.to_string(), env.clone(), Some(props))).await?;
+    let res = Box::pin(render_shared(
+        app,
+        path.to_string(),
+        env.clone(),
+        Some(props),
+    ))
+    .await?;
     if !answered(&res)? {
         // This version refuses its own props: not a deploy but a mistake in Hermet, and the refusal is the answer
         console_error!("{path}: this version of the Worker does not accept the props it made for the Shared Renderer; {}", res.status_code());
@@ -8358,7 +10340,11 @@ enum PageSessionNeed {
 }
 
 fn page_session_need(page: &Page, is_head: bool) -> PageSessionNeed {
-    if page.only_for.is_some() || page.redirect.is_some() || page.body.per_member || (page.access.is_none() && limits_by_client(&page.limits)) {
+    if page.only_for.is_some()
+        || page.redirect.is_some()
+        || page.body.per_member
+        || (page.access.is_none() && limits_by_client(&page.limits))
+    {
         PageSessionNeed::BeforeSharedRenderer
     } else if !is_head && !page.body.islands.is_empty() {
         PageSessionNeed::ForIslands
@@ -8393,14 +10379,23 @@ fn spawn_islands(
     for island in islands {
         let name = island.name;
         // Made and polled in the page's language: the Island's view writes it ({hermet:lang-field} in a form it shows)
-        let fut = crate::locale::island_in(lang, || (island.render)(
-            deps.clone(),
-            session.clone(),
-            params.clone(),
-            // Only the names this Island declared, from the page's query (the Shared Renderer gets none of it)
-            Query(crate::island_query(if island.query_keys.is_empty() { "" } else { raw_query.unwrap_or("") }, island.query_keys)),
-            lang,
-        ));
+        let fut = crate::locale::island_in(lang, || {
+            (island.render)(
+                deps.clone(),
+                session.clone(),
+                params.clone(),
+                // Only the names this Island declared, from the page's query (the Shared Renderer gets none of it)
+                Query(crate::island_query(
+                    if island.query_keys.is_empty() {
+                        ""
+                    } else {
+                        raw_query.unwrap_or("")
+                    },
+                    island.query_keys,
+                )),
+                lang,
+            )
+        });
         fragments.push(Box::pin(async move {
             let started = now_ms().saturating_sub(t0);
             // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
@@ -8467,7 +10462,11 @@ enum SessionTiming {
     Pending,
 }
 
-fn format_server_timing(session: SessionTiming, shared_renderer_dur: u64, shared_renderer_cache: Option<&str>) -> String {
+fn format_server_timing(
+    session: SessionTiming,
+    shared_renderer_dur: u64,
+    shared_renderer_cache: Option<&str>,
+) -> String {
     let cache = shared_renderer_cache.unwrap_or("-");
     match session {
         SessionTiming::Measured(dur) => format!("hermet-session;dur={dur}, hermet-shared-renderer;dur={shared_renderer_dur};desc=\"{cache}\""),
@@ -8489,7 +10488,8 @@ const SHARED_RENDERER_ANSWERED: &str = "x-hermet-shared-renderer-answered";
 /// Whether a response to a call of the Shared Renderer is the site's answer ([`SHARED_RENDERER_ANSWERED`]). 206 and 416
 /// are the cache's, made from a stored 200.
 fn answered(response: &Response) -> Result<bool> {
-    Ok(matches!(response.status_code(), 200 | 206 | 416) || response.headers().has(SHARED_RENDERER_ANSWERED)?)
+    Ok(matches!(response.status_code(), 200 | 206 | 416)
+        || response.headers().has(SHARED_RENDERER_ANSWERED)?)
 }
 
 /// Wraps a stream of Server Island patches so any scoped stylesheet `<link>` already present in the page's `<head>`
@@ -8505,7 +10505,9 @@ fn dedup_patch_styles(
     Box::pin(patches.map(move |item| {
         item.map(|bytes| {
             if let Ok(text) = std::str::from_utf8(&bytes) {
-                if let Some(deduped) = hermet_syntax::dedup_fragment_styles(text, page_styles, &mut seen) {
+                if let Some(deduped) =
+                    hermet_syntax::dedup_fragment_styles(text, page_styles, &mut seen)
+                {
                     return deduped.into_bytes();
                 }
             }
@@ -8559,13 +10561,22 @@ where
 {
     type Item = T;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
         let this = self.as_mut().get_mut();
         if this.first.is_some() {
             if !this.first_chunk_emitted {
                 // Poll `first` before `second` until the first chunk is emitted so an immediately
                 // ready HTML chunk is returned without draining patches ahead of it.
-                match this.first.as_mut().expect("first is Some").as_mut().poll_next(cx) {
+                match this
+                    .first
+                    .as_mut()
+                    .expect("first is Some")
+                    .as_mut()
+                    .poll_next(cx)
+                {
                     std::task::Poll::Ready(Some(item)) => {
                         this.first_chunk_emitted = true;
                         return std::task::Poll::Ready(Some(item));
@@ -8581,8 +10592,16 @@ where
             } else {
                 // Advance `second` while `first` is active, buffering ready items for FIFO emission after `first` EOF.
                 this.poll_second_into_buffer(cx);
-                match this.first.as_mut().expect("first is Some").as_mut().poll_next(cx) {
-                    std::task::Poll::Ready(Some(item)) => return std::task::Poll::Ready(Some(item)),
+                match this
+                    .first
+                    .as_mut()
+                    .expect("first is Some")
+                    .as_mut()
+                    .poll_next(cx)
+                {
+                    std::task::Poll::Ready(Some(item)) => {
+                        return std::task::Poll::Ready(Some(item))
+                    }
                     std::task::Poll::Ready(None) => {
                         this.first = None;
                         if let Some(item) = this.buffered.pop_front() {
@@ -8653,7 +10672,9 @@ where
                         if fragments.is_empty() {
                             break shared_renderer_fut.await?;
                         }
-                        match futures_util::future::select(shared_renderer_fut, fragments.next()).await {
+                        match futures_util::future::select(shared_renderer_fut, fragments.next())
+                            .await
+                        {
                             futures_util::future::Either::Left((res, _)) => break res?,
                             futures_util::future::Either::Right((fragment, rest)) => {
                                 ready.extend(fragment.filter(sends_something));
@@ -8662,14 +10683,18 @@ where
                         }
                     };
                     let t_shared_renderer = now();
-                    let patches: PatchStream = if status_of(&shared_renderer_res) == 200 {
-                        Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))))
-                    } else {
-                        Box::pin(stream::empty())
-                    };
+                    let patches: PatchStream =
+                        if status_of(&shared_renderer_res) == 200 {
+                            Box::pin(stream::iter(ready).chain(
+                                fragments.filter(|f| std::future::ready(sends_something(f))),
+                            ))
+                        } else {
+                            Box::pin(stream::empty())
+                        };
                     Ok(OverlappedPage {
                         session_timing,
-                        shared_renderer_dur: t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                        shared_renderer_dur: t_shared_renderer
+                            .saturating_sub(t_shared_renderer_start),
                         shared_renderer_res,
                         patches,
                     })
@@ -8687,7 +10712,8 @@ where
                     };
                     Ok(OverlappedPage {
                         session_timing,
-                        shared_renderer_dur: t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                        shared_renderer_dur: t_shared_renderer
+                            .saturating_sub(t_shared_renderer_start),
                         shared_renderer_res,
                         patches,
                     })
@@ -8707,7 +10733,9 @@ where
                         match session_fut.await {
                             Ok(session) => {
                                 let fragments = spawn(session);
-                                futures_util::future::Either::Left(fragments.filter(|f| std::future::ready(sends_something(f))))
+                                futures_util::future::Either::Left(
+                                    fragments.filter(|f| std::future::ready(sends_something(f))),
+                                )
                             }
                             Err(e) => {
                                 let failed = on_session_error(e, now().saturating_sub(t0));
@@ -8728,7 +10756,12 @@ where
     }
 }
 
-fn page_response_headers(app: &App, shared_renderer_res: &Response, session_timing: SessionTiming, shared_renderer_dur: u64) -> Result<Headers> {
+fn page_response_headers(
+    app: &App,
+    shared_renderer_res: &Response,
+    session_timing: SessionTiming,
+    shared_renderer_dur: u64,
+) -> Result<Headers> {
     let headers = Headers::new();
     headers.set("content-type", "text/html; charset=utf-8")?;
     headers.set("cache-control", "private, no-store")?;
@@ -8740,7 +10773,14 @@ fn page_response_headers(app: &App, shared_renderer_res: &Response, session_timi
         headers.set("x-hermet-shared-renderer-cache", cache)?;
     }
     // Time inside the Gate (milliseconds): reading the session, and the arrival of the Shared Renderer response headers. Island times go on hermet-patch in the body
-    headers.set("server-timing", &format_server_timing(session_timing, shared_renderer_dur, shared_renderer_cache.as_deref()))?;
+    headers.set(
+        "server-timing",
+        &format_server_timing(
+            session_timing,
+            shared_renderer_dur,
+            shared_renderer_cache.as_deref(),
+        ),
+    )?;
     // For inspection: the Cache-Control the Shared Renderer set for Workers Cache (the browser one is reset above)
     if let Some(cc) = shared_renderer_res.headers().get("cache-control")? {
         headers.set("x-hermet-shared-renderer-cache-control", &cc)?;
@@ -8748,7 +10788,13 @@ fn page_response_headers(app: &App, shared_renderer_res: &Response, session_timi
     Ok(headers)
 }
 
-async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option<(worker::Url, &str)>) -> Result<Response> {
+async fn run_app(
+    app: &App,
+    req: Request,
+    env: Env,
+    ctx: Context,
+    parsed: Option<(worker::Url, &str)>,
+) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
     // workers-rs maps unknown methods to Method::Get. Dispatch on the original
@@ -8776,11 +10822,11 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
         }
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
-    if let Some((handle, limits)) = app.core.apis.iter().find_map(|a| match &a.handle {
-        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.limits.as_slice())),
-        _ => None,
-    }) {
-        return read(app, req, env, &url, &path, handle, limits).await;
+    if let Some((index, _)) = app.core.get_api_trie.lookup(&path) {
+        let api = &app.core.apis[index];
+        if let ApiHandle::Get(handle) = &api.handle {
+            return read(app, req, env, &url, &path, handle, api.limits.as_slice()).await;
+        }
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
     // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
@@ -8800,11 +10846,27 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
     let mut read_accept = || req.headers().get("accept-language");
     let (page, params, locale) = match resolve_get(app, &path, Some(&mut read_accept))? {
         // Public text
-        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::Text(_), .. }), _, _) => return download(app, &req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(
+            GetRoute::Cached(CachedApi {
+                load: CachedLoad::Text(_),
+                ..
+            }),
+            _,
+            _,
+        ) => return download(app, &req, &env, &ctx, &path).await,
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
-        ResolvedGet::Matched(GetRoute::Cached(CachedApi { load: CachedLoad::File(_), .. }), _, _) => return public_file(app, &req, &env, &ctx, &path).await,
+        ResolvedGet::Matched(
+            GetRoute::Cached(CachedApi {
+                load: CachedLoad::File(_),
+                ..
+            }),
+            _,
+            _,
+        ) => return public_file(app, &req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
-        ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => return logged_in_api(app, &req, env, &url, &path, api, params, &ctx).await,
+        ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => {
+            return logged_in_api(app, &req, env, &url, &path, api, params, &ctx).await
+        }
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
         #[cfg(feature = "locales")]
         ResolvedGet::Redirect(to) => return language_redirect(&url, &to),
@@ -8815,13 +10877,11 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
         ResolvedGet::Broken(why) => return Err(Error::RustError(why)),
         ResolvedGet::Unmatched => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
-            let service = app.core.services.iter().find(|s| s.pattern.matches(&path).is_some());
-            if service.is_some()
-                || app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
-                || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-            {
-                let res = match service {
-                    Some(service) if service.bare => Response::empty()?.with_status(405).with_headers(write_headers()?),
+            if let Some((index, _)) = app.core.post_trie.lookup(&path) {
+                let res = match PostIndex::decode(index) {
+                    PostIndex::Service(i) if app.core.services[i].bare => Response::empty()?
+                        .with_status(405)
+                        .with_headers(write_headers()?),
                     _ => plain(405, "Method Not Allowed")?,
                 };
                 res.headers().set("allow", "POST")?;
@@ -8852,243 +10912,322 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
     if !page.limits.is_empty() && !matches!(session_need, PageSessionNeed::BeforeSharedRenderer) {
         let user = access.as_ref().map(|person| person.subject());
         let ip = req.headers().get("cf-connecting-ip")?;
-        if let Some(refused) = refuse_by_limit(&env, "GET", &page.pattern.source(), &page.limits, user, ip.as_deref()).await? {
+        if let Some(refused) = refuse_by_limit(
+            &env,
+            "GET",
+            &page.pattern.source(),
+            &page.limits,
+            user,
+            ip.as_deref(),
+        )
+        .await?
+        {
             return Ok(refused);
         }
     }
 
-    let (session_timing, shared_renderer_dur, mut shared_renderer_res, mut ready, mut fragments) = match session_need {
-        PageSessionNeed::BeforeSharedRenderer => {
-            let cookie_header = req.headers().get("cookie")?;
-            let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
-            let t_session = now_ms();
+    let (session_timing, shared_renderer_dur, mut shared_renderer_res, mut ready, mut fragments) =
+        match session_need {
+            PageSessionNeed::BeforeSharedRenderer => {
+                let cookie_header = req.headers().get("cookie")?;
+                let (_, session) =
+                    load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref())
+                        .await?;
+                let t_session = now_ms();
 
-            // Whether to serve the page is decided before calling the Shared Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
-            // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
-            let next = match url.query() {
-                Some(q) => format!("{path}?{q}"),
-                None => path.clone(),
-            };
-            let login_url = app.login_link_in(&path, &next, locale);
-            if let Some(mistake) = only_for_mistake_response(app, &path, page.only_for.as_deref())? {
-                return Ok(mistake);
-            }
-            match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
-                Access::Allow => {}
-                Access::Login => {
-                    let location = match app.guest_location_in(&path, &next, locale) {
-                        None => return plain(401, "Unauthorized"),
-                        Some(Ok(location)) => location,
-                        Some(Err(LoginPageAsksForLogin)) => {
-                            console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
-                            return plain(500, "Internal Server Error");
-                        }
-                    };
-                    let headers = write_headers()?;
-                    headers.set("location", &location)?;
-                    return Ok(Response::empty()?.with_status(302).with_headers(headers));
+                // Whether to serve the page is decided before calling the Shared Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
+                // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
+                let next = match url.query() {
+                    Some(q) => format!("{path}?{q}"),
+                    None => path.clone(),
+                };
+                let login_url = app.login_link_in(&path, &next, locale);
+                if let Some(mistake) =
+                    only_for_mistake_response(app, &path, page.only_for.as_deref())?
+                {
+                    return Ok(mistake);
                 }
-                Access::Forbidden => {
-                    if let Some(s) = &session {
-                        console_warn!("{path}: {} is not allowed", s.member.name());
-                    }
-                    return plain(403, "Forbidden");
-                }
-            }
-
-            if !page.limits.is_empty() {
-                let user = access.as_ref().map(|person| person.subject()).or_else(|| session.as_ref().map(|s| s.user.id.as_str()));
-                let ip = req.headers().get("cf-connecting-ip")?;
-                if let Some(refused) = refuse_by_limit(&env, "GET", &page.pattern.source(), &page.limits, user, ip.as_deref()).await? {
-                    return Ok(refused);
-                }
-            }
-
-            // Redirect based on user settings (plan 5.7, D30). The 302 gets no caching (a settings change takes effect on the next request)
-            if let Some(f) = page.redirect {
-                let member = session.as_ref().map(|s| s.member);
-                let first = f(session.as_ref(), &params);
-                let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
-                    // Where another application of Access decides, the visitor is sent to that page, which asks
-                    Some((next, p)) if next.access.is_none() && decide(next.only_for.as_deref(), member) == Access::Allow => {
-                        next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
-                    }
-                    _ => Go::Stay,
-                });
-                match resolved {
-                    Resolved::Stay => {}
-                    Resolved::To(to) => {
+                match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
+                    Access::Allow => {}
+                    Access::Login => {
+                        let location = match app.guest_location_in(&path, &next, locale) {
+                            None => return plain(401, "Unauthorized"),
+                            Some(Ok(location)) => location,
+                            Some(Err(LoginPageAsksForLogin)) => {
+                                console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                                return plain(500, "Internal Server Error");
+                            }
+                        };
                         let headers = write_headers()?;
-                        headers.set("location", &to)?;
+                        headers.set("location", &location)?;
                         return Ok(Response::empty()?.with_status(302).with_headers(headers));
                     }
-                    Resolved::Loop(hops) => console_warn!("{path}: redirect_with loops: {}", hops.join(" -> ")),
-                    Resolved::Invalid(to) => console_warn!("{path}: redirect_with returned an invalid target: {to:?}"),
-                }
-            }
-
-            // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
-            // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
-            // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
-            // gets the login page, a member not allowed 403), and before the Shared Renderer is called and any Island starts: only someone who
-            // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
-            // are served
-            if let Some(twice) = registered_twice(&page.body.islands) {
-                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
-                return plain(500, "Internal Server Error");
-            }
-            // The Request passed to the Shared Renderer is rebuilt (ask_shared_renderer). It holds only the method and path: no query, no cookies, no headers.
-            // Site code cannot touch it (plan 5.2).
-            // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::shared_renderer_props):
-            // - the Worker's version, so that a deploy starts from an empty cache;
-            // - for a page with a Shared Renderer per member type, the member type name too, so the cache splits per member type.
-            //   User is not passed (plan 7.3);
-            // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
-            let Some(version) = worker_version(&env) else {
-                return version_missing(&path);
-            };
-            let member_name = match (&session, page.body.per_member) {
-                (Some(s), true) => Some(s.member.name()),
-                _ => None,
-            };
-            let kept = page.kept_key(html_key(app));
-            let props = crate::cache::shared_renderer_props(&version, member_name, kept.as_deref());
-            // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
-            // Islands start at the same time the Shared Renderer is called (V12. Starting them after waiting for the Shared Renderer delayed everything by the Shared Renderer's time on a cache miss).
-            // The order sent does not change (after the Shared Renderer). If the Shared Renderer is not 200, the results are discarded.
-            // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
-            let mut fragments = if is_head {
-                FuturesUnordered::new()
-            } else {
-                spawn_islands(
-                    &page.body.islands,
-                    GetDeps { bindings: app.bindings(&env), cookie_header, login_url, access },
-                    session,
-                    params,
-                    url.query(),
-                    locale,
-                    app.core.island_timeout,
-                    app.core.generated.page_scripts,
-                    app.core.generated.page_styles,
-                    t0,
-                )
-            };
-            // Keep advancing Islands while waiting for the Shared Renderer response. Fragments that finish first are buffered
-            let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
-            let t_shared_renderer_start = now_ms();
-            let mut shared_renderer_fut = Box::pin(ask_shared_renderer(app, &env, &ctx, &path, props, None));
-            let shared_renderer_res = loop {
-                if fragments.is_empty() {
-                    break shared_renderer_fut.await?;
-                }
-                match futures_util::future::select(shared_renderer_fut, fragments.next()).await {
-                    futures_util::future::Either::Left((res, _)) => break res?,
-                    futures_util::future::Either::Right((fragment, rest)) => {
-                        ready.extend(fragment.filter(sends_something));
-                        shared_renderer_fut = rest;
+                    Access::Forbidden => {
+                        if let Some(s) = &session {
+                            console_warn!("{path}: {} is not allowed", s.member.name());
+                        }
+                        return plain(403, "Forbidden");
                     }
                 }
-            };
-            let t_shared_renderer = now_ms();
-            (SessionTiming::Measured(t_session.saturating_sub(t0)), t_shared_renderer.saturating_sub(t_shared_renderer_start), shared_renderer_res, ready, fragments)
-        }
-        PageSessionNeed::None => {
-            if let Some(twice) = registered_twice(&page.body.islands) {
-                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
-                return plain(500, "Internal Server Error");
-            }
-            let Some(version) = worker_version(&env) else {
-                return version_missing(&path);
-            };
-            let kept = page.kept_key(html_key(app));
-            let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
-            let t_shared_renderer_start = now_ms();
-            let shared_renderer_res = ask_shared_renderer(app, &env, &ctx, &path, props, None).await?;
-            let t_shared_renderer = now_ms();
-            (SessionTiming::Measured(0), t_shared_renderer.saturating_sub(t_shared_renderer_start), shared_renderer_res, Vec::new(), FuturesUnordered::new())
-        }
-        PageSessionNeed::ForIslands => {
-            if let Some(twice) = registered_twice(&page.body.islands) {
-                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
-                return plain(500, "Internal Server Error");
-            }
-            let Some(version) = worker_version(&env) else {
-                return version_missing(&path);
-            };
-            let kept = page.kept_key(html_key(app));
-            let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
 
-            let cookie_header = req.headers().get("cookie")?;
-            let query_str = url.query().map(str::to_string);
-            let next = match query_str.as_deref() {
-                Some(q) => format!("{path}?{q}"),
-                None => path.clone(),
-            };
-            let login_url = app.login_link_in(&path, &next, locale);
-            let islands = page.body.islands.clone();
-            let islands_for_err = islands.clone();
-            let timeout = app.core.island_timeout;
-            let page_scripts = app.core.generated.page_scripts;
-            let page_styles = app.core.generated.page_styles;
-            let lang = locale;
+                if !page.limits.is_empty() {
+                    let user = access
+                        .as_ref()
+                        .map(|person| person.subject())
+                        .or_else(|| session.as_ref().map(|s| s.user.id.as_str()));
+                    let ip = req.headers().get("cf-connecting-ip")?;
+                    if let Some(refused) = refuse_by_limit(
+                        &env,
+                        "GET",
+                        &page.pattern.source(),
+                        &page.limits,
+                        user,
+                        ip.as_deref(),
+                    )
+                    .await?
+                    {
+                        return Ok(refused);
+                    }
+                }
 
-            let sessions_cfg = app.core.sessions.clone();
-            let session_env = env.clone();
-            let session_cookie = cookie_header.clone();
-            let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url, access };
-            let t_session_start = now_ms();
-            let session_fut: Boxed<Result<Option<Session>>> = Box::pin(async move {
-                let (_, session) = load_session(sessions_cfg.as_deref(), &session_env, session_cookie.as_deref()).await?;
-                Ok(session)
-            });
+                // Redirect based on user settings (plan 5.7, D30). The 302 gets no caching (a settings change takes effect on the next request)
+                if let Some(f) = page.redirect {
+                    let member = session.as_ref().map(|s| s.member);
+                    let first = f(session.as_ref(), &params);
+                    let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
+                        // Where another application of Access decides, the visitor is sent to that page, which asks
+                        Some((next, p))
+                            if next.access.is_none()
+                                && decide(next.only_for.as_deref(), member) == Access::Allow =>
+                        {
+                            next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
+                        }
+                        _ => Go::Stay,
+                    });
+                    match resolved {
+                        Resolved::Stay => {}
+                        Resolved::To(to) => {
+                            let headers = write_headers()?;
+                            headers.set("location", &to)?;
+                            return Ok(Response::empty()?.with_status(302).with_headers(headers));
+                        }
+                        Resolved::Loop(hops) => {
+                            console_warn!("{path}: redirect_with loops: {}", hops.join(" -> "))
+                        }
+                        Resolved::Invalid(to) => console_warn!(
+                            "{path}: redirect_with returned an invalid target: {to:?}"
+                        ),
+                    }
+                }
 
-            let t_shared_renderer_start = now_ms();
-            let overlapped = overlap_shared_renderer_and_session(
-                ask_shared_renderer(app, &env, &ctx, &path, props, None),
-                session_fut,
-                Response::status_code,
-                move |session| {
+                // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
+                // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
+                // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
+                // gets the login page, a member not allowed 403), and before the Shared Renderer is called and any Island starts: only someone who
+                // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
+                // are served
+                if let Some(twice) = registered_twice(&page.body.islands) {
+                    console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+                    return plain(500, "Internal Server Error");
+                }
+                // The Request passed to the Shared Renderer is rebuilt (ask_shared_renderer). It holds only the method and path: no query, no cookies, no headers.
+                // Site code cannot touch it (plan 5.2).
+                // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::shared_renderer_props):
+                // - the Worker's version, so that a deploy starts from an empty cache;
+                // - for a page with a Shared Renderer per member type, the member type name too, so the cache splits per member type.
+                //   User is not passed (plan 7.3);
+                // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
+                let Some(version) = worker_version(&env) else {
+                    return version_missing(&path);
+                };
+                let member_name = match (&session, page.body.per_member) {
+                    (Some(s), true) => Some(s.member.name()),
+                    _ => None,
+                };
+                let kept = page.kept_key(html_key(app));
+                let props =
+                    crate::cache::shared_renderer_props(&version, member_name, kept.as_deref());
+                // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
+                // Islands start at the same time the Shared Renderer is called (V12. Starting them after waiting for the Shared Renderer delayed everything by the Shared Renderer's time on a cache miss).
+                // The order sent does not change (after the Shared Renderer). If the Shared Renderer is not 200, the results are discarded.
+                // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
+                let mut fragments = if is_head {
+                    FuturesUnordered::new()
+                } else {
                     spawn_islands(
-                        &islands,
-                        deps,
+                        &page.body.islands,
+                        GetDeps {
+                            bindings: app.bindings(&env),
+                            cookie_header,
+                            login_url,
+                            access,
+                        },
                         session,
                         params,
-                        query_str.as_deref(),
-                        lang,
-                        timeout,
-                        page_scripts,
-                        page_styles,
+                        url.query(),
+                        locale,
+                        app.core.island_timeout,
+                        app.core.generated.page_scripts,
+                        app.core.generated.page_styles,
                         t0,
                     )
-                },
-                move |e, elapsed| {
-                    console_error!("session: {e}");
-                    failed_island_patches(&islands_for_err, page_scripts, page_styles, elapsed)
-                },
-                now_ms,
-                t0,
-                t_session_start,
-                t_shared_renderer_start,
-            )
-            .await?;
-            let mut shared_renderer_res = overlapped.shared_renderer_res;
-            let status = shared_renderer_res.status_code();
-            let headers = page_response_headers(app, &shared_renderer_res, overlapped.session_timing, overlapped.shared_renderer_dur)?;
-            let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
-            let seen = if page_styles.is_empty() {
-                Vec::new()
-            } else {
-                let mask = shared_renderer_res.headers().get(SHARED_RENDERER_STYLES_HEADER)?.unwrap_or_default();
-                hermet_syntax::decode_styles_mask(&mask, page_styles.len())
-            };
-            let patches = dedup_patch_styles(overlapped.patches, page_styles, seen);
-            let body = OverlapStream::new(shared_renderer_res.stream()?, patches).chain(tail);
-            return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
-        }
-    };
+                };
+                // Keep advancing Islands while waiting for the Shared Renderer response. Fragments that finish first are buffered
+                let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
+                let t_shared_renderer_start = now_ms();
+                let mut shared_renderer_fut =
+                    Box::pin(ask_shared_renderer(app, &env, &ctx, &path, props, None));
+                let shared_renderer_res = loop {
+                    if fragments.is_empty() {
+                        break shared_renderer_fut.await?;
+                    }
+                    match futures_util::future::select(shared_renderer_fut, fragments.next()).await
+                    {
+                        futures_util::future::Either::Left((res, _)) => break res?,
+                        futures_util::future::Either::Right((fragment, rest)) => {
+                            ready.extend(fragment.filter(sends_something));
+                            shared_renderer_fut = rest;
+                        }
+                    }
+                };
+                let t_shared_renderer = now_ms();
+                (
+                    SessionTiming::Measured(t_session.saturating_sub(t0)),
+                    t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                    shared_renderer_res,
+                    ready,
+                    fragments,
+                )
+            }
+            PageSessionNeed::None => {
+                if let Some(twice) = registered_twice(&page.body.islands) {
+                    console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+                    return plain(500, "Internal Server Error");
+                }
+                let Some(version) = worker_version(&env) else {
+                    return version_missing(&path);
+                };
+                let kept = page.kept_key(html_key(app));
+                let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
+                let t_shared_renderer_start = now_ms();
+                let shared_renderer_res =
+                    ask_shared_renderer(app, &env, &ctx, &path, props, None).await?;
+                let t_shared_renderer = now_ms();
+                (
+                    SessionTiming::Measured(0),
+                    t_shared_renderer.saturating_sub(t_shared_renderer_start),
+                    shared_renderer_res,
+                    Vec::new(),
+                    FuturesUnordered::new(),
+                )
+            }
+            PageSessionNeed::ForIslands => {
+                if let Some(twice) = registered_twice(&page.body.islands) {
+                    console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+                    return plain(500, "Internal Server Error");
+                }
+                let Some(version) = worker_version(&env) else {
+                    return version_missing(&path);
+                };
+                let kept = page.kept_key(html_key(app));
+                let props = crate::cache::shared_renderer_props(&version, None, kept.as_deref());
+
+                let cookie_header = req.headers().get("cookie")?;
+                let query_str = url.query().map(str::to_string);
+                let next = match query_str.as_deref() {
+                    Some(q) => format!("{path}?{q}"),
+                    None => path.clone(),
+                };
+                let login_url = app.login_link_in(&path, &next, locale);
+                let islands = page.body.islands.clone();
+                let islands_for_err = islands.clone();
+                let timeout = app.core.island_timeout;
+                let page_scripts = app.core.generated.page_scripts;
+                let page_styles = app.core.generated.page_styles;
+                let lang = locale;
+
+                let sessions_cfg = app.core.sessions.clone();
+                let session_env = env.clone();
+                let session_cookie = cookie_header.clone();
+                let deps = GetDeps {
+                    bindings: app.bindings(&env),
+                    cookie_header,
+                    login_url,
+                    access,
+                };
+                let t_session_start = now_ms();
+                let session_fut: Boxed<Result<Option<Session>>> = Box::pin(async move {
+                    let (_, session) = load_session(
+                        sessions_cfg.as_deref(),
+                        &session_env,
+                        session_cookie.as_deref(),
+                    )
+                    .await?;
+                    Ok(session)
+                });
+
+                let t_shared_renderer_start = now_ms();
+                let overlapped = overlap_shared_renderer_and_session(
+                    ask_shared_renderer(app, &env, &ctx, &path, props, None),
+                    session_fut,
+                    Response::status_code,
+                    move |session| {
+                        spawn_islands(
+                            &islands,
+                            deps,
+                            session,
+                            params,
+                            query_str.as_deref(),
+                            lang,
+                            timeout,
+                            page_scripts,
+                            page_styles,
+                            t0,
+                        )
+                    },
+                    move |e, elapsed| {
+                        console_error!("session: {e}");
+                        failed_island_patches(&islands_for_err, page_scripts, page_styles, elapsed)
+                    },
+                    now_ms,
+                    t0,
+                    t_session_start,
+                    t_shared_renderer_start,
+                )
+                .await?;
+                let mut shared_renderer_res = overlapped.shared_renderer_res;
+                let status = shared_renderer_res.status_code();
+                let headers = page_response_headers(
+                    app,
+                    &shared_renderer_res,
+                    overlapped.session_timing,
+                    overlapped.shared_renderer_dur,
+                )?;
+                let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
+                let seen = if page_styles.is_empty() {
+                    Vec::new()
+                } else {
+                    let mask = shared_renderer_res
+                        .headers()
+                        .get(SHARED_RENDERER_STYLES_HEADER)?
+                        .unwrap_or_default();
+                    hermet_syntax::decode_styles_mask(&mask, page_styles.len())
+                };
+                let patches = dedup_patch_styles(overlapped.patches, page_styles, seen);
+                let body = OverlapStream::new(shared_renderer_res.stream()?, patches).chain(tail);
+                return Ok(Response::from_stream(body)?
+                    .with_status(status)
+                    .with_headers(headers));
+            }
+        };
 
     let status = shared_renderer_res.status_code();
-    let headers = page_response_headers(app, &shared_renderer_res, session_timing, shared_renderer_dur)?;
+    let headers = page_response_headers(
+        app,
+        &shared_renderer_res,
+        session_timing,
+        shared_renderer_dur,
+    )?;
     let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
     if status != 200 {
         ready.clear();
@@ -9102,42 +11241,83 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
     let seen = if page_styles.is_empty() {
         Vec::new()
     } else {
-        let mask = shared_renderer_res.headers().get(SHARED_RENDERER_STYLES_HEADER)?.unwrap_or_default();
+        let mask = shared_renderer_res
+            .headers()
+            .get(SHARED_RENDERER_STYLES_HEADER)?
+            .unwrap_or_default();
         hermet_syntax::decode_styles_mask(&mask, page_styles.len())
     };
-    let patches: PatchStream = Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))));
+    let patches: PatchStream = Box::pin(
+        stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))),
+    );
     let patches = dedup_patch_styles(patches, page_styles, seen);
     let body = OverlapStream::new(shared_renderer_res.stream()?, patches).chain(tail);
-    Ok(Response::from_stream(body)?.with_status(status).with_headers(headers))
+    Ok(Response::from_stream(body)?
+        .with_status(status)
+        .with_headers(headers))
 }
 
 /// Forms and APIs (plan chapter 12). State-changing requests go only through here.
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
-async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str, ctx: &Context) -> Result<Response> {
-    // Webhooks and program APIs are accepted under a protection of their own (a signature, a token), not the Origin check
-    if let Some(route) = app.core.services.iter().find(|s| s.pattern.matches(path).is_some()) {
-        // What the handler works with: nobody is logged in, and no cookie is read
-        let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
-        return (route.run)(ServiceCall { req, env, deps, self_origin: url.origin().ascii_serialization(), allow: app.allow_for(path) }).await;
-    }
+async fn write(
+    app: &App,
+    mut req: Request,
+    env: Env,
+    shared_renderer: Fetcher,
+    url: &worker::Url,
+    path: &str,
+    ctx: &Context,
+) -> Result<Response> {
     enum Kind<'a> {
         Form(&'a FormRoute),
         Api(&'a WriteFn, &'a Caller, &'a [crate::Limit]),
     }
-    let route = app.core.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
-        app.core.apis.iter().find_map(|a| match &a.handle {
-            ApiHandle::Post(h, caller) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, caller, &a.limits)),
-            _ => None,
-        })
-    });
-    let Some(route) = route else {
-        // A POST etc. to a path that has only a page or GET API is 405
-        if app.find_get(path).is_some() || app.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some()) {
-            let res = plain(405, "Method Not Allowed")?;
-            res.headers().set("allow", "GET, HEAD")?;
-            return Ok(res);
+    let route = match app
+        .core
+        .post_trie
+        .lookup(path)
+        .map(|(index, _)| PostIndex::decode(index))
+    {
+        // Webhooks and program APIs are accepted under a protection of their own (a signature, a token), not the Origin check
+        Some(PostIndex::Service(i)) => {
+            let route = &app.core.services[i];
+            // What the handler works with: nobody is logged in, and no cookie is read
+            let deps = Deps {
+                bindings: app.bindings(&env),
+                cookie_header: None,
+                shared_renderer,
+                sessions: app.session_ctl(&env, None, None),
+                queue: app.core.purge_queue,
+                ip: None,
+                access: None,
+            };
+            return (route.run)(ServiceCall {
+                req,
+                env,
+                deps,
+                self_origin: url.origin().ascii_serialization(),
+                allow: app.allow_for(path),
+            })
+            .await;
         }
-        return plain(404, "Not Found");
+        Some(PostIndex::Form(i)) => Kind::Form(&app.core.forms[i]),
+        Some(PostIndex::Api(i)) => match &app.core.apis[i] {
+            Api {
+                handle: ApiHandle::Post(h, caller),
+                limits,
+                ..
+            } => Kind::Api(h, caller, limits),
+            _ => unreachable!("post_trie only indexes POST APIs"),
+        },
+        None => {
+            // A POST etc. to a path that has only a page or GET API is 405
+            if app.find_get(path).is_some() || app.core.get_api_trie.lookup(path).is_some() {
+                let res = plain(405, "Method Not Allowed")?;
+                res.headers().set("allow", "GET, HEAD")?;
+                return Ok(res);
+            }
+            return plain(404, "Not Found");
+        }
     };
     if req.method() != Method::Post {
         let res = plain(405, "Method Not Allowed")?;
@@ -9150,7 +11330,9 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     let origin = headers.get("origin")?;
     let self_origin = url.origin().ascii_serialization();
     if !origin_allowed("POST", site.as_deref(), origin.as_deref(), &self_origin) {
-        console_warn!("cross-origin POST {path} refused: sec-fetch-site={site:?} origin={origin:?}");
+        console_warn!(
+            "cross-origin POST {path} refused: sec-fetch-site={site:?} origin={origin:?}"
+        );
         return plain(403, "Forbidden");
     }
     // only_for: who may send it is decided right after the Origin check, before anything about the body (its size, its
@@ -9173,7 +11355,11 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
         Kind::Api(_, _, limits) => limits,
     };
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
-    let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
+    let ip = if limits_by_client(limits) {
+        headers.get("cf-connecting-ip")?
+    } else {
+        None
+    };
     let guard = match &route {
         Kind::Form(f) => f.access.as_ref(),
         Kind::Api(_, Caller::Access(guard), _) => Some(guard),
@@ -9188,7 +11374,8 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     }
     let mut loaded = None;
     if logged_in || only_for.is_some() {
-        let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+        let (id, session) =
+            load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
         let guest_to = match &route {
             // A Referer that is the form's own address, where no page answers (a second submission from the page shown
@@ -9196,8 +11383,15 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
             // the language of the page the form was sent from, as its path says: the body, where the form's language is,
             // is not read before only_for. A page that cannot be known is the top page, in the default language
             Kind::Form(_) => {
-                let sent_from = crate::form_sent_from(referer.as_deref(), &self_origin, path, app.find(path).is_some()).unwrap_or("/");
-                app.login_page_for(sent_from.split('?').next().unwrap_or(sent_from)).map(|login| login_location(&login, sent_from))
+                let sent_from = crate::form_sent_from(
+                    referer.as_deref(),
+                    &self_origin,
+                    path,
+                    app.find(path).is_some(),
+                )
+                .unwrap_or("/");
+                app.login_page_for(sent_from.split('?').next().unwrap_or(sent_from))
+                    .map(|login| login_location(&login, sent_from))
             }
             _ => None,
         };
@@ -9217,15 +11411,26 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     }
     let is_form = matches!(route, Kind::Form(_));
     let (want, reads) = match route {
-        Kind::Form(FormRoute { handle: FormHandle::Fields(h), .. }) => ("application/x-www-form-urlencoded", Reads::Text(h)),
-        Kind::Form(FormRoute { handle: FormHandle::Upload(h), .. }) => ("multipart/form-data", Reads::Upload(h)),
+        Kind::Form(FormRoute {
+            handle: FormHandle::Fields(h),
+            ..
+        }) => ("application/x-www-form-urlencoded", Reads::Text(h)),
+        Kind::Form(FormRoute {
+            handle: FormHandle::Upload(h),
+            ..
+        }) => ("multipart/form-data", Reads::Upload(h)),
         Kind::Api(h, _, _) => ("application/json", Reads::Text(h)),
     };
-    let length = headers.get("content-length")?.and_then(|v| v.parse::<usize>().ok());
+    let length = headers
+        .get("content-length")?
+        .and_then(|v| v.parse::<usize>().ok());
     if matches!(reads, Reads::Text(_)) && length.is_some_and(|n| n > BODY_LIMIT) {
         return plain(413, "Payload Too Large");
     }
-    let content_type = headers.get("content-type")?.unwrap_or_default().to_ascii_lowercase();
+    let content_type = headers
+        .get("content-type")?
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if content_type.split(';').next().map(str::trim) != Some(want) {
         if is_form {
             console_warn!("POST {path}: the form was sent as {content_type:?}, and the route takes {want} (the enctype of the form in the page)");
@@ -9247,8 +11452,13 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
     };
     if by_client {
         // At cloudflare_access(…) a client is the person Access let in, whatever session the browser has beside it
-        let user = access.as_deref().map(crate::AccessIdentity::subject).or(session.as_ref().map(|s| s.user.id.as_str()));
-        if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, user, ip.as_deref()).await? {
+        let user = access
+            .as_deref()
+            .map(crate::AccessIdentity::subject)
+            .or(session.as_ref().map(|s| s.user.id.as_str()));
+        if let Some(refused) =
+            refuse_by_limit(&env, "POST", path, limits, user, ip.as_deref()).await?
+        {
             return Ok(refused);
         }
     }
@@ -9265,12 +11475,23 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
 
     let mut sessions = app.session_ctl(&env, session_id, session.clone());
     if sessions.cfg.is_some() && sessions.cookie.is_none() {
-        sessions.unchecked_key = cookie_header.as_deref().and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
-            .and_then(crate::parse_session_cookie).map(|cookie| cookie.key);
+        sessions.unchecked_key = cookie_header
+            .as_deref()
+            .and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
+            .and_then(crate::parse_session_cookie)
+            .map(|cookie| cookie.key);
     }
     let for_islands = (session.clone(), cookie_header.clone(), access.clone());
     let make = || {
-        let deps = Deps { bindings: app.bindings(&env), cookie_header, shared_renderer, sessions, queue: app.core.purge_queue, ip: client_ip, access };
+        let deps = Deps {
+            bindings: app.bindings(&env),
+            cookie_header,
+            shared_renderer,
+            sessions,
+            queue: app.core.purge_queue,
+            ip: client_ip,
+            access,
+        };
         match reads {
             Reads::Text(handle) => handle(deps, session, body),
             Reads::Upload(handle) => handle(deps, session, req),
@@ -9291,10 +11512,25 @@ async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, 
             // something already), with the reason in the log as it was written
             #[cfg(feature = "locales")]
             if field_refused {
-                console_error!("POST {path}: the page shown for input that was not accepted: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
+                console_error!(
+                    "POST {path}: the page shown for input that was not accepted: {}",
+                    crate::locale::FIELD_WITHOUT_LANGUAGE
+                );
                 return plain(500, "Internal Server Error");
             }
-            invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, for_islands.2, referer.as_deref(), &self_origin).await
+            invalid_response(
+                app,
+                &env,
+                url,
+                path,
+                page,
+                for_islands.0,
+                for_islands.1,
+                for_islands.2,
+                referer.as_deref(),
+                &self_origin,
+            )
+            .await
         }
         Err(reject) => reject_response(path, reject),
     }
@@ -9345,7 +11581,9 @@ async fn invalid_response(
         // As on a page from the Shared Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(out) => out,
         Err(problem) => {
-            console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
+            console_error!(
+                "POST {path}: the page shown for input that was not accepted: {problem}"
+            );
             return plain(500, "Internal Server Error");
         }
     };
@@ -9354,8 +11592,19 @@ async fn invalid_response(
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
     };
-    let login_url = app.form_login_link(path, &form_next, app.find(path).is_some(), referer, self_origin);
-    let deps = GetDeps { bindings: app.bindings(env), cookie_header, login_url, access };
+    let login_url = app.form_login_link(
+        path,
+        &form_next,
+        app.find(path).is_some(),
+        referer,
+        self_origin,
+    );
+    let deps = GetDeps {
+        bindings: app.bindings(env),
+        cookie_header,
+        login_url,
+        access,
+    };
     let t0 = now_ms();
     let timeout = app.core.island_timeout;
     let page_scripts = app.core.generated.page_scripts;
@@ -9409,7 +11658,9 @@ async fn invalid_response(
         hermet_syntax::decode_styles_mask(&styles_mask, page_styles.len())
     };
     for fragment in &fragments {
-        if let Some(deduped) = hermet_syntax::dedup_fragment_styles(fragment, page_styles, &mut seen) {
+        if let Some(deduped) =
+            hermet_syntax::dedup_fragment_styles(fragment, page_styles, &mut seen)
+        {
             body.push_str(&deduped);
         } else {
             body.push_str(fragment);
@@ -9435,7 +11686,9 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
     match crate::http::form_redirect_check(&location, app.core.generated.form_redirects) {
         Ok(()) => Ok(response),
         Err(origin) => {
-            console_error!("POST {path}: form redirect to {origin} is not declared in form_redirects; 500");
+            console_error!(
+                "POST {path}: form redirect to {origin} is not declared in form_redirects; 500"
+            );
             plain(500, "Internal Server Error")
         }
     }
@@ -9443,7 +11696,13 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
 
 /// Public text (plan 12.1, stage 2 of D32). As with pages, the Shared Renderer is called with a GET that holds only the path (no query, cookies,
 /// or headers). Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the allow list, it is not returned.
-async fn download(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
+async fn download(
+    app: &App,
+    req: &Request,
+    env: &Env,
+    ctx: &Context,
+    path: &str,
+) -> Result<Response> {
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
@@ -9451,7 +11710,10 @@ async fn download(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str
     let props = crate::cache::shared_renderer_props(&version, None, None);
     let mut shared_renderer_res = ask_shared_renderer(app, env, ctx, path, props, None).await?;
     let status = shared_renderer_res.status_code();
-    let content_type = shared_renderer_res.headers().get("content-type")?.unwrap_or_default();
+    let content_type = shared_renderer_res
+        .headers()
+        .get("content-type")?
+        .unwrap_or_default();
     let headers = Headers::new();
     match (status, TextKind::from_content_type(&content_type)) {
         (200, Some(kind)) => headers.set("content-type", kind.content_type())?,
@@ -9474,14 +11736,25 @@ async fn download(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str
         return Ok(Response::empty()?.with_status(status).with_headers(headers));
     }
     // The body is streamed through, as with pages (not buffered; even a large sitemap does not delay the first byte or use Gate memory)
-    Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_status(status).with_headers(headers))
+    Ok(Response::from_stream(shared_renderer_res.stream()?)?
+        .with_status(status)
+        .with_headers(headers))
 }
 
 /// A GET API per user (`Api::get(logged_in(…), …)`, `only_for(…)`). On every request, a Range request included, the checks
 /// of [`admit_get`] come before the handler. At `cloudflare_access(…)` the token is verified before them: a refusal is a 403
 /// in either order. Responses, refusals included, are `private, no-store`.
 #[allow(clippy::too_many_arguments)]
-async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, ctx: &Context) -> Result<Response> {
+async fn logged_in_api(
+    app: &App,
+    req: &Request,
+    env: Env,
+    url: &worker::Url,
+    path: &str,
+    api: &LoggedInApi,
+    params: RouteParams,
+    ctx: &Context,
+) -> Result<Response> {
     let head = req.method() == Method::Head;
     let mut res = logged_in_api_inner(app, req, env, url, path, api, params, head, ctx).await?;
     let h = res.headers_mut();
@@ -9492,7 +11765,17 @@ async fn logged_in_api(app: &App, req: &Request, env: Env, url: &worker::Url, pa
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, api: &LoggedInApi, params: RouteParams, head: bool, ctx: &Context) -> Result<Response> {
+async fn logged_in_api_inner(
+    app: &App,
+    req: &Request,
+    env: Env,
+    url: &worker::Url,
+    path: &str,
+    api: &LoggedInApi,
+    params: RouteParams,
+    head: bool,
+    ctx: &Context,
+) -> Result<Response> {
     let mut access = None;
     if let Some(guard) = &api.access {
         match guard.admit(req.headers(), path, ctx).await {
@@ -9504,7 +11787,22 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
         Some(identity) => GetNeed::Person(identity),
         None => GetNeed::User(api.only_for.as_deref()),
     };
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, &api.pattern.source(), need, &api.limits).await? {
+    let Admitted {
+        cookie_header,
+        session,
+        query,
+    } = match admit_get(
+        app,
+        req,
+        &env,
+        url,
+        path,
+        &api.pattern.source(),
+        need,
+        &api.limits,
+    )
+    .await?
+    {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
@@ -9514,8 +11812,18 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
         (None, Some(session)) => Who::User(session),
         (None, None) => return plain(401, "Unauthorized"),
     };
-    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None, access: None };
-    let ctx = PrivateCall { deps, who, params, query };
+    let deps = GetDeps {
+        bindings: app.bindings(&env),
+        cookie_header,
+        login_url: None,
+        access: None,
+    };
+    let ctx = PrivateCall {
+        deps,
+        who,
+        params,
+        query,
+    };
     let load = match &api.load {
         PrivateLoad::File(load) => load,
         PrivateLoad::Text(load) => {
@@ -9523,7 +11831,12 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
                 Ok(Some(text)) => {
                     let out = Headers::new();
                     out.set("content-type", text.kind().content_type())?;
-                    Ok(if head { Response::empty()? } else { Response::ok(text.body)? }.with_headers(out))
+                    Ok(if head {
+                        Response::empty()?
+                    } else {
+                        Response::ok(text.body)?
+                    }
+                    .with_headers(out))
                 }
                 Ok(None) => plain(404, "Not Found"),
                 Err(reject) => reject_response(path, reject),
@@ -9537,18 +11850,25 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
     };
     let headers = req.headers();
     // With If-Range, Range is not used (crate::usable_range). Range on HEAD is not used either (crate::range_for_method)
-    let range_header = crate::range_for_method(!head, crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref()));
+    let range_header = crate::range_for_method(
+        !head,
+        crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref()),
+    );
     let out = Headers::new();
     out.set("content-type", found.kind.content_type())?;
     out.set("accept-ranges", "bytes")?;
-    out.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
+    out.set(
+        "content-disposition",
+        &crate::content_disposition(found.inline, found.filename.as_deref()),
+    )?;
     let part = |out: &Headers, start: u64, end: u64, size: u64| -> Result<()> {
         out.set("content-range", &format!("bytes {start}-{end}/{size}"))?;
         out.set("content-length", &(end - start + 1).to_string())
     };
     let unsatisfiable = |size: u64| -> Result<Response> {
         let res = plain(416, "Range Not Satisfiable")?;
-        res.headers().set("content-range", &format!("bytes */{size}"))?;
+        res.headers()
+            .set("content-range", &format!("bytes */{size}"))?;
         Ok(res)
     };
     match found.source {
@@ -9559,12 +11879,20 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
                 ByteRange::Part { start, end } => {
                     part(&out, start, end, size)?;
                     // HEAD has no body: Response::empty, as for R2 and public files, so that the Content-Length set above stands
-                    let res = if head { Response::empty()? } else { Response::from_bytes(body[start as usize..=end as usize].to_vec())? };
+                    let res = if head {
+                        Response::empty()?
+                    } else {
+                        Response::from_bytes(body[start as usize..=end as usize].to_vec())?
+                    };
                     Ok(res.with_status(206).with_headers(out))
                 }
                 ByteRange::Full => {
                     out.set("content-length", &size.to_string())?;
-                    let res = if head { Response::empty()? } else { Response::from_bytes(body)? };
+                    let res = if head {
+                        Response::empty()?
+                    } else {
+                        Response::from_bytes(body)?
+                    };
                     Ok(res.with_headers(out))
                 }
             }
@@ -9573,7 +11901,9 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
             let bucket = env.bucket(&bucket)?;
             // HEAD answers only the size (Range is ignored)
             if head {
-                let Some(meta) = bucket.head(key).await? else { return plain(404, "Not Found") };
+                let Some(meta) = bucket.head(key).await? else {
+                    return plain(404, "Not Found");
+                };
                 out.set("content-length", &meta.size().to_string())?;
                 return Ok(Response::empty()?.with_headers(out));
             }
@@ -9583,12 +11913,19 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
             // Only when the range is outside the file is a head added, to get the size to write in the 416
             let request = crate::range_request(range_header.as_deref());
             if request == crate::RangeRequest::Unsatisfiable {
-                let Some(meta) = bucket.head(key).await? else { return plain(404, "Not Found") };
+                let Some(meta) = bucket.head(key).await? else {
+                    return plain(404, "Not Found");
+                };
                 return unsatisfiable(meta.size());
             }
             let r2_range = || match request {
-                crate::RangeRequest::From { start } => Some(worker::Range::OffsetToEnd { offset: start }),
-                crate::RangeRequest::Span { start, end } => Some(worker::Range::OffsetWithLength { offset: start, length: end - start + 1 }),
+                crate::RangeRequest::From { start } => {
+                    Some(worker::Range::OffsetToEnd { offset: start })
+                }
+                crate::RangeRequest::Span { start, end } => Some(worker::Range::OffsetWithLength {
+                    offset: start,
+                    length: end - start + 1,
+                }),
                 crate::RangeRequest::Suffix { n } => Some(worker::Range::Suffix { suffix: n }),
                 crate::RangeRequest::Full | crate::RangeRequest::Unsatisfiable => None,
             };
@@ -9610,7 +11947,9 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
                     // comes from head. If the file was replaced after the get by a larger version and the range fits the new size, the ranged get is
                     // retried once (before, a 416 was returned with the new size even though the range was inside, and seeking could fail. Fixed 2026-11-20 after review)
                     Err(e) if ranged && is_r2_range_error(&e.to_string()) => {
-                        let Some(meta) = bucket.head(key.clone()).await? else { return plain(404, "Not Found") };
+                        let Some(meta) = bucket.head(key.clone()).await? else {
+                            return plain(404, "Not Found");
+                        };
                         if matches!(request.resolve(meta.size()), ByteRange::Part { .. }) {
                             if attempt == 0 {
                                 continue;
@@ -9627,26 +11966,40 @@ async fn logged_in_api_inner(app: &App, req: &Request, env: Env, url: &worker::U
                     Err(e) => return Err(e),
                 }
             }
-            let Some(object) = found else { return plain(500, "Internal Server Error") };
+            let Some(object) = found else {
+                return plain(500, "Internal Server Error");
+            };
             let size = object.size();
             // The range actually read (R2 truncates what overflows and returns the offset and length)
             let read = if ranged {
                 match object.range()? {
-                    worker::Range::OffsetWithLength { offset, length } if length > 0 => Some((offset, offset + length - 1)),
-                    worker::Range::OffsetToEnd { offset } if offset < size => Some((offset, size - 1)),
-                    worker::Range::Prefix { length } if length > 0 && size > 0 => Some((0, length.min(size) - 1)),
-                    worker::Range::Suffix { suffix } if suffix > 0 && size > 0 => Some((size.saturating_sub(suffix), size - 1)),
+                    worker::Range::OffsetWithLength { offset, length } if length > 0 => {
+                        Some((offset, offset + length - 1))
+                    }
+                    worker::Range::OffsetToEnd { offset } if offset < size => {
+                        Some((offset, size - 1))
+                    }
+                    worker::Range::Prefix { length } if length > 0 && size > 0 => {
+                        Some((0, length.min(size) - 1))
+                    }
+                    worker::Range::Suffix { suffix } if suffix > 0 && size > 0 => {
+                        Some((size.saturating_sub(suffix), size - 1))
+                    }
                     _ => return unsatisfiable(size),
                 }
             } else {
                 None
             };
-            let Some(body) = object.body() else { return plain(404, "Not Found") };
+            let Some(body) = object.body() else {
+                return plain(404, "Not Found");
+            };
             let stream = body.stream()?;
             match read {
                 Some((start, end)) => {
                     part(&out, start, end, size)?;
-                    Ok(fixed_length(stream, end - start + 1)?.with_status(206).with_headers(out))
+                    Ok(fixed_length(stream, end - start + 1)?
+                        .with_status(206)
+                        .with_headers(out))
                 }
                 None => {
                     out.set("content-length", &size.to_string())?;
@@ -9664,14 +12017,24 @@ fn is_r2_range_error(message: &str) -> bool {
 
 /// A fixed-length streamed response. For a normal streamed response, Workers drops Content-Length and uses chunked, so
 /// it goes through FixedLengthStream to set Content-Length (used for seeking and download progress).
-fn fixed_length(stream: impl futures_util::Stream<Item = Result<Vec<u8>>> + 'static, length: u64) -> Result<Response> {
-    let fixed: worker::worker_sys::FixedLengthStream = worker::FixedLengthStream::wrap(stream, length).into();
+fn fixed_length(
+    stream: impl futures_util::Stream<Item = Result<Vec<u8>>> + 'static,
+    length: u64,
+) -> Result<Response> {
+    let fixed: worker::worker_sys::FixedLengthStream =
+        worker::FixedLengthStream::wrap(stream, length).into();
     Response::from_body(ResponseBody::Stream(fixed.readable()))
 }
 
 /// Webhooks (plan 12.1, D33). Verifies the signature before calling the handler. The response is only a status code.
 async fn webhook(hook: &Webhook, call: ServiceCall) -> Result<Response> {
-    let ServiceCall { mut req, env, deps, allow, .. } = call;
+    let ServiceCall {
+        mut req,
+        env,
+        deps,
+        allow,
+        ..
+    } = call;
     let path = hook.pattern.source();
     let path = path.as_str();
     if req.method() != Method::Post {
@@ -9687,7 +12050,11 @@ async fn webhook(hook: &Webhook, call: ServiceCall) -> Result<Response> {
         console_warn!("webhook {path}: browser request refused (sec-fetch-site={site:?})");
         return plain(403, "Forbidden");
     }
-    if headers.get("content-length")?.and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > crate::WEBHOOK_BODY_LIMIT) {
+    if headers
+        .get("content-length")?
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|n| n > crate::WEBHOOK_BODY_LIMIT)
+    {
         return plain(413, "Payload Too Large");
     }
     let Some(body) = read_limited_bytes(&mut req, crate::WEBHOOK_BODY_LIMIT).await? else {
@@ -9697,20 +12064,44 @@ async fn webhook(hook: &Webhook, call: ServiceCall) -> Result<Response> {
     // Secrets added with .or() are only for the rotation period, so they are optional
     // (fixed 2026-11-20 after a review comment. Before, unreadable names were silently skipped, so even if the new secret was forgotten,
     //  it kept working while the old secret remained, and once the sender started signing only with the new secret, every valid notification got 400)
-    let read = |name: &str| env.secret(name).ok().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let read = |name: &str| {
+        env.secret(name)
+            .ok()
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
+    };
     let Some(first) = read(hook.verify.secrets[0]) else {
-        console_error!("webhook {path}: the signing secret ({}) is not configured", hook.verify.secrets[0]);
+        console_error!(
+            "webhook {path}: the signing secret ({}) is not configured",
+            hook.verify.secrets[0]
+        );
         return plain(500, "Internal Server Error");
     };
-    let secrets: Vec<String> = std::iter::once(first).chain(hook.verify.secrets[1..].iter().filter_map(|name| read(name))).collect();
+    let secrets: Vec<String> = std::iter::once(first)
+        .chain(
+            hook.verify.secrets[1..]
+                .iter()
+                .filter_map(|name| read(name)),
+        )
+        .collect();
     let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
     let verified = match hook.verify.kind {
-        VerifyKind::Stripe => crate::verify_stripe(headers.get("stripe-signature")?.as_deref(), &body, &secrets, now_secs()),
-        VerifyKind::Hmac(header) => crate::verify_hmac(headers.get(header)?.as_deref(), &body, &secrets),
+        VerifyKind::Stripe => crate::verify_stripe(
+            headers.get("stripe-signature")?.as_deref(),
+            &body,
+            &secrets,
+            now_secs(),
+        ),
+        VerifyKind::Hmac(header) => {
+            crate::verify_hmac(headers.get(header)?.as_deref(), &body, &secrets)
+        }
     };
     if let Err(reason) = verified {
         // The reason is not returned to the sender (gives no clues). The body is not logged either
-        console_warn!("webhook {path}: signature refused ({reason:?}), {} bytes", body.len());
+        console_warn!(
+            "webhook {path}: signature refused ({reason:?}), {} bytes",
+            body.len()
+        );
         return plain(400, "Bad Request");
     }
     let ctx = context::Webhook::new(deps);
@@ -9725,17 +12116,30 @@ const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
 
 /// A file that is the same for everyone (a `File` at `shared(…)`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
 /// Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
-async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
+async fn public_file(
+    app: &App,
+    req: &Request,
+    env: &Env,
+    ctx: &Context,
+    path: &str,
+) -> Result<Response> {
     let headers = req.headers();
     let head = req.method() == Method::Head;
     // Range is used only for a single range, without If-Range, on GET (HEAD answers the whole size)
-    let range = crate::range_for_method(!head, crate::single_range(crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref())));
+    let range = crate::range_for_method(
+        !head,
+        crate::single_range(crate::usable_range(
+            headers.get("range")?,
+            headers.get("if-range")?.as_deref(),
+        )),
+    );
     // Cached under the Worker's version: a deploy starts empty
     let Some(version) = worker_version(env) else {
         return version_missing(path);
     };
     let props = crate::cache::shared_renderer_props(&version, None, None);
-    let mut shared_renderer_res = ask_shared_renderer(app, env, ctx, path, props, range.as_deref()).await?;
+    let mut shared_renderer_res =
+        ask_shared_renderer(app, env, ctx, path, props, range.as_deref()).await?;
     let status = shared_renderer_res.status_code();
     let sh = shared_renderer_res.headers();
     // Headers added to every response (protection, and the state of the Shared Renderer cache)
@@ -9769,8 +12173,14 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
     if status != 200 && status != 206 {
         out.set("content-type", "text/plain; charset=utf-8")?;
         out.set("cache-control", "no-cache")?;
-        let body = if head { Vec::new() } else { shared_renderer_res.bytes().await? };
-        return Ok(Response::from_bytes(body)?.with_status(status).with_headers(out));
+        let body = if head {
+            Vec::new()
+        } else {
+            shared_renderer_res.bytes().await?
+        };
+        return Ok(Response::from_bytes(body)?
+            .with_status(status)
+            .with_headers(out));
     }
     let content_type = sh.get("content-type")?.unwrap_or_default();
     let Some(kind) = FileKind::from_content_type(&content_type) else {
@@ -9780,8 +12190,15 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
     out.set("content-type", kind.content_type())?;
     out.set("accept-ranges", "bytes")?;
     // The browser gets the shorter of the Shared Renderer cache's remaining time and 1 hour (an old version never outlives the Shared Renderer's expiry)
-    let age = crate::shared_renderer_age_secs(sh.get("age")?.as_deref(), sh.get(SHARED_RENDERER_MADE_AT)?.as_deref(), now_ms());
-    out.set("cache-control", &crate::public_file_browser_cache(sh.get("cache-control")?.as_deref(), age))?;
+    let age = crate::shared_renderer_age_secs(
+        sh.get("age")?.as_deref(),
+        sh.get(SHARED_RENDERER_MADE_AT)?.as_deref(),
+        now_ms(),
+    );
+    out.set(
+        "cache-control",
+        &crate::public_file_browser_cache(sh.get("cache-control")?.as_deref(), age),
+    )?;
     if let Some(cd) = sh.get("content-disposition")? {
         out.set("content-disposition", &cd)?;
     }
@@ -9800,7 +12217,9 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
         let stream = shared_renderer_res.stream()?;
         return match length {
             Some(n) => Ok(fixed_length(stream, n)?.with_status(206).with_headers(out)),
-            None => Ok(Response::from_stream(stream)?.with_status(206).with_headers(out)),
+            None => Ok(Response::from_stream(stream)?
+                .with_status(206)
+                .with_headers(out)),
         };
     }
     // The whole file (200) arrived. If a Range was requested but the cache did not slice it (local setups that bypass the cache, etc.), slice it here
@@ -9811,7 +12230,11 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
         }
         return Ok(Response::from_stream(shared_renderer_res.stream()?)?.with_headers(out));
     };
-    match range.as_deref().map(|r| crate::parse_range(Some(r), size)).unwrap_or(ByteRange::Full) {
+    match range
+        .as_deref()
+        .map(|r| crate::parse_range(Some(r), size))
+        .unwrap_or(ByteRange::Full)
+    {
         ByteRange::Unsatisfiable => not_satisfiable(Some(format!("bytes */{size}"))),
         ByteRange::Part { start, end } => {
             out.set("content-range", &format!("bytes {start}-{end}/{size}"))?;
@@ -9820,31 +12243,39 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
                 return Ok(Response::empty()?.with_status(206).with_headers(out));
             }
             let source = shared_renderer_res.stream()?;
-            let sliced = futures_util::stream::unfold((source, 0u64, false), move |(mut s, mut pos, done)| async move {
-                if done {
-                    return None;
-                }
-                loop {
-                    match s.next().await {
-                        None => return None,
-                        Some(Err(e)) => return Some((Err(e), (s, pos, true))),
-                        Some(Ok(chunk)) => {
-                            let len = chunk.len() as u64;
-                            let from = start.saturating_sub(pos).min(len);
-                            let to = (end + 1).saturating_sub(pos).min(len);
-                            pos += len;
-                            let finished = pos > end;
-                            if to > from {
-                                return Some((Ok(chunk[from as usize..to as usize].to_vec()), (s, pos, finished)));
-                            }
-                            if finished {
-                                return None;
+            let sliced = futures_util::stream::unfold(
+                (source, 0u64, false),
+                move |(mut s, mut pos, done)| async move {
+                    if done {
+                        return None;
+                    }
+                    loop {
+                        match s.next().await {
+                            None => return None,
+                            Some(Err(e)) => return Some((Err(e), (s, pos, true))),
+                            Some(Ok(chunk)) => {
+                                let len = chunk.len() as u64;
+                                let from = start.saturating_sub(pos).min(len);
+                                let to = (end + 1).saturating_sub(pos).min(len);
+                                pos += len;
+                                let finished = pos > end;
+                                if to > from {
+                                    return Some((
+                                        Ok(chunk[from as usize..to as usize].to_vec()),
+                                        (s, pos, finished),
+                                    ));
+                                }
+                                if finished {
+                                    return None;
+                                }
                             }
                         }
                     }
-                }
-            });
-            Ok(fixed_length(sliced, end - start + 1)?.with_status(206).with_headers(out))
+                },
+            );
+            Ok(fixed_length(sliced, end - start + 1)?
+                .with_status(206)
+                .with_headers(out))
         }
         ByteRange::Full => {
             out.set("content-length", &size.to_string())?;
@@ -9863,11 +12294,17 @@ async fn public_file(app: &App, req: &Request, env: &Env, ctx: &Context, path: &
 /// A binding that is there and fails to answer is another matter: a brake is best effort, so the call passes and the
 /// error is logged.
 async fn brake_passes(env: &Env, binding: &str, key: &str) -> Result<bool> {
-    let limiter = env.rate_limiter(binding).map_err(|e| Error::RustError(format!("{binding} is not a Rate Limiting binding of this Worker ({e})")))?;
+    let limiter = env.rate_limiter(binding).map_err(|e| {
+        Error::RustError(format!(
+            "{binding} is not a Rate Limiting binding of this Worker ({e})"
+        ))
+    })?;
     match limiter.limit(key.to_string()).await {
         Ok(outcome) => Ok(outcome.success),
         Err(e) => {
-            console_error!("the Rate Limiting binding {binding} did not answer, so the call passes: {e}");
+            console_error!(
+                "the Rate Limiting binding {binding} did not answer, so the call passes: {e}"
+            );
             Ok(true)
         }
     }
@@ -9875,7 +12312,9 @@ async fn brake_passes(env: &Env, binding: &str, key: &str) -> Result<bool> {
 
 /// Whether any of a route's limits is counted per client, and so needs the session (the user's ID) and the connecting IP.
 pub(crate) fn limits_by_client(limits: &[crate::Limit]) -> bool {
-    limits.iter().any(|l| l.kept_for() == crate::LimitFor::Client)
+    limits
+        .iter()
+        .any(|l| l.kept_for() == crate::LimitFor::Client)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9912,14 +12351,20 @@ struct ExactLimitSweepTracker {
 
 impl ExactLimitSweepTracker {
     const fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     fn needs_sweep(&self, db_name: &'static str, period: u64, oldest_kept: u64) -> bool {
         if oldest_kept == 0 {
             return false;
         }
-        match self.entries.iter().find(|(key, _)| *key == (db_name, period)) {
+        match self
+            .entries
+            .iter()
+            .find(|(key, _)| *key == (db_name, period))
+        {
             Some((_, last_swept)) => oldest_kept > *last_swept,
             None => true,
         }
@@ -9929,7 +12374,11 @@ impl ExactLimitSweepTracker {
         if oldest_kept == 0 {
             return;
         }
-        if let Some((_, last_swept)) = self.entries.iter_mut().find(|(key, _)| *key == (db_name, period)) {
+        if let Some((_, last_swept)) = self
+            .entries
+            .iter_mut()
+            .find(|(key, _)| *key == (db_name, period))
+        {
             *last_swept = (*last_swept).max(oldest_kept);
             return;
         }
@@ -9947,7 +12396,13 @@ thread_local! {
 /// Plans the D1 statements for [`exact_passes_many`]: short-circuits empty keys or a zero limit without touching D1,
 /// otherwise emits one `LIMITS_TAKE_SQL` per key in order and appends a trailing `LIMITS_SWEEP_SQL` only when
 /// `include_sweep` is true and `oldest_kept > 0`.
-fn plan_exact_passes_many(now: u64, exact: crate::Exact, source: crate::limit::Source, keys: &[&str], include_sweep: bool) -> ExactLimitPlan {
+fn plan_exact_passes_many(
+    now: u64,
+    exact: crate::Exact,
+    source: crate::limit::Source,
+    keys: &[&str],
+    include_sweep: bool,
+) -> ExactLimitPlan {
     if keys.is_empty() {
         return ExactLimitPlan::Immediate(Vec::new());
     }
@@ -9972,7 +12427,10 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, source: crate::limit::S
             oldest_kept,
         });
     }
-    ExactLimitPlan::Batch { seconds_left: at.seconds_left, statements }
+    ExactLimitPlan::Batch {
+        seconds_left: at.seconds_left,
+        statements,
+    }
 }
 
 /// Takes one place of an exact limit for each key in `keys`, in the limit's D1, in one batch, appending a trailing
@@ -9982,7 +12440,13 @@ fn plan_exact_passes_many(now: u64, exact: crate::Exact, source: crate::limit::S
 /// Each entry in the returned vector corresponds to the key at the same index: `None` when within the limit,
 /// `Some(seconds)` when the window's number is used up (with the seconds to the window's end). `Err`: D1 did not do it
 /// (no such binding, no table, an error of the database).
-async fn exact_passes_many(env: &Env, exact: crate::Exact, source: crate::limit::Source, keys: &[&str], now: u64) -> Result<Vec<Option<u32>>> {
+async fn exact_passes_many(
+    env: &Env,
+    exact: crate::Exact,
+    source: crate::limit::Source,
+    keys: &[&str],
+    now: u64,
+) -> Result<Vec<Option<u32>>> {
     #[derive(serde::Deserialize)]
     struct Taken {
         #[allow(dead_code)]
@@ -9991,22 +12455,46 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, source: crate::limit:
     let at = crate::ExactWindow::at(now, exact.per());
     let db_name = exact.db().name();
     let oldest_kept = at.oldest_kept();
-    let include_sweep = EXACT_LIMIT_SWEEPS.with(|tracker| tracker.borrow().needs_sweep(db_name, at.period, oldest_kept));
-    let (seconds_left, plan) = match plan_exact_passes_many(now, exact, source, keys, include_sweep) {
+    let include_sweep = EXACT_LIMIT_SWEEPS.with(|tracker| {
+        tracker
+            .borrow()
+            .needs_sweep(db_name, at.period, oldest_kept)
+    });
+    let (seconds_left, plan) = match plan_exact_passes_many(now, exact, source, keys, include_sweep)
+    {
         ExactLimitPlan::Immediate(outcomes) => return Ok(outcomes),
-        ExactLimitPlan::Batch { seconds_left, statements } => (seconds_left, statements),
+        ExactLimitPlan::Batch {
+            seconds_left,
+            statements,
+        } => (seconds_left, statements),
     };
-    let db = env.d1(db_name).map_err(|e| Error::RustError(format!("{db_name} is not a D1 binding of this Worker ({e})")))?;
+    let db = env.d1(db_name).map_err(|e| {
+        Error::RustError(format!(
+            "{db_name} is not a D1 binding of this Worker ({e})"
+        ))
+    })?;
     // The numbers are far below 2^53, so they are exact as JS numbers
     let mut statements = Vec::with_capacity(plan.len());
     for stmt in plan {
         let prepared = match stmt {
-            ExactLimitStatement::Take { period, window, key_hash, limit } => {
-                db.prepare(crate::LIMITS_TAKE_SQL).bind(&[JsValue::from(period as f64), JsValue::from(window as f64), JsValue::from(key_hash), JsValue::from(limit)])?
-            }
-            ExactLimitStatement::Sweep { period, oldest_kept } => {
-                db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[JsValue::from(period as f64), JsValue::from(oldest_kept as f64)])?
-            }
+            ExactLimitStatement::Take {
+                period,
+                window,
+                key_hash,
+                limit,
+            } => db.prepare(crate::LIMITS_TAKE_SQL).bind(&[
+                JsValue::from(period as f64),
+                JsValue::from(window as f64),
+                JsValue::from(key_hash),
+                JsValue::from(limit),
+            ])?,
+            ExactLimitStatement::Sweep {
+                period,
+                oldest_kept,
+            } => db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[
+                JsValue::from(period as f64),
+                JsValue::from(oldest_kept as f64),
+            ])?,
         };
         statements.push(prepared);
     }
@@ -10015,12 +12503,20 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, source: crate::limit:
         return Err(Error::RustError("D1 answered nothing".to_string()));
     }
     if include_sweep && results.len() > keys.len() {
-        EXACT_LIMIT_SWEEPS.with(|tracker| tracker.borrow_mut().record_sweep(db_name, at.period, oldest_kept));
+        EXACT_LIMIT_SWEEPS.with(|tracker| {
+            tracker
+                .borrow_mut()
+                .record_sweep(db_name, at.period, oldest_kept)
+        });
     }
     let mut outcomes = Vec::with_capacity(keys.len());
     for result in results.iter().take(keys.len()) {
         let taken: Vec<Taken> = result.results()?;
-        outcomes.push(if taken.is_empty() { Some(seconds_left) } else { None });
+        outcomes.push(if taken.is_empty() {
+            Some(seconds_left)
+        } else {
+            None
+        });
     }
     Ok(outcomes)
 }
@@ -10033,12 +12529,27 @@ async fn exact_passes_many(env: &Env, exact: crate::Exact, source: crate::limit:
 ///
 /// When a window rollover has not yet been swept by this isolate, the take and the removal of old windows go in one
 /// batch; subsequent calls in the same window run only the take. The key is stored as its SHA-256.
-async fn exact_passes(env: &Env, exact: crate::Exact, source: crate::limit::Source, key: &str) -> Result<Option<u32>> {
+async fn exact_passes(
+    env: &Env,
+    exact: crate::Exact,
+    source: crate::limit::Source,
+    key: &str,
+) -> Result<Option<u32>> {
     exact_passes_at(env, exact, source, key, now_secs()).await
 }
 
-async fn exact_passes_at(env: &Env, exact: crate::Exact, source: crate::limit::Source, key: &str, now: u64) -> Result<Option<u32>> {
-    exact_passes_many(env, exact, source, &[key], now).await?.into_iter().next().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
+async fn exact_passes_at(
+    env: &Env,
+    exact: crate::Exact,
+    source: crate::limit::Source,
+    key: &str,
+    now: u64,
+) -> Result<Option<u32>> {
+    exact_passes_many(env, exact, source, &[key], now)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))
 }
 
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
@@ -10047,7 +12558,14 @@ async fn exact_passes_at(env: &Env, exact: crate::Exact, source: crate::limit::S
 /// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too), and `route` its path
 /// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request. `user` is who a count
 /// per client is kept for: the session's user, or at `cloudflare_access(…)` the person's subject.
-pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits: &[crate::Limit], user: Option<&str>, ip: Option<&str>) -> Result<Option<Response>> {
+pub(crate) async fn refuse_by_limit(
+    env: &Env,
+    method: &str,
+    route: &str,
+    limits: &[crate::Limit],
+    user: Option<&str>,
+    ip: Option<&str>,
+) -> Result<Option<Response>> {
     // Exact limits that share a row are one check: a request is counted once
     for limit in &crate::combined_limits(limits) {
         let key = crate::limit_key(method, route, limit.kept_for(), user, ip);
@@ -10056,25 +12574,40 @@ pub(crate) async fn refuse_by_limit(env: &Env, method: &str, route: &str, limits
             crate::Counted::Brake(binding) => match brake_passes(env, binding.name(), &key).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    console_warn!("{method} {route}: over the limit of {}; 429", binding.name());
+                    console_warn!(
+                        "{method} {route}: over the limit of {}; 429",
+                        binding.name()
+                    );
                     return reject_response(route, Reject::TooManyRequests).map(Some);
                 }
                 Err(e) => {
-                    console_error!("{method} {route}: the declared limit cannot be applied: {e}; 500");
+                    console_error!(
+                        "{method} {route}: the declared limit cannot be applied: {e}; 500"
+                    );
                     return plain(500, "Internal Server Error").map(Some);
                 }
             },
-            crate::Counted::Exact(exact) => match exact_passes(env, exact, crate::limit::Source::Route, &key).await {
-                Ok(None) => {}
-                Ok(Some(seconds)) => {
-                    console_warn!("{method} {route}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
-                    return reject_response(route, Reject::RetryAfter(seconds)).map(Some);
+            crate::Counted::Exact(exact) => {
+                match exact_passes(env, exact, crate::limit::Source::Route, &key).await {
+                    Ok(None) => {}
+                    Ok(Some(seconds)) => {
+                        console_warn!(
+                            "{method} {route}: over the exact limit of {} per {} s in {}; 429",
+                            exact.limit(),
+                            exact.per().seconds(),
+                            exact.db().name()
+                        );
+                        return reject_response(route, Reject::RetryAfter(seconds)).map(Some);
+                    }
+                    Err(e) => {
+                        console_error!(
+                            "{method} {route}: the exact limit in {} cannot be counted: {e}; 503",
+                            exact.db().name()
+                        );
+                        return reject_response(route, Reject::Unavailable).map(Some);
+                    }
                 }
-                Err(e) => {
-                    console_error!("{method} {route}: the exact limit in {} cannot be counted: {e}; 503", exact.db().name());
-                    return reject_response(route, Reject::Unavailable).map(Some);
-                }
-            },
+            }
         }
     }
     Ok(None)
@@ -10100,7 +12633,9 @@ pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
     if let Reject::RetryAfter(seconds) = reject {
         headers.set("retry-after", &seconds.to_string())?;
     }
-    Ok(Response::ok(message)?.with_status(reject.status()).with_headers(headers))
+    Ok(Response::ok(message)?
+        .with_status(reject.status())
+        .with_headers(headers))
 }
 
 /// `only_for` on a form or an API: a guest gets 401 and a member type not in the list 403, status codes only (as
@@ -10111,7 +12646,13 @@ pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
 ///
 /// `guest_to`: for a form on a site with a login page, where to send a guest instead of the 401 (the login page, with the
 /// page the form was on in `next`): a form is a navigation, and a bare 401 would leave the visitor with no way on.
-pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]>, session: Option<&Session>, guest_to: Option<String>) -> Result<Option<Response>> {
+pub(crate) fn refuse_by_member(
+    app: &App,
+    path: &str,
+    only_for: Option<&[Member]>,
+    session: Option<&Session>,
+    guest_to: Option<String>,
+) -> Result<Option<Response>> {
     if let Some(mistake) = only_for_mistake_response(app, path, only_for)? {
         return Ok(Some(mistake));
     }
@@ -10121,13 +12662,18 @@ pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]
             Some(to) => {
                 let headers = write_headers()?;
                 headers.set("location", &to)?;
-                Ok(Some(Response::empty()?.with_status(303).with_headers(headers)))
+                Ok(Some(
+                    Response::empty()?.with_status(303).with_headers(headers),
+                ))
             }
             None => plain(401, "Unauthorized").map(Some),
         },
         Access::Forbidden => {
             // The Origin check answers 403 too: the log tells the two apart
-            console_warn!("{path}: member type {} is not in only_for; 403", session.map_or("?", |s| s.member.name()));
+            console_warn!(
+                "{path}: member type {} is not in only_for; 403",
+                session.map_or("?", |s| s.member.name())
+            );
             plain(403, "Forbidden").map(Some)
         }
     }
@@ -10135,8 +12681,15 @@ pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]
 
 /// 500 for an `only_for` that can let no one in (`crate::only_for_mistake`), with the reason in the log. Used by pages,
 /// forms and APIs alike.
-fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>) -> Result<Option<Response>> {
-    match crate::only_for_mistake(only_for, app.core.sessions.as_ref().map(|s| s.members.as_slice())) {
+fn only_for_mistake_response(
+    app: &App,
+    path: &str,
+    only_for: Option<&[Member]>,
+) -> Result<Option<Response>> {
+    match crate::only_for_mistake(
+        only_for,
+        app.core.sessions.as_ref().map(|s| s.members.as_slice()),
+    ) {
         Some(why) => {
             console_error!("{path}: only_for can let no one in ({why}); 500");
             plain(500, "Internal Server Error").map(Some)
@@ -10172,11 +12725,24 @@ enum GetNeed<'a> {
 /// `path` is the request's and `route` the one in the manifest (`/audio/{id}`): a limit counts for the route, whatever the
 /// values in the path are.
 #[allow(clippy::too_many_arguments)]
-async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path: &str, route: &str, need: GetNeed<'_>, limits: &[crate::Limit]) -> Result<std::result::Result<Admitted, Response>> {
+async fn admit_get(
+    app: &App,
+    req: &Request,
+    env: &Env,
+    url: &worker::Url,
+    path: &str,
+    route: &str,
+    need: GetNeed<'_>,
+    limits: &[crate::Limit],
+) -> Result<std::result::Result<Admitted, Response>> {
     let headers = req.headers();
     let site = headers.get("sec-fetch-site")?;
     let origin = headers.get("origin")?;
-    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
+    if !same_origin_request(
+        site.as_deref(),
+        origin.as_deref(),
+        &url.origin().ascii_serialization(),
+    ) {
         console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
         return plain(403, "Forbidden").map(Err);
     }
@@ -10185,7 +12751,8 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     let cookie_header = headers.get("cookie")?;
     let mut loaded = None;
     if let GetNeed::User(only_for) = need {
-        let (_, session) = load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
+        let (_, session) =
+            load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
             return Ok(Err(refused));
         }
@@ -10208,7 +12775,11 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
     let session = match loaded {
         Some(session) => session,
         None if matches!(need, GetNeed::Person(_)) => None,
-        None => load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?.1,
+        None => {
+            load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref())
+                .await?
+                .1
+        }
     };
     if by_client {
         let ip = headers.get("cf-connecting-ip")?;
@@ -10216,36 +12787,70 @@ async fn admit_get(app: &App, req: &Request, env: &Env, url: &worker::Url, path:
             GetNeed::Person(identity) => Some(identity.subject()),
             _ => session.as_ref().map(|s| s.user.id.as_str()),
         };
-        if let Some(refused) = refuse_by_limit(env, "GET", route, limits, user, ip.as_deref()).await? {
+        if let Some(refused) =
+            refuse_by_limit(env, "GET", route, limits, user, ip.as_deref()).await?
+        {
             return Ok(Err(refused));
         }
     }
-    Ok(Ok(Admitted { cookie_header, session, query: Query(query) }))
+    Ok(Ok(Admitted {
+        cookie_header,
+        session,
+        query: Query(query),
+    }))
 }
 
 /// A GET API at a path alone (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Shared Renderer (never enters the cache).
 /// Same origin is always checked before the handler is called. Site code cannot turn this off.
 #[allow(clippy::too_many_arguments)]
-async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, limits: &[crate::Limit]) -> Result<Response> {
+async fn read(
+    app: &App,
+    req: Request,
+    env: Env,
+    url: &worker::Url,
+    path: &str,
+    handle: &ReadFn,
+    limits: &[crate::Limit],
+) -> Result<Response> {
     let head = req.method() == Method::Head;
     let mut res = read_inner(app, &req, env, url, path, handle, limits).await?;
     // Refusal responses get the same Cache-Control as success
-    res.headers_mut().set("cache-control", "private, no-store")?;
+    res.headers_mut()
+        .set("cache-control", "private, no-store")?;
     // HEAD gets the same checks and the same headers, just without a body
     if head {
-        return Ok(Response::empty()?.with_status(res.status_code()).with_headers(res.headers().clone()));
+        return Ok(Response::empty()?
+            .with_status(res.status_code())
+            .with_headers(res.headers().clone()));
     }
     Ok(res)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, limits: &[crate::Limit]) -> Result<Response> {
+async fn read_inner(
+    app: &App,
+    req: &Request,
+    env: Env,
+    url: &worker::Url,
+    path: &str,
+    handle: &ReadFn,
+    limits: &[crate::Limit],
+) -> Result<Response> {
     // A path alone has no {name}: the route is the path
-    let Admitted { cookie_header, session, query } = match admit_get(app, req, &env, url, path, path, GetNeed::Nothing, limits).await? {
+    let Admitted {
+        cookie_header,
+        session,
+        query,
+    } = match admit_get(app, req, &env, url, path, path, GetNeed::Nothing, limits).await? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(refused),
     };
-    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None, access: None };
+    let deps = GetDeps {
+        bindings: app.bindings(&env),
+        cookie_header,
+        login_url: None,
+        access: None,
+    };
     match in_site(app, || handle(deps, session, query)).await {
         Ok(response) => Ok(response),
         Err(reject) => reject_response(path, reject),
@@ -10253,7 +12858,12 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
 }
 
 /// Shared Renderer: a named entrypoint. Goes through the cache. Reads only the path from the Request.
-pub async fn shared_renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+pub async fn shared_renderer(
+    app: impl std::borrow::Borrow<App>,
+    req: Request,
+    env: Env,
+    ctx: Context,
+) -> Result<Response> {
     shared_renderer_inner(app.borrow(), req, env, ctx).await
 }
 
@@ -10262,7 +12872,10 @@ pub async fn shared_renderer(app: impl std::borrow::Borrow<App>, req: Request, e
 /// ([`crate::locale::InSite`]). The call that makes the work is in it too: a closure may render a view before it
 /// returns its future.
 #[inline(always)]
-fn in_site<T: 'static>(app: &App, make: impl FnOnce() -> Boxed<std::result::Result<T, Reject>>) -> Boxed<std::result::Result<T, Reject>> {
+fn in_site<T: 'static>(
+    app: &App,
+    make: impl FnOnce() -> Boxed<std::result::Result<T, Reject>>,
+) -> Boxed<std::result::Result<T, Reject>> {
     #[cfg(feature = "locales")]
     if let Some(hooks) = app.core.locales {
         let default = (hooks.default_locale)();
@@ -10279,7 +12892,15 @@ fn in_site<T: 'static>(app: &App, make: impl FnOnce() -> Boxed<std::result::Resu
 /// rendering. The future is polled in the language as well ([`crate::locale::InLanguage`]), for the views the `load`
 /// renders itself. A path that is not a page in a language (what is not a page, which has none) calls it as it is.
 /// `available` keeps the languages the `load` says the page is available in.
-pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: &str, available: &std::sync::Arc<crate::locale::Available>, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
+pub(crate) fn load_in_language(
+    locale: Option<crate::locale::PageLocale>,
+    path: &str,
+    available: &std::sync::Arc<crate::locale::Available>,
+    load: &LoadFn<Closed>,
+    shared: Shared,
+    params: RouteParams,
+    member: Option<Member>,
+) -> Boxed<Result<Option<Closed>>> {
     let Some(locale) = locale else {
         return load(shared, params, member);
     };
@@ -10290,7 +12911,9 @@ pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: 
             loaded = Some(load(shared, params, member));
         }
     });
-    let loaded = loaded.unwrap_or_else(|| Box::pin(async { Err(Error::RustError("the page's load was not called".into())) }));
+    let loaded = loaded.unwrap_or_else(|| {
+        Box::pin(async { Err(Error::RustError("the page's load was not called".into())) })
+    });
     // What the load renders itself (`Markup::of`) while it is awaited is in the page's language too
     crate::locale::in_language(Some(locale), loaded)
 }
@@ -10299,10 +12922,16 @@ pub(crate) fn load_in_language(locale: Option<crate::locale::PageLocale>, path: 
 /// `/ja/` is `/`, `/ja` is the empty path). A URL that names no language is in the default language, on a site where
 /// it has no prefix.
 #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
-fn language_of_url<'a>(hooks: &crate::locale::LocaleHooks, url: &'a str) -> std::result::Result<(usize, &'a str), String> {
-    let rest = url.strip_prefix('/').ok_or_else(|| format!("{url:?} does not start with /"))?;
+fn language_of_url<'a>(
+    hooks: &crate::locale::LocaleHooks,
+    url: &'a str,
+) -> std::result::Result<(usize, &'a str), String> {
+    let rest = url
+        .strip_prefix('/')
+        .ok_or_else(|| format!("{url:?} does not start with /"))?;
     let first = rest.split('/').next().unwrap_or("");
-    if let Some(index) = (0..(hooks.count)()).find(|index| (hooks.prefix_at)(*index) == Some(first)) {
+    if let Some(index) = (0..(hooks.count)()).find(|index| (hooks.prefix_at)(*index) == Some(first))
+    {
         return Ok((index, &url[1 + first.len()..]));
     }
     let default = usize::from((hooks.default_locale)().index);
@@ -10339,11 +12968,19 @@ struct PlannedPage<'a> {
 /// the absolute URL of each. A URL whose page is in no language, or whose canonical URL is not its own address, is not in
 /// it: search is not sent to that page.
 #[cfg(all(feature = "locales", not(target_arch = "wasm32")))]
-fn alternates_of(planned: &[PlannedPage]) -> std::collections::HashMap<String, Vec<(usize, String)>> {
+fn alternates_of(
+    planned: &[PlannedPage],
+) -> std::collections::HashMap<String, Vec<(usize, String)>> {
     let mut found = std::collections::HashMap::<String, Vec<(usize, String)>>::new();
-    for url in planned.iter().filter(|url| url.page.langs != PageLangs::UNLOCALIZED) {
+    for url in planned
+        .iter()
+        .filter(|url| url.page.langs != PageLangs::UNLOCALIZED)
+    {
         if let (Some(language), Some(own)) = (url.language, &url.own) {
-            found.entry(url.route.clone()).or_default().push((usize::from(language.index), own.clone()));
+            found
+                .entry(url.route.clone())
+                .or_default()
+                .push((usize::from(language.index), own.clone()));
         }
     }
     found
@@ -10354,16 +12991,29 @@ fn alternates_of(planned: &[PlannedPage]) -> std::collections::HashMap<String, V
 /// None for a page in one language, for a page that is not among `urls` itself (each page of a set names itself too),
 /// and when a language has two URLs for it: nothing says which one is the page.
 #[cfg(feature = "locales")]
-fn alternate_links<'a>(hooks: &crate::locale::LocaleHooks, urls: &'a [(usize, String)], canonical: Option<&str>) -> Vec<(&'static str, &'a str)> {
-    let mut urls: Vec<(usize, &str)> = urls.iter().map(|(index, url)| (*index, url.as_str())).collect();
+fn alternate_links<'a>(
+    hooks: &crate::locale::LocaleHooks,
+    urls: &'a [(usize, String)],
+    canonical: Option<&str>,
+) -> Vec<(&'static str, &'a str)> {
+    let mut urls: Vec<(usize, &str)> = urls
+        .iter()
+        .map(|(index, url)| (*index, url.as_str()))
+        .collect();
     urls.sort_unstable();
     let twice = urls.windows(2).any(|pair| pair[0].0 == pair[1].0);
     if urls.len() < 2 || twice || !urls.iter().any(|(_, url)| Some(*url) == canonical) {
         return Vec::new();
     }
     let default = usize::from((hooks.default_locale)().index);
-    let x_default = urls.iter().find(|(index, _)| *index == default).map(|(_, url)| ("x-default", *url));
-    urls.iter().map(|(index, url)| ((hooks.locale_at)(*index).tag, *url)).chain(x_default).collect()
+    let x_default = urls
+        .iter()
+        .find(|(index, _)| *index == default)
+        .map(|(_, url)| ("x-default", *url));
+    urls.iter()
+        .map(|(index, url)| ((hooks.locale_at)(*index).tag, *url))
+        .chain(x_default)
+        .collect()
 }
 
 /// A page the Shared Renderer rendered at `path`, for the languages its `load` said it is available in.
@@ -10382,7 +13032,11 @@ pub(crate) struct RenderedPage<'a> {
 /// available in, with the rules of a generated page ([`alternate_links`]). Languages that cannot be right write no link,
 /// and the log says why: the page itself is served as it is.
 #[cfg(feature = "locales")]
-pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said, html: String) -> std::result::Result<String, String> {
+pub(crate) fn name_languages(
+    at: RenderedPage,
+    said: &crate::locale::Said,
+    html: String,
+) -> std::result::Result<String, String> {
     let urls = match available_urls(at, said) {
         Ok(urls) => urls,
         Err(why) => {
@@ -10406,7 +13060,10 @@ pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said, html:
 /// language: no public origin, a page marked `.unlocalized()`, and one with a canonical URL of its own (`Page::canonical`
 /// is not told the language, so it names one URL for them all).
 #[cfg(feature = "locales")]
-fn available_urls(at: RenderedPage, said: &crate::locale::Said) -> std::result::Result<Vec<(usize, String)>, String> {
+fn available_urls(
+    at: RenderedPage,
+    said: &crate::locale::Said,
+) -> std::result::Result<Vec<(usize, String)>, String> {
     if at.page.langs == PageLangs::UNLOCALIZED {
         return Ok(Vec::new());
     }
@@ -10424,7 +13081,10 @@ fn available_urls(at: RenderedPage, said: &crate::locale::Said) -> std::result::
     }
     let own = usize::from(at.locale.index);
     if !languages.iter().any(|(index, _)| *index == own) {
-        return Err(format!("set_available_languages was not given {}, the language of this page", at.locale.tag));
+        return Err(format!(
+            "set_available_languages was not given {}, the language of this page",
+            at.locale.tag
+        ));
     }
     let without = match (at.hooks.prefix_at)(own) {
         None => at.path,
@@ -10436,12 +13096,22 @@ fn available_urls(at: RenderedPage, said: &crate::locale::Said) -> std::result::
     // /ja/ja of the route /{slug}: its path in the default language, /ja, is the Japanese top page. The page's own URL is
     // right, so a list of that language alone passes
     if let (true, Some(why)) = (languages.len() > 1, (said.path_refused)(without)) {
-        return Err(format!("the page has no path that every language can have: {why}"));
+        return Err(format!(
+            "the page has no path that every language can have: {why}"
+        ));
     }
     let Some(origin) = at.origin.filter(|_| at.page.canonical.is_none()) else {
         return Ok(Vec::new());
     };
-    Ok(languages.iter().map(|(index, _)| (*index, format!("{origin}{}", url_in_language(at.hooks, *index, without)))).collect())
+    Ok(languages
+        .iter()
+        .map(|(index, _)| {
+            (
+                *index,
+                format!("{origin}{}", url_in_language(at.hooks, *index, without)),
+            )
+        })
+        .collect())
 }
 
 /// On a site with languages: why a URL generated for what is in no language (a page marked `.unlocalized()`, a page
@@ -10480,14 +13150,23 @@ fn language_redirect(url: &worker::Url, to: &str) -> Result<Response> {
 #[cfg(feature = "locales")]
 /// What is at `path` (a path without a language) for the routing per language: a page and its languages along with the
 /// matched `GetRoute` and `RouteParams`, something else that answers GET, or nothing.
-pub(crate) fn found_at<'a, L: Locale>(app: &'a App, path: &str) -> crate::locale::Found<(GetRoute<'a>, RouteParams)> {
+pub(crate) fn found_at<'a, L: Locale>(
+    app: &'a App,
+    path: &str,
+) -> crate::locale::Found<(GetRoute<'a>, RouteParams)> {
     match app.find_get(path) {
-        Some((GetRoute::Page(page), params)) if app.in_record(page) => crate::locale::Found::Listed(page.langs, (GetRoute::Page(page), params)),
-        Some((GetRoute::Page(page), params)) => crate::locale::Found::Page(page.langs, (GetRoute::Page(page), params)),
+        Some((GetRoute::Page(page), params)) if app.in_record(page) => {
+            crate::locale::Found::Listed(page.langs, (GetRoute::Page(page), params))
+        }
+        Some((GetRoute::Page(page), params)) => {
+            crate::locale::Found::Page(page.langs, (GetRoute::Page(page), params))
+        }
         Some(matched) => crate::locale::Found::Other(matched),
         // A path under where a folder of Markdown is served: its pages are in the record of languages
         #[cfg(feature = "markdown")]
-        None if app.core.markdown_at.iter().any(|at| under(path, at)) => crate::locale::Found::Folder,
+        None if app.core.markdown_at.iter().any(|at| under(path, at)) => {
+            crate::locale::Found::Folder
+        }
         None => crate::locale::Found::Nothing,
     }
 }
@@ -10495,7 +13174,8 @@ pub(crate) fn found_at<'a, L: Locale>(app: &'a App, path: &str) -> crate::locale
 /// Whether `path` is at `at` (`/docs/`) or under it: `/docs`, `/docs/setup`.
 #[cfg(all(feature = "locales", feature = "markdown"))]
 fn under(path: &str, at: &str) -> bool {
-    path.strip_prefix(at.strip_suffix('/').unwrap_or(at)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    path.strip_prefix(at.strip_suffix('/').unwrap_or(at))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What tells `hermet build` that this Worker answers [`hermet_syntax::MANIFEST_CHECK_PATH`] (#398), read from the built
@@ -10505,17 +13185,32 @@ fn under(path: &str, at: &str) -> bool {
 #[unsafe(link_section = "hermet_manifest_check")]
 static MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];
 
-async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn shared_renderer_inner(
+    app: &App,
+    mut req: Request,
+    env: Env,
+    ctx: Context,
+) -> Result<Response> {
     let path = req.url()?.path().to_string();
     // A purge request from the Gate. POST does not go through the cache, so this always runs.
     // This path cannot be called from outside (a named entrypoint cannot be entered from outside. V3)
     if path == PURGE_PATH {
         if req.method() != Method::Post {
-            return shared_renderer_response(405, "no-store", shared_renderer_message("Method Not Allowed"), "");
+            return shared_renderer_response(
+                405,
+                "no-store",
+                shared_renderer_message("Method Not Allowed"),
+                "",
+            );
         }
         // An entry point only the Gate calls, but it is read the same way (413 beyond the limit)
         let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
-            return shared_renderer_response(413, "no-store", shared_renderer_message("Payload Too Large"), "");
+            return shared_renderer_response(
+                413,
+                "no-store",
+                shared_renderer_message("Payload Too Large"),
+                "",
+            );
         };
         return purge_own_cache(&body).await;
     }
@@ -10524,13 +13219,37 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
     // The value comes from a binding only that workerd has, not from the request. Without it, the path is what any
     // other path without a route is
     if path == hermet_syntax::MANIFEST_CHECK_PATH {
-        if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
-            let response = shared_renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "")?;
-            response.headers().set(hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER, if app.core.sessions.is_some() { "1" } else { "0" })?;
-            response.headers().set(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER, &app.rendered_pages())?;
-            response.headers().set(hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER, &app.endpoints())?;
+        if let Some(value) =
+            member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string())
+        {
+            let response = shared_renderer_typed_response(
+                200,
+                "no-store",
+                "text/plain; charset=utf-8",
+                value,
+                "",
+            )?;
+            response.headers().set(
+                hermet_syntax::MANIFEST_CHECK_SESSIONS_HEADER,
+                if app.core.sessions.is_some() {
+                    "1"
+                } else {
+                    "0"
+                },
+            )?;
+            response.headers().set(
+                hermet_syntax::MANIFEST_CHECK_PAGES_HEADER,
+                &app.rendered_pages(),
+            )?;
+            response.headers().set(
+                hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER,
+                &app.endpoints(),
+            )?;
             if !app.core.access_apps.is_empty() {
-                response.headers().set(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER, &app.core.access_apps)?;
+                response.headers().set(
+                    hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER,
+                    &app.core.access_apps,
+                )?;
             }
             return Ok(response);
         }
@@ -10541,34 +13260,72 @@ async fn shared_renderer_inner(app: &App, mut req: Request, env: Env, ctx: Conte
 /// The response the Shared Renderer returns for `path`. Called behind the cache with the props of the call, and by the
 /// Gate when the Shared Renderer it reached is of another version ([`ask_shared_renderer`]). It has no part of the
 /// visitor's request in either case.
-async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_json::Value>) -> Result<Response> {
+async fn render_shared(
+    app: &App,
+    path: String,
+    env: Env,
+    props: Option<serde_json::Value>,
+) -> Result<Response> {
     // What this call was made with, and what the Gate makes for the response about to be returned
     // (crate::cache::shared_renderer_props): the two must be the same, or the response would be cached where no later request
     // looks for it, or where another deploy would find it. They differ when the Gate is of another version of the Worker,
     // while a deploy spreads. The refusal is not stored, and the Gate renders the response itself
     let version = worker_version(&env);
-    let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::shared_renderer_props_match(props.as_ref(), v, member, kept));
+    let keyed = |member: Option<&str>, kept: Option<&str>| {
+        version.as_deref().is_some_and(|v| {
+            crate::cache::shared_renderer_props_match(props.as_ref(), v, member, kept)
+        })
+    };
     let not_keyed = || {
         console_warn!("{path}: the Shared Renderer was called with props that do not name this response's cache entry ({props:?}), as the Gate of another version of the Worker does while a deploy spreads; refused, nothing stored");
-        refused(shared_renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), ""))
+        refused(shared_renderer_typed_response(
+            500,
+            "no-store",
+            "text/plain; charset=utf-8",
+            "Internal Server Error".into(),
+            "",
+        ))
     };
     // On a site with languages, resolve the route and locale in one pass, as the Gate resolved it
     #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
     let (page, params, locale) = match resolve_get(app, &path, None)? {
         // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
-        ResolvedGet::Matched(GetRoute::Cached(file @ CachedApi { load: CachedLoad::File(load), .. }), params, _) => {
+        ResolvedGet::Matched(
+            GetRoute::Cached(
+                file @ CachedApi {
+                    load: CachedLoad::File(load),
+                    ..
+                },
+            ),
+            params,
+            _,
+        ) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
             let tags = cache_tag_header(&path, &(file.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
-            let not_found = || shared_renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
+            let not_found = || {
+                shared_renderer_typed_response(
+                    404,
+                    &format!("public, max-age={}", file.not_found_ttl),
+                    PLAIN,
+                    "Not Found".into(),
+                    &tags,
+                )
+            };
             let found = match load(app.shared(&env), params).await {
                 Ok(Some(found)) => found,
                 Ok(None) => return not_found(),
                 Err(e) => {
                     console_error!("public file {path}: {e}");
-                    return shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                    return shared_renderer_typed_response(
+                        500,
+                        "no-store",
+                        PLAIN,
+                        "Internal Server Error".into(),
+                        "",
+                    );
                 }
             };
             let headers = Headers::new();
@@ -10576,7 +13333,10 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
             headers.set("cache-control", &file.cache.cache_control())?;
             // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
             headers.set(SHARED_RENDERER_MADE_AT, &now_ms().to_string())?;
-            headers.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
+            headers.set(
+                "content-disposition",
+                &crate::content_disposition(found.inline, found.filename.as_deref()),
+            )?;
             if !tags.is_empty() {
                 headers.set("cache-tag", &tags)?;
             }
@@ -10589,29 +13349,66 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
                     // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
                     if !crate::shared_r2_allows(&app.core.shared_r2, &bucket, &key) {
                         console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
-                        return shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                        return shared_renderer_typed_response(
+                            500,
+                            "no-store",
+                            PLAIN,
+                            "Internal Server Error".into(),
+                            "",
+                        );
                     }
-                    let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else { return not_found() };
+                    let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else {
+                        return not_found();
+                    };
                     let size = object.size();
-                    let Some(body) = object.body() else { return not_found() };
+                    let Some(body) = object.body() else {
+                        return not_found();
+                    };
                     headers.set("content-length", &size.to_string())?;
                     Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
                 }
             };
         }
         // Public text. Chosen together with pages by the same function as the Gate (find_get)
-        ResolvedGet::Matched(GetRoute::Cached(download @ CachedApi { load: CachedLoad::Text(load), .. }), params, _) => {
+        ResolvedGet::Matched(
+            GetRoute::Cached(
+                download @ CachedApi {
+                    load: CachedLoad::Text(load),
+                    ..
+                },
+            ),
+            params,
+            _,
+        ) => {
             if !keyed(None, None) {
                 return not_keyed();
             }
             let tags = cache_tag_header(&path, &(download.tags)(&params));
             const PLAIN: &str = "text/plain; charset=utf-8";
             return match load(app.shared(&env), params).await {
-                Ok(Some(text)) => shared_renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
-                Ok(None) => shared_renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
+                Ok(Some(text)) => shared_renderer_typed_response(
+                    200,
+                    &download.cache.cache_control(),
+                    text.kind().content_type(),
+                    text.body,
+                    &tags,
+                ),
+                Ok(None) => shared_renderer_typed_response(
+                    404,
+                    &format!("public, max-age={}", download.not_found_ttl),
+                    PLAIN,
+                    "Not Found".into(),
+                    &tags,
+                ),
                 Err(e) => {
                     console_error!("download {path}: {e}");
-                    shared_renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
+                    shared_renderer_typed_response(
+                        500,
+                        "no-store",
+                        PLAIN,
+                        "Internal Server Error".into(),
+                        "",
+                    )
                 }
             };
         }
@@ -10619,27 +13416,55 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
         // Per-user files are served by the Gate alone and never rendered here. The Gate asks only for what its own version
         // has, so here it is a path the Gate's version has and this one has not
         ResolvedGet::Matched(GetRoute::LoggedIn(_), _, _) | ResolvedGet::Unmatched => {
-            return refused(shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), ""));
+            return refused(shared_renderer_response(
+                404,
+                "no-store",
+                shared_renderer_message("Not found"),
+                "",
+            ));
         }
         #[cfg(feature = "locales")]
         ResolvedGet::Redirect(_) | ResolvedGet::LocaleNotFound | ResolvedGet::Broken(_) => {
-            return refused(shared_renderer_response(404, "no-store", shared_renderer_message("Not found"), ""));
+            return refused(shared_renderer_response(
+                404,
+                "no-store",
+                shared_renderer_message("Not found"),
+                "",
+            ));
         }
     };
     // Shared Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
     // If not found, do not render (the Gate has already checked, so only the Gate of another version lands here)
     let member = if page.body.per_member {
-        let name = props.as_ref().and_then(|p| p.get("member")?.as_str().map(str::to_string));
-        let found = name.as_deref().and_then(|n| page.only_for.as_ref()?.iter().copied().find(|m| m.name() == n));
+        let name = props
+            .as_ref()
+            .and_then(|p| p.get("member")?.as_str().map(str::to_string));
+        let found = name.as_deref().and_then(|n| {
+            page.only_for
+                .as_ref()?
+                .iter()
+                .copied()
+                .find(|m| m.name() == n)
+        });
         let Some(found) = found else {
-            console_error!("{path}: a per_member page did not receive an allowed member type ({name:?})");
-            return refused(shared_renderer_response(403, "no-store", shared_renderer_message("Forbidden"), ""));
+            console_error!(
+                "{path}: a per_member page did not receive an allowed member type ({name:?})"
+            );
+            return refused(shared_renderer_response(
+                403,
+                "no-store",
+                shared_renderer_message("Forbidden"),
+                "",
+            ));
         };
         Some(found)
     } else {
         None
     };
-    if !keyed(member.map(|m| m.name()), page.kept_key(html_key(app)).as_deref()) {
+    if !keyed(
+        member.map(|m| m.name()),
+        page.kept_key(html_key(app)).as_deref(),
+    ) {
         return not_keyed();
     }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
@@ -10652,7 +13477,15 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
     #[cfg(feature = "locales")]
     let (loaded, field_refused) = crate::locale::watch(|| match app.core.load_in {
         None => (page.body.load)(app.shared(&env), params, member),
-        Some(load_in) => load_in(locale, &path, &available, &page.body.load, app.shared(&env), params, member),
+        Some(load_in) => load_in(
+            locale,
+            &path,
+            &available,
+            &page.body.load,
+            app.shared(&env),
+            params,
+            member,
+        ),
     })
     .await;
     #[cfg(not(feature = "locales"))]
@@ -10664,7 +13497,12 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
             #[cfg(feature = "locales")]
             if field_refused {
                 console_error!("{path}: {}", crate::locale::FIELD_WITHOUT_LANGUAGE);
-                return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
+                return shared_renderer_response(
+                    500,
+                    "no-store",
+                    shared_renderer_message("Something went wrong"),
+                    "",
+                );
             }
             // Checks before returning (plan 8.1, 8.4). The closing tags are not returned (the Gate streams them after the Island fragments. D1), so the check runs on the cut HTML.
             // If placeholders (data-island) and registrations do not match, an Island stays stuck in its loading state. Unless {hermet:head} (hermet-patch, the site CSS,
@@ -10687,24 +13525,45 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
                 Ok(out) => out,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
-                    return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
+                    return shared_renderer_response(
+                        500,
+                        "no-store",
+                        shared_renderer_message("Something went wrong"),
+                        "",
+                    );
                 }
             };
             // The languages the load said the page is available in go after the canonical URL, into the cached page too
             #[cfg(feature = "locales")]
             let html = match (app.core.locales, locale) {
-                (Some(hooks), Some(locale)) => match available.write(RenderedPage { hooks, page, locale, path: &path, origin: app.core.generated.public_origin, canonical: canonical.as_deref() }, html) {
+                (Some(hooks), Some(locale)) => match available.write(
+                    RenderedPage {
+                        hooks,
+                        page,
+                        locale,
+                        path: &path,
+                        origin: app.core.generated.public_origin,
+                        canonical: canonical.as_deref(),
+                    },
+                    html,
+                ) {
                     Ok(html) => html,
                     Err(problem) => {
                         console_error!("{path}: {problem}");
-                        return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
+                        return shared_renderer_response(
+                            500,
+                            "no-store",
+                            shared_renderer_message("Something went wrong"),
+                            "",
+                        );
                     }
                 },
                 _ => html,
             };
             let res = shared_renderer_response(200, &page.cache.cache_control(), html, &tags)?;
             if !styles_mask.is_empty() {
-                res.headers().set(SHARED_RENDERER_STYLES_HEADER, &styles_mask)?;
+                res.headers()
+                    .set(SHARED_RENDERER_STYLES_HEADER, &styles_mask)?;
             }
             Ok(res)
         }
@@ -10716,7 +13575,12 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
         ),
         Err(e) => {
             console_error!("load {path}: {e}");
-            shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "")
+            shared_renderer_response(
+                500,
+                "no-store",
+                shared_renderer_message("Something went wrong"),
+                "",
+            )
         }
     }
 }
@@ -10742,7 +13606,9 @@ fn postprocess_owned_html(
     canonical: Option<&str>,
 ) -> std::result::Result<(String, String), String> {
     let (owned_or_len, styles_mask) = {
-        let out = hermet_syntax::postprocess_rendered_html_with_lazy(&html, registered, head, scripts, styles, lazy_head, canonical)?;
+        let out = hermet_syntax::postprocess_rendered_html_with_lazy(
+            &html, registered, head, scripts, styles, lazy_head, canonical,
+        )?;
         let owned_or_len = match out.html {
             std::borrow::Cow::Borrowed(borrowed) => {
                 debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
@@ -10767,11 +13633,28 @@ fn shared_renderer_message(message: &str) -> String {
 }
 
 /// The Shared Renderer response is built only here. Site code has no way to add headers (Set-Cookie, etc.) (plan 7.1).
-fn shared_renderer_response(status: u16, cache_control: &str, html: String, cache_tag: &str) -> Result<Response> {
-    shared_renderer_typed_response(status, cache_control, "text/html; charset=utf-8", html, cache_tag)
+fn shared_renderer_response(
+    status: u16,
+    cache_control: &str,
+    html: String,
+    cache_tag: &str,
+) -> Result<Response> {
+    shared_renderer_typed_response(
+        status,
+        cache_control,
+        "text/html; charset=utf-8",
+        html,
+        cache_tag,
+    )
 }
 
-fn shared_renderer_typed_response(status: u16, cache_control: &str, content_type: &str, body: String, cache_tag: &str) -> Result<Response> {
+fn shared_renderer_typed_response(
+    status: u16,
+    cache_control: &str,
+    content_type: &str,
+    body: String,
+    cache_tag: &str,
+) -> Result<Response> {
     let headers = Headers::new();
     headers.set("content-type", content_type)?;
     headers.set("cache-control", cache_control)?;
@@ -10781,7 +13664,9 @@ fn shared_renderer_typed_response(status: u16, cache_control: &str, content_type
     if status != 200 {
         headers.set(SHARED_RENDERER_ANSWERED, "1")?;
     }
-    Ok(Response::ok(body)?.with_status(status).with_headers(headers))
+    Ok(Response::ok(body)?
+        .with_status(status)
+        .with_headers(headers))
 }
 
 /// The Shared Renderer clears its own cache with `cache.purge()`. The body is `{"tags":[…],"pathPrefixes":[…]}`.
@@ -10794,13 +13679,21 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
         Ok(Response::ok(text)?.with_headers(headers))
     };
     let cache = CF_CACHE.with(JsValue::clone);
-    let purge = if cache.is_object() { Reflect::get(&cache, &"purge".into())? } else { JsValue::UNDEFINED };
+    let purge = if cache.is_object() {
+        Reflect::get(&cache, &"purge".into())?
+    } else {
+        JsValue::UNDEFINED
+    };
     let Ok(purge) = purge.dyn_into::<Function>() else {
         // Local wrangler dev has an empty cache object with no purge
         return json("{\"available\":false}".to_string());
     };
-    let options = JSON::parse(body).map_err(|_| Error::RustError("cannot parse the purge body".into()))?;
-    let promise: Promise = purge.call1(&cache, &options)?.dyn_into().map_err(|_| Error::RustError("cache.purge did not return a Promise".into()))?;
+    let options =
+        JSON::parse(body).map_err(|_| Error::RustError("cannot parse the purge body".into()))?;
+    let promise: Promise = purge
+        .call1(&cache, &options)?
+        .dyn_into()
+        .map_err(|_| Error::RustError("cache.purge did not return a Promise".into()))?;
     let result = wasm_bindgen_futures::JsFuture::from(promise).await?;
     json(JSON::stringify(&result)?.as_string().unwrap_or_default())
 }
@@ -10809,7 +13702,19 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+    static GENERATED: crate::Generated = crate::Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &[],
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+        lazy_head: None,
+    };
 
     /// The Shared Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
     /// reads it by, with the version of the check; the check's path is one the Gate never serves (it starts with `/__hermet/`,
@@ -10825,7 +13730,10 @@ mod tests {
     /// `generated!()` names the public files of a build in the section where the commands look for them (Issue #495)
     #[test]
     fn the_public_files_are_named_where_hermet_build_looks() {
-        assert!(include_str!("lib.rs").contains(&format!("#[unsafe(link_section = \"{}\")]\n            static FILES", hermet_syntax::PUBLIC_FILES_SECTION)));
+        assert!(include_str!("lib.rs").contains(&format!(
+            "#[unsafe(link_section = \"{}\")]\n            static FILES",
+            hermet_syntax::PUBLIC_FILES_SECTION
+        )));
     }
 
     /// A page per member type given as a `load` function, put in the site's layout with `.layout(f)` before or after
@@ -10860,22 +13768,58 @@ mod tests {
             Ok(Main(format!("member {}", ctx.member().name())))
         }
         async fn bundled_member(ctx: context::BundledMemberPage) -> crate::Result<Option<Main>> {
-            Ok(Some(Main(format!("bundled member {}", ctx.member().name()))))
+            Ok(Some(Main(format!(
+                "bundled member {}",
+                ctx.member().name()
+            ))))
         }
         let pages = [
-            ("member", Page::at("/a", member_page).layout(frame).only_for([REGULAR]).cache(Cache::None)),
-            ("bundled member", Page::at("/b", bundled_member).layout(frame).only_for([REGULAR]).until_deploy()),
-            ("member", Page::at("/c", member_page).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60))),
+            (
+                "member",
+                Page::at("/a", member_page)
+                    .layout(frame)
+                    .only_for([REGULAR])
+                    .cache(Cache::None),
+            ),
+            (
+                "bundled member",
+                Page::at("/b", bundled_member)
+                    .layout(frame)
+                    .only_for([REGULAR])
+                    .until_deploy(),
+            ),
+            (
+                "member",
+                Page::at("/c", member_page)
+                    .only_for([REGULAR])
+                    .layout(frame)
+                    .cache(Cache::Ttl(60)),
+            ),
         ];
         for (text, page) in pages {
             assert!(page.body.per_member, "{text}");
             assert!(page.only_for.is_some(), "{text}");
-            let shared = Shared { env: None, names: Default::default() };
-            let html = crate::prerender::finished((page.body.load)(shared.clone(), RouteParams::default(), Some(REGULAR))).unwrap().unwrap().unwrap();
+            let shared = Shared {
+                env: None,
+                names: Default::default(),
+            };
+            let html = crate::prerender::finished((page.body.load)(
+                shared.clone(),
+                RouteParams::default(),
+                Some(REGULAR),
+            ))
+            .unwrap()
+            .unwrap()
+            .unwrap();
             let mut out = String::new();
             crate::TextValue::write_text(&html.0, &mut out);
             assert_eq!(out, format!("<!doctype html><html><head></head><body><main><p>{text} regular</p></main></body></html>"));
-            assert!(crate::prerender::finished((page.body.load)(shared, RouteParams::default(), None)).unwrap().is_err(), "{text}");
+            assert!(
+                crate::prerender::finished((page.body.load)(shared, RouteParams::default(), None))
+                    .unwrap()
+                    .is_err(),
+                "{text}"
+            );
         }
     }
 
@@ -10897,8 +13841,19 @@ mod tests {
             Ok(Doc(format!("shared {}", ctx.params().require("id")?)))
         }
         let html = |page: &Page, member: Option<Member>| {
-            let params = page.pattern.matches("/x/7").expect("the path is the page's");
-            let html = crate::prerender::finished((page.body.load)(Shared { env: None, names: Default::default() }, params, member)).expect("ready");
+            let params = page
+                .pattern
+                .matches("/x/7")
+                .expect("the path is the page's");
+            let html = crate::prerender::finished((page.body.load)(
+                Shared {
+                    env: None,
+                    names: Default::default(),
+                },
+                params,
+                member,
+            ))
+            .expect("ready");
             html.map(|html| {
                 html.map(|html| {
                     let mut out = String::new();
@@ -10910,8 +13865,16 @@ mod tests {
         let site = App::new(&GENERATED);
         let routes = site.routes();
         for page in [
-            Page::at(shared("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("shared {}", ctx.params().require("id")?))) }).cache(Cache::Ttl(60)),
-            Page::at(routes.shared("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Some(Doc(format!("shared {}", ctx.params().require("id")?)))) }).cache(Cache::None),
+            Page::at(shared("/x/{id}"), |ctx| async move {
+                let _ = ctx.shared();
+                Ok(Doc(format!("shared {}", ctx.params().require("id")?)))
+            })
+            .cache(Cache::Ttl(60)),
+            Page::at(routes.shared("/x/{id}"), |ctx| async move {
+                let _ = ctx.shared();
+                Ok(Some(Doc(format!("shared {}", ctx.params().require("id")?))))
+            })
+            .cache(Cache::None),
             // A named function that takes the context of the kind, and the same function with the path alone
             Page::at(shared("/x/{id}"), named).cache(Cache::None),
             Page::at("/x/{id}", named).cache(Cache::None),
@@ -10920,34 +13883,96 @@ mod tests {
             assert_eq!(html(&page, None).unwrap().unwrap(), "shared 7");
         }
         for page in [
-            Page::at(bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("bundled {}", ctx.params().require("id")?))) }).until_deploy(),
-            Page::at(routes.bundled("/x/{id}"), |ctx| async move { Ok(ctx.params().get("id").map(|id| Doc(format!("bundled {id}")))) }).cache(Cache::None),
+            Page::at(bundled("/x/{id}"), |ctx| async move {
+                Ok(Doc(format!("bundled {}", ctx.params().require("id")?)))
+            })
+            .until_deploy(),
+            Page::at(routes.bundled("/x/{id}"), |ctx| async move {
+                Ok(ctx
+                    .params()
+                    .get("id")
+                    .map(|id| Doc(format!("bundled {id}"))))
+            })
+            .cache(Cache::None),
         ] {
             assert!(!page.body.per_member);
             assert_eq!(html(&page, None).unwrap().unwrap(), "bundled 7");
         }
         for page in [
-            Page::at(per_member("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)),
-            Page::at(routes.per_member("/x/{id}"), |ctx| async move { let _ = ctx.shared(); Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).cache(Cache::None),
-            Page::at(per_member_bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).until_deploy(),
-            Page::at(routes.per_member_bundled("/x/{id}"), |ctx| async move { Ok(Doc(format!("{} {}", ctx.member().name(), ctx.params().require("id")?))) }).only_for([REGULAR, VIP]).until_deploy(),
+            Page::at(per_member("/x/{id}"), |ctx| async move {
+                let _ = ctx.shared();
+                Ok(Doc(format!(
+                    "{} {}",
+                    ctx.member().name(),
+                    ctx.params().require("id")?
+                )))
+            })
+            .only_for([REGULAR, VIP])
+            .cache(Cache::Ttl(60)),
+            Page::at(routes.per_member("/x/{id}"), |ctx| async move {
+                let _ = ctx.shared();
+                Ok(Doc(format!(
+                    "{} {}",
+                    ctx.member().name(),
+                    ctx.params().require("id")?
+                )))
+            })
+            .only_for([REGULAR, VIP])
+            .cache(Cache::None),
+            Page::at(per_member_bundled("/x/{id}"), |ctx| async move {
+                Ok(Doc(format!(
+                    "{} {}",
+                    ctx.member().name(),
+                    ctx.params().require("id")?
+                )))
+            })
+            .only_for([REGULAR, VIP])
+            .until_deploy(),
+            Page::at(routes.per_member_bundled("/x/{id}"), |ctx| async move {
+                Ok(Doc(format!(
+                    "{} {}",
+                    ctx.member().name(),
+                    ctx.params().require("id")?
+                )))
+            })
+            .only_for([REGULAR, VIP])
+            .until_deploy(),
         ] {
             assert!(page.body.per_member);
             assert_eq!(page.only_for.as_ref().map(Vec::len), Some(2));
             assert_eq!(html(&page, Some(REGULAR)).unwrap().unwrap(), "regular 7");
             assert_eq!(html(&page, Some(VIP)).unwrap().unwrap(), "vip 7");
-            assert!(html(&page, None).is_err(), "without a member type nothing is rendered");
+            assert!(
+                html(&page, None).is_err(),
+                "without a member type nothing is rendered"
+            );
         }
     }
 
     #[test]
     fn closing_uses_the_stored_owner_even_when_the_cookie_is_refused() {
-        let mut cookie = CookieId { key_number: 1, id: "session".into(), stored: true, tag: crate::user_tag("other"), logged_out: false, times: None, signed_expires_ms: None };
+        let mut cookie = CookieId {
+            key_number: 1,
+            id: "session".into(),
+            stored: true,
+            tag: crate::user_tag("other"),
+            logged_out: false,
+            times: None,
+            signed_expires_ms: None,
+        };
         assert!(!cookie.bind_owner("owner"));
         assert_eq!(cookie.tag, crate::user_tag("owner"));
         assert_eq!(cookie.id, "session");
 
-        let mut matching = CookieId { key_number: 1, id: "another".into(), stored: true, tag: crate::user_tag("owner"), logged_out: false, times: None, signed_expires_ms: None };
+        let mut matching = CookieId {
+            key_number: 1,
+            id: "another".into(),
+            stored: true,
+            tag: crate::user_tag("owner"),
+            logged_out: false,
+            times: None,
+            signed_expires_ms: None,
+        };
         assert!(matching.bind_owner("owner"));
         assert_eq!(matching.tag, crate::user_tag("owner"));
     }
@@ -10957,8 +13982,19 @@ mod tests {
     /// taken out. Any other manifest without a route has nothing of that code
     #[test]
     fn the_two_classes_tell_the_record_without_a_route() {
-        static WITH_CLASSES: crate::Generated =
-            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES), page_styles: &[], lazy_head: None };
+        static WITH_CLASSES: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: Some(&crate::WEBSOCKET_CLASSES),
+            page_styles: &[],
+            lazy_head: None,
+        };
         assert!(App::new(&WITH_CLASSES).core.websocket_hooks.is_some());
         assert!(App::new(&GENERATED).core.websocket_hooks.is_none());
     }
@@ -11005,8 +14041,13 @@ mod tests {
     }
     const NOTIFY: crate::Consumer<Job> = crate::Consumer::of("NOTIFY", "site-jobs");
     const GIVEN_UP: crate::Consumer<Job> = crate::Consumer::of("GIVEN_UP", "site-dead");
-    fn handler_of<T: 'static, Fut: 'static>(handle: fn(context::Queue, T) -> Fut) -> (std::any::TypeId, usize) {
-        (std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(), handle as usize)
+    fn handler_of<T: 'static, Fut: 'static>(
+        handle: fn(context::Queue, T) -> Fut,
+    ) -> (std::any::TypeId, usize) {
+        (
+            std::any::TypeId::of::<fn(context::Queue, T) -> Fut>(),
+            handle as usize,
+        )
     }
     fn registry_sizes() -> (usize, usize) {
         CONSUMERS.with(|all| (all.borrow().entries.len(), all.borrow().sets.len()))
@@ -11017,7 +14058,9 @@ mod tests {
     #[test]
     fn an_app_has_only_the_consumers_it_registered() {
         let with = App::new(&GENERATED).consumer(NOTIFY, first_handler);
-        let found = with.consumer_of("site-jobs").map(|(consumer, handler, concurrency, _)| (consumer, handler, concurrency));
+        let found = with
+            .consumer_of("site-jobs")
+            .map(|(consumer, handler, concurrency, _)| (consumer, handler, concurrency));
         assert_eq!(found, Some(("NOTIFY", handler_of(first_handler), 1)));
         assert!(with.consumer_of("site-dead").is_none());
 
@@ -11028,23 +14071,56 @@ mod tests {
         // An App with a consumer of another queue does not get the first App's queue, nor the first one this one's
         let other = App::new(&GENERATED).consumer(GIVEN_UP, second_handler);
         assert!(other.consumer_of("site-jobs").is_none());
-        assert_eq!(other.consumer_of("site-dead").map(|(consumer, _, concurrency, _)| (consumer, concurrency)), Some(("GIVEN_UP", 1)));
+        assert_eq!(
+            other
+                .consumer_of("site-dead")
+                .map(|(consumer, _, concurrency, _)| (consumer, concurrency)),
+            Some(("GIVEN_UP", 1))
+        );
         assert!(with.consumer_of("site-dead").is_none());
 
         // The same consumer with another handler in another App: each App calls its own
         let replaced = App::new(&GENERATED).consumer(NOTIFY, second_handler);
-        assert_eq!(replaced.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(second_handler)));
-        assert_eq!(with.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
+        assert_eq!(
+            replaced
+                .consumer_of("site-jobs")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(second_handler))
+        );
+        assert_eq!(
+            with.consumer_of("site-jobs")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(first_handler))
+        );
 
         // Both consumers in one App, in either order
-        let both = App::new(&GENERATED).consumer(GIVEN_UP, second_handler).consumer(NOTIFY, first_handler);
-        assert_eq!(both.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
-        assert_eq!(both.consumer_of("site-dead").map(|(_, handler, _, _)| handler), Some(handler_of(second_handler)));
+        let both = App::new(&GENERATED)
+            .consumer(GIVEN_UP, second_handler)
+            .consumer(NOTIFY, first_handler);
+        assert_eq!(
+            both.consumer_of("site-jobs")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(first_handler))
+        );
+        assert_eq!(
+            both.consumer_of("site-dead")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(second_handler))
+        );
 
         // Opt-in within-batch concurrency is isolated per App and does not affect the serial default
         let concurrent = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
-        assert_eq!(concurrent.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(6));
-        assert_eq!(with.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(1));
+        assert_eq!(
+            concurrent
+                .consumer_of("site-jobs")
+                .map(|(_, _, concurrency, _)| concurrency),
+            Some(6)
+        );
+        assert_eq!(
+            with.consumer_of("site-jobs")
+                .map(|(_, _, concurrency, _)| concurrency),
+            Some(1)
+        );
         assert_ne!(concurrent.core.consumers, with.core.consumers);
         let concurrent_again = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
         assert_eq!(concurrent_again.core.consumers, concurrent.core.consumers);
@@ -11053,7 +14129,11 @@ mod tests {
     /// A site builds its manifest on every request: building the same one again adds nothing to what is kept.
     #[test]
     fn building_the_same_manifest_again_keeps_nothing_more() {
-        let build = || App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(GIVEN_UP, second_handler);
+        let build = || {
+            App::new(&GENERATED)
+                .consumer(NOTIFY, first_handler)
+                .consumer(GIVEN_UP, second_handler)
+        };
         let first = build();
         let sizes = registry_sizes();
         assert_eq!(sizes, (2, 2));
@@ -11067,7 +14147,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn a_consumer_registered_twice_in_one_app_stops_it() {
-        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, second_handler);
+        let _ = App::new(&GENERATED)
+            .consumer(NOTIFY, first_handler)
+            .consumer(NOTIFY, second_handler);
     }
 
     /// The same for a handler registered with `consumer_concurrent`, and a consumer's handler is told apart by its
@@ -11081,42 +14163,84 @@ mod tests {
         }
         let serial = || App::new(&GENERATED).consumer(NOTIFY, first_handler);
         let concurrent = || App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
-        let other = || App::new(&GENERATED).consumer(crate::Consumer::of("NOTIFY", "site-jobs"), other_job);
-        let first = (serial().core.consumers, concurrent().core.consumers, other().core.consumers);
-        assert!(first.0 != first.1 && first.0 != first.2 && first.1 != first.2, "{first:?}");
+        let other =
+            || App::new(&GENERATED).consumer(crate::Consumer::of("NOTIFY", "site-jobs"), other_job);
+        let first = (
+            serial().core.consumers,
+            concurrent().core.consumers,
+            other().core.consumers,
+        );
+        assert!(
+            first.0 != first.1 && first.0 != first.2 && first.1 != first.2,
+            "{first:?}"
+        );
         assert_eq!(registry_sizes(), (3, 3));
         for _ in 0..100 {
-            assert_eq!((serial().core.consumers, concurrent().core.consumers, other().core.consumers), first);
+            assert_eq!(
+                (
+                    serial().core.consumers,
+                    concurrent().core.consumers,
+                    other().core.consumers
+                ),
+                first
+            );
         }
         assert_eq!(registry_sizes(), (3, 3));
-        assert_eq!(other().consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(other_job)));
-        assert_eq!(serial().consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
-        assert_eq!(concurrent().consumer_of("site-jobs").map(|(_, handler, concurrency, _)| (handler, concurrency)), Some((handler_of(first_handler), 6)));
+        assert_eq!(
+            other()
+                .consumer_of("site-jobs")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(other_job))
+        );
+        assert_eq!(
+            serial()
+                .consumer_of("site-jobs")
+                .map(|(_, handler, _, _)| handler),
+            Some(handler_of(first_handler))
+        );
+        assert_eq!(
+            concurrent()
+                .consumer_of("site-jobs")
+                .map(|(_, handler, concurrency, _)| (handler, concurrency)),
+            Some((handler_of(first_handler), 6))
+        );
     }
 
     #[test]
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn a_consumer_registered_twice_with_consumer_concurrent_stops_it() {
-        let _ = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler).consumer_concurrent(NOTIFY, 6, first_handler);
+        let _ = App::new(&GENERATED)
+            .consumer_concurrent(NOTIFY, 6, first_handler)
+            .consumer_concurrent(NOTIFY, 6, first_handler);
     }
 
     /// The same handler twice is the same mistake: the second line of the manifest does nothing
     #[test]
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn the_same_handler_twice_for_one_consumer_stops_it_too() {
-        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, first_handler);
+        let _ = App::new(&GENERATED)
+            .consumer(NOTIFY, first_handler)
+            .consumer(NOTIFY, first_handler);
     }
 
     #[test]
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn mixing_consumer_and_consumer_concurrent_for_one_consumer_stops_it() {
-        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer_concurrent(NOTIFY, 6, first_handler);
+        let _ = App::new(&GENERATED)
+            .consumer(NOTIFY, first_handler)
+            .consumer_concurrent(NOTIFY, 6, first_handler);
     }
 
-    async fn receive_first(_ctx: context::IncomingEmail, _message: worker::ForwardableEmailMessage) -> std::result::Result<(), Retry> {
+    async fn receive_first(
+        _ctx: context::IncomingEmail,
+        _message: worker::ForwardableEmailMessage,
+    ) -> std::result::Result<(), Retry> {
         Ok(())
     }
-    async fn receive_second(_ctx: context::IncomingEmail, message: worker::ForwardableEmailMessage) -> std::result::Result<(), Retry> {
+    async fn receive_second(
+        _ctx: context::IncomingEmail,
+        message: worker::ForwardableEmailMessage,
+    ) -> std::result::Result<(), Retry> {
         message.set_reject("no");
         Ok(())
     }
@@ -11126,10 +14250,29 @@ mod tests {
     #[test]
     fn an_app_has_the_incoming_email_handler_it_was_given() {
         assert!(App::new(&GENERATED).core.incoming_email.is_none());
-        let first = || App::new(&GENERATED).incoming_email(receive_first).core.incoming_email.unwrap();
-        let second = || App::new(&GENERATED).incoming_email(receive_second).core.incoming_email.unwrap();
+        let first = || {
+            App::new(&GENERATED)
+                .incoming_email(receive_first)
+                .core
+                .incoming_email
+                .unwrap()
+        };
+        let second = || {
+            App::new(&GENERATED)
+                .incoming_email(receive_second)
+                .core
+                .incoming_email
+                .unwrap()
+        };
         // (The handlers capture nothing, so their addresses say nothing: the entries of the list do)
-        let kinds = || INCOMING_EMAIL.with(|all| all.borrow().iter().map(|((kind, _), _)| *kind).collect::<Vec<_>>());
+        let kinds = || {
+            INCOMING_EMAIL.with(|all| {
+                all.borrow()
+                    .iter()
+                    .map(|((kind, _), _)| *kind)
+                    .collect::<Vec<_>>()
+            })
+        };
         first();
         let one = kinds();
         second();
@@ -11147,7 +14290,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "App::incoming_email: one handler gets every message")]
     fn a_second_incoming_email_handler_stops_it() {
-        let _ = App::new(&GENERATED).incoming_email(receive_first).incoming_email(receive_second);
+        let _ = App::new(&GENERATED)
+            .incoming_email(receive_first)
+            .incoming_email(receive_second);
     }
 
     #[test]
@@ -11159,9 +14304,11 @@ mod tests {
     /// The login flow is a set of routes: its two pages (GET) and the form behind each (POST), at the pages' paths.
     #[test]
     fn login_forms_follow_their_own_pages_access_policy() {
-        let app = App::new(&GENERATED).email_login(login_flow()
-            .ask(login_page("/ask").cloudflare_access(STAFF), ask_refused)
-            .code(login_page("/check"), code_refused));
+        let app = App::new(&GENERATED).email_login(
+            login_flow()
+                .ask(login_page("/ask").cloudflare_access(STAFF), ask_refused)
+                .code(login_page("/check"), code_refused),
+        );
         assert!(app.core.forms[0].access.is_some());
         assert!(app.core.forms[1].access.is_none());
     }
@@ -11179,7 +14326,12 @@ mod tests {
         let created = code_requested_ms(700, 10);
         let deadline = session_deadline(created, 86_400, 350);
         assert_eq!(deadline, 86_500);
-        assert!(!crate::session_expired(deadline, created, 86_400, deadline - 1));
+        assert!(!crate::session_expired(
+            deadline,
+            created,
+            86_400,
+            deadline - 1
+        ));
         assert!(crate::session_expired(deadline, created, 86_400, deadline));
         // Revoke and start in one handler at the very end of a second.
         let created = session_start_ms(100_999, Some(100_999));
@@ -11197,22 +14349,43 @@ mod tests {
     #[test]
     fn login_send_sources_group_ipv6_and_recognize_mapped_ipv4() {
         assert_eq!(login_source(None), login_source(Some("invalid")));
-        assert_eq!(login_source(Some("::ffff:192.0.2.1")), login_source(Some("192.0.2.1")));
-        assert_ne!(login_source(Some("192.0.2.1")), login_source(Some("192.0.2.2")));
-        assert_eq!(login_source(Some("2001:db8:1:2::1")), login_source(Some("2001:db8:1:2::3")));
-        assert_ne!(login_source(Some("2001:db8:1:2::1")), login_source(Some("2001:db8:1:3::1")));
+        assert_eq!(
+            login_source(Some("::ffff:192.0.2.1")),
+            login_source(Some("192.0.2.1"))
+        );
+        assert_ne!(
+            login_source(Some("192.0.2.1")),
+            login_source(Some("192.0.2.2"))
+        );
+        assert_eq!(
+            login_source(Some("2001:db8:1:2::1")),
+            login_source(Some("2001:db8:1:2::3"))
+        );
+        assert_ne!(
+            login_source(Some("2001:db8:1:2::1")),
+            login_source(Some("2001:db8:1:3::1"))
+        );
     }
 
     #[test]
     #[should_panic(expected = "entrance limit")]
     fn login_send_limits_require_a_form_limit() {
-        let _ = App::new(&GENERATED).email_login(login_flow().send_limits(20, 30).code(login_page("/code"), code_refused).ask(login_page("/"), ask_refused));
+        let _ = App::new(&GENERATED).email_login(
+            login_flow()
+                .send_limits(20, 30)
+                .code(login_page("/code"), code_refused)
+                .ask(login_page("/"), ask_refused),
+        );
     }
 
     #[test]
     fn a_login_flow_adds_its_two_pages_and_the_form_behind_each() {
         // The order of ask and code is free, and the top page can be the first page
-        let app = App::new(&GENERATED).email_login(login_flow().code(login_page("/login/code"), code_refused).ask(login_page("/"), ask_refused));
+        let app = App::new(&GENERATED).email_login(
+            login_flow()
+                .code(login_page("/login/code"), code_refused)
+                .ask(login_page("/"), ask_refused),
+        );
         let pages: Vec<String> = app.core.pages.iter().map(|p| p.pattern.source()).collect();
         assert_eq!(pages, ["/", "/login/code"]);
         let forms: Vec<String> = app.core.forms.iter().map(|f| f.pattern.source()).collect();
@@ -11220,7 +14393,11 @@ mod tests {
         assert_eq!(app.core.login_secrets, ["LOGIN_KEY"]);
         // The database the scheduled run removes the requests that are over from, once for two flows on it
         assert_eq!(app.core.login_dbs.len(), 1);
-        let two = app.email_login(login_flow().ask(login_page("/in"), ask_refused).code(login_page("/in/code"), code_refused));
+        let two = app.email_login(
+            login_flow()
+                .ask(login_page("/in"), ask_refused)
+                .code(login_page("/in/code"), code_refused),
+        );
         assert_eq!(two.core.login_dbs.len(), 1);
         assert!(App::new(&GENERATED).core.login_dbs.is_empty());
     }
@@ -11228,7 +14405,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "has the same shape as /login, declared earlier")]
     fn a_login_page_at_a_path_that_already_has_a_page_stops() {
-        let _ = App::new(&GENERATED).page(login_page("/login")).email_login(login_flow().ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+        let _ = App::new(&GENERATED).page(login_page("/login")).email_login(
+            login_flow()
+                .ask(login_page("/login"), ask_refused)
+                .code(login_page("/login/code"), code_refused),
+        );
     }
 
     #[test]
@@ -11247,8 +14428,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "App::email_login: the EmailLogin has no secret, then")]
     fn a_login_flow_without_a_part_stops() {
-        let flow = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL")).from_var("LOGIN_FROM").message(|code| crate::LoginMessage::new("Your code", code.digits().to_string())).member(login_member);
-        let _ = App::new(&GENERATED).email_login(flow.ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+        let flow = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
+            .from_var("LOGIN_FROM")
+            .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
+            .member(login_member);
+        let _ = App::new(&GENERATED).email_login(
+            flow.ask(login_page("/login"), ask_refused)
+                .code(login_page("/login/code"), code_refused),
+        );
     }
 
     /// A login flow without a language, as sites write it (Issue #302, 6-b): the functions and the closures without types
@@ -11276,7 +14463,11 @@ mod tests {
         let app = App::new(&GENERATED).email_login(flow);
         assert_eq!((app.core.pages.len(), app.core.forms.len()), (2, 2));
         // The functions, and the message given before the pages
-        let _ = App::new(&GENERATED).email_login(login_flow().ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+        let _ = App::new(&GENERATED).email_login(
+            login_flow()
+                .ask(login_page("/login"), ask_refused)
+                .code(login_page("/login/code"), code_refused),
+        );
         // On a site without languages, the flow sends the browser to the paths as written
         #[cfg(feature = "locales")]
         {
@@ -11291,75 +14482,198 @@ mod tests {
     fn a_kept_page_is_cached_under_what_its_html_was_made_of() {
         const KEY: &str = "0123456789abcdef0123456789abcdef";
         let page = || Page::at("/articles/{id}", login_load).cache(Cache::Ttl(3600));
-        assert_eq!(page().keep_across_deploys(2).kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.2.3600.60"));
+        assert_eq!(
+            page().keep_across_deploys(2).kept_key(KEY).as_deref(),
+            Some("0123456789abcdef0123456789abcdef.2.3600.60")
+        );
         // Written before or after the other settings of the page: the same entry
-        assert_eq!(page().not_found_ttl(10).keep_across_deploys(2).kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.2.3600.10"));
-        assert_eq!(page().keep_across_deploys(2).not_found_ttl(10).kept_key(KEY), page().not_found_ttl(10).keep_across_deploys(2).kept_key(KEY));
+        assert_eq!(
+            page()
+                .not_found_ttl(10)
+                .keep_across_deploys(2)
+                .kept_key(KEY)
+                .as_deref(),
+            Some("0123456789abcdef0123456789abcdef.2.3600.10")
+        );
+        assert_eq!(
+            page()
+                .keep_across_deploys(2)
+                .not_found_ttl(10)
+                .kept_key(KEY),
+            page()
+                .not_found_ttl(10)
+                .keep_across_deploys(2)
+                .kept_key(KEY)
+        );
         // Not chosen: the page ends at the deploy (the Gate names the Worker's version)
         assert_eq!(page().kept_key(KEY), None);
         // No value from the build (a check of the code alone): nothing to tell two builds apart by, so the same
         assert_eq!(page().keep_across_deploys(2).kept_key(""), None);
         // The manifest takes it, with what runs in the Gate before the Shared Renderer (redirect_with) and a canonical URL
-        let app = App::new(&GENERATED).page(page().keep_across_deploys(1).redirect_with(|_, _| Go::Stay).canonical(|_| None).tags(|_| vec!["articles".into()]));
+        let app = App::new(&GENERATED).page(
+            page()
+                .keep_across_deploys(1)
+                .redirect_with(|_, _| Go::Stay)
+                .canonical(|_| None)
+                .tags(|_| vec!["articles".into()]),
+        );
         assert_eq!(app.core.pages[0].kept, Some(1));
     }
 
-    const STAFF: crate::AccessApp = crate::AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
+    const STAFF: crate::AccessApp = crate::AccessApp::new(
+        "bookstore",
+        "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2",
+    );
 
     #[test]
-    #[should_panic(expected = "page /staff cannot be kept across deploys: it has cloudflare_access (access is restricted)")]
+    #[should_panic(
+        expected = "page /staff cannot be kept across deploys: it has cloudflare_access (access is restricted)"
+    )]
     fn a_kept_page_with_cloudflare_access_stops() {
-        let _ = App::new(&GENERATED).page(Page::at("/staff", login_load).cache(Cache::Ttl(60)).keep_across_deploys(1).cloudflare_access(STAFF));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/staff", login_load)
+                .cache(Cache::Ttl(60))
+                .keep_across_deploys(1)
+                .cloudflare_access(STAFF),
+        );
     }
 
     #[test]
     #[should_panic(expected = "it has cloudflare_access (access is restricted)")]
     fn a_generated_page_with_cloudflare_access_stops() {
-        let _ = App::new(&GENERATED).page(Page::at("/staff", login_load).prerender().cloudflare_access(STAFF));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/staff", login_load)
+                .prerender()
+                .cloudflare_access(STAFF),
+        );
     }
 
     /// `hermet dev` signs for the team named first, so the order is the one the manifest is written in, whatever each
     /// place is: a GET API before a page, and a page before a POST API
     #[test]
     fn the_manifest_names_its_access_applications_in_the_order_written() {
-        const ELSEWHERE: crate::AccessApp = crate::AccessApp::new("elsewhere", "0000000000000000000000000000000000000000000000000000000000000000");
-        let get = |app| Api::get(cloudflare_access(app, "/orders/{id}"), |ctx| async move { Text::json(&ctx.params().require("id")?).map(Some).map_err(Reject::from) });
-        let page = |app| Page::at("/staff", login_load).cache(Cache::Ttl(60)).cloudflare_access(app);
-        let post = |app| Api::post(cloudflare_access(app, "/price"), |ctx, _body| async move { Ok(Json::new(ctx.identity().subject().to_string())) });
-        let form = |app| Form::at(cloudflare_access(app, "/note"), |ctx, _form| async move { let _ = ctx.identity(); Err(Reject::BadRequest) });
-        let teams = |app: App| app.core.access_apps.split(", ").map(|named| named.split('/').next().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(teams(App::new(&GENERATED).api(get(ELSEWHERE)).page(page(STAFF)).api(post(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
-        assert_eq!(teams(App::new(&GENERATED).api(post(ELSEWHERE)).page(page(STAFF)).api(get(STAFF))), ["elsewhere", "bookstore", "bookstore"]);
-        assert_eq!(teams(App::new(&GENERATED).page(page(STAFF)).api(post(ELSEWHERE)).api(get(STAFF))), ["bookstore", "elsewhere", "bookstore"]);
-        assert_eq!(teams(App::new(&GENERATED).form(form(ELSEWHERE)).page(page(STAFF))), ["elsewhere", "bookstore"]);
-        let app = App::new(&GENERATED).page(Page::at("/", login_load).cache(Cache::Ttl(60))).api(Api::get(logged_in("/me"), |ctx| async move { Text::json(&ctx.session().user.id).map_err(Reject::from) }));
+        const ELSEWHERE: crate::AccessApp = crate::AccessApp::new(
+            "elsewhere",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        );
+        let get = |app| {
+            Api::get(cloudflare_access(app, "/orders/{id}"), |ctx| async move {
+                Text::json(&ctx.params().require("id")?)
+                    .map(Some)
+                    .map_err(Reject::from)
+            })
+        };
+        let page = |app| {
+            Page::at("/staff", login_load)
+                .cache(Cache::Ttl(60))
+                .cloudflare_access(app)
+        };
+        let post = |app| {
+            Api::post(cloudflare_access(app, "/price"), |ctx, _body| async move {
+                Ok(Json::new(ctx.identity().subject().to_string()))
+            })
+        };
+        let form = |app| {
+            Form::at(cloudflare_access(app, "/note"), |ctx, _form| async move {
+                let _ = ctx.identity();
+                Err(Reject::BadRequest)
+            })
+        };
+        let teams = |app: App| {
+            app.core
+                .access_apps
+                .split(", ")
+                .map(|named| named.split('/').next().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            teams(
+                App::new(&GENERATED)
+                    .api(get(ELSEWHERE))
+                    .page(page(STAFF))
+                    .api(post(STAFF))
+            ),
+            ["elsewhere", "bookstore", "bookstore"]
+        );
+        assert_eq!(
+            teams(
+                App::new(&GENERATED)
+                    .api(post(ELSEWHERE))
+                    .page(page(STAFF))
+                    .api(get(STAFF))
+            ),
+            ["elsewhere", "bookstore", "bookstore"]
+        );
+        assert_eq!(
+            teams(
+                App::new(&GENERATED)
+                    .page(page(STAFF))
+                    .api(post(ELSEWHERE))
+                    .api(get(STAFF))
+            ),
+            ["bookstore", "elsewhere", "bookstore"]
+        );
+        assert_eq!(
+            teams(App::new(&GENERATED).form(form(ELSEWHERE)).page(page(STAFF))),
+            ["elsewhere", "bookstore"]
+        );
+        let app = App::new(&GENERATED)
+            .page(Page::at("/", login_load).cache(Cache::Ttl(60)))
+            .api(Api::get(logged_in("/me"), |ctx| async move {
+                Text::json(&ctx.session().user.id).map_err(Reject::from)
+            }));
         assert_eq!(app.core.access_apps, "");
     }
 
     #[test]
-    #[should_panic(expected = "page /account cannot be kept across deploys: it has only_for (access is restricted)")]
+    #[should_panic(
+        expected = "page /account cannot be kept across deploys: it has only_for (access is restricted)"
+    )]
     fn a_kept_page_with_only_for_stops() {
         const MEMBER: Member = Member::new("member");
         // only_for written after the choice is seen too: the manifest checks the page as it arrives
-        let _ = App::new(&GENERATED).page(Page::at("/account", login_load).cache(Cache::Ttl(60)).keep_across_deploys(1).only_for([MEMBER]));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/account", login_load)
+                .cache(Cache::Ttl(60))
+                .keep_across_deploys(1)
+                .only_for([MEMBER]),
+        );
     }
 
     #[test]
-    #[should_panic(expected = "page /about cannot be kept across deploys: it is cached with .until_deploy(), which ends at the deploy")]
+    #[should_panic(
+        expected = "page /about cannot be kept across deploys: it is cached with .until_deploy(), which ends at the deploy"
+    )]
     fn a_kept_page_with_until_deploy_stops() {
-        let _ = App::new(&GENERATED).page(Page::at("/about", login_load).until_deploy().keep_across_deploys(1));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/about", login_load)
+                .until_deploy()
+                .keep_across_deploys(1),
+        );
     }
 
     #[test]
-    #[should_panic(expected = "page /now cannot be kept across deploys: it is cached with Cache::None, so nothing of it is kept")]
+    #[should_panic(
+        expected = "page /now cannot be kept across deploys: it is cached with Cache::None, so nothing of it is kept"
+    )]
     fn a_kept_page_with_no_cache_stops() {
-        let _ = App::new(&GENERATED).page(Page::at("/now", login_load).cache(Cache::None).keep_across_deploys(1));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/now", login_load)
+                .cache(Cache::None)
+                .keep_across_deploys(1),
+        );
     }
 
     #[test]
-    #[should_panic(expected = "page /terms cannot be kept across deploys: it is generated at build time")]
+    #[should_panic(
+        expected = "page /terms cannot be kept across deploys: it is generated at build time"
+    )]
     fn a_kept_page_generated_at_build_time_stops() {
-        let _ = App::new(&GENERATED).page(Page::at("/terms", login_load).prerender().keep_across_deploys(1));
+        let _ = App::new(&GENERATED).page(
+            Page::at("/terms", login_load)
+                .prerender()
+                .keep_across_deploys(1),
+        );
     }
 
     /// A kept page with Server Islands (Issue #222): the manifest takes it, and the page is cached under the names of
@@ -11391,12 +14705,24 @@ mod tests {
             Ok(WithIslands)
         }
         const KEY: &str = "0123456789abcdef0123456789abcdef";
-        let app = App::new(&GENERATED).page(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).keep_across_deploys(1));
+        let app = App::new(&GENERATED).page(
+            Page::at("/articles/{id}", load)
+                .cache(Cache::Ttl(60))
+                .keep_across_deploys(1),
+        );
         assert_eq!(app.core.pages[0].body.islands.len(), 2);
         // Sorted, after the build's value, the page's version and the seconds
-        assert_eq!(app.core.pages[0].kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header"));
+        assert_eq!(
+            app.core.pages[0].kept_key(KEY).as_deref(),
+            Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header")
+        );
         // The same page without the choice ends at the deploy, as before
-        assert_eq!(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).kept_key(KEY), None);
+        assert_eq!(
+            Page::at("/articles/{id}", load)
+                .cache(Cache::Ttl(60))
+                .kept_key(KEY),
+            None
+        );
     }
 
     /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.
@@ -11417,20 +14743,48 @@ mod tests {
         let params = RouteParams::default();
         let origin = Some("https://example.com");
         let page = Page::at("/products/{id}", load).cache(Cache::Ttl(60));
-        assert_eq!(page.canonical_url(origin, "/products/7", &params).as_deref(), Some("https://example.com/products/7"));
+        assert_eq!(
+            page.canonical_url(origin, "/products/7", &params)
+                .as_deref(),
+            Some("https://example.com/products/7")
+        );
         // No origin declared: nothing, as before
         assert_eq!(page.canonical_url(None, "/products/7", &params), None);
         // A members-only page has none; a page that names its own has that one, even with only_for
-        let members = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]);
+        let members = Page::at("/account", load)
+            .cache(Cache::Ttl(60))
+            .only_for([MEMBER]);
         assert_eq!(members.canonical_url(origin, "/account", &params), None);
-        const STAFF: crate::AccessApp = crate::AccessApp::new("bookstore", "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2");
-        let staff = Page::at("/staff", load).cache(Cache::Ttl(60)).cloudflare_access(STAFF);
-        assert_eq!(staff.canonical_url(Some("https://example.com"), "/staff", &RouteParams::default()), None);
-        let named = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
-        assert_eq!(named.canonical_url(origin, "/account", &params).as_deref(), Some("https://example.com/members"));
-        let fragment = Page::at("/account", load).cache(Cache::Ttl(60)).canonical(|_| Url::fragment("top"));
+        const STAFF: crate::AccessApp = crate::AccessApp::new(
+            "bookstore",
+            "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2",
+        );
+        let staff = Page::at("/staff", load)
+            .cache(Cache::Ttl(60))
+            .cloudflare_access(STAFF);
+        assert_eq!(
+            staff.canonical_url(
+                Some("https://example.com"),
+                "/staff",
+                &RouteParams::default()
+            ),
+            None
+        );
+        let named = Page::at("/account", load)
+            .cache(Cache::Ttl(60))
+            .only_for([MEMBER])
+            .canonical(|_| Url::local("/members"));
+        assert_eq!(
+            named.canonical_url(origin, "/account", &params).as_deref(),
+            Some("https://example.com/members")
+        );
+        let fragment = Page::at("/account", load)
+            .cache(Cache::Ttl(60))
+            .canonical(|_| Url::fragment("top"));
         assert_eq!(fragment.canonical_url(origin, "/account", &params), None);
-        let none = Page::at("/draft", load).cache(Cache::Ttl(60)).canonical(|_| None);
+        let none = Page::at("/draft", load)
+            .cache(Cache::Ttl(60))
+            .canonical(|_| None);
         assert_eq!(none.canonical_url(origin, "/draft", &params), None);
     }
 
@@ -11442,22 +14796,58 @@ mod tests {
     fn the_login_page_gets_no_login_link_however_its_path_is_written() {
         for written in ["/login", "/login/", "/%6Cogin", "/lo%67in/"] {
             let app = App::new(&GENERATED).guest_redirect(written);
-            assert_eq!(app.core.login.as_ref().map(Url::as_str), Some("/login"), "{written}");
+            assert_eq!(
+                app.core.login.as_ref().map(Url::as_str),
+                Some("/login"),
+                "{written}"
+            );
             // On the login page itself: no link (it was /login/?next=/login for "/login/")
             assert_eq!(app.login_link("/login", "/login"), None, "{written}");
-            assert_eq!(app.login_link("/login", "/login?next=/members"), None, "{written}");
+            assert_eq!(
+                app.login_link("/login", "/login?next=/members"),
+                None,
+                "{written}"
+            );
             // On another page: the login page, in the Gate's form, with the page to come back to
-            assert_eq!(app.login_link("/products", "/products?sort=price").as_ref().map(Url::as_str), Some("/login?next=/products%3Fsort%3Dprice"), "{written}");
+            assert_eq!(
+                app.login_link("/products", "/products?sort=price")
+                    .as_ref()
+                    .map(Url::as_str),
+                Some("/login?next=/products%3Fsort%3Dprice"),
+                "{written}"
+            );
         }
         // A longer path keeps its own trailing-/ rule, and the root stays the root
-        assert_eq!(App::new(&GENERATED).guest_redirect("/members/login/").core.login.as_ref().map(Url::as_str), Some("/members/login"));
-        assert_eq!(App::new(&GENERATED).guest_redirect("/").core.login.as_ref().map(Url::as_str), Some("/"));
+        assert_eq!(
+            App::new(&GENERATED)
+                .guest_redirect("/members/login/")
+                .core
+                .login
+                .as_ref()
+                .map(Url::as_str),
+            Some("/members/login")
+        );
+        assert_eq!(
+            App::new(&GENERATED)
+                .guest_redirect("/")
+                .core
+                .login
+                .as_ref()
+                .map(Url::as_str),
+            Some("/")
+        );
         // The earlier name still sets it
         #[allow(deprecated)]
         let earlier = App::new(&GENERATED).login("/members/login/");
-        assert_eq!(earlier.core.login.as_ref().map(Url::as_str), Some("/members/login"));
+        assert_eq!(
+            earlier.core.login.as_ref().map(Url::as_str),
+            Some("/members/login")
+        );
         // Without a login page there is no link
-        assert_eq!(App::new(&GENERATED).login_link("/products", "/products"), None);
+        assert_eq!(
+            App::new(&GENERATED).login_link("/products", "/products"),
+            None
+        );
     }
 
     /// On the page a form shows again for input it did not accept, the login link comes back to where the visitor is:
@@ -11467,42 +14857,131 @@ mod tests {
     fn the_page_shown_again_for_refused_input_links_to_login_from_where_the_visitor_is() {
         let app = App::new(&GENERATED).guest_redirect("/login");
         let origin = "https://shop.example";
-        let link = |form: &str, page_at_form: bool, referer: Option<&str>| app.form_login_link(form, form, page_at_form, referer, origin).map(|u| u.as_str().to_string());
+        let link = |form: &str, page_at_form: bool, referer: Option<&str>| {
+            app.form_login_link(form, form, page_at_form, referer, origin)
+                .map(|u| u.as_str().to_string())
+        };
         // The login form posted to another path than the login page: no link to the page it is on
         // (it was /login?next=/session, and GET /session answers 405)
-        assert_eq!(link("/session", false, Some("https://shop.example/login")), None);
-        assert_eq!(link("/session", false, Some("https://shop.example/login?next=/members")), None);
-        assert_eq!(link("/session", false, Some("https://shop.example/login/#form")), None);
+        assert_eq!(
+            link("/session", false, Some("https://shop.example/login")),
+            None
+        );
+        assert_eq!(
+            link(
+                "/session",
+                false,
+                Some("https://shop.example/login?next=/members")
+            ),
+            None
+        );
+        assert_eq!(
+            link("/session", false, Some("https://shop.example/login/#form")),
+            None
+        );
         // ... and sent again from the page shown for the first refusal, which the browser shows at the form's address:
         // that Referer names no page, so it gives no link (and not /login?next=/session)
-        assert_eq!(link("/session", false, Some("https://shop.example/session")), None);
-        assert_eq!(link("/contact/send", false, Some("https://shop.example/contact/send")), None);
-        assert_eq!(link("/contact/send", false, Some("https://shop.example/contact/send/?x=1#f")), None);
+        assert_eq!(
+            link("/session", false, Some("https://shop.example/session")),
+            None
+        );
+        assert_eq!(
+            link(
+                "/contact/send",
+                false,
+                Some("https://shop.example/contact/send")
+            ),
+            None
+        );
+        assert_eq!(
+            link(
+                "/contact/send",
+                false,
+                Some("https://shop.example/contact/send/?x=1#f")
+            ),
+            None
+        );
         // The login form posted to the login page's own path, whatever the Referer
-        for referer in [None, Some("https://shop.example/login"), Some("https://shop.example/"), Some("https://shop.example/products")] {
+        for referer in [
+            None,
+            Some("https://shop.example/login"),
+            Some("https://shop.example/"),
+            Some("https://shop.example/products"),
+        ] {
             assert_eq!(link("/login", true, referer), None, "{referer:?}");
         }
         // A form at a path with no page: back to the page it was sent from, with its query and without its fragment
-        assert_eq!(link("/contact/send", false, Some("https://shop.example/contact?topic=order#form")).as_deref(), Some("/login?next=/contact%3Ftopic%3Dorder"));
+        assert_eq!(
+            link(
+                "/contact/send",
+                false,
+                Some("https://shop.example/contact?topic=order#form")
+            )
+            .as_deref(),
+            Some("/login?next=/contact%3Ftopic%3Dorder")
+        );
         // A form at the path of its own page: that address, whatever the Referer. One cut down to the origin
         // (<meta name="referrer" content="origin">, a browser that trims it) does not send the visitor to the top page
-        for referer in [None, Some("https://shop.example/"), Some("https://shop.example/contact"), Some("https://shop.example/products"), Some("https://other.example/contact")] {
-            assert_eq!(link("/contact", true, referer).as_deref(), Some("/login?next=/contact"), "{referer:?}");
+        for referer in [
+            None,
+            Some("https://shop.example/"),
+            Some("https://shop.example/contact"),
+            Some("https://shop.example/products"),
+            Some("https://other.example/contact"),
+        ] {
+            assert_eq!(
+                link("/contact", true, referer).as_deref(),
+                Some("/login?next=/contact"),
+                "{referer:?}"
+            );
         }
         // A form at a path with no page, and no Referer that says where it was sent from (none, another site's, a path
         // the login handler would refuse): the page cannot be known, so there is no link
-        for referer in [None, Some("https://other.example/contact"), Some("https://shop.example.evil/contact"), Some("https://shop.example//evil.example")] {
+        for referer in [
+            None,
+            Some("https://other.example/contact"),
+            Some("https://shop.example.evil/contact"),
+            Some("https://shop.example//evil.example"),
+        ] {
             assert_eq!(link("/contact/send", false, referer), None, "{referer:?}");
         }
         // Without a login page there is no link
-        assert_eq!(App::new(&GENERATED).form_login_link("/contact", "/contact", true, Some("https://shop.example/contact"), origin), None);
+        assert_eq!(
+            App::new(&GENERATED).form_login_link(
+                "/contact",
+                "/contact",
+                true,
+                Some("https://shop.example/contact"),
+                origin
+            ),
+            None
+        );
 
         // The same reading of the Referer sends a guest who posted an only_for form back after logging in: the form's
         // own address with no page there is not a page (the caller then uses the top page)
-        let from = |form: &str, page_at_form: bool, referer: Option<&'static str>| crate::form_sent_from(referer, origin, form, page_at_form);
-        assert_eq!(from("/contact/send", false, Some("https://shop.example/contact?topic=order#form")), Some("/contact?topic=order"));
-        assert_eq!(from("/contact/send", false, Some("https://shop.example/contact/send")), None);
-        assert_eq!(from("/contact", true, Some("https://shop.example/contact")), Some("/contact"));
+        let from = |form: &str, page_at_form: bool, referer: Option<&'static str>| {
+            crate::form_sent_from(referer, origin, form, page_at_form)
+        };
+        assert_eq!(
+            from(
+                "/contact/send",
+                false,
+                Some("https://shop.example/contact?topic=order#form")
+            ),
+            Some("/contact?topic=order")
+        );
+        assert_eq!(
+            from(
+                "/contact/send",
+                false,
+                Some("https://shop.example/contact/send")
+            ),
+            None
+        );
+        assert_eq!(
+            from("/contact", true, Some("https://shop.example/contact")),
+            Some("/contact")
+        );
         assert_eq!(from("/contact/send", false, None), None);
     }
 
@@ -11524,8 +15003,15 @@ mod tests {
 
         for _ in 0..10 {
             let next = crate::cached_app!(build_manifest);
-            assert!(std::rc::Rc::ptr_eq(&first, &next), "each call should reuse the same Rc<App>");
-            assert_eq!(BUILD_COUNT.load(Ordering::SeqCst), 1, "manifest builder must run only once per isolate");
+            assert!(
+                std::rc::Rc::ptr_eq(&first, &next),
+                "each call should reuse the same Rc<App>"
+            );
+            assert_eq!(
+                BUILD_COUNT.load(Ordering::SeqCst),
+                1,
+                "manifest builder must run only once per isolate"
+            );
         }
 
         // Calling the function directly shares the exact same cached Rc<App> as the macro.
@@ -11549,8 +15035,15 @@ mod tests {
 
         for _ in 0..10 {
             let next = crate::cached_middleware!(build_middleware);
-            assert!(std::rc::Rc::ptr_eq(&first, &next), "each call should reuse the same Rc<Middleware>");
-            assert_eq!(MW_COUNT.load(Ordering::SeqCst), 1, "middleware builder must run only once per isolate");
+            assert!(
+                std::rc::Rc::ptr_eq(&first, &next),
+                "each call should reuse the same Rc<Middleware>"
+            );
+            assert_eq!(
+                MW_COUNT.load(Ordering::SeqCst),
+                1,
+                "middleware builder must run only once per isolate"
+            );
         }
     }
 
@@ -11660,16 +15153,35 @@ mod tests {
     #[test]
     fn postprocess_owned_html_reuses_buffer_on_fast_path() {
         let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
-        let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
+        let original =
+            format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
         let original_ptr = original.as_ptr();
-        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None, None).unwrap();
-        assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
-        assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
+        let (out, mask) =
+            postprocess_owned_html(original, &[], head, &[], &[], None, None).unwrap();
+        assert_eq!(
+            out,
+            format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>")
+        );
+        assert_eq!(
+            out.as_ptr(),
+            original_ptr,
+            "expected Cow::Borrowed fast path to reuse original String buffer"
+        );
         assert!(mask.is_empty());
 
         // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
-        let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
-        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], None, Some("https://example.com/")).unwrap();
+        let with_canon =
+            format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
+        let (out, mask) = postprocess_owned_html(
+            with_canon,
+            &[],
+            head,
+            &[],
+            &[],
+            None,
+            Some("https://example.com/"),
+        )
+        .unwrap();
         assert_eq!(
             out,
             format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
@@ -11677,7 +15189,8 @@ mod tests {
         assert!(mask.is_empty());
 
         // Validation errors are propagated
-        let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
+        let missing_head =
+            "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
         assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None, None).is_err());
     }
 
@@ -11686,7 +15199,8 @@ mod tests {
         const MAP: &str = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-S=\"}}</script>";
         const LOADER: &str = "<script>(()=>{/*lazy*/})()</script>";
         const STYLE: &str = "<style>body{}</style>";
-        const EAGER: &str = "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
+        const EAGER: &str =
+            "<script type=\"module\" src=\"/assets/theme.2.js\" integrity=\"sha256-T=\"></script>";
         let head = format!("{STYLE}{MAP}{LOADER}");
         let head_with_eager = format!("{STYLE}{MAP}{LOADER}{EAGER}");
 
@@ -11702,40 +15216,92 @@ mod tests {
         };
 
         // Static page with empty modules drops both loader and import map
-        let plain = format!("<!doctype html><html><head>{head}</head><body><p>docs</p></body></html>");
-        let (out, _) = postprocess_owned_html(plain.clone(), &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
-        assert!(!out.contains(LOADER) && !out.contains(MAP) && out.contains(STYLE), "{out}");
+        let plain =
+            format!("<!doctype html><html><head>{head}</head><body><p>docs</p></body></html>");
+        let (out, _) = postprocess_owned_html(
+            plain.clone(),
+            &[],
+            &head,
+            &[],
+            &[],
+            Some(lazy_prunable),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !out.contains(LOADER) && !out.contains(MAP) && out.contains(STYLE),
+            "{out}"
+        );
 
         // Static page with non-empty modules drops only loader and retains import map
-        let (out_mod, _) = postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None).unwrap();
-        assert!(!out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(STYLE), "{out_mod}");
+        let (out_mod, _) =
+            postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None).unwrap();
+        assert!(
+            !out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(STYLE),
+            "{out_mod}"
+        );
 
         // Page with an eager <script type="module"> retains both loader and import map (reusing owned buffer)
-        let with_eager = format!("<!doctype html><html><head>{head_with_eager}</head><body><p>docs</p></body></html>");
+        let with_eager = format!(
+            "<!doctype html><html><head>{head_with_eager}</head><body><p>docs</p></body></html>"
+        );
         let ptr_eager = with_eager.as_ptr();
-        let (out_eager, _) = postprocess_owned_html(with_eager, &[], &head_with_eager, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_eager, _) = postprocess_owned_html(
+            with_eager,
+            &[],
+            &head_with_eager,
+            &[],
+            &[],
+            Some(lazy_prunable),
+            None,
+        )
+        .unwrap();
         assert_eq!(out_eager.as_ptr(), ptr_eager);
-        assert!(out_eager.contains(LOADER) && out_eager.contains(MAP) && out_eager.contains(EAGER), "{out_eager}");
+        assert!(
+            out_eager.contains(LOADER) && out_eager.contains(MAP) && out_eager.contains(EAGER),
+            "{out_eager}"
+        );
 
         // Page with data-island retains both loader and import map (reusing owned buffer)
         let with_island = format!("<!doctype html><html><head>{head}</head><body><div data-island=\"cart\"></div></body></html>");
         let ptr = with_island.as_ptr();
-        let (out_island, _) = postprocess_owned_html(with_island, &["cart"], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_island, _) = postprocess_owned_html(
+            with_island,
+            &["cart"],
+            &head,
+            &[],
+            &[],
+            Some(lazy_prunable),
+            None,
+        )
+        .unwrap();
         assert_eq!(out_island.as_ptr(), ptr);
-        assert!(out_island.contains(LOADER) && out_island.contains(MAP), "{out_island}");
+        assert!(
+            out_island.contains(LOADER) && out_island.contains(MAP),
+            "{out_island}"
+        );
 
         // Page with lazy custom element retains both loader and import map (reusing owned buffer)
-        let with_lazy = format!("<!doctype html><html><head>{head}</head><body><x-stage></x-stage></body></html>");
+        let with_lazy = format!(
+            "<!doctype html><html><head>{head}</head><body><x-stage></x-stage></body></html>"
+        );
         let ptr_lazy = with_lazy.as_ptr();
-        let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_lazy, _) =
+            postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None)
+                .unwrap();
         assert_eq!(out_lazy.as_ptr(), ptr_lazy);
-        assert!(out_lazy.contains(LOADER) && out_lazy.contains(MAP), "{out_lazy}");
+        assert!(
+            out_lazy.contains(LOADER) && out_lazy.contains(MAP),
+            "{out_lazy}"
+        );
     }
 
     #[test]
     #[should_panic(expected = "Page::limit: /about is prerendered")]
     fn a_prerendered_page_names_its_path_when_given_a_limit() {
-        let _ = Page::at("/about", login_load).prerender().limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
+        let _ = Page::at("/about", login_load)
+            .prerender()
+            .limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
     }
 
     #[test]
@@ -11769,7 +15335,9 @@ mod tests {
         async fn island_page_load() -> crate::Result<DocWithIsland> {
             Ok(DocWithIsland)
         }
-        async fn per_member_load(_ctx: context::BundledMemberPage) -> crate::Result<Option<LoginDoc>> {
+        async fn per_member_load(
+            _ctx: context::BundledMemberPage,
+        ) -> crate::Result<Option<LoginDoc>> {
             Ok(Some(LoginDoc))
         }
         fn prefer_other(_session: Option<&Session>, _params: &RouteParams) -> Go {
@@ -11778,42 +15346,101 @@ mod tests {
 
         // Public page without Server Islands: never needs a session lookup (GET or HEAD)
         let public_no_islands = Page::at("/about", login_load).until_deploy();
-        assert_eq!(page_session_need(&public_no_islands, false), PageSessionNeed::None);
-        assert_eq!(page_session_need(&public_no_islands, true), PageSessionNeed::None);
+        assert_eq!(
+            page_session_need(&public_no_islands, false),
+            PageSessionNeed::None
+        );
+        assert_eq!(
+            page_session_need(&public_no_islands, true),
+            PageSessionNeed::None
+        );
 
         // Public page with Server Islands: overlaps session lookup on GET, skips on HEAD
         let public_with_islands = Page::at("/products/{id}", island_page_load).until_deploy();
-        assert_eq!(page_session_need(&public_with_islands, false), PageSessionNeed::ForIslands);
-        assert_eq!(page_session_need(&public_with_islands, true), PageSessionNeed::None);
+        assert_eq!(
+            page_session_need(&public_with_islands, false),
+            PageSessionNeed::ForIslands
+        );
+        assert_eq!(
+            page_session_need(&public_with_islands, true),
+            PageSessionNeed::None
+        );
 
-        let route = public_with_islands.limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
-        assert_eq!(page_session_need(&route, false), PageSessionNeed::ForIslands);
+        let route =
+            public_with_islands.limit(crate::Limit::exact("DB", 2, crate::Per::Minute).per_route());
+        assert_eq!(
+            page_session_need(&route, false),
+            PageSessionNeed::ForIslands
+        );
         assert_eq!(page_session_need(&route, true), PageSessionNeed::None);
-        let client = route.limit(crate::Limit::exact("DB", 1, crate::Per::Hour).per_client()).retyped::<NoLocale>();
+        let client = route
+            .limit(crate::Limit::exact("DB", 1, crate::Per::Hour).per_client())
+            .retyped::<NoLocale>();
         assert_eq!(client.limits.len(), 2);
-        assert_eq!(page_session_need(&client, false), PageSessionNeed::BeforeSharedRenderer);
-        assert_eq!(page_session_need(&client, true), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(
+            page_session_need(&client, false),
+            PageSessionNeed::BeforeSharedRenderer
+        );
+        assert_eq!(
+            page_session_need(&client, true),
+            PageSessionNeed::BeforeSharedRenderer
+        );
 
         // Protected page (only_for): always needs session before Shared Renderer (GET and HEAD)
-        let only_for_page = Page::at("/members", login_load).until_deploy().only_for([REGULAR]);
-        assert_eq!(page_session_need(&only_for_page, false), PageSessionNeed::BeforeSharedRenderer);
-        assert_eq!(page_session_need(&only_for_page, true), PageSessionNeed::BeforeSharedRenderer);
+        let only_for_page = Page::at("/members", login_load)
+            .until_deploy()
+            .only_for([REGULAR]);
+        assert_eq!(
+            page_session_need(&only_for_page, false),
+            PageSessionNeed::BeforeSharedRenderer
+        );
+        assert_eq!(
+            page_session_need(&only_for_page, true),
+            PageSessionNeed::BeforeSharedRenderer
+        );
 
         // Public page with redirect_with: always needs session before Shared Renderer (GET and HEAD)
-        let redirect_page = Page::at("/products", login_load).until_deploy().redirect_with(prefer_other);
-        assert_eq!(page_session_need(&redirect_page, false), PageSessionNeed::BeforeSharedRenderer);
-        assert_eq!(page_session_need(&redirect_page, true), PageSessionNeed::BeforeSharedRenderer);
+        let redirect_page = Page::at("/products", login_load)
+            .until_deploy()
+            .redirect_with(prefer_other);
+        assert_eq!(
+            page_session_need(&redirect_page, false),
+            PageSessionNeed::BeforeSharedRenderer
+        );
+        assert_eq!(
+            page_session_need(&redirect_page, true),
+            PageSessionNeed::BeforeSharedRenderer
+        );
 
         // per_member page: always needs session before Shared Renderer (GET and HEAD)
-        let per_member_page = Page::at("/offers", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
-        assert_eq!(page_session_need(&per_member_page, false), PageSessionNeed::BeforeSharedRenderer);
-        assert_eq!(page_session_need(&per_member_page, true), PageSessionNeed::BeforeSharedRenderer);
+        let per_member_page = Page::at("/offers", PageBody::per_member_bundled(per_member_load))
+            .only_for([REGULAR])
+            .until_deploy();
+        assert_eq!(
+            page_session_need(&per_member_page, false),
+            PageSessionNeed::BeforeSharedRenderer
+        );
+        assert_eq!(
+            page_session_need(&per_member_page, true),
+            PageSessionNeed::BeforeSharedRenderer
+        );
 
         // Defensive check: per_member alone (even if only_for were None) still requires BeforeSharedRenderer
-        let mut per_member_only = Page::at("/offers-defensive", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
+        let mut per_member_only = Page::at(
+            "/offers-defensive",
+            PageBody::per_member_bundled(per_member_load),
+        )
+        .only_for([REGULAR])
+        .until_deploy();
         per_member_only.only_for = None;
-        assert_eq!(page_session_need(&per_member_only, false), PageSessionNeed::BeforeSharedRenderer);
-        assert_eq!(page_session_need(&per_member_only, true), PageSessionNeed::BeforeSharedRenderer);
+        assert_eq!(
+            page_session_need(&per_member_only, false),
+            PageSessionNeed::BeforeSharedRenderer
+        );
+        assert_eq!(
+            page_session_need(&per_member_only, true),
+            PageSessionNeed::BeforeSharedRenderer
+        );
     }
 
     #[test]
@@ -11838,7 +15465,10 @@ mod tests {
         assert_eq!(patches.len(), 2);
         let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
-        assert_eq!(ISLAND_FAILED, r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#);
+        assert_eq!(
+            ISLAND_FAILED,
+            r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#
+        );
         assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
         assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\" lang=\"en\" dir=\"ltr\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
     }
@@ -11850,17 +15480,33 @@ mod tests {
         const BADGE: &str = r#"<link rel="stylesheet" href="/assets/style-components-badge.2222222222222222.css" integrity="sha256-BADGE=">"#;
         const HERO: &str = r#"<link rel="stylesheet" href="/assets/style-pages-hero.3333333333333333.css" integrity="sha256-HERO=">"#;
         static STYLES: &[hermet_syntax::PageStyle<'static>] = &[
-            hermet_syntax::PageStyle { classes: &["card_111111"], tag: CARD },
-            hermet_syntax::PageStyle { classes: &["badge_222222"], tag: BADGE },
-            hermet_syntax::PageStyle { classes: &["hero_333333"], tag: HERO },
+            hermet_syntax::PageStyle {
+                classes: &["card_111111"],
+                tag: CARD,
+            },
+            hermet_syntax::PageStyle {
+                classes: &["badge_222222"],
+                tag: BADGE,
+            },
+            hermet_syntax::PageStyle {
+                classes: &["hero_333333"],
+                tag: HERO,
+            },
         ];
         let head = format!("{BASE}{CARD}{BADGE}{HERO}");
         // Page shell uses card + hero (not badge) and has two Server Islands.
         let raw_shell = format!(
             "<!doctype html><html><head>{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
-        assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
+        let (shell, mask) =
+            postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
+        assert!(
+            shell.contains(BASE)
+                && shell.contains(CARD)
+                && !shell.contains(BADGE)
+                && shell.contains(HERO),
+            "{shell}"
+        );
 
         // Shared Renderer encodes which styles remained in <head> (card=0, hero=2).
         let seen = hermet_syntax::decode_styles_mask(&mask, STYLES.len());
@@ -11879,7 +15525,10 @@ mod tests {
             "{}<hermet-patch for=\"b\" hidden>{frag_b}<hermet-end></hermet-end></hermet-patch>\n",
             hermet_syntax::fragment_styles(frag_b, STYLES)
         );
-        let raw_patches: PatchStream = Box::pin(stream::iter(vec![Ok(patch_a.into_bytes()), Ok(patch_b.into_bytes())]));
+        let raw_patches: PatchStream = Box::pin(stream::iter(vec![
+            Ok(patch_a.into_bytes()),
+            Ok(patch_b.into_bytes()),
+        ]));
         let mut deduped = dedup_patch_styles(raw_patches, STYLES, seen);
         let waker = futures_util::task::noop_waker();
         let mut cx = std::task::Context::from_waker(&waker);
@@ -11889,9 +15538,18 @@ mod tests {
         }
         assert_eq!(chunks.len(), 2);
         let (out_a, out_b) = (&chunks[0], &chunks[1]);
-        assert!(out_a.starts_with(BADGE), "island a should prepend missing badge sheet: {out_a}");
-        assert!(!out_a.contains(CARD), "island a must not re-link card already in <head>: {out_a}");
-        assert!(out_b.starts_with("<hermet-patch for=\"b\""), "island b must skip badge (from island a) and hero (in <head>): {out_b}");
+        assert!(
+            out_a.starts_with(BADGE),
+            "island a should prepend missing badge sheet: {out_a}"
+        );
+        assert!(
+            !out_a.contains(CARD),
+            "island a must not re-link card already in <head>: {out_a}"
+        );
+        assert!(
+            out_b.starts_with("<hermet-patch for=\"b\""),
+            "island b must skip badge (from island a) and hero (in <head>): {out_b}"
+        );
 
         // Comment cases in <head>:
         // 1. <!-- </head> --> before real stylesheet links must not truncate detection (so CARD/HERO are not re-emitted).
@@ -11899,7 +15557,9 @@ mod tests {
         let commented_shell = format!(
             "<!doctype html><html><head><!-- </head> --><!-- {BADGE} -->{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
+        let (shell2, mask2) =
+            postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None, None)
+                .unwrap();
         let seen2 = hermet_syntax::decode_styles_mask(&mask2, STYLES.len());
         assert_eq!(seen2, vec![true, false, true]);
         let raw_patches2: PatchStream = Box::pin(stream::iter(vec![
@@ -11920,23 +15580,50 @@ mod tests {
             streamed.push_str(&String::from_utf8(item.unwrap()).unwrap());
         }
         // Streamed fragments must emit only BADGE once (and never re-emit CARD or HERO).
-        assert_eq!(streamed.matches(CARD).count(), 0, "CARD already in <head> must not be re-emitted: {streamed}");
-        assert_eq!(streamed.matches(HERO).count(), 0, "HERO already in <head> must not be re-emitted: {streamed}");
-        assert_eq!(streamed.matches(BADGE).count(), 1, "BADGE must be emitted exactly once across streamed fragments: {streamed}");
+        assert_eq!(
+            streamed.matches(CARD).count(),
+            0,
+            "CARD already in <head> must not be re-emitted: {streamed}"
+        );
+        assert_eq!(
+            streamed.matches(HERO).count(),
+            0,
+            "HERO already in <head> must not be re-emitted: {streamed}"
+        );
+        assert_eq!(
+            streamed.matches(BADGE).count(),
+            1,
+            "BADGE must be emitted exactly once across streamed fragments: {streamed}"
+        );
         // Across the full response (excluding HTML comments), each required stylesheet appears exactly once.
-        let uncommented_shell = shell2.replace(&format!("<!-- {BADGE} -->"), "").replace("<!-- </head> -->", "");
+        let uncommented_shell = shell2
+            .replace(&format!("<!-- {BADGE} -->"), "")
+            .replace("<!-- </head> -->", "");
         let full_active = format!("{uncommented_shell}{streamed}");
         for sheet in [BASE, CARD, BADGE, HERO] {
-            assert_eq!(full_active.matches(sheet).count(), 1, "expected exactly one active {sheet} in:\n{full_active}");
+            assert_eq!(
+                full_active.matches(sheet).count(),
+                1,
+                "expected exactly one active {sheet} in:\n{full_active}"
+            );
         }
     }
 
     #[test]
     fn island_outcome_html_emits_alert_for_error_and_timeout() {
-        assert_eq!(island_outcome_html(Some(Ok(Some("<p>ok</p>".to_string())))), Some("<p>ok</p>".to_string()));
+        assert_eq!(
+            island_outcome_html(Some(Ok(Some("<p>ok</p>".to_string())))),
+            Some("<p>ok</p>".to_string())
+        );
         assert_eq!(island_outcome_html(Some(Ok(None))), None);
-        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
-        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string()));
+        assert_eq!(
+            island_outcome_html(Some(Err(Error::RustError("boom".into())))),
+            Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string())
+        );
+        assert_eq!(
+            island_outcome_html(None),
+            Some(r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#.to_string())
+        );
     }
 
     #[test]
@@ -11960,7 +15647,8 @@ mod tests {
     }
 
     #[test]
-    fn overlap_shared_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders() {
+    fn overlap_shared_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders(
+    ) {
         use std::{
             cell::{Cell, RefCell},
             rc::Rc,
@@ -12028,7 +15716,10 @@ mod tests {
         registry.add("recent", handler);
         let islands = registry.islands;
 
-        let run_case = |shared_renderer_pending: usize, session_pending: usize, response: FakeResponse| -> (u16, SessionTiming, String, Vec<String>) {
+        let run_case = |shared_renderer_pending: usize,
+                        session_pending: usize,
+                        response: FakeResponse|
+         -> (u16, SessionTiming, String, Vec<String>) {
             let islands_for_err = islands.clone();
             let logged = Rc::new(RefCell::new(Vec::<String>::new()));
             let logged_for_err = logged.clone();
@@ -12085,8 +15776,12 @@ mod tests {
         };
 
         // 200 response + KV error: both completion orders keep status 200, intact HTML, and ISLAND_FAILED patches before TAIL.
-        let ok_response = FakeResponse { status: 200, html: "<!doctype html><html><body>public" };
-        let (early_status, early_timing, early_body, early_errors) = run_case(1, 0, ok_response.clone());
+        let ok_response = FakeResponse {
+            status: 200,
+            html: "<!doctype html><html><body>public",
+        };
+        let (early_status, early_timing, early_body, early_errors) =
+            run_case(1, 0, ok_response.clone());
         let (late_status, late_timing, late_body, late_errors) = run_case(0, 1, ok_response);
 
         assert_eq!(early_status, 200);
@@ -12098,16 +15793,29 @@ mod tests {
 
         let expected_cart = format!("<hermet-patch for=\"cart\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
         let expected_recent = format!("<hermet-patch for=\"recent\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
-        assert_eq!(early_body, format!("<!doctype html><html><body>public{expected_cart}{expected_recent}{TAIL}"));
+        assert_eq!(
+            early_body,
+            format!("<!doctype html><html><body>public{expected_cart}{expected_recent}{TAIL}")
+        );
 
         let expected_cart_late = format!("<hermet-patch for=\"cart\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
         let expected_recent_late = format!("<hermet-patch for=\"recent\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
-        assert_eq!(late_body, format!("<!doctype html><html><body>public{expected_cart_late}{expected_recent_late}{TAIL}"));
+        assert_eq!(
+            late_body,
+            format!(
+                "<!doctype html><html><body>public{expected_cart_late}{expected_recent_late}{TAIL}"
+            )
+        );
 
         // Non-200 response + KV error: both completion orders preserve the Shared Renderer's status and emit no failure patches before TAIL.
-        let not_found = FakeResponse { status: 404, html: "<!doctype html><html><body>not found" };
-        let (early_404_status, early_404_timing, early_404_body, early_404_errors) = run_case(1, 0, not_found.clone());
-        let (late_404_status, late_404_timing, late_404_body, late_404_errors) = run_case(0, 1, not_found);
+        let not_found = FakeResponse {
+            status: 404,
+            html: "<!doctype html><html><body>not found",
+        };
+        let (early_404_status, early_404_timing, early_404_body, early_404_errors) =
+            run_case(1, 0, not_found.clone());
+        let (late_404_status, late_404_timing, late_404_body, late_404_errors) =
+            run_case(0, 1, not_found);
 
         assert_eq!(early_404_status, 404);
         assert_eq!(late_404_status, 404);
@@ -12115,8 +15823,14 @@ mod tests {
         assert_eq!(late_404_timing, SessionTiming::Pending);
         assert!(early_404_errors.is_empty());
         assert!(late_404_errors.is_empty());
-        assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
-        assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+        assert_eq!(
+            early_404_body,
+            format!("<!doctype html><html><body>not found{TAIL}")
+        );
+        assert_eq!(
+            late_404_body,
+            format!("<!doctype html><html><body>not found{TAIL}")
+        );
     }
 
     #[test]
@@ -12153,7 +15867,8 @@ mod tests {
         }
 
         let app = App::new(&GENERATED).consumer(NOTIFY, first_handler);
-        let (_, _, default_concurrency, _) = app.consumer_of("site-jobs").expect("registered consumer");
+        let (_, _, default_concurrency, _) =
+            app.consumer_of("site-jobs").expect("registered consumer");
         assert_eq!(default_concurrency, 1);
 
         let first_released = Rc::new(Cell::new(false));
@@ -12174,7 +15889,11 @@ mod tests {
                 async move {
                     started.borrow_mut().push(id);
                     if id == 0 {
-                        Gate { released: first_released, waker: first_waker }.await;
+                        Gate {
+                            released: first_released,
+                            waker: first_waker,
+                        }
+                        .await;
                     }
                     finished.borrow_mut().push(id);
                 }
@@ -12223,7 +15942,10 @@ mod tests {
         }
 
         // Cooperative tick-based driver: each outer poll advances all currently in-flight futures by one I/O tick.
-        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+        fn drive_ticks<F: Future>(
+            fut: F,
+            pending_wakers: &Rc<RefCell<Vec<Waker>>>,
+        ) -> (F::Output, usize) {
             let waker = noop_waker();
             let mut cx = Context::from_waker(&waker);
             let mut fut = Box::pin(fut);
@@ -12282,9 +16004,17 @@ mod tests {
                         if current > peak.get() {
                             peak.set(current);
                         }
-                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        SimIo {
+                            remaining_ticks: ticks,
+                            pending_wakers,
+                        }
+                        .await;
                         in_flight.set(in_flight.get() - 1);
-                        let outcome: std::result::Result<(), Retry> = if should_fail { Err(Retry::because("simulated failure")) } else { Ok(()) };
+                        let outcome: std::result::Result<(), Retry> = if should_fail {
+                            Err(Retry::because("simulated failure"))
+                        } else {
+                            Ok(())
+                        };
                         match outcome {
                             Ok(()) => acked.borrow_mut().push(id),
                             Err(_) => retried.borrow_mut().push(id),
@@ -12309,7 +16039,8 @@ mod tests {
         assert!(empty_retried.is_empty());
 
         // Single-message batch completes cleanly with peak concurrency 1.
-        let (single_peak, _, single_acked, single_retried) = run_batch(vec![(42, false, 2)], OPT_IN_CONCURRENCY);
+        let (single_peak, _, single_acked, single_retried) =
+            run_batch(vec![(42, false, 2)], OPT_IN_CONCURRENCY);
         assert_eq!(single_peak, 1);
         assert_eq!(single_acked, vec![42]);
         assert!(single_retried.is_empty());
@@ -12319,9 +16050,13 @@ mod tests {
         // and bounded concurrent dispatch finishes strictly faster than serial execution.
         let batch: Vec<(usize, bool, usize)> = (0..12).map(|id| (id, id % 4 == 1, 3)).collect();
         let (peak, concurrent_ticks, acked, retried) = run_batch(batch.clone(), OPT_IN_CONCURRENCY);
-        let (serial_peak, serial_ticks, serial_acked, serial_retried) = run_batch(batch, DEFAULT_QUEUE_BATCH_CONCURRENCY);
+        let (serial_peak, serial_ticks, serial_acked, serial_retried) =
+            run_batch(batch, DEFAULT_QUEUE_BATCH_CONCURRENCY);
 
-        assert!((2..=OPT_IN_CONCURRENCY).contains(&peak), "expected peak concurrency in 2..={OPT_IN_CONCURRENCY}, got {peak}");
+        assert!(
+            (2..=OPT_IN_CONCURRENCY).contains(&peak),
+            "expected peak concurrency in 2..={OPT_IN_CONCURRENCY}, got {peak}"
+        );
         assert_eq!(peak, OPT_IN_CONCURRENCY);
         assert_eq!(serial_peak, 1);
         assert_eq!(acked, vec![0, 2, 3, 4, 6, 7, 8, 10, 11]);
@@ -12332,6 +16067,49 @@ mod tests {
             concurrent_ticks < serial_ticks,
             "expected bounded concurrent batch ({concurrent_ticks} ticks) to finish faster than serial ({serial_ticks} ticks)"
         );
+    }
+
+    #[test]
+    fn a_retired_session_is_deleted_while_the_record_is_told() {
+        use std::{
+            cell::Cell,
+            task::{Context, Poll, Waker},
+        };
+        // Whichever of the two is slow, the other finishes in the meantime, and what the record answered (an error
+        // here) is returned only when both are done
+        for slow_delete in [true, false] {
+            let (deleted, told, open) = (Cell::new(false), Cell::new(false), Cell::new(false));
+            let step = |slow: bool, done| {
+                let open = &open;
+                async move {
+                    std::future::poll_fn(|_| {
+                        if slow && !open.get() {
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(())
+                        }
+                    })
+                    .await;
+                    Cell::set(done, true);
+                }
+            };
+            let mut both = std::pin::pin!(delete_and_tell(step(slow_delete, &deleted), async {
+                step(!slow_delete, &told).await;
+                Err::<(), _>("the record did not answer")
+            }));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(
+                both.as_mut().poll(&mut cx).is_pending(),
+                "slow_delete: {slow_delete}"
+            );
+            assert_eq!((deleted.get(), told.get()), (!slow_delete, slow_delete));
+            open.set(true);
+            assert_eq!(
+                both.as_mut().poll(&mut cx),
+                Poll::Ready(Err("the record did not answer"))
+            );
+            assert!(deleted.get() && told.get());
+        }
     }
 
     #[test]
@@ -12379,7 +16157,10 @@ mod tests {
         impl Stream for SlowChunks {
             type Item = Result<Vec<u8>>;
 
-            fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
                 if let Some((pending, _)) = self.chunks.front_mut() {
                     if *pending > 0 {
                         *pending -= 1;
@@ -12438,8 +16219,14 @@ mod tests {
             let html_eof_for_island = html_eof.clone();
 
             let session_fut: Boxed<Result<Option<Session>>> = Box::pin(async move {
-                YieldThen { remaining_pending: 1, value: Some(()) }.await;
-                events_for_session.borrow_mut().push(("session_done", html_eof_for_session.get()));
+                YieldThen {
+                    remaining_pending: 1,
+                    value: Some(()),
+                }
+                .await;
+                events_for_session
+                    .borrow_mut()
+                    .push(("session_done", html_eof_for_session.get()));
                 Ok(None)
             });
 
@@ -12448,12 +16235,21 @@ mod tests {
                 session_fut,
                 |status: &u16| *status,
                 move |_session| {
-                    let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
+                    let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> =
+                        FuturesUnordered::new();
                     let events_a = events_for_island.clone();
                     let eof_a = html_eof_for_island.clone();
                     fragments.push(Box::pin(async move {
-                        YieldThen { remaining_pending: 1, value: Some(()) }.await;
-                        YieldThen { remaining_pending: 1, value: Some(()) }.await;
+                        YieldThen {
+                            remaining_pending: 1,
+                            value: Some(()),
+                        }
+                        .await;
+                        YieldThen {
+                            remaining_pending: 1,
+                            value: Some(()),
+                        }
+                        .await;
                         events_a.borrow_mut().push(("island_ready", eof_a.get()));
                         Ok(b"<hermet-patch for=\"recent\">ok</hermet-patch>\n".to_vec())
                     }));
@@ -12481,7 +16277,8 @@ mod tests {
         };
 
         let (html_ov, patches_ov, tail_ov, events_ov) = build_for_islands();
-        let (chunks_ov, polls_ov) = drive_stream(OverlapStream::new(html_ov, patches_ov).chain(tail_ov));
+        let (chunks_ov, polls_ov) =
+            drive_stream(OverlapStream::new(html_ov, patches_ov).chain(tail_ov));
 
         let (html_ch, patches_ch, tail_ch, events_ch) = build_for_islands();
         let (chunks_ch, polls_ch) = drive_stream(html_ch.chain(patches_ch).chain(tail_ch));
@@ -12498,8 +16295,14 @@ mod tests {
         assert_eq!(chunks_ch, expected);
 
         // With OverlapStream, session and island both finished before HTML EOF; with chain, both waited until after EOF.
-        assert_eq!(*events_ov.borrow(), vec![("session_done", false), ("island_ready", false)]);
-        assert_eq!(*events_ch.borrow(), vec![("session_done", true), ("island_ready", true)]);
+        assert_eq!(
+            *events_ov.borrow(),
+            vec![("session_done", false), ("island_ready", false)]
+        );
+        assert_eq!(
+            *events_ch.borrow(),
+            vec![("session_done", true), ("island_ready", true)]
+        );
         assert!(
             polls_ov < polls_ch,
             "expected OverlapStream ({polls_ov} polls) to take fewer poll rounds than chain ({polls_ch} polls)"
@@ -12509,43 +16312,65 @@ mod tests {
         let build_before_shared_renderer = || {
             let html_eof = Rc::new(Cell::new(false));
             let finished_before_eof = Rc::new(RefCell::new(Vec::<(&'static str, bool)>::new()));
-            let ready: Vec<Result<Vec<u8>>> = vec![Ok(b"<hermet-patch for=\"pre\">0</hermet-patch>\n".to_vec())];
+            let ready: Vec<Result<Vec<u8>>> =
+                vec![Ok(b"<hermet-patch for=\"pre\">0</hermet-patch>\n".to_vec())];
             let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
 
             // Multi-await island that finishes during HTML streaming
             let f1 = finished_before_eof.clone();
             let eof1 = html_eof.clone();
             fragments.push(Box::pin(async move {
-                YieldThen { remaining_pending: 1, value: Some(()) }.await;
-                YieldThen { remaining_pending: 1, value: Some(()) }.await;
+                YieldThen {
+                    remaining_pending: 1,
+                    value: Some(()),
+                }
+                .await;
+                YieldThen {
+                    remaining_pending: 1,
+                    value: Some(()),
+                }
+                .await;
                 f1.borrow_mut().push(("fast", eof1.get()));
                 Ok(b"<hermet-patch for=\"fast\">1</hermet-patch>\n".to_vec())
             }));
             // Island returning empty Ok(Vec::new()) must be filtered out by sends_something
             fragments.push(Box::pin(async move {
-                YieldThen { remaining_pending: 1, value: Some(()) }.await;
+                YieldThen {
+                    remaining_pending: 1,
+                    value: Some(()),
+                }
+                .await;
                 Ok(Vec::new())
             }));
             // Slow island that finishes AFTER HTML EOF (verifies post-EOF forwarding from `second`)
             let f2 = finished_before_eof.clone();
             let eof2 = html_eof.clone();
             fragments.push(Box::pin(async move {
-                YieldThen { remaining_pending: 6, value: Some(()) }.await;
+                YieldThen {
+                    remaining_pending: 6,
+                    value: Some(()),
+                }
+                .await;
                 f2.borrow_mut().push(("slow", eof2.get()));
                 Ok(b"<hermet-patch for=\"slow\">2</hermet-patch>\n".to_vec())
             }));
 
             let html = SlowChunks {
-                chunks: VecDeque::from([(1, Ok(b"<html-a>".to_vec())), (2, Ok(b"<html-b>".to_vec()))]),
+                chunks: VecDeque::from([
+                    (1, Ok(b"<html-a>".to_vec())),
+                    (2, Ok(b"<html-b>".to_vec())),
+                ]),
                 eof: html_eof,
             };
-            let patches = stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f))));
+            let patches = stream::iter(ready)
+                .chain(fragments.filter(|f| std::future::ready(sends_something(f))));
             let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
             (html, patches, tail, finished_before_eof)
         };
 
         let (html_ov, patches_ov, tail_ov, ev_ov) = build_before_shared_renderer();
-        let (chunks_ov, polls_ov) = drive_stream(OverlapStream::new(html_ov, patches_ov).chain(tail_ov));
+        let (chunks_ov, polls_ov) =
+            drive_stream(OverlapStream::new(html_ov, patches_ov).chain(tail_ov));
 
         let (html_ch, patches_ch, tail_ch, _ev_ch) = build_before_shared_renderer();
         let (chunks_ch, polls_ch) = drive_stream(html_ch.chain(patches_ch).chain(tail_ch));
@@ -12613,10 +16438,15 @@ mod tests {
         assert!(!dropped.get());
 
         let err_item = Pin::new(&mut overlapped).poll_next(&mut cx);
-        assert!(matches!(err_item, Poll::Ready(Some(Err(ref e))) if e.to_string().contains("shared_renderer body failed")));
+        assert!(
+            matches!(err_item, Poll::Ready(Some(Err(ref e))) if e.to_string().contains("shared_renderer body failed"))
+        );
 
         drop(overlapped);
-        assert!(dropped.get(), "dropping OverlapStream must drop in-flight second futures");
+        assert!(
+            dropped.get(),
+            "dropping OverlapStream must drop in-flight second futures"
+        );
 
         // 2. Empty `second` (non-200 or PageSessionNeed::None) is untouched before the first ready HTML chunk
         //    and clears on the subsequent poll with zero buffered patches.
@@ -12627,13 +16457,25 @@ mod tests {
         let mut empty_overlap = OverlapStream::new(html, stream::empty::<Result<Vec<u8>>>());
         let first_chunk = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(first_chunk, Poll::Ready(Some(Ok(ref b))) if b == b"<html>"));
-        assert!(empty_overlap.second.is_some(), "second stream must not be polled before an immediately ready first chunk");
-        assert!(empty_overlap.buffered.is_empty(), "empty second stream must buffer zero items");
+        assert!(
+            empty_overlap.second.is_some(),
+            "second stream must not be polled before an immediately ready first chunk"
+        );
+        assert!(
+            empty_overlap.buffered.is_empty(),
+            "empty second stream must buffer zero items"
+        );
 
         let second_chunk = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(second_chunk, Poll::Ready(Some(Ok(ref b))) if b == b"</html>"));
-        assert!(empty_overlap.second.is_none(), "empty second stream must clear once polled");
-        assert!(empty_overlap.buffered.is_empty(), "empty second stream must buffer zero items");
+        assert!(
+            empty_overlap.second.is_none(),
+            "empty second stream must clear once polled"
+        );
+        assert!(
+            empty_overlap.buffered.is_empty(),
+            "empty second stream must buffer zero items"
+        );
         let done = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(done, Poll::Ready(None)));
     }
@@ -12666,7 +16508,10 @@ mod tests {
         impl<S: Stream + Unpin> Stream for CountingStream<S> {
             type Item = S::Item;
 
-            fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
                 self.polls.set(self.polls.get() + 1);
                 let out = Pin::new(&mut self.inner).poll_next(cx);
                 if matches!(out, Poll::Ready(Some(_))) {
@@ -12700,15 +16545,29 @@ mod tests {
 
         // First poll returns the immediately ready HTML chunk without touching the patch stream.
         let first = Pin::new(&mut overlapped).poll_next(&mut cx);
-        assert!(matches!(first, Poll::Ready(Some(Ok(ref b))) if b == b"<!doctype html><html><head></head>"));
-        assert_eq!(patch_polls.get(), 0, "patch stream must not be polled before the first ready HTML chunk");
-        assert_eq!(patch_yielded.get(), 0, "no patches may be consumed before the first ready HTML chunk");
+        assert!(
+            matches!(first, Poll::Ready(Some(Ok(ref b))) if b == b"<!doctype html><html><head></head>")
+        );
+        assert_eq!(
+            patch_polls.get(),
+            0,
+            "patch stream must not be polled before the first ready HTML chunk"
+        );
+        assert_eq!(
+            patch_yielded.get(),
+            0,
+            "no patches may be consumed before the first ready HTML chunk"
+        );
         assert!(overlapped.buffered.is_empty());
 
         // Second poll drives patches while emitting the next HTML chunk.
         let second = Pin::new(&mut overlapped).poll_next(&mut cx);
         assert!(matches!(second, Poll::Ready(Some(Ok(ref b))) if b == b"<body>body"));
-        assert_eq!(patch_yielded.get(), 32, "subsequent polls should drive ready patches while HTML streams");
+        assert_eq!(
+            patch_yielded.get(),
+            32,
+            "subsequent polls should drive ready patches while HTML streams"
+        );
         assert_eq!(overlapped.buffered.len(), 32);
 
         // Remaining polls emit all 32 patches in exact FIFO order and then terminate.
@@ -12720,16 +16579,26 @@ mod tests {
                 "expected patch {i} in FIFO order"
             );
         }
-        assert!(matches!(Pin::new(&mut overlapped).poll_next(&mut cx), Poll::Ready(None)));
+        assert!(matches!(
+            Pin::new(&mut overlapped).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
 
         // 2. Empty `first` stream falls through immediately to `second` without an extra Pending poll.
         let mut empty_first = OverlapStream::new(
             stream::empty::<Result<Vec<u8>>>(),
-            stream::iter(vec![Ok::<Vec<u8>, Error>(b"<hermet-patch for=\"only\">1</hermet-patch>\n".to_vec())]),
+            stream::iter(vec![Ok::<Vec<u8>, Error>(
+                b"<hermet-patch for=\"only\">1</hermet-patch>\n".to_vec(),
+            )]),
         );
         let item = Pin::new(&mut empty_first).poll_next(&mut cx);
-        assert!(matches!(item, Poll::Ready(Some(Ok(ref b))) if b == b"<hermet-patch for=\"only\">1</hermet-patch>\n"));
-        assert!(matches!(Pin::new(&mut empty_first).poll_next(&mut cx), Poll::Ready(None)));
+        assert!(
+            matches!(item, Poll::Ready(Some(Ok(ref b))) if b == b"<hermet-patch for=\"only\">1</hermet-patch>\n")
+        );
+        assert!(matches!(
+            Pin::new(&mut empty_first).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
     }
 
     #[test]
@@ -12746,7 +16615,11 @@ mod tests {
             (e_key.clone(), Some("1".to_string())),
             (r_key.clone(), Some("1700000000000".to_string())),
         ]);
-        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(map, &s_key, &e_key, &r_key).expect("all keys present");
+        let SessionKvValues {
+            text,
+            ended,
+            revoked,
+        } = extract_session_kv_values(map, &s_key, &e_key, &r_key).expect("all keys present");
         assert_eq!(text.as_deref(), Some("{\"user\":\"u1\"}"));
         assert_eq!(ended.as_deref(), Some("1"));
         assert_eq!(revoked.as_deref(), Some("1700000000000"));
@@ -12757,7 +16630,12 @@ mod tests {
             (e_key.clone(), Some(String::new())),
             (r_key.clone(), Some(String::new())),
         ]);
-        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(empty_map, &s_key, &e_key, &r_key).expect("empty strings preserved");
+        let SessionKvValues {
+            text,
+            ended,
+            revoked,
+        } = extract_session_kv_values(empty_map, &s_key, &e_key, &r_key)
+            .expect("empty strings preserved");
         assert_eq!(text.as_deref(), Some(""));
         assert_eq!(ended.as_deref(), Some(""));
         assert_eq!(revoked.as_deref(), Some(""));
@@ -12768,7 +16646,12 @@ mod tests {
             (e_key.clone(), None),
             (r_key.clone(), None),
         ]);
-        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(absent_map, &s_key, &e_key, &r_key).expect("explicit null markers allowed");
+        let SessionKvValues {
+            text,
+            ended,
+            revoked,
+        } = extract_session_kv_values(absent_map, &s_key, &e_key, &r_key)
+            .expect("explicit null markers allowed");
         assert_eq!(text, None);
         assert_eq!(ended, None);
         assert_eq!(revoked, None);
@@ -12787,30 +16670,72 @@ mod tests {
         // Missing session key.
         let missing_session = HashMap::from([(e_key.clone(), None), (r_key.clone(), None)]);
         let err = extract_session_kv_values(missing_session, &s_key, &e_key, &r_key).unwrap_err();
-        assert!(err.contains("session"), "expected error to mention session kind, got: {err}");
-        assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
-        assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+        assert!(
+            err.contains("session"),
+            "expected error to mention session kind, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_id),
+            "error must not leak session id, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_tag),
+            "error must not leak user tag, got: {err}"
+        );
 
         // Missing ended key must error rather than treating logout marker as absent.
-        let missing_ended = HashMap::from([(s_key.clone(), Some("{\"user\":\"u2\"}".to_string())), (r_key.clone(), None)]);
+        let missing_ended = HashMap::from([
+            (s_key.clone(), Some("{\"user\":\"u2\"}".to_string())),
+            (r_key.clone(), None),
+        ]);
         let err = extract_session_kv_values(missing_ended, &s_key, &e_key, &r_key).unwrap_err();
-        assert!(err.contains("ended"), "expected error to mention ended kind, got: {err}");
-        assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
-        assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+        assert!(
+            err.contains("ended"),
+            "expected error to mention ended kind, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_id),
+            "error must not leak session id, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_tag),
+            "error must not leak user tag, got: {err}"
+        );
 
         // Missing revoked key must error rather than treating revocation marker as absent.
-        let missing_revoked = HashMap::from([(s_key.clone(), Some("{\"user\":\"u2\"}".to_string())), (e_key.clone(), None)]);
+        let missing_revoked = HashMap::from([
+            (s_key.clone(), Some("{\"user\":\"u2\"}".to_string())),
+            (e_key.clone(), None),
+        ]);
         let err = extract_session_kv_values(missing_revoked, &s_key, &e_key, &r_key).unwrap_err();
-        assert!(err.contains("revoked"), "expected error to mention revoked kind, got: {err}");
-        assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
-        assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+        assert!(
+            err.contains("revoked"),
+            "expected error to mention revoked kind, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_id),
+            "error must not leak session id, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_tag),
+            "error must not leak user tag, got: {err}"
+        );
 
         // Empty bulk response map.
         let empty = HashMap::new();
         let err = extract_session_kv_values(empty, &s_key, &e_key, &r_key).unwrap_err();
-        assert!(err.contains("session"), "expected error to mention session kind, got: {err}");
-        assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
-        assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+        assert!(
+            err.contains("session"),
+            "expected error to mention session kind, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_id),
+            "error must not leak session id, got: {err}"
+        );
+        assert!(
+            !err.contains(sample_tag),
+            "error must not leak user tag, got: {err}"
+        );
     }
 
     #[test]
@@ -12827,7 +16752,10 @@ mod tests {
             None,
             vec![
                 ("x-check".to_string(), "ok".to_string()),
-                ("cookie".to_string(), "session=abc123; theme=dark".to_string()),
+                (
+                    "cookie".to_string(),
+                    "session=abc123; theme=dark".to_string(),
+                ),
                 ("cf-connecting-ip".to_string(), "203.0.113.10".to_string()),
             ],
             Some("JP".to_string()),
@@ -12857,7 +16785,8 @@ mod tests {
         );
         let moved_only = dropped_on_creator.clone();
         drop(dropped_on_creator);
-        let handle = std::thread::spawn(move || moved_only.header("SEC-FETCH-MODE").map(str::to_string));
+        let handle =
+            std::thread::spawn(move || moved_only.header("SEC-FETCH-MODE").map(str::to_string));
         assert_eq!(handle.join().unwrap().as_deref(), Some("navigate"));
     }
 
@@ -12936,15 +16865,26 @@ mod tests {
         impl EagerIncoming {
             fn header(&self, name: &str) -> Option<&str> {
                 let name = name.to_ascii_lowercase();
-                self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+                self.headers
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.as_str())
             }
         }
 
         let sample_headers: Vec<(String, String)> = (0..17)
-            .map(|i| (format!("x-header-{i:02}"), format!("value-payload-{i:02}-abcdefghij")))
+            .map(|i| {
+                (
+                    format!("x-header-{i:02}"),
+                    format!("value-payload-{i:02}-abcdefghij"),
+                )
+            })
             .chain([
                 ("sec-fetch-mode".to_string(), "navigate".to_string()),
-                ("cookie".to_string(), "session=abc123; locale=en".to_string()),
+                (
+                    "cookie".to_string(),
+                    "session=abc123; locale=en".to_string(),
+                ),
                 ("cf-connecting-ip".to_string(), "203.0.113.42".to_string()),
             ])
             .collect();
@@ -12969,7 +16909,13 @@ mod tests {
             let empty_before = std::hint::black_box(true);
             let empty_after = std::hint::black_box(true);
             if !(empty_before && empty_after) {
-                let _ = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+                let _ = Incoming::from_snapshot(
+                    "GET",
+                    "/products",
+                    None,
+                    sample_headers.clone(),
+                    Some("JP".to_string()),
+                );
             }
         }
         let d_gated_none = t_gated_none.elapsed();
@@ -12993,7 +16939,13 @@ mod tests {
 
         let t_shared_path = std::time::Instant::now();
         for _ in 0..iterations {
-            let inc = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+            let inc = Incoming::from_snapshot(
+                "GET",
+                "/products",
+                None,
+                sample_headers.clone(),
+                Some("JP".to_string()),
+            );
             for _ in 0..HOOKS {
                 let c = inc.clone();
                 std::hint::black_box((c.path(), c.method()));
@@ -13024,7 +16976,13 @@ mod tests {
 
         let t_shared_hdr = std::time::Instant::now();
         for _ in 0..iterations {
-            let inc = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+            let inc = Incoming::from_snapshot(
+                "GET",
+                "/products",
+                None,
+                sample_headers.clone(),
+                Some("JP".to_string()),
+            );
             for _ in 0..HOOKS {
                 let c = inc.clone();
                 std::hint::black_box((c.header("sec-fetch-mode"), c.ip(), c.cookie("session")));
@@ -13042,7 +17000,13 @@ mod tests {
 
     #[test]
     fn shared_renderer_message_emits_viewport_and_main_landmark_for_gate_streaming() {
-        for message in ["Forbidden", "Not found", "Method Not Allowed", "Payload Too Large", "Something went wrong"] {
+        for message in [
+            "Forbidden",
+            "Not found",
+            "Method Not Allowed",
+            "Payload Too Large",
+            "Something went wrong",
+        ] {
             let html = shared_renderer_message(message);
             assert_eq!(
                 html,
@@ -13050,14 +17014,19 @@ mod tests {
                     "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{message}</title></head><body><main><h1>{message}</h1></main>\n"
                 )
             );
-            assert!(!html.contains("maximum-scale=1") && !html.contains("user-scalable=no"), "{html}");
+            assert!(
+                !html.contains("maximum-scale=1") && !html.contains("user-scalable=no"),
+                "{html}"
+            );
             // Gate appends prerender::TAIL (`</body></html>\n`) after streaming the response.
-            assert!(!html.contains("</body>") && !html.contains("</html>"), "{html}");
+            assert!(
+                !html.contains("</body>") && !html.contains("</html>"),
+                "{html}"
+            );
             let full = format!("{html}{}", crate::prerender::TAIL);
             assert!(full.ends_with("</main>\n</body></html>\n"), "{full}");
         }
     }
-
 
     #[test]
     fn plan_exact_passes_many_batches_keys_with_single_trailing_sweep() {
@@ -13067,8 +17036,14 @@ mod tests {
 
         // Empty keys short-circuit immediately without touching D1.
         let exact = crate::Limit::exact(db, crate::LOGIN_WRONG_PER_HOUR, crate::Per::Hour);
-        assert_eq!(plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[], true), ExactLimitPlan::Immediate(Vec::new()));
-        assert_eq!(plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[], false), ExactLimitPlan::Immediate(Vec::new()));
+        assert_eq!(
+            plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[], true),
+            ExactLimitPlan::Immediate(Vec::new())
+        );
+        assert_eq!(
+            plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[], false),
+            ExactLimitPlan::Immediate(Vec::new())
+        );
 
         // Zero limit short-circuits immediately with seconds_left per key.
         let zero = crate::Limit::exact(db, 0, crate::Per::Hour);
@@ -13078,7 +17053,8 @@ mod tests {
         );
 
         // Single key with include_sweep=true: 1 Take + 1 Sweep.
-        let single_plan = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &["only-key"], true);
+        let single_plan =
+            plan_exact_passes_many(now, exact, crate::limit::Source::Login, &["only-key"], true);
         assert_eq!(
             single_plan,
             ExactLimitPlan::Batch {
@@ -13090,13 +17066,22 @@ mod tests {
                         key_hash: crate::limit::Source::Login.hash("only-key"),
                         limit: crate::LOGIN_WRONG_PER_HOUR,
                     },
-                    ExactLimitStatement::Sweep { period: window.period, oldest_kept: window.oldest_kept() },
+                    ExactLimitStatement::Sweep {
+                        period: window.period,
+                        oldest_kept: window.oldest_kept()
+                    },
                 ],
             }
         );
 
         // Single key with include_sweep=false: 1 Take and no Sweep.
-        let single_no_sweep = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &["only-key"], false);
+        let single_no_sweep = plan_exact_passes_many(
+            now,
+            exact,
+            crate::limit::Source::Login,
+            &["only-key"],
+            false,
+        );
         assert_eq!(
             single_no_sweep,
             ExactLimitPlan::Batch {
@@ -13130,8 +17115,18 @@ mod tests {
         // when sweeping, or 2 Takes (2 statements) when already swept in this window.
         let addr_key = "hermet login wrong code for ada@example.com";
         let client_key = "hermet login wrong code from 203.0.113.10";
-        let batched_plan = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[addr_key, client_key], true);
-        let ExactLimitPlan::Batch { seconds_left, statements } = batched_plan else {
+        let batched_plan = plan_exact_passes_many(
+            now,
+            exact,
+            crate::limit::Source::Login,
+            &[addr_key, client_key],
+            true,
+        );
+        let ExactLimitPlan::Batch {
+            seconds_left,
+            statements,
+        } = batched_plan
+        else {
             panic!("expected batched D1 plan");
         };
         assert_eq!(seconds_left, window.seconds_left);
@@ -13150,15 +17145,30 @@ mod tests {
                     key_hash: crate::limit::Source::Login.hash(client_key),
                     limit: crate::LOGIN_WRONG_PER_HOUR,
                 },
-                ExactLimitStatement::Sweep { period: window.period, oldest_kept: window.oldest_kept() },
+                ExactLimitStatement::Sweep {
+                    period: window.period,
+                    oldest_kept: window.oldest_kept()
+                },
             ]
         );
-        let batched_no_sweep = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[addr_key, client_key], false);
-        let ExactLimitPlan::Batch { statements: no_sweep_stmts, .. } = batched_no_sweep else {
+        let batched_no_sweep = plan_exact_passes_many(
+            now,
+            exact,
+            crate::limit::Source::Login,
+            &[addr_key, client_key],
+            false,
+        );
+        let ExactLimitPlan::Batch {
+            statements: no_sweep_stmts,
+            ..
+        } = batched_no_sweep
+        else {
             panic!("expected batched D1 plan");
         };
         assert_eq!(no_sweep_stmts.len(), 2);
-        assert!(no_sweep_stmts.iter().all(|s| matches!(s, ExactLimitStatement::Take { .. })));
+        assert!(no_sweep_stmts
+            .iter()
+            .all(|s| matches!(s, ExactLimitStatement::Take { .. })));
     }
 
     #[test]
@@ -13178,12 +17188,20 @@ mod tests {
 
         // First call for (db, period, oldest_kept) emits Take + Sweep.
         assert!(tracker.needs_sweep(db.name(), window.period, oldest));
-        let first_plan = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &["k1"], tracker.needs_sweep(db.name(), window.period, oldest));
+        let first_plan = plan_exact_passes_many(
+            now,
+            exact,
+            crate::limit::Source::Login,
+            &["k1"],
+            tracker.needs_sweep(db.name(), window.period, oldest),
+        );
         let ExactLimitPlan::Batch { statements, .. } = first_plan else {
             panic!("expected batch");
         };
         assert_eq!(statements.len(), 2);
-        assert!(matches!(statements[1], ExactLimitStatement::Sweep { period, oldest_kept } if period == window.period && oldest_kept == oldest));
+        assert!(
+            matches!(statements[1], ExactLimitStatement::Sweep { period, oldest_kept } if period == window.period && oldest_kept == oldest)
+        );
 
         // A failed D1 batch does not call record_sweep, so the next call retries the sweep.
         assert!(tracker.needs_sweep(db.name(), window.period, oldest));
@@ -13191,7 +17209,13 @@ mod tests {
         // After the batch succeeds, subsequent calls in the same window emit only Take.
         tracker.record_sweep(db.name(), window.period, oldest);
         assert!(!tracker.needs_sweep(db.name(), window.period, oldest));
-        let second_plan = plan_exact_passes_many(now + 10, exact, crate::limit::Source::Login, &["k2"], tracker.needs_sweep(db.name(), window.period, oldest));
+        let second_plan = plan_exact_passes_many(
+            now + 10,
+            exact,
+            crate::limit::Source::Login,
+            &["k2"],
+            tracker.needs_sweep(db.name(), window.period, oldest),
+        );
         let ExactLimitPlan::Batch { statements, .. } = second_plan else {
             panic!("expected batch");
         };
@@ -13240,14 +17264,29 @@ mod tests {
         for i in 0..100u64 {
             let key = format!("k-{i}");
             let include_sweep = tracker.needs_sweep(db.name(), window.period, window.oldest_kept());
-            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[key.as_str()], include_sweep) {
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(
+                now,
+                exact,
+                crate::limit::Source::Login,
+                &[key.as_str()],
+                include_sweep,
+            ) {
                 single_stmts += statements.len();
-                single_sweeps += statements.iter().filter(|s| matches!(s, ExactLimitStatement::Sweep { .. })).count();
+                single_sweeps += statements
+                    .iter()
+                    .filter(|s| matches!(s, ExactLimitStatement::Sweep { .. }))
+                    .count();
                 if include_sweep {
                     tracker.record_sweep(db.name(), window.period, window.oldest_kept());
                 }
             }
-            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &[key.as_str()], true) {
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(
+                now,
+                exact,
+                crate::limit::Source::Login,
+                &[key.as_str()],
+                true,
+            ) {
                 ungated_single_stmts += statements.len();
             }
         }
@@ -13264,15 +17303,27 @@ mod tests {
             let addr = format!("hermet login wrong code for user{i}@example.com");
             let ip = format!("hermet login wrong code from 203.0.113.{i}");
             let keys = [addr.as_str(), ip.as_str()];
-            let include_sweep = login_tracker.needs_sweep(db.name(), window.period, window.oldest_kept());
-            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &keys, include_sweep) {
+            let include_sweep =
+                login_tracker.needs_sweep(db.name(), window.period, window.oldest_kept());
+            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(
+                now,
+                exact,
+                crate::limit::Source::Login,
+                &keys,
+                include_sweep,
+            ) {
                 login_stmts += statements.len();
-                login_sweeps += statements.iter().filter(|s| matches!(s, ExactLimitStatement::Sweep { .. })).count();
+                login_sweeps += statements
+                    .iter()
+                    .filter(|s| matches!(s, ExactLimitStatement::Sweep { .. }))
+                    .count();
                 if include_sweep {
                     login_tracker.record_sweep(db.name(), window.period, window.oldest_kept());
                 }
             }
-            if let ExactLimitPlan::Batch { statements, .. } = plan_exact_passes_many(now, exact, crate::limit::Source::Login, &keys, true) {
+            if let ExactLimitPlan::Batch { statements, .. } =
+                plan_exact_passes_many(now, exact, crate::limit::Source::Login, &keys, true)
+            {
                 ungated_login_stmts += statements.len();
             }
         }
@@ -13306,7 +17357,10 @@ mod tests {
             }
         }
 
-        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+        fn drive_ticks<F: Future>(
+            fut: F,
+            pending_wakers: &Rc<RefCell<Vec<Waker>>>,
+        ) -> (F::Output, usize) {
             let mut fut = Box::pin(fut);
             let mut cx = Context::from_waker(Waker::noop());
             let mut ticks = 0usize;
@@ -13315,7 +17369,10 @@ mod tests {
                     Poll::Ready(out) => return (out, ticks),
                     Poll::Pending => {
                         let wakers: Vec<Waker> = pending_wakers.borrow_mut().drain(..).collect();
-                        assert!(!wakers.is_empty(), "future returned Pending without registering a waker");
+                        assert!(
+                            !wakers.is_empty(),
+                            "future returned Pending without registering a waker"
+                        );
                         ticks += 1;
                         for w in wakers {
                             w.wake();
@@ -13358,7 +17415,11 @@ mod tests {
                         if cur > peak.get() {
                             peak.set(cur);
                         }
-                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        SimIo {
+                            remaining_ticks: ticks,
+                            pending_wakers,
+                        }
+                        .await;
                         in_flight.set(in_flight.get() - 1);
                         swept.borrow_mut().push(db.name());
                     }
@@ -13369,7 +17430,11 @@ mod tests {
                     if cur > pk_purge.get() {
                         pk_purge.set(cur);
                     }
-                    SimIo { remaining_ticks: 4, pending_wakers: pw_purge }.await;
+                    SimIo {
+                        remaining_ticks: 4,
+                        pending_wakers: pw_purge,
+                    }
+                    .await;
                     if_purge.set(if_purge.get() - 1);
                     Ok::<String, &'static str>("queue: 2 done".to_string())
                 }),
@@ -13397,12 +17462,20 @@ mod tests {
                     let completed_sweeps = completed_sweeps.clone();
                     let ticks = if db.name() == "LOGIN_A" { 3 } else { 4 };
                     async move {
-                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        SimIo {
+                            remaining_ticks: ticks,
+                            pending_wakers,
+                        }
+                        .await;
                         completed_sweeps.borrow_mut().push(db.name());
                     }
                 },
                 Some(move || async move {
-                    SimIo { remaining_ticks: 1, pending_wakers: pw_purge }.await;
+                    SimIo {
+                        remaining_ticks: 1,
+                        pending_wakers: pw_purge,
+                    }
+                    .await;
                     Err::<String, &'static str>("shared_renderer unavailable")
                 }),
             )
@@ -13415,11 +17488,13 @@ mod tests {
         // Empty login_dbs and absent purge_queue both work cleanly.
         let pending_wakers = Rc::new(RefCell::new(Vec::new()));
         let (none_res, none_ticks) = drive_ticks(
-            run_scheduled_maintenance::<_, _, fn() -> std::future::Ready<std::result::Result<String, &'static str>>, _, &'static str>(
-                &[],
-                |_| async {},
-                None,
-            ),
+            run_scheduled_maintenance::<
+                _,
+                _,
+                fn() -> std::future::Ready<std::result::Result<String, &'static str>>,
+                _,
+                &'static str,
+            >(&[], |_| async {}, None),
             &pending_wakers,
         );
         assert_eq!(none_res, Ok(None));
@@ -13442,12 +17517,30 @@ mod tests {
                 .with_locale::<Lang>()
                 .secret("LOGIN_KEY")
                 .from_var("LOGIN_FROM")
-                .ask(Page::at("/login", article).until_deploy(), |ctx, typed, next| ctx.invalid_page(&Article { said: format!("{} {typed} {}", ctx.locale().tag(), next.map_or("-", |n| n.as_str())) }))
-                .code(Page::at("/login/code", campaign).until_deploy(), |ctx, why| {
-                    assert!(matches!(why, crate::CodeRefused::Gone));
-                    ctx.invalid_page_in_layout(LangField, |main| WithPart { part: main.into_markup().0 })
+                .ask(
+                    Page::at("/login", article).until_deploy(),
+                    |ctx, typed, next| {
+                        ctx.invalid_page(&Article {
+                            said: format!(
+                                "{} {typed} {}",
+                                ctx.locale().tag(),
+                                next.map_or("-", |n| n.as_str())
+                            ),
+                        })
+                    },
+                )
+                .code(
+                    Page::at("/login/code", campaign).until_deploy(),
+                    |ctx, why| {
+                        assert!(matches!(why, crate::CodeRefused::Gone));
+                        ctx.invalid_page_in_layout(LangField, |main| WithPart {
+                            part: main.into_markup().0,
+                        })
+                    },
+                )
+                .message(|ctx, code| {
+                    crate::LoginMessage::new(ctx.locale().tag(), code.digits().to_string())
                 })
-                .message(|ctx, code| crate::LoginMessage::new(ctx.locale().tag(), code.digits().to_string()))
                 .member(no_member)
                 .then("/account")
         }
@@ -13455,18 +17548,34 @@ mod tests {
             EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
                 .secret("LOGIN_KEY")
                 .from_var("LOGIN_FROM")
-                .ask(Page::at("/login", campaign).until_deploy(), |_typed, _next| InvalidPage::of(&Fixed))
-                .code(Page::at("/login/code", campaign).until_deploy(), |_why| InvalidPage::of(&Fixed))
+                .ask(
+                    Page::at("/login", campaign).until_deploy(),
+                    |_typed, _next| InvalidPage::of(&Fixed),
+                )
+                .code(Page::at("/login/code", campaign).until_deploy(), |_why| {
+                    InvalidPage::of(&Fixed)
+                })
                 .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
                 .member(no_member)
                 .then("/account")
         }
         /// The code page and the page of `then` of a flow in each of the site's languages, and the default language's index
         fn targets(app: &App, flow: usize) -> (Vec<String>, Vec<String>, usize) {
-            let urls = app.core.login_urls[flow].0.get().expect("made when the manifest is complete");
+            let urls = app.core.login_urls[flow]
+                .0
+                .get()
+                .expect("made when the manifest is complete");
             let count = (app.core.locales.expect("languages").count)();
-            let each = |at: &dyn Fn(Option<usize>) -> crate::LocalUrl| (0..count).map(|index| at(Some(index)).as_str().to_string()).collect();
-            (each(&|index| urls.code_at(index)), each(&|index| urls.then_at(index)), urls.default)
+            let each = |at: &dyn Fn(Option<usize>) -> crate::LocalUrl| {
+                (0..count)
+                    .map(|index| at(Some(index)).as_str().to_string())
+                    .collect()
+            };
+            (
+                each(&|index| urls.code_at(index)),
+                each(&|index| urls.then_at(index)),
+                urls.default,
+            )
         }
         fn texts(list: &[&str]) -> Vec<String> {
             list.iter().map(|text| text.to_string()).collect()
@@ -13476,46 +17585,170 @@ mod tests {
         fn a_login_flow_shows_its_pages_and_writes_its_email_in_the_forms_language() {
             let flow = login_in_languages();
             let (_, ask) = flow.ask.as_ref().expect("given");
-            let page = ask(crate::context::Login { locale: Lang::Ja }, "aki", crate::LocalUrl::new("/ja/account").as_ref());
-            assert_eq!(page.html, "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja aki /ja/account</body></html>");
+            let page = ask(
+                crate::context::Login { locale: Lang::Ja },
+                "aki",
+                crate::LocalUrl::new("/ja/account").as_ref(),
+            );
+            assert_eq!(
+                page.html,
+                "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja aki /ja/account</body></html>"
+            );
             let (_, code) = flow.code.as_ref().expect("given");
-            let page = code(crate::context::Login { locale: Lang::Ar }, crate::CodeRefused::Gone);
-            assert_eq!(page.html, format!("<html lang=\"ar\"><head></head><body>{}</body></html>", field_of("ar")));
-            let message = (flow.message.as_ref().expect("given"))(crate::context::Login { locale: Lang::Ja }, &crate::LoginCode::new("123456".into(), 10));
-            assert_eq!((message.subject.as_str(), message.text.as_str()), ("ja", "123456"));
-            assert_eq!((<Lang as LoginLocale>::login_index(Lang::En), <Lang as LoginLocale>::login_index(Lang::Ar), <NoLocale as LoginLocale>::login_index(())), (Some(0), Some(2), None));
+            let page = code(
+                crate::context::Login { locale: Lang::Ar },
+                crate::CodeRefused::Gone,
+            );
+            assert_eq!(
+                page.html,
+                format!(
+                    "<html lang=\"ar\"><head></head><body>{}</body></html>",
+                    field_of("ar")
+                )
+            );
+            let message = (flow.message.as_ref().expect("given"))(
+                crate::context::Login { locale: Lang::Ja },
+                &crate::LoginCode::new("123456".into(), 10),
+            );
+            assert_eq!(
+                (message.subject.as_str(), message.text.as_str()),
+                ("ja", "123456")
+            );
+            assert_eq!(
+                (
+                    <Lang as LoginLocale>::login_index(Lang::En),
+                    <Lang as LoginLocale>::login_index(Lang::Ar),
+                    <NoLocale as LoginLocale>::login_index(())
+                ),
+                (Some(0), Some(2), None)
+            );
             assert!(crate::locale::rendering_is_empty());
         }
 
         #[test]
         fn a_login_flow_sends_the_browser_to_its_pages_in_the_forms_language() {
             // In the site's languages: the code page and the page of `then` in each language, in the order of Lang::ALL
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().guest_redirect("/login").email_login(login_in_languages()).page(Page::at("/account", article).until_deploy()));
-            assert_eq!(targets(&app, 0), (texts(&["/login/code", "/ja/login/code", "/ar/login/code"]), texts(&["/account", "/ja/account", "/ar/account"]), 0));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .guest_redirect("/login")
+                    .email_login(login_in_languages())
+                    .page(Page::at("/account", article).until_deploy()),
+            );
+            assert_eq!(
+                targets(&app, 0),
+                (
+                    texts(&["/login/code", "/ja/login/code", "/ar/login/code"]),
+                    texts(&["/account", "/ja/account", "/ar/account"]),
+                    0
+                )
+            );
             // The form's language (its index), and none: the default language's
             let urls = app.core.login_urls[0].0.get().expect("made");
-            let at = |index| (urls.code_at(index).as_str().to_string(), urls.then_at(index).as_str().to_string());
-            assert_eq!([at(Some(1)), at(Some(2)), at(None)].map(|(code, then)| format!("{code} {then}")), ["/ja/login/code /ja/account", "/ar/login/code /ar/account", "/login/code /account"]);
+            let at = |index| {
+                (
+                    urls.code_at(index).as_str().to_string(),
+                    urls.then_at(index).as_str().to_string(),
+                )
+            };
+            assert_eq!(
+                [at(Some(1)), at(Some(2)), at(None)].map(|(code, then)| format!("{code} {then}")),
+                [
+                    "/ja/login/code /ja/account",
+                    "/ar/login/code /ar/account",
+                    "/login/code /account"
+                ]
+            );
             // Without with_locale: the default language's pages, the same in each (a site with a prefix on every language too)
-            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language()).page(Page::at("/account", campaign).until_deploy()));
-            assert_eq!(targets(&app, 0), (texts(&["/en/login/code", "/ja/login/code"]), texts(&["/en/account", "/ja/account"]), 0));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .email_login(login_without_language())
+                    .page(Page::at("/account", campaign).until_deploy()),
+            );
+            assert_eq!(
+                targets(&app, 0),
+                (
+                    texts(&["/en/login/code", "/ja/login/code"]),
+                    texts(&["/en/account", "/ja/account"]),
+                    0
+                )
+            );
             let urls = app.core.login_urls[0].0.get().expect("made");
-            assert_eq!((urls.code_at(None).as_str().to_string(), urls.then_at(None).as_str().to_string()), ("/en/login/code".to_string(), "/en/account".to_string()));
+            assert_eq!(
+                (
+                    urls.code_at(None).as_str().to_string(),
+                    urls.then_at(None).as_str().to_string()
+                ),
+                ("/en/login/code".to_string(), "/en/account".to_string())
+            );
             // A page of `then` marked .unlocalized() on a site with a prefix on every language: at its path, with no prefix
-            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/status")).page(Page::at("/status", status).until_deploy().unlocalized()));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .email_login(login_without_language().then("/status"))
+                    .page(Page::at("/status", status).until_deploy().unlocalized()),
+            );
             assert_eq!(targets(&app, 0).1, texts(&["/status", "/status"]));
             // A page of `then` added before the flow, marked .unlocalized(), or in some languages, and a path that is no page
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/status", fixed).until_deploy().unlocalized()).email_login(login_in_languages().then("/status")));
-            assert_eq!(targets(&app, 0).1, texts(&["/status", "/status", "/status"]));
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/campaign")).page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja])));
-            assert_eq!(targets(&app, 0).1, texts(&["/ja/campaign", "/ja/campaign", "/ja/campaign"]));
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/nowhere")));
-            assert_eq!(targets(&app, 0).1, texts(&["/nowhere", "/nowhere", "/nowhere"]));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/status", fixed).until_deploy().unlocalized())
+                    .email_login(login_in_languages().then("/status")),
+            );
+            assert_eq!(
+                targets(&app, 0).1,
+                texts(&["/status", "/status", "/status"])
+            );
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_in_languages().then("/campaign"))
+                    .page(
+                        Page::at("/campaign", campaign)
+                            .until_deploy()
+                            .only_in([Lang::Ja]),
+                    ),
+            );
+            assert_eq!(
+                targets(&app, 0).1,
+                texts(&["/ja/campaign", "/ja/campaign", "/ja/campaign"])
+            );
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_in_languages().then("/nowhere")),
+            );
+            assert_eq!(
+                targets(&app, 0).1,
+                texts(&["/nowhere", "/nowhere", "/nowhere"])
+            );
             // `then` with a query and a fragment: the page is found by its path, and they are kept (#416)
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/account?tab=settings#top")).page(Page::at("/account", article).until_deploy()));
-            assert_eq!(targets(&app, 0).1, texts(&["/account?tab=settings#top", "/ja/account?tab=settings#top", "/ar/account?tab=settings#top"]));
-            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then("/account?tab=settings")).page(Page::at("/account", campaign).until_deploy()));
-            assert_eq!(targets(&app, 0).1, texts(&["/en/account?tab=settings", "/ja/account?tab=settings"]));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_in_languages().then("/account?tab=settings#top"))
+                    .page(Page::at("/account", article).until_deploy()),
+            );
+            assert_eq!(
+                targets(&app, 0).1,
+                texts(&[
+                    "/account?tab=settings#top",
+                    "/ja/account?tab=settings#top",
+                    "/ar/account?tab=settings#top"
+                ])
+            );
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .email_login(login_without_language().then("/account?tab=settings"))
+                    .page(Page::at("/account", campaign).until_deploy()),
+            );
+            assert_eq!(
+                targets(&app, 0).1,
+                texts(&["/en/account?tab=settings", "/ja/account?tab=settings"])
+            );
         }
 
         /// The login code for languages is set by `App::guest_redirect` and `App::email_login`: a site with languages that
@@ -13523,125 +17756,355 @@ mod tests {
         /// `with_locale`, work as before
         #[test]
         fn only_a_site_with_a_login_page_or_flow_has_the_login_code_for_languages() {
-            let guest = |app: &App, path: &str| app.guest_location(path, path).map(|to| to.map_err(|_| "loop"));
+            let guest = |app: &App, path: &str| {
+                app.guest_location(path, path)
+                    .map(|to| to.map_err(|_| "loop"))
+            };
             let login_page = || app().page(Page::at("/login", article).until_deploy());
             // Neither: nothing to prepare, and a guest gets 401
             let neither = __erase_app(app());
-            assert!(neither.core.prepare_login.is_none() && neither.core.make_login.is_none() && neither.core.login_hooks.is_none());
+            assert!(
+                neither.core.prepare_login.is_none()
+                    && neither.core.make_login.is_none()
+                    && neither.core.login_hooks.is_none()
+            );
             assert_eq!(guest(&neither, "/ja/articles/1"), None);
             // The login page alone: in the language of the page the guest opened
             let page_only = __erase_app(login_page().guest_redirect("/login"));
-            assert!(page_only.core.prepare_login.is_some() && page_only.core.make_login.is_some() && page_only.core.login_hooks.is_some());
-            assert_eq!(guest(&page_only, "/ja/articles/1"), Some(Ok("/ja/login?next=/ja/articles/1".to_string())));
+            assert!(
+                page_only.core.prepare_login.is_some()
+                    && page_only.core.make_login.is_some()
+                    && page_only.core.login_hooks.is_some()
+            );
+            assert_eq!(
+                guest(&page_only, "/ja/articles/1"),
+                Some(Ok("/ja/login?next=/ja/articles/1".to_string()))
+            );
             // A flow alone: its pages in each language, and no login page
-            let flow_only = __erase_app(app().email_login(login_in_languages().then("/articles/1")));
-            assert!(flow_only.core.prepare_login.is_some() && flow_only.core.make_login.is_none() && flow_only.core.login_hooks.is_some());
-            assert_eq!(targets(&flow_only, 0).1, texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"]));
+            let flow_only =
+                __erase_app(app().email_login(login_in_languages().then("/articles/1")));
+            assert!(
+                flow_only.core.prepare_login.is_some()
+                    && flow_only.core.make_login.is_none()
+                    && flow_only.core.login_hooks.is_some()
+            );
+            assert_eq!(
+                targets(&flow_only, 0).1,
+                texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"])
+            );
             assert_eq!(guest(&flow_only, "/ja/articles/1"), None);
             // Both, in either order, and a flow without with_locale
             let both = [
-                __erase_app(app().guest_redirect("/login").email_login(login_in_languages().then("/articles/1"))),
-                __erase_app(app().email_login(login_in_languages().then("/articles/1")).guest_redirect("/login")),
+                __erase_app(
+                    app()
+                        .guest_redirect("/login")
+                        .email_login(login_in_languages().then("/articles/1")),
+                ),
+                __erase_app(
+                    app()
+                        .email_login(login_in_languages().then("/articles/1"))
+                        .guest_redirect("/login"),
+                ),
             ];
             for app in &both {
-                assert_eq!(targets(app, 0).1, texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"]));
-                assert_eq!(guest(app, "/ar/articles/1"), Some(Ok("/ar/login?next=/ar/articles/1".to_string())));
+                assert_eq!(
+                    targets(app, 0).1,
+                    texts(&["/articles/1", "/ja/articles/1", "/ar/articles/1"])
+                );
+                assert_eq!(
+                    guest(app, "/ar/articles/1"),
+                    Some(Ok("/ar/login?next=/ar/articles/1".to_string()))
+                );
             }
-            let without = __erase_app(app().email_login(login_without_language().then("/articles/1")).guest_redirect("/login"));
-            assert_eq!(without.core.login_urls[0].0.get().expect("made").then_at(None).as_str(), "/articles/1");
-            assert_eq!(guest(&without, "/ja/articles/1"), Some(Ok("/ja/login?next=/ja/articles/1".to_string())));
+            let without = __erase_app(
+                app()
+                    .email_login(login_without_language().then("/articles/1"))
+                    .guest_redirect("/login"),
+            );
+            assert_eq!(
+                without.core.login_urls[0]
+                    .0
+                    .get()
+                    .expect("made")
+                    .then_at(None)
+                    .as_str(),
+                "/articles/1"
+            );
+            assert_eq!(
+                guest(&without, "/ja/articles/1"),
+                Some(Ok("/ja/login?next=/ja/articles/1".to_string()))
+            );
         }
 
         #[test]
         fn a_page_of_then_generated_from_a_list_is_in_a_language_its_url_was_written_in() {
             // A site with a prefix on every language: the record of the languages each URL of the list was written in
             let listed = |then: &'static str| {
-                __erase_app(App::new(&GENERATED).locales::<Prefixed>().email_login(login_without_language().then(then)).page(Page::at("/posts/{slug}", campaign).prerender_each(|| vec!["/en/posts/a".into(), "/en/posts/b".into(), "/ja/posts/b/".into()])))
+                __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Prefixed>()
+                        .email_login(login_without_language().then(then))
+                        .page(Page::at("/posts/{slug}", campaign).prerender_each(|| {
+                            vec![
+                                "/en/posts/a".into(),
+                                "/en/posts/b".into(),
+                                "/ja/posts/b/".into(),
+                            ]
+                        })),
+                )
             };
-            let record = hermet_syntax::langs_record::write(2, &[("/posts/a".to_string(), 0b01), ("/posts/b".to_string(), 0b01), ("/posts/b/".to_string(), 0b10)].into_iter().collect()).unwrap();
+            let record = hermet_syntax::langs_record::write(
+                2,
+                &[
+                    ("/posts/a".to_string(), 0b01),
+                    ("/posts/b".to_string(), 0b01),
+                    ("/posts/b/".to_string(), 0b10),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
             // The manifest is made without the record, which is read when the browser is sent there
             crate::locale::set_record(None);
             let (only_english, both) = (listed("/posts/a?from=login"), listed("/posts/b"));
             crate::locale::set_record(Some(record));
             // In English only: the English page from a Japanese form. In both: the form's language, as the list wrote it
-            assert_eq!(targets(&only_english, 0).1, texts(&["/en/posts/a?from=login", "/en/posts/a?from=login"]));
+            assert_eq!(
+                targets(&only_english, 0).1,
+                texts(&["/en/posts/a?from=login", "/en/posts/a?from=login"])
+            );
             assert_eq!(targets(&both, 0).1, texts(&["/en/posts/b", "/ja/posts/b/"]));
             // In no language, and a record that cannot be read: as written, where the Gate answers as for any visit
-            assert_eq!(targets(&listed("/posts/z"), 0).1, texts(&["/posts/z", "/posts/z"]));
+            assert_eq!(
+                targets(&listed("/posts/z"), 0).1,
+                texts(&["/posts/z", "/posts/z"])
+            );
             crate::locale::set_record(None);
-            assert_eq!(targets(&listed("/posts/a"), 0).1, texts(&["/posts/a", "/posts/a"]));
+            assert_eq!(
+                targets(&listed("/posts/a"), 0).1,
+                texts(&["/posts/a", "/posts/a"])
+            );
             // A site whose default language has no prefix: the record has the URLs of `then`. In Japanese only: the
             // Japanese page, not the default language's URL, a 404
             let unprefixed = |then: &'static str| {
-                __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then(then)).page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/1".into(), "/articles/2".into(), "/ja/articles/2".into()])))
+                __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Lang>()
+                        .email_login(login_in_languages().then(then))
+                        .page(Page::at("/articles/{id}", article).prerender_each(|| {
+                            vec![
+                                "/ja/articles/1".into(),
+                                "/articles/2".into(),
+                                "/ja/articles/2".into(),
+                            ]
+                        })),
+                )
             };
-            let (only_japanese, two, folder) = (unprefixed("/articles/1#top"), unprefixed("/articles/2?from=login"), unprefixed("/articles/1/"));
-            crate::locale::set_record(Some(hermet_syntax::langs_record::write(3, &[("/articles/1".to_string(), 0b010), ("/articles/2".to_string(), 0b011)].into_iter().collect()).unwrap()));
-            assert_eq!(targets(&only_japanese, 0).1, texts(&["/ja/articles/1#top", "/ja/articles/1#top", "/ja/articles/1#top"]));
-            assert_eq!(targets(&two, 0).1, texts(&["/articles/2?from=login", "/ja/articles/2?from=login", "/articles/2?from=login"]));
+            let (only_japanese, two, folder) = (
+                unprefixed("/articles/1#top"),
+                unprefixed("/articles/2?from=login"),
+                unprefixed("/articles/1/"),
+            );
+            crate::locale::set_record(Some(
+                hermet_syntax::langs_record::write(
+                    3,
+                    &[
+                        ("/articles/1".to_string(), 0b010),
+                        ("/articles/2".to_string(), 0b011),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+                .unwrap(),
+            ));
+            assert_eq!(
+                targets(&only_japanese, 0).1,
+                texts(&[
+                    "/ja/articles/1#top",
+                    "/ja/articles/1#top",
+                    "/ja/articles/1#top"
+                ])
+            );
+            assert_eq!(
+                targets(&two, 0).1,
+                texts(&[
+                    "/articles/2?from=login",
+                    "/ja/articles/2?from=login",
+                    "/articles/2?from=login"
+                ])
+            );
             // `then` written as a folder: the same page
-            assert_eq!(targets(&folder, 0).1, texts(&["/ja/articles/1", "/ja/articles/1", "/ja/articles/1"]));
+            assert_eq!(
+                targets(&folder, 0).1,
+                texts(&["/ja/articles/1", "/ja/articles/1", "/ja/articles/1"])
+            );
             // No record: as written
             crate::locale::set_record(None);
-            assert_eq!(targets(&only_japanese, 0).1, texts(&["/articles/1#top", "/articles/1#top", "/articles/1#top"]));
+            assert_eq!(
+                targets(&only_japanese, 0).1,
+                texts(&["/articles/1#top", "/articles/1#top", "/articles/1#top"])
+            );
         }
 
-#[test]
+        #[test]
         fn a_guest_is_sent_to_the_login_page_in_the_language_of_the_page_they_opened() {
-            let app = __erase_app(app().guest_redirect("/login").email_login(login_in_languages()));
-            let to = |path: &str, next: &str| app.guest_location(path, next).map(|to| to.map_err(|_| "loop"));
-            assert_eq!(to("/ja/articles/1", "/ja/articles/1?sort=new"), Some(Ok("/ja/login?next=/ja/articles/1%3Fsort%3Dnew".to_string())));
-            assert_eq!(to("/articles/1", "/articles/1"), Some(Ok("/login?next=/articles/1".to_string())));
-            assert_eq!(to("/ar/articles/1", "/ar/articles/1"), Some(Ok("/ar/login?next=/ar/articles/1".to_string())));
+            let app = __erase_app(
+                app()
+                    .guest_redirect("/login")
+                    .email_login(login_in_languages()),
+            );
+            let to = |path: &str, next: &str| {
+                app.guest_location(path, next)
+                    .map(|to| to.map_err(|_| "loop"))
+            };
+            assert_eq!(
+                to("/ja/articles/1", "/ja/articles/1?sort=new"),
+                Some(Ok("/ja/login?next=/ja/articles/1%3Fsort%3Dnew".to_string()))
+            );
+            assert_eq!(
+                to("/articles/1", "/articles/1"),
+                Some(Ok("/login?next=/articles/1".to_string()))
+            );
+            assert_eq!(
+                to("/ar/articles/1", "/ar/articles/1"),
+                Some(Ok("/ar/login?next=/ar/articles/1".to_string()))
+            );
             // From a page marked .unlocalized(), and from a path that is no page: the default language's
-            assert_eq!(to("/status", "/status"), Some(Ok("/login?next=/status".to_string())));
+            assert_eq!(
+                to("/status", "/status"),
+                Some(Ok("/login?next=/status".to_string()))
+            );
             // The login page itself, in any language, with only_for: no redirect back to it
             assert_eq!(to("/ja/login", "/ja/login"), Some(Err("loop")));
             assert_eq!(to("/login", "/login"), Some(Err("loop")));
             // The link an Island shows: none on the login page itself, in any language
-            assert_eq!(app.login_link("/ja/login", "/ja/login?next=/ja/account"), None);
-            assert_eq!(app.login_link("/ar/articles/1", "/ar/articles/1").map(|u| u.as_str().to_string()).as_deref(), Some("/ar/login?next=/ar/articles/1"));
+            assert_eq!(
+                app.login_link("/ja/login", "/ja/login?next=/ja/account"),
+                None
+            );
+            assert_eq!(
+                app.login_link("/ar/articles/1", "/ar/articles/1")
+                    .map(|u| u.as_str().to_string())
+                    .as_deref(),
+                Some("/ar/login?next=/ar/articles/1")
+            );
             // A form: one path for every language. Its page shown again on the login page in Japanese gets no link to it
             let origin = "https://example.com";
-            assert_eq!(app.form_login_link("/login", "/login", false, Some("https://example.com/ja/login"), origin), None);
-            assert_eq!(app.form_login_link("/cart", "/cart", false, Some("https://example.com/ja/login"), origin), None);
+            assert_eq!(
+                app.form_login_link(
+                    "/login",
+                    "/login",
+                    false,
+                    Some("https://example.com/ja/login"),
+                    origin
+                ),
+                None
+            );
+            assert_eq!(
+                app.form_login_link(
+                    "/cart",
+                    "/cart",
+                    false,
+                    Some("https://example.com/ja/login"),
+                    origin
+                ),
+                None
+            );
             // The login form itself, sent from another page (a form in a sidebar): its page shown again is the login page
-            assert_eq!(app.form_login_link("/login", "/login", false, Some("https://example.com/ja/articles/1"), origin), None);
-            assert_eq!(app.form_login_link("/cart", "/cart", false, Some("https://example.com/ja/articles/1"), origin).map(|u| u.as_str().to_string()).as_deref(), Some("/ja/login?next=/ja/articles/1"));
+            assert_eq!(
+                app.form_login_link(
+                    "/login",
+                    "/login",
+                    false,
+                    Some("https://example.com/ja/articles/1"),
+                    origin
+                ),
+                None
+            );
+            assert_eq!(
+                app.form_login_link(
+                    "/cart",
+                    "/cart",
+                    false,
+                    Some("https://example.com/ja/articles/1"),
+                    origin
+                )
+                .map(|u| u.as_str().to_string())
+                .as_deref(),
+                Some("/ja/login?next=/ja/articles/1")
+            );
             // The login page of a form with only_for: from the path of the page the form was sent from (the body is not read)
-            assert_eq!(app.login_page_for("/ja/articles/1").map(|u| u.as_str().to_string()).as_deref(), Some("/ja/login"));
+            assert_eq!(
+                app.login_page_for("/ja/articles/1")
+                    .map(|u| u.as_str().to_string())
+                    .as_deref(),
+                Some("/ja/login")
+            );
             // A prefix on every language: the default language's has one too
-            let prefixed = __erase_app(App::new(&GENERATED).locales::<Prefixed>().guest_redirect("/login").page(Page::at("/login", campaign).until_deploy()).page(Page::at("/status", status).until_deploy().unlocalized()));
-            let to = |path: &str| prefixed.guest_location(path, path).map(|to| to.map_err(|_| "loop"));
-            assert_eq!(to("/status"), Some(Ok("/en/login?next=/status".to_string())));
-            assert_eq!(to("/ja/status"), Some(Ok("/en/login?next=/ja/status".to_string())), "no page there: the default language's");
+            let prefixed = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .guest_redirect("/login")
+                    .page(Page::at("/login", campaign).until_deploy())
+                    .page(Page::at("/status", status).until_deploy().unlocalized()),
+            );
+            let to = |path: &str| {
+                prefixed
+                    .guest_location(path, path)
+                    .map(|to| to.map_err(|_| "loop"))
+            };
+            assert_eq!(
+                to("/status"),
+                Some(Ok("/en/login?next=/status".to_string()))
+            );
+            assert_eq!(
+                to("/ja/status"),
+                Some(Ok("/en/login?next=/ja/status".to_string())),
+                "no page there: the default language's"
+            );
             assert_eq!(to("/en/login"), Some(Err("loop")));
             // Without a login page: 401
-            assert!(__erase_app(self::app()).guest_location("/ja/articles/1", "/ja/articles/1").is_none());
+            assert!(__erase_app(self::app())
+                .guest_location("/ja/articles/1", "/ja/articles/1")
+                .is_none());
         }
 
         #[test]
-        #[should_panic(expected = "App::guest_redirect: /ja/login starts with the prefix of the language ja. On a site with languages, write the path without a language (/login)")]
+        #[should_panic(
+            expected = "App::guest_redirect: /ja/login starts with the prefix of the language ja. On a site with languages, write the path without a language (/login)"
+        )]
         fn a_login_page_with_a_languages_prefix_stops() {
             let _ = __erase_app(app().guest_redirect("/ja/login"));
         }
 
         #[test]
-        #[should_panic(expected = "EmailLogin::then: /ja/account starts with the prefix of the language ja. On a site with languages, write the path without a language (/account)")]
+        #[should_panic(
+            expected = "EmailLogin::then: /ja/account starts with the prefix of the language ja. On a site with languages, write the path without a language (/account)"
+        )]
         fn a_page_of_then_with_a_languages_prefix_stops() {
-            let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_in_languages().then("/ja/account")));
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_in_languages().then("/ja/account")),
+            );
         }
 
         #[test]
         #[should_panic(expected = "EmailLogin::then: /ja/account starts with the prefix")]
         fn a_page_of_then_with_a_languages_prefix_stops_without_with_locale() {
-            let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().email_login(login_without_language().then("/ja/account")));
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .email_login(login_without_language().then("/ja/account")),
+            );
         }
 
         #[test]
         #[should_panic(expected = "EmailLogin::with_locale comes after message here")]
         fn with_locale_after_message_stops() {
-            let _ = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL")).message(|code| crate::LoginMessage::new("Your code", code.digits().to_string())).with_locale::<Lang>();
+            let _ = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL"))
+                .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
+                .with_locale::<Lang>();
         }
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13670,7 +18133,11 @@ mod tests {
                 }
             }
             fn dir(self) -> Dir {
-                if self == Lang::Ar { Dir::Rtl } else { Dir::Ltr }
+                if self == Lang::Ar {
+                    Dir::Rtl
+                } else {
+                    Dir::Ltr
+                }
             }
         }
 
@@ -13694,10 +18161,14 @@ mod tests {
             }
         }
         async fn article(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
-            Ok(Article { said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()) })
+            Ok(Article {
+                said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()),
+            })
         }
         async fn campaign() -> crate::Result<Article> {
-            Ok(Article { said: "campaign".into() })
+            Ok(Article {
+                said: "campaign".into(),
+            })
         }
 
         /// A document that writes its language as text
@@ -13719,7 +18190,12 @@ mod tests {
             App::new(&GENERATED)
                 .locales()
                 .page(Page::at("/articles/{id}", article).until_deploy())
-                .page(Page::at("/campaign", campaign).cache(Cache::Ttl(60)).keep_across_deploys(1).only_in([Lang::Ja]))
+                .page(
+                    Page::at("/campaign", campaign)
+                        .cache(Cache::Ttl(60))
+                        .keep_across_deploys(1)
+                        .only_in([Lang::Ja]),
+                )
                 .page(Page::at("/status", fixed).until_deploy().unlocalized())
         }
 
@@ -13737,40 +18213,107 @@ mod tests {
         #[test]
         fn each_page_is_at_the_path_of_each_of_its_languages() {
             let app = __erase_app(app());
-            assert!(matches!(resolved(&app, "/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
-            assert!(matches!(resolved(&app, "/ja/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
-            assert!(matches!(resolved(&app, "/ar/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ar" && l.dir == "rtl"));
+            assert!(
+                matches!(resolved(&app, "/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en")
+            );
+            assert!(
+                matches!(resolved(&app, "/ja/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja")
+            );
+            assert!(
+                matches!(resolved(&app, "/ar/articles/1", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ar" && l.dir == "rtl")
+            );
             // A page in Japanese only, kept across deploys: the path of another language is a 404 before the cache is
             // looked up (the Gate routes first), so a page kept from a deploy when it was in English is not served there
-            assert!(matches!(resolved(&app, "/ja/campaign", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
-            assert!(matches!(resolved(&app, "/campaign", None), ResolvedGet::LocaleNotFound));
-            assert!(matches!(resolved(&app, "/ar/campaign", None), ResolvedGet::LocaleNotFound));
+            assert!(
+                matches!(resolved(&app, "/ja/campaign", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja")
+            );
+            assert!(matches!(
+                resolved(&app, "/campaign", None),
+                ResolvedGet::LocaleNotFound
+            ));
+            assert!(matches!(
+                resolved(&app, "/ar/campaign", None),
+                ResolvedGet::LocaleNotFound
+            ));
             // One page, at its path only
-            assert!(matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
-            assert!(matches!(resolved(&app, "/ja/status", None), ResolvedGet::LocaleNotFound));
+            assert!(
+                matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en")
+            );
+            assert!(matches!(
+                resolved(&app, "/ja/status", None),
+                ResolvedGet::LocaleNotFound
+            ));
         }
 
         #[test]
         fn pages_of_different_languages_are_each_rendered_in_their_own() {
             let app = __erase_app(app());
-            let shared = || Shared { env: None, names: Default::default() };
+            let shared = || Shared {
+                env: None,
+                names: Default::default(),
+            };
             // Three requests whose loads are called one after the other, and whose pages are rendered afterwards, in
             // another order: each keeps the language it was called in
-            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
+            let load_in = app
+                .core
+                .load_in
+                .expect("a site with languages calls a load in its language");
             let resolve_page = |path: &str| match resolve_get(&app, path, None).unwrap() {
-                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                    (page, params, locale)
+                }
                 _ => panic!("{path} is a page"),
             };
             let (page_ja, params_ja, locale_ja) = resolve_page("/ja/articles/1");
             let (page_ar, params_ar, locale_ar) = resolve_page("/ar/articles/1");
             let (page_en, params_en, locale_en) = resolve_page("/articles/1");
-            let ja = load_in(locale_ja, "/ja/articles/1", &Default::default(), &page_ja.body.load, shared(), params_ja, None);
-            let ar = load_in(locale_ar, "/ar/articles/1", &Default::default(), &page_ar.body.load, shared(), params_ar, None);
-            let en = load_in(locale_en, "/articles/1", &Default::default(), &page_en.body.load, shared(), params_en, None);
-            assert_eq!((crate::locale::page_locale(), crate::locale::rendering_is_empty()), (None, true), "nothing is left set between requests");
-            assert_eq!(rendered(crate::prerender::finished(ar)), "<html lang=\"ar\" dir=\"rtl\"><head></head><body>ar /ar/articles/1</body></html>");
-            assert_eq!(rendered(crate::prerender::finished(en)), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /articles/1</body></html>");
-            assert_eq!(rendered(crate::prerender::finished(ja)), "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja /ja/articles/1</body></html>");
+            let ja = load_in(
+                locale_ja,
+                "/ja/articles/1",
+                &Default::default(),
+                &page_ja.body.load,
+                shared(),
+                params_ja,
+                None,
+            );
+            let ar = load_in(
+                locale_ar,
+                "/ar/articles/1",
+                &Default::default(),
+                &page_ar.body.load,
+                shared(),
+                params_ar,
+                None,
+            );
+            let en = load_in(
+                locale_en,
+                "/articles/1",
+                &Default::default(),
+                &page_en.body.load,
+                shared(),
+                params_en,
+                None,
+            );
+            assert_eq!(
+                (
+                    crate::locale::page_locale(),
+                    crate::locale::rendering_is_empty()
+                ),
+                (None, true),
+                "nothing is left set between requests"
+            );
+            assert_eq!(
+                rendered(crate::prerender::finished(ar)),
+                "<html lang=\"ar\" dir=\"rtl\"><head></head><body>ar /ar/articles/1</body></html>"
+            );
+            assert_eq!(
+                rendered(crate::prerender::finished(en)),
+                "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /articles/1</body></html>"
+            );
+            assert_eq!(
+                rendered(crate::prerender::finished(ja)),
+                "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja /ja/articles/1</body></html>"
+            );
             assert!(crate::locale::rendering_is_empty());
         }
 
@@ -13799,11 +18342,14 @@ mod tests {
             }
         }
         async fn status(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
-            Ok(Article { said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()) })
+            Ok(Article {
+                said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()),
+            })
         }
 
         fn out_dir(name: &str) -> std::path::PathBuf {
-            let out = std::env::temp_dir().join(format!("hermet-languages-{name}-{}", std::process::id()));
+            let out = std::env::temp_dir()
+                .join(format!("hermet-languages-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir_all(&out).unwrap();
             out
@@ -13818,31 +18364,73 @@ mod tests {
         /// load reads and its template writes. The default language without a prefix needs no record
         #[test]
         fn a_generated_page_is_written_in_the_language_of_each_url() {
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+            static WITH_ORIGIN: crate::Generated = crate::Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: Some("https://example.com"),
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            };
             let out = out_dir("written");
             let record = out.join("record.bin");
             let app = __erase_app(
                 App::new(&WITH_ORIGIN)
                     .locales::<Lang>()
-                    .page(Page::at("/about", campaign).prerender().only_in([Lang::Ja, Lang::Ar]))
+                    .page(
+                        Page::at("/about", campaign)
+                            .prerender()
+                            .only_in([Lang::Ja, Lang::Ar]),
+                    )
                     .page(Page::at("/", campaign).prerender())
-                    .page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/articles/1".into(), "/ja/articles/1".into(), "/ar/articles/2/".into()])),
+                    .page(Page::at("/articles/{id}", article).prerender_each(|| {
+                        vec![
+                            "/articles/1".into(),
+                            "/ja/articles/1".into(),
+                            "/ar/articles/2/".into(),
+                        ]
+                    })),
             );
             assert_eq!(app.write_prerendered_with(&out, Some(&record)), Ok(8));
             assert!(!out.join("about.html").exists(), "not in English");
             assert_eq!(read(&out, "ja/about.html"), "<html lang=\"ja\" dir=\"ltr\"><head><link rel=\"canonical\" href=\"https://example.com/ja/about\"><link rel=\"alternate\" hreflang=\"ja\" href=\"https://example.com/ja/about\"><link rel=\"alternate\" hreflang=\"ar\" href=\"https://example.com/ar/about\"></head><body>campaign</body></html>\n");
             assert!(read(&out, "ar/about.html").starts_with("<html lang=\"ar\" dir=\"rtl\">"));
             // The top page of a language is /ja
-            assert!(read(&out, "index.html").starts_with("<html lang=\"en\"") && read(&out, "ja.html").starts_with("<html lang=\"ja\"") && read(&out, "ar.html").contains("dir=\"rtl\""));
+            assert!(
+                read(&out, "index.html").starts_with("<html lang=\"en\"")
+                    && read(&out, "ja.html").starts_with("<html lang=\"ja\"")
+                    && read(&out, "ar.html").contains("dir=\"rtl\"")
+            );
             // The load reads the URL's language and the URL itself; a URL that ends with / is a folder
             assert!(read(&out, "articles/1.html").contains("<body>en /articles/1</body>"));
             assert!(read(&out, "ja/articles/1.html").contains("<body>ja /ja/articles/1</body>"));
-            assert!(read(&out, "ar/articles/2/index.html").contains("<body>ar /ar/articles/2/</body>"));
-            assert!(!out.join("ja/articles/2.html").exists() && !out.join("articles/2.html").exists(), "only the URLs of the list");
+            assert!(
+                read(&out, "ar/articles/2/index.html").contains("<body>ar /ar/articles/2/</body>")
+            );
+            assert!(
+                !out.join("ja/articles/2.html").exists() && !out.join("articles/2.html").exists(),
+                "only the URLs of the list"
+            );
             // The sitemap lists the URLs that were written, each in its language
             let sitemap = read(&out, "sitemap.xml");
-            for url in ["https://example.com/ja/about", "https://example.com/ar/about", "https://example.com/", "https://example.com/ja", "https://example.com/articles/1", "https://example.com/ja/articles/1", "https://example.com/ar/articles/2/"] {
-                assert!(sitemap.contains(&format!("<loc>{url}</loc>")), "{url}: {sitemap}");
+            for url in [
+                "https://example.com/ja/about",
+                "https://example.com/ar/about",
+                "https://example.com/",
+                "https://example.com/ja",
+                "https://example.com/articles/1",
+                "https://example.com/ja/articles/1",
+                "https://example.com/ar/articles/2/",
+            ] {
+                assert!(
+                    sitemap.contains(&format!("<loc>{url}</loc>")),
+                    "{url}: {sitemap}"
+                );
             }
             assert!(!sitemap.contains("https://example.com/about<"));
             // The default language has no prefix: its URL is the path, and no record is needed
@@ -13856,18 +18444,36 @@ mod tests {
             html.split("<link rel=\"alternate\" hreflang=\"")
                 .skip(1)
                 .map(|link| {
-                    let (language, rest) = link.split_once("\" href=\"https://example.com").unwrap();
-                    (language.to_string(), rest.split_once("\">").unwrap().0.to_string())
+                    let (language, rest) =
+                        link.split_once("\" href=\"https://example.com").unwrap();
+                    (
+                        language.to_string(),
+                        rest.split_once("\">").unwrap().0.to_string(),
+                    )
                 })
                 .collect()
         }
 
         fn named(links: &[(&str, &str)]) -> Vec<(String, String)> {
-            links.iter().map(|(language, path)| (language.to_string(), path.to_string())).collect()
+            links
+                .iter()
+                .map(|(language, path)| (language.to_string(), path.to_string()))
+                .collect()
         }
 
-        static WITH_ORIGIN: crate::Generated =
-            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+        static WITH_ORIGIN: crate::Generated = crate::Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: Some("https://example.com"),
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: None,
+        };
 
         /// A generated page names the languages it is written in (#382), itself among them, and no other: never a guess
         #[test]
@@ -13891,12 +18497,27 @@ mod tests {
                     // Written in another order than the languages are declared in; 2 has no page in the default language,
                     // 3 is in one language only, and 4 is a folder in one language and a file in the other
                     .page(Page::at("/articles/{id}", article).prerender_each(|| {
-                        ["/ar/articles/1", "/ja/articles/1", "/articles/1", "/ar/articles/2", "/ja/articles/2", "/ja/articles/3", "/articles/4/", "/ja/articles/4"].map(String::from).into()
+                        [
+                            "/ar/articles/1",
+                            "/ja/articles/1",
+                            "/articles/1",
+                            "/ar/articles/2",
+                            "/ja/articles/2",
+                            "/ja/articles/3",
+                            "/articles/4/",
+                            "/ja/articles/4",
+                        ]
+                        .map(String::from)
+                        .into()
                     }))
                     // Its languages are at the same path in two pages of the manifest
                     .page(Page::at("/split", article).prerender().only_in([Lang::En]))
                     // Another address than its own, and none
-                    .page(Page::at("/copy", article).prerender().canonical(|_| Url::local("/split")))
+                    .page(
+                        Page::at("/copy", article)
+                            .prerender()
+                            .canonical(|_| Url::local("/split")),
+                    )
                     .page(Page::at("/hidden", article).prerender().canonical(|_| None))
                     .page(Page::at("/one", campaign).prerender().unlocalized())
                     .page(Page::at("/by-hand", by_hand).prerender())
@@ -13904,23 +18525,58 @@ mod tests {
                     .page(Page::at("/live", article).cache(Cache::None)),
             );
             app.write_prerendered_with(&out, None).unwrap();
-            let all = |path: &str, top: &str| named(&[("en", path), ("ja", &format!("/ja{top}")), ("ar", &format!("/ar{top}")), ("x-default", path)]);
+            let all = |path: &str, top: &str| {
+                named(&[
+                    ("en", path),
+                    ("ja", &format!("/ja{top}")),
+                    ("ar", &format!("/ar{top}")),
+                    ("x-default", path),
+                ])
+            };
             // Every page of a set names the same set
             for file in ["index.html", "ja.html", "ar.html"] {
                 assert_eq!(languages_named(&out, file), all("/", ""), "{file}");
             }
-            for file in ["articles/1.html", "ja/articles/1.html", "ar/articles/1.html"] {
-                assert_eq!(languages_named(&out, file), all("/articles/1", "/articles/1"), "{file}");
+            for file in [
+                "articles/1.html",
+                "ja/articles/1.html",
+                "ar/articles/1.html",
+            ] {
+                assert_eq!(
+                    languages_named(&out, file),
+                    all("/articles/1", "/articles/1"),
+                    "{file}"
+                );
             }
             // Not in the default language: no x-default, and no other language stands in for it
             for file in ["ja/articles/2.html", "ar/articles/2.html"] {
-                assert_eq!(languages_named(&out, file), named(&[("ja", "/ja/articles/2"), ("ar", "/ar/articles/2")]), "{file}");
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[("ja", "/ja/articles/2"), ("ar", "/ar/articles/2")]),
+                    "{file}"
+                );
             }
             // The URL each was written at
             for file in ["articles/4/index.html", "ja/articles/4.html"] {
-                assert_eq!(languages_named(&out, file), named(&[("en", "/articles/4/"), ("ja", "/ja/articles/4"), ("x-default", "/articles/4/")]), "{file}");
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[
+                        ("en", "/articles/4/"),
+                        ("ja", "/ja/articles/4"),
+                        ("x-default", "/articles/4/")
+                    ]),
+                    "{file}"
+                );
             }
-            for file in ["ja/articles/3.html", "split.html", "copy.html", "ja/copy.html", "hidden.html", "ja/hidden.html", "one.html"] {
+            for file in [
+                "ja/articles/3.html",
+                "split.html",
+                "copy.html",
+                "ja/copy.html",
+                "hidden.html",
+                "ja/hidden.html",
+                "one.html",
+            ] {
                 assert_eq!(languages_named(&out, file), [], "{file}");
             }
             // The site's own list is left as it is, and nothing is added to it
@@ -13928,22 +18584,47 @@ mod tests {
             // Each page's canonical URL is its own, and every URL named is in the sitemap
             assert!(read(&out, "ja/articles/1.html").contains("<link rel=\"canonical\" href=\"https://example.com/ja/articles/1\"><link rel=\"alternate\""));
             let sitemap = read(&out, "sitemap.xml");
-            for file in ["ja.html", "ja/articles/1.html", "ja/articles/2.html", "ja/articles/4.html"] {
+            for file in [
+                "ja.html",
+                "ja/articles/1.html",
+                "ja/articles/2.html",
+                "ja/articles/4.html",
+            ] {
                 for (_, path) in languages_named(&out, file) {
-                    assert!(sitemap.contains(&format!("<loc>https://example.com{path}</loc>")), "{path}: {sitemap}");
+                    assert!(
+                        sitemap.contains(&format!("<loc>https://example.com{path}</loc>")),
+                        "{path}: {sitemap}"
+                    );
                 }
             }
             let _ = std::fs::remove_dir_all(&out);
         }
 
         #[test]
-        fn a_generated_page_names_no_language_without_a_public_origin_or_when_a_language_has_two_urls() {
+        fn a_generated_page_names_no_language_without_a_public_origin_or_when_a_language_has_two_urls(
+        ) {
             let out = out_dir("alternates-none");
-            let site = |generated| App::new(generated).locales::<Lang>().page(Page::at("/articles/{id}", article).prerender_each(|| ["/articles/1", "/ja/articles/1", "/ja/articles/1/"].map(String::from).into()));
-            __erase_app(site(&GENERATED)).write_prerendered_with(&out.join("no-origin"), None).unwrap();
+            let site = |generated| {
+                App::new(generated).locales::<Lang>().page(
+                    Page::at("/articles/{id}", article).prerender_each(|| {
+                        ["/articles/1", "/ja/articles/1", "/ja/articles/1/"]
+                            .map(String::from)
+                            .into()
+                    }),
+                )
+            };
+            __erase_app(site(&GENERATED))
+                .write_prerendered_with(&out.join("no-origin"), None)
+                .unwrap();
             assert!(!read(&out, "no-origin/articles/1.html").contains("<link"));
-            __erase_app(site(&WITH_ORIGIN)).write_prerendered_with(&out.join("twice"), None).unwrap();
-            for file in ["twice/articles/1.html", "twice/ja/articles/1.html", "twice/ja/articles/1/index.html"] {
+            __erase_app(site(&WITH_ORIGIN))
+                .write_prerendered_with(&out.join("twice"), None)
+                .unwrap();
+            for file in [
+                "twice/articles/1.html",
+                "twice/ja/articles/1.html",
+                "twice/ja/articles/1/index.html",
+            ] {
                 assert_eq!(languages_named(&out, file), [], "{file}");
             }
             let _ = std::fs::remove_dir_all(&out);
@@ -13957,18 +18638,41 @@ mod tests {
             static ASKED: AtomicUsize = AtomicUsize::new(0);
             let out = out_dir("canonical-once");
             // Its own address the first time for each of the two URLs, and none after that
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/about", article).prerender().only_in([Lang::En, Lang::Ja]).canonical(|_| match ASKED.fetch_add(1, Ordering::Relaxed) {
-                0 => Url::local("/about"),
-                1 => Url::local("/ja/about"),
-                _ => None,
-            })));
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN).locales::<Lang>().page(
+                    Page::at("/about", article)
+                        .prerender()
+                        .only_in([Lang::En, Lang::Ja])
+                        .canonical(|_| match ASKED.fetch_add(1, Ordering::Relaxed) {
+                            0 => Url::local("/about"),
+                            1 => Url::local("/ja/about"),
+                            _ => None,
+                        }),
+                ),
+            );
             app.write_prerendered_with(&out, None).unwrap();
             assert_eq!(ASKED.load(Ordering::Relaxed), 2);
             let sitemap = read(&out, "sitemap.xml");
             for (file, path) in [("about.html", "/about"), ("ja/about.html", "/ja/about")] {
-                assert!(read(&out, file).contains(&format!("<link rel=\"canonical\" href=\"https://example.com{path}\">")), "{file}");
-                assert_eq!(languages_named(&out, file), named(&[("en", "/about"), ("ja", "/ja/about"), ("x-default", "/about")]), "{file}");
-                assert!(sitemap.contains(&format!("<loc>https://example.com{path}</loc>")), "{sitemap}");
+                assert!(
+                    read(&out, file).contains(&format!(
+                        "<link rel=\"canonical\" href=\"https://example.com{path}\">"
+                    )),
+                    "{file}"
+                );
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[
+                        ("en", "/about"),
+                        ("ja", "/ja/about"),
+                        ("x-default", "/about")
+                    ]),
+                    "{file}"
+                );
+                assert!(
+                    sitemap.contains(&format!("<loc>https://example.com{path}</loc>")),
+                    "{sitemap}"
+                );
             }
             let _ = std::fs::remove_dir_all(&out);
         }
@@ -13977,10 +18681,23 @@ mod tests {
         #[test]
         fn x_default_is_the_default_languages_page_on_a_site_with_a_prefix_on_every_language() {
             let out = out_dir("alternates-prefixed");
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/about", status).prerender()));
-            app.write_prerendered_with(&out, Some(&out.join("record.bin"))).unwrap();
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/about", status).prerender()),
+            );
+            app.write_prerendered_with(&out, Some(&out.join("record.bin")))
+                .unwrap();
             for file in ["en/about.html", "ja/about.html"] {
-                assert_eq!(languages_named(&out, file), named(&[("en", "/en/about"), ("ja", "/ja/about"), ("x-default", "/en/about")]), "{file}");
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[
+                        ("en", "/en/about"),
+                        ("ja", "/ja/about"),
+                        ("x-default", "/en/about")
+                    ]),
+                    "{file}"
+                );
             }
             let _ = std::fs::remove_dir_all(&out);
         }
@@ -13988,22 +18705,51 @@ mod tests {
         /// The page at `path`, rendered as the Shared Renderer does, its languages written into it: the `hreflang` links,
         /// as `(hreflang, path on the public origin)`, and why none was written, for languages that cannot be right
         fn rendered_at(app: &App, path: &str) -> (Vec<(String, String)>, Option<String>) {
-            let ResolvedGet::Matched(GetRoute::Page(page), params, Some(locale)) = resolve_get(app, path, None).unwrap() else { panic!("{path} is a page") };
+            let ResolvedGet::Matched(GetRoute::Page(page), params, Some(locale)) =
+                resolve_get(app, path, None).unwrap()
+            else {
+                panic!("{path} is a page")
+            };
             let origin = app.core.generated.public_origin;
             let canonical = page.canonical_url(origin, path, &params);
-            let at = RenderedPage { hooks: app.core.locales.unwrap(), page, locale, path, origin, canonical: canonical.as_deref() };
+            let at = RenderedPage {
+                hooks: app.core.locales.unwrap(),
+                page,
+                locale,
+                path,
+                origin,
+                canonical: canonical.as_deref(),
+            };
             let said = std::sync::Arc::<crate::locale::Available>::default();
-            let load = app.core.load_in.unwrap()(Some(locale), path, &said, &page.body.load, Shared { env: None, names: Default::default() }, params, None);
+            let load = app.core.load_in.unwrap()(
+                Some(locale),
+                path,
+                &said,
+                &page.body.load,
+                Shared {
+                    env: None,
+                    names: Default::default(),
+                },
+                params,
+                None,
+            );
             let html = match crate::prerender::finished(load).unwrap().unwrap() {
                 Some(html) => html.0.into_html(),
                 None => return (Vec::new(), None),
             };
             let why = said.said().and_then(|said| available_urls(at, &said).err());
             let html = said.write(at, html).unwrap();
-            let links = html.split("<link rel=\"alternate\" hreflang=\"").skip(1).map(|link| {
-                let (language, rest) = link.split_once("\" href=\"https://example.com").unwrap();
-                (language.to_string(), rest.split_once('"').unwrap().0.to_string())
-            });
+            let links = html
+                .split("<link rel=\"alternate\" hreflang=\"")
+                .skip(1)
+                .map(|link| {
+                    let (language, rest) =
+                        link.split_once("\" href=\"https://example.com").unwrap();
+                    (
+                        language.to_string(),
+                        rest.split_once('"').unwrap().0.to_string(),
+                    )
+                });
             (links.collect(), why)
         }
 
@@ -14029,11 +18775,15 @@ mod tests {
                     }
                     _ => ctx.set_available_languages(&languages),
                 }
-                Ok(Some(Article { said: String::new() }))
+                Ok(Some(Article {
+                    said: String::new(),
+                }))
             }
             async fn every(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
                 ctx.set_available_languages(Lang::ALL);
-                Ok(Article { said: String::new() })
+                Ok(Article {
+                    said: String::new(),
+                })
             }
             struct ByHand;
             impl crate::Islands for ByHand {}
@@ -14053,10 +18803,26 @@ mod tests {
                         .locales::<Lang>()
                         .page(Page::at("/", every).until_deploy())
                         .page(Page::at("/articles/{id}", said).cache(Cache::Ttl(60)))
-                        .page(Page::at("/some/{id}", said).cache(Cache::Ttl(60)).only_in([Lang::En, Lang::Ja]))
-                        .page(Page::at("/copy", every).until_deploy().canonical(|_| Url::local("/")))
-                        .page(Page::at("/self", every).until_deploy().canonical(|_| Url::local("/self")))
-                        .page(Page::at("/hidden", every).until_deploy().canonical(|_| None))
+                        .page(
+                            Page::at("/some/{id}", said)
+                                .cache(Cache::Ttl(60))
+                                .only_in([Lang::En, Lang::Ja]),
+                        )
+                        .page(
+                            Page::at("/copy", every)
+                                .until_deploy()
+                                .canonical(|_| Url::local("/")),
+                        )
+                        .page(
+                            Page::at("/self", every)
+                                .until_deploy()
+                                .canonical(|_| Url::local("/self")),
+                        )
+                        .page(
+                            Page::at("/hidden", every)
+                                .until_deploy()
+                                .canonical(|_| None),
+                        )
                         .page(Page::at("/one", every).until_deploy().unlocalized())
                         .page(Page::at("/by-hand", by_hand).cache(Cache::None)),
                 )
@@ -14068,16 +18834,54 @@ mod tests {
             };
             // Every page of a set names the same set, also the top page, whose path in a language has no / at the end
             for path in ["/", "/ja", "/ar"] {
-                assert_eq!(links(path), named(&[("en", "/"), ("ja", "/ja"), ("ar", "/ar"), ("x-default", "/")]), "{path}");
+                assert_eq!(
+                    links(path),
+                    named(&[
+                        ("en", "/"),
+                        ("ja", "/ja"),
+                        ("ar", "/ar"),
+                        ("x-default", "/")
+                    ]),
+                    "{path}"
+                );
             }
             for path in ["/articles/en-ja", "/ja/articles/en-ja"] {
-                assert_eq!(links(path), named(&[("en", "/articles/en-ja"), ("ja", "/ja/articles/en-ja"), ("x-default", "/articles/en-ja")]), "{path}");
+                assert_eq!(
+                    links(path),
+                    named(&[
+                        ("en", "/articles/en-ja"),
+                        ("ja", "/ja/articles/en-ja"),
+                        ("x-default", "/articles/en-ja")
+                    ]),
+                    "{path}"
+                );
             }
             // In the order of the enum, whatever the order given; no x-default without the default language
-            assert_eq!(links("/ja/articles/ar-ja"), named(&[("ja", "/ja/articles/ar-ja"), ("ar", "/ar/articles/ar-ja")]));
-            assert_eq!(links("/articles/again"), named(&[("en", "/articles/again"), ("ja", "/ja/articles/again"), ("x-default", "/articles/again")]));
+            assert_eq!(
+                links("/ja/articles/ar-ja"),
+                named(&[("ja", "/ja/articles/ar-ja"), ("ar", "/ar/articles/ar-ja")])
+            );
+            assert_eq!(
+                links("/articles/again"),
+                named(&[
+                    ("en", "/articles/again"),
+                    ("ja", "/ja/articles/again"),
+                    ("x-default", "/articles/again")
+                ])
+            );
             // None, and nothing wrong: one language, nothing said, a 404, another canonical URL or none, a page in no language
-            for path in ["/articles/en", "/ja/articles/ja", "/articles/unsaid", "/articles/missing", "/copy", "/ja/copy", "/self", "/ja/self", "/hidden", "/one"] {
+            for path in [
+                "/articles/en",
+                "/ja/articles/ja",
+                "/articles/unsaid",
+                "/articles/missing",
+                "/copy",
+                "/ja/copy",
+                "/self",
+                "/ja/self",
+                "/hidden",
+                "/one",
+            ] {
                 assert_eq!(links(path), [], "{path}");
             }
             // The site's own list is left as it is
@@ -14087,16 +18891,28 @@ mod tests {
             for (path, why) in [
                 ("/articles/none", "given no language"),
                 ("/articles/en-ja-en", "given en twice"),
-                ("/ar/articles/en-ja", "not given ar, the language of this page"),
-                ("/some/en-ar", "given ar, and the page is not in ar (.only_in(…))"),
+                (
+                    "/ar/articles/en-ja",
+                    "not given ar, the language of this page",
+                ),
+                (
+                    "/some/en-ar",
+                    "given ar, and the page is not in ar (.only_in(…))",
+                ),
             ] {
                 for app in [&app, &without_origin] {
                     let (links, said) = rendered_at(app, path);
                     assert_eq!(links, [], "{path}");
-                    assert!(said.as_deref().is_some_and(|said| said.contains(why)), "{path}: {said:?}");
+                    assert!(
+                        said.as_deref().is_some_and(|said| said.contains(why)),
+                        "{path}: {said:?}"
+                    );
                 }
             }
-            assert_eq!(rendered_at(&without_origin, "/articles/en-ja"), (Vec::new(), None));
+            assert_eq!(
+                rendered_at(&without_origin, "/articles/en-ja"),
+                (Vec::new(), None)
+            );
         }
 
         /// A page whose path without its language starts with a language's prefix (/{slug} at /ja/ja) has no path that
@@ -14108,23 +18924,47 @@ mod tests {
                     Some("ar") => ctx.set_available_languages(&[ctx.locale()]),
                     _ => ctx.set_available_languages(&[Lang::En, Lang::Ja]),
                 }
-                Ok(Article { said: String::new() })
+                Ok(Article {
+                    said: String::new(),
+                })
             }
             async fn both(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
                 ctx.set_available_languages(Prefixed::ALL);
-                Ok(Article { said: String::new() })
+                Ok(Article {
+                    said: String::new(),
+                })
             }
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/{slug}", slug).until_deploy()).page(Page::at("/{slug}/{part}", slug).until_deploy()));
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN)
+                    .locales::<Lang>()
+                    .page(Page::at("/{slug}", slug).until_deploy())
+                    .page(Page::at("/{slug}/{part}", slug).until_deploy()),
+            );
             for path in ["/ja/ja", "/ja/ja/part"] {
                 let (links, why) = rendered_at(&app, path);
                 assert_eq!(links, [], "{path}");
-                assert!(why.as_deref().is_some_and(|why| why.contains("already starts with the prefix of the language ja")), "{path}: {why:?}");
+                assert!(
+                    why.as_deref().is_some_and(
+                        |why| why.contains("already starts with the prefix of the language ja")
+                    ),
+                    "{path}: {why:?}"
+                );
             }
             // One language alone has no other URL to be wrong about; a slug that only begins with the letters is no prefix
             assert_eq!(rendered_at(&app, "/ja/ar"), (Vec::new(), None));
-            assert_eq!(rendered_at(&app, "/ja/jazz"), (named(&[("en", "/jazz"), ("ja", "/ja/jazz"), ("x-default", "/jazz")]), None));
+            assert_eq!(
+                rendered_at(&app, "/ja/jazz"),
+                (
+                    named(&[("en", "/jazz"), ("ja", "/ja/jazz"), ("x-default", "/jazz")]),
+                    None
+                )
+            );
             // With a prefix on every language too, as Lang::path refuses it there
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/{slug}", both).until_deploy()));
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/{slug}", both).until_deploy()),
+            );
             let (links, why) = rendered_at(&app, "/en/ja");
             assert_eq!(links, []);
             assert!(why.is_some_and(|why| why.contains("prefix of the language ja")));
@@ -14143,11 +18983,28 @@ mod tests {
         fn a_generated_page_does_not_take_its_languages_from_its_load() {
             async fn wrong(ctx: context::BundledPage<Lang>) -> crate::Result<Article> {
                 ctx.set_available_languages(&[Lang::Ar]);
-                Ok(Article { said: String::new() })
+                Ok(Article {
+                    said: String::new(),
+                })
             }
             let out = out_dir("alternates-said");
-            __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().page(Page::at("/about", wrong).prerender().only_in([Lang::En, Lang::Ja]))).write_prerendered_with(&out, None).unwrap();
-            assert_eq!(languages_named(&out, "ja/about.html"), named(&[("en", "/about"), ("ja", "/ja/about"), ("x-default", "/about")]));
+            __erase_app(
+                App::new(&WITH_ORIGIN).locales::<Lang>().page(
+                    Page::at("/about", wrong)
+                        .prerender()
+                        .only_in([Lang::En, Lang::Ja]),
+                ),
+            )
+            .write_prerendered_with(&out, None)
+            .unwrap();
+            assert_eq!(
+                languages_named(&out, "ja/about.html"),
+                named(&[
+                    ("en", "/about"),
+                    ("ja", "/ja/about"),
+                    ("x-default", "/about")
+                ])
+            );
             let _ = std::fs::remove_dir_all(&out);
         }
 
@@ -14156,12 +19013,28 @@ mod tests {
         fn a_page_rendered_on_request_names_the_prefixed_urls() {
             async fn both(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
                 ctx.set_available_languages(Prefixed::ALL);
-                Ok(Article { said: String::new() })
+                Ok(Article {
+                    said: String::new(),
+                })
             }
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Prefixed>().page(Page::at("/", both).until_deploy()).page(Page::at("/about", both).until_deploy()));
-            for (path, top) in [("/en", ""), ("/ja", ""), ("/en/about", "/about"), ("/ja/about", "/about")] {
+            let app = __erase_app(
+                App::new(&WITH_ORIGIN)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/", both).until_deploy())
+                    .page(Page::at("/about", both).until_deploy()),
+            );
+            for (path, top) in [
+                ("/en", ""),
+                ("/ja", ""),
+                ("/en/about", "/about"),
+                ("/ja/about", "/about"),
+            ] {
                 let (en, ja) = (format!("/en{top}"), format!("/ja{top}"));
-                assert_eq!(rendered_at(&app, path), (named(&[("en", &en), ("ja", &ja), ("x-default", &en)]), None), "{path}");
+                assert_eq!(
+                    rendered_at(&app, path),
+                    (named(&[("en", &en), ("ja", &ja), ("x-default", &en)]), None),
+                    "{path}"
+                );
             }
         }
 
@@ -14169,21 +19042,55 @@ mod tests {
         #[test]
         fn a_page_of_a_folder_of_markdown_names_the_languages_the_folder_has_it_in() {
             let dir = out_dir("alternates-markdown");
-            for (file, text) in [("en/index.md", "# Docs\n"), ("ja/index.md", "# ドキュメント\n"), ("en/next.md", "# Next\n"), ("ja/only.md", "# だけ\n"), ("ar/only.md", "# فقط\n")] {
+            for (file, text) in [
+                ("en/index.md", "# Docs\n"),
+                ("ja/index.md", "# ドキュメント\n"),
+                ("en/next.md", "# Next\n"),
+                ("ja/only.md", "# だけ\n"),
+                ("ar/only.md", "# فقط\n"),
+            ] {
                 let file = dir.join("content").join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, text).unwrap();
             }
-            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
-            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            let content: &'static str = Box::leak(
+                dir.join("content")
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(
+                crate::Markdown::__folder(content, "content").at("/docs/"),
+                |page: &crate::MarkdownPage<Lang>| Article {
+                    said: page.title().to_string(),
+                },
+            ));
+            let hooks = app
+                .core
+                .locales
+                .expect("a site with languages has its hooks");
             let out = dir.join("out");
-            crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, None)).unwrap();
+            crate::locale::in_site((hooks.default_locale)(), || {
+                app.write_prerendered_with(&out, None)
+            })
+            .unwrap();
             for file in ["docs/index.html", "ja/docs/index.html"] {
-                assert_eq!(languages_named(&out, file), named(&[("en", "/docs/"), ("ja", "/ja/docs/"), ("x-default", "/docs/")]), "{file}");
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[
+                        ("en", "/docs/"),
+                        ("ja", "/ja/docs/"),
+                        ("x-default", "/docs/")
+                    ]),
+                    "{file}"
+                );
             }
             for file in ["ja/docs/only/index.html", "ar/docs/only/index.html"] {
-                assert_eq!(languages_named(&out, file), named(&[("ja", "/ja/docs/only/"), ("ar", "/ar/docs/only/")]), "{file}");
+                assert_eq!(
+                    languages_named(&out, file),
+                    named(&[("ja", "/ja/docs/only/"), ("ar", "/ar/docs/only/")]),
+                    "{file}"
+                );
             }
             assert_eq!(languages_named(&out, "docs/next/index.html"), []);
             let _ = std::fs::remove_dir_all(&dir);
@@ -14193,18 +19100,37 @@ mod tests {
         fn a_url_of_a_list_in_a_language_the_page_is_not_in_stops_the_build() {
             let stopped_with = |app: App<Lang>| {
                 let out = out_dir("refused");
-                let why = __erase_app(app).write_prerendered_with(&out, None).unwrap_err();
+                let why = __erase_app(app)
+                    .write_prerendered_with(&out, None)
+                    .unwrap_err();
                 let _ = std::fs::remove_dir_all(&out);
                 why
             };
-            let why = stopped_with(App::new(&GENERATED).locales().page(Page::at("/campaign", campaign).prerender_each(|| vec!["/ja/campaign".into(), "/campaign".into()]).only_in([Lang::Ja])));
+            let why = stopped_with(
+                App::new(&GENERATED).locales().page(
+                    Page::at("/campaign", campaign)
+                        .prerender_each(|| vec!["/ja/campaign".into(), "/campaign".into()])
+                        .only_in([Lang::Ja]),
+                ),
+            );
             assert!(why.starts_with("/campaign: the page at /campaign lists this URL in .prerender_each(…), and the page is not in en (.only_in(…))"), "{why}");
             // Two URLs that write one file, after the languages are taken into account
-            let why = stopped_with(App::new(&GENERATED).locales().page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/1".into(), "/ja/articles/1".into()])));
+            let why = stopped_with(
+                App::new(&GENERATED).locales().page(
+                    Page::at("/articles/{id}", article)
+                        .prerender_each(|| vec!["/ja/articles/1".into(), "/ja/articles/1".into()]),
+                ),
+            );
             assert!(why.contains("\"/ja/articles/1\" is duplicated"), "{why}");
             // A URL whose path without the language is no URL of the page
-            let why = stopped_with(App::new(&GENERATED).locales().page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/article/1".into()])));
-            assert!(why.starts_with("/ja/article/1: the page at /articles/{id} lists this URL") && why.contains("does not match the page's path"), "{why}");
+            let why = stopped_with(App::new(&GENERATED).locales().page(
+                Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/article/1".into()]),
+            ));
+            assert!(
+                why.starts_with("/ja/article/1: the page at /articles/{id} lists this URL")
+                    && why.contains("does not match the page's path"),
+                "{why}"
+            );
         }
 
         /// A page marked .unlocalized() is in no language, so a URL of its list at a language's path would hide that
@@ -14218,8 +19144,17 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&out);
                 result
             };
-            let page = |urls: fn() -> Vec<String>| Page::at("/{section}/about", campaign).prerender_each(urls).unlocalized();
-            let site = |urls| App::new(&GENERATED).locales().page(Page::at("/about", article).cache(Cache::None)).page(page(urls));
+            let page = |urls: fn() -> Vec<String>| {
+                Page::at("/{section}/about", campaign)
+                    .prerender_each(urls)
+                    .unlocalized()
+            };
+            let site = |urls| {
+                App::new(&GENERATED)
+                    .locales()
+                    .page(Page::at("/about", article).cache(Cache::None))
+                    .page(page(urls))
+            };
             let why = written(site(|| vec!["/ja/about".into()])).unwrap_err();
             assert_eq!(why, "/ja/about: the page at /{section}/about lists this URL in .prerender_each(…), and it is at /ja, the path of the language ja, though it is in no language: the generated file would be served before the pages in ja at that path. Take the URL out of the list, or change one of the paths");
             // Another first segment is written, at its path
@@ -14227,26 +19162,72 @@ mod tests {
             // A URL written as a folder, and the folder of the language itself
             let why = written(site(|| vec!["/ja/about/".into()])).unwrap_err();
             assert!(why.starts_with("/ja/about/: the page at /{section}/about lists this URL in .prerender_each(…), and it is at /ja, the path of the language ja"), "{why}");
-            let why = written(App::new(&GENERATED).locales().page(Page::at("/{section}", campaign).prerender_each(|| vec!["/ja/".into()]).unlocalized())).unwrap_err();
-            assert!(why.starts_with("/ja/: the page at /{section} lists this URL") && why.contains("the path of the language ja"), "{why}");
+            let why = written(
+                App::new(&GENERATED).locales().page(
+                    Page::at("/{section}", campaign)
+                        .prerender_each(|| vec!["/ja/".into()])
+                        .unlocalized(),
+                ),
+            )
+            .unwrap_err();
+            assert!(
+                why.starts_with("/ja/: the page at /{section} lists this URL")
+                    && why.contains("the path of the language ja"),
+                "{why}"
+            );
             assert_eq!(written(site(|| vec!["/docs/about/".into()])), Ok(1));
             // A list with dates, as a list without
-            let dated = |urls: crate::PrerenderDatedFn| App::new(&GENERATED).locales().page(Page::at("/{section}/about", campaign).prerender_each_dated(urls).unlocalized());
-            let why = written(dated(|| vec![crate::PrerenderUrl::new("/ja/about").modified("2026-12-01")])).unwrap_err();
+            let dated = |urls: crate::PrerenderDatedFn| {
+                App::new(&GENERATED).locales().page(
+                    Page::at("/{section}/about", campaign)
+                        .prerender_each_dated(urls)
+                        .unlocalized(),
+                )
+            };
+            let why = written(dated(|| {
+                vec![crate::PrerenderUrl::new("/ja/about").modified("2026-12-01")]
+            }))
+            .unwrap_err();
             assert_eq!(why, "/ja/about: the page at /{section}/about lists this URL in .prerender_each_dated(…), and it is at /ja, the path of the language ja, though it is in no language: the generated file would be served before the pages in ja at that path. Take the URL out of the list, or change one of the paths");
             let why = written(dated(|| vec![crate::PrerenderUrl::new("/ja/about/")])).unwrap_err();
             assert!(why.starts_with("/ja/about/: the page at /{section}/about lists this URL in .prerender_each_dated(…), and it is at /ja"), "{why}");
-            assert_eq!(written(dated(|| vec![crate::PrerenderUrl::new("/docs/about/").modified("2026-12-01")])), Ok(1));
+            assert_eq!(
+                written(dated(|| vec![
+                    crate::PrerenderUrl::new("/docs/about/").modified("2026-12-01")
+                ])),
+                Ok(1)
+            );
             // With a prefix on every language, the default language's prefix too
             let out = out_dir("unlocalized-at-en");
-            let why = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/{section}/about", status).prerender_each(|| vec!["/en/about".into()]).unlocalized()))
-                .write_prerendered_with(&out, None)
-                .unwrap_err();
+            let why = __erase_app(
+                App::new(&GENERATED).locales::<Prefixed>().page(
+                    Page::at("/{section}/about", status)
+                        .prerender_each(|| vec!["/en/about".into()])
+                        .unlocalized(),
+                ),
+            )
+            .write_prerendered_with(&out, None)
+            .unwrap_err();
             let _ = std::fs::remove_dir_all(&out);
-            assert!(why.starts_with("/en/about: the page at /{section}/about") && why.contains("the path of the language en"), "{why}");
+            assert!(
+                why.starts_with("/en/about: the page at /{section}/about")
+                    && why.contains("the path of the language en"),
+                "{why}"
+            );
             // A page at its path only, at the top of a language
-            let why = written(App::new(&GENERATED).locales().page(Page::at("/{section}", campaign).prerender_each(|| vec!["/ja".into()]).unlocalized())).unwrap_err();
-            assert!(why.starts_with("/ja: the page at /{section}") && why.contains("the path of the language ja"), "{why}");
+            let why = written(
+                App::new(&GENERATED).locales().page(
+                    Page::at("/{section}", campaign)
+                        .prerender_each(|| vec!["/ja".into()])
+                        .unlocalized(),
+                ),
+            )
+            .unwrap_err();
+            assert!(
+                why.starts_with("/ja: the page at /{section}")
+                    && why.contains("the path of the language ja"),
+                "{why}"
+            );
         }
 
         /// A folder of Markdown on a site with languages (#381): a folder per language, each page at the URL of its
@@ -14255,19 +19236,46 @@ mod tests {
         #[test]
         fn a_folder_of_markdown_has_a_folder_per_language() {
             let dir = out_dir("markdown-per-language");
-            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n\n[Next](next.md)\n"), ("en/next.md", "# Next\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/setup.md", "# 準備\n"), ("ja/next.md", "+++\ndraft = true\n+++\n# 次\n")] {
+            for (file, text) in [
+                ("en/index.md", "# Docs\n"),
+                ("en/setup.md", "# Setup\n\n[Next](next.md)\n"),
+                ("en/next.md", "# Next\n"),
+                ("ja/index.md", "# ドキュメント\n"),
+                ("ja/setup.md", "# 準備\n"),
+                ("ja/next.md", "+++\ndraft = true\n+++\n# 次\n"),
+            ] {
                 let file = dir.join("content").join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, text).unwrap();
             }
-            let content: &'static str = Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str());
+            let content: &'static str = Box::leak(
+                dir.join("content")
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
             let written = |at: &'static str, out: &str| {
-                let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at(at), |page: &crate::MarkdownPage<Lang>| Article {
-                    said: format!("{} {} {:?} {:?} {:?}", page.locale().tag(), page.title(), page.url_in(Lang::En), page.url_in(Lang::Ja), page.url_in(Lang::Ar)),
-                }));
-                let hooks = app.core.locales.expect("a site with languages has its hooks");
+                let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(
+                    crate::Markdown::__folder(content, "content").at(at),
+                    |page: &crate::MarkdownPage<Lang>| Article {
+                        said: format!(
+                            "{} {} {:?} {:?} {:?}",
+                            page.locale().tag(),
+                            page.title(),
+                            page.url_in(Lang::En),
+                            page.url_in(Lang::Ja),
+                            page.url_in(Lang::Ar)
+                        ),
+                    },
+                ));
+                let hooks = app
+                    .core
+                    .locales
+                    .expect("a site with languages has its hooks");
                 let out = dir.join(out);
-                crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, Some(&out.join("record.bin"))))
+                crate::locale::in_site((hooks.default_locale)(), || {
+                    app.write_prerendered_with(&out, Some(&out.join("record.bin")))
+                })
             };
             assert_eq!(written("/docs/", "out"), Ok(5));
             let out = dir.join("out");
@@ -14279,54 +19287,163 @@ mod tests {
             // The default language has no prefix: no record, and a path under the folder is the default language's,
             // which is not looked up in a record
             assert!(!out.join("record.bin").exists());
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), crate::markdown::page));
-            crate::locale::set_record(None);
-            assert!(matches!(resolved(&app, "/docs/none", Some("ja")), ResolvedGet::Unmatched));
-            // Per-language labels via .labels(|lang| match lang { ... }) with hermet::markdown::page
-            static WITH_STYLE_CSP: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; style-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
-            let app = __erase_app(App::new(&WITH_STYLE_CSP).locales::<Lang>().markdown(
-                crate::Markdown::__folder(content, "content").at("/docs/").labels(|lang| match lang {
-                    Lang::En => crate::markdown::Labels::ENGLISH,
-                    Lang::Ja => crate::markdown::Labels::new().nav("ページ一覧").pagination("前後のページ").previous("前へ").next("次へ"),
-                    Lang::Ar => crate::markdown::Labels::new().nav("الصفحات").pagination("السابق والتالي").previous("السابق").next("التالي"),
-                }),
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(
+                crate::Markdown::__folder(content, "content").at("/docs/"),
                 crate::markdown::page,
             ));
-            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            crate::locale::set_record(None);
+            assert!(matches!(
+                resolved(&app, "/docs/none", Some("ja")),
+                ResolvedGet::Unmatched
+            ));
+            // Per-language labels via .labels(|lang| match lang { ... }) with hermet::markdown::page
+            static WITH_STYLE_CSP: crate::Generated = crate::Generated {
+                head: "",
+                csp: "default-src 'none'; style-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            };
+            let app = __erase_app(
+                App::new(&WITH_STYLE_CSP).locales::<Lang>().markdown(
+                    crate::Markdown::__folder(content, "content")
+                        .at("/docs/")
+                        .labels(|lang| match lang {
+                            Lang::En => crate::markdown::Labels::ENGLISH,
+                            Lang::Ja => crate::markdown::Labels::new()
+                                .nav("ページ一覧")
+                                .pagination("前後のページ")
+                                .previous("前へ")
+                                .next("次へ"),
+                            Lang::Ar => crate::markdown::Labels::new()
+                                .nav("الصفحات")
+                                .pagination("السابق والتالي")
+                                .previous("السابق")
+                                .next("التالي"),
+                        }),
+                    crate::markdown::page,
+                ),
+            );
+            let hooks = app
+                .core
+                .locales
+                .expect("a site with languages has its hooks");
             let out_labels = dir.join("out-labels");
-            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out_labels, None)), Ok(5));
+            assert_eq!(
+                crate::locale::in_site((hooks.default_locale)(), || app
+                    .write_prerendered_with(&out_labels, None)),
+                Ok(5)
+            );
             let en_setup = read(&out_labels, "docs/setup/index.html");
-            assert!(en_setup.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"), "{en_setup}");
+            assert!(
+                en_setup.contains("<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n"),
+                "{en_setup}"
+            );
             assert!(en_setup.contains("<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n<a href=\"/docs/next/\" rel=\"prev\"><span>Previous</span> Next</a>\n</nav>"), "{en_setup}");
             let ja_setup = read(&out_labels, "ja/docs/setup/index.html");
-            assert!(ja_setup.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"), "{ja_setup}");
+            assert!(
+                ja_setup.contains("<nav class=\"md-nav\" aria-label=\"ページ一覧\">\n<ul>\n"),
+                "{ja_setup}"
+            );
             assert!(ja_setup.contains("<nav class=\"md-pagination\" aria-label=\"前後のページ\">\n<a href=\"/ja/docs/\" rel=\"prev\"><span>前へ</span> ドキュメント</a>\n</nav>"), "{ja_setup}");
-            assert!(ja_setup.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##), "{ja_setup}");
-            assert_eq!(ja_setup.match_indices("lang=\"en\"").count(), 1, "{ja_setup}");
+            assert!(
+                ja_setup.contains(r##"<a class="md-skip-link" href="#md-content" lang="en">"##),
+                "{ja_setup}"
+            );
+            assert_eq!(
+                ja_setup.match_indices("lang=\"en\"").count(),
+                1,
+                "{ja_setup}"
+            );
             // With a login flow whose `then` is a URL of a list, the record has that URL only, and no page of the folder
             let app = __erase_app(
                 App::new(&GENERATED)
                     .locales::<Lang>()
                     .email_login(login_in_languages().then("/articles/2"))
-                    .page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/2".into()]))
-                    .markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }),
+                    .page(
+                        Page::at("/articles/{id}", article)
+                            .prerender_each(|| vec!["/ja/articles/2".into()]),
+                    )
+                    .markdown(
+                        crate::Markdown::__folder(content, "content").at("/docs/"),
+                        |page: &crate::MarkdownPage<Lang>| Article {
+                            said: page.title().to_string(),
+                        },
+                    ),
             );
             let then = dir.join("out-then");
-            assert_eq!(crate::locale::in_site((app.core.locales.expect("a site with languages has its hooks").default_locale)(), || app.write_prerendered_with(&then, Some(&then.join("record.bin")))), Ok(6));
-            let entries = hermet_syntax::langs_record::read(&std::fs::read(then.join("record.bin")).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(
+                crate::locale::in_site(
+                    (app.core
+                        .locales
+                        .expect("a site with languages has its hooks")
+                        .default_locale)(),
+                    || app.write_prerendered_with(&then, Some(&then.join("record.bin")))
+                ),
+                Ok(6)
+            );
+            let entries =
+                hermet_syntax::langs_record::read(&std::fs::read(then.join("record.bin")).unwrap())
+                    .unwrap()
+                    .entries()
+                    .map(|(path, mask)| (path.to_string(), mask))
+                    .collect::<Vec<_>>();
             assert_eq!(entries, [("/articles/2".to_string(), 0b010)]);
             // Where a language's prefix is, for the folder's pages in the default language
             let why = written("/ja/", "out-ja").unwrap_err();
             assert!(why.starts_with("/ja/: a page of the Markdown of content (en/index.md), and it is at /ja, the path of the language ja"), "{why}");
             // The sitemap has each page in each language it is in, and no URL of a page missing in a language or a draft there
-            static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
-            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(crate::Markdown::__folder(content, "content").at("/docs/"), |page: &crate::MarkdownPage<Lang>| Article { said: page.title().to_string() }));
-            let hooks = app.core.locales.expect("a site with languages has its hooks");
+            static WITH_ORIGIN: crate::Generated = crate::Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: Some("https://example.com"),
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            };
+            let app = __erase_app(App::new(&WITH_ORIGIN).locales::<Lang>().markdown(
+                crate::Markdown::__folder(content, "content").at("/docs/"),
+                |page: &crate::MarkdownPage<Lang>| Article {
+                    said: page.title().to_string(),
+                },
+            ));
+            let hooks = app
+                .core
+                .locales
+                .expect("a site with languages has its hooks");
             let out = dir.join("out-sitemap");
-            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&out, None)), Ok(5));
+            assert_eq!(
+                crate::locale::in_site((hooks.default_locale)(), || app
+                    .write_prerendered_with(&out, None)),
+                Ok(5)
+            );
             let sitemap = read(&out, "sitemap.xml");
-            let listed: Vec<&str> = sitemap.split("<loc>").skip(1).map(|loc| loc.split("</loc>").next().unwrap()).collect();
-            assert_eq!(listed, ["https://example.com/docs/", "https://example.com/docs/next/", "https://example.com/docs/setup/", "https://example.com/ja/docs/", "https://example.com/ja/docs/setup/"]);
+            let listed: Vec<&str> = sitemap
+                .split("<loc>")
+                .skip(1)
+                .map(|loc| loc.split("</loc>").next().unwrap())
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    "https://example.com/docs/",
+                    "https://example.com/docs/next/",
+                    "https://example.com/docs/setup/",
+                    "https://example.com/ja/docs/",
+                    "https://example.com/ja/docs/setup/"
+                ]
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -14337,19 +19454,49 @@ mod tests {
         fn the_language_field_on_a_page_of_markdown_is_its_language() {
             let dir = out_dir("markdown-with-the-field");
             for file in ["ja/index.md", "en/index.md"] {
-                std::fs::create_dir_all(dir.join("languages").join(file).parent().unwrap()).unwrap();
+                std::fs::create_dir_all(dir.join("languages").join(file).parent().unwrap())
+                    .unwrap();
                 std::fs::write(dir.join("languages").join(file), "# Docs\n").unwrap();
             }
             std::fs::create_dir_all(dir.join("plain")).unwrap();
             std::fs::write(dir.join("plain/index.md"), "# Docs\n").unwrap();
-            let folder = |name: &str| -> &'static str { Box::leak(dir.join(name).to_string_lossy().into_owned().into_boxed_str()) };
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(crate::Markdown::__folder(folder("languages"), "content").at("/docs/"), |_: &crate::MarkdownPage<Lang>| PlainPart { part: Markup::of(&LangField) }));
-            let hooks = app.core.locales.expect("a site with languages has its hooks");
-            assert_eq!(crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered_with(&dir.join("out"), None)), Ok(2));
-            assert_ne!(read(&dir.join("out"), "docs/index.html"), read(&dir.join("out"), "ja/docs/index.html"));
+            let folder = |name: &str| -> &'static str {
+                Box::leak(
+                    dir.join(name)
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_boxed_str(),
+                )
+            };
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().markdown(
+                crate::Markdown::__folder(folder("languages"), "content").at("/docs/"),
+                |_: &crate::MarkdownPage<Lang>| PlainPart {
+                    part: Markup::of(&LangField),
+                },
+            ));
+            let hooks = app
+                .core
+                .locales
+                .expect("a site with languages has its hooks");
+            assert_eq!(
+                crate::locale::in_site((hooks.default_locale)(), || app
+                    .write_prerendered_with(&dir.join("out"), None)),
+                Ok(2)
+            );
+            assert_ne!(
+                read(&dir.join("out"), "docs/index.html"),
+                read(&dir.join("out"), "ja/docs/index.html")
+            );
             assert!(read(&dir.join("out"), "ja/docs/index.html").contains("ja"));
-            let app = __erase_app(App::new(&GENERATED).markdown(crate::Markdown::__folder(folder("plain"), "content").at("/docs/"), |_: &crate::MarkdownPage| PlainPart { part: Markup::of(&LangField) }));
-            let why = app.write_prerendered_with(&dir.join("out-plain"), None).unwrap_err();
+            let app = __erase_app(App::new(&GENERATED).markdown(
+                crate::Markdown::__folder(folder("plain"), "content").at("/docs/"),
+                |_: &crate::MarkdownPage| PlainPart {
+                    part: Markup::of(&LangField),
+                },
+            ));
+            let why = app
+                .write_prerendered_with(&dir.join("out-plain"), None)
+                .unwrap_err();
             assert!(why.starts_with("/docs/: a page of the Markdown of content (index.md): a template writes {hermet:lang-field} where no page's language is known"), "{why}");
             assert!(!dir.join("out-plain/docs/index.html").exists());
             let _ = std::fs::remove_dir_all(&dir);
@@ -14361,42 +19508,105 @@ mod tests {
         #[test]
         fn with_a_prefix_on_every_language_a_page_of_markdown_is_in_the_record() {
             let dir = out_dir("markdown-record");
-            for (file, text) in [("en/index.md", "# Docs\n"), ("en/setup.md", "# Setup\n"), ("ja/index.md", "# ドキュメント\n"), ("ja/only.md", "# 日本語だけ\n"), ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n")] {
+            for (file, text) in [
+                ("en/index.md", "# Docs\n"),
+                ("en/setup.md", "# Setup\n"),
+                ("ja/index.md", "# ドキュメント\n"),
+                ("ja/only.md", "# 日本語だけ\n"),
+                ("ja/setup.md", "+++\ndraft = true\n+++\n# 準備\n"),
+            ] {
                 let file = dir.join("content").join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, text).unwrap();
             }
             std::fs::create_dir_all(dir.join("empty")).unwrap();
-            let folder = |name: &str| -> &'static str { Box::leak(dir.join(name).to_string_lossy().into_owned().into_boxed_str()) };
-            let site = |name: &str| __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/docs/about", status).prerender()).markdown(crate::Markdown::__folder(folder(name), "content").at("/docs/"), |page: &crate::MarkdownPage<Prefixed>| Article { said: page.title().to_string() }));
+            let folder = |name: &str| -> &'static str {
+                Box::leak(
+                    dir.join(name)
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_boxed_str(),
+                )
+            };
+            let site = |name: &str| {
+                __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Prefixed>()
+                        .page(Page::at("/docs/about", status).prerender())
+                        .markdown(
+                            crate::Markdown::__folder(folder(name), "content").at("/docs/"),
+                            |page: &crate::MarkdownPage<Prefixed>| Article {
+                                said: page.title().to_string(),
+                            },
+                        ),
+                )
+            };
             let out = dir.join("out");
             let record = out.join("record.bin");
-            assert_eq!(site("content").write_prerendered_with(&out, Some(&record)), Ok(6));
-            assert!(out.join("en/docs/setup/index.html").exists() && out.join("ja/docs/only/index.html").exists());
+            assert_eq!(
+                site("content").write_prerendered_with(&out, Some(&record)),
+                Ok(6)
+            );
+            assert!(
+                out.join("en/docs/setup/index.html").exists()
+                    && out.join("ja/docs/only/index.html").exists()
+            );
             // A draft is in no language: not generated, not in the record
             assert!(!out.join("ja/docs/setup").exists());
             let bytes = std::fs::read(&record).unwrap();
-            let entries = hermet_syntax::langs_record::read(&bytes).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
-            assert_eq!(entries, [("/docs/".to_string(), 0b11), ("/docs/only/".to_string(), 0b10), ("/docs/setup/".to_string(), 0b01)]);
+            let entries = hermet_syntax::langs_record::read(&bytes)
+                .unwrap()
+                .entries()
+                .map(|(path, mask)| (path.to_string(), mask))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                entries,
+                [
+                    ("/docs/".to_string(), 0b11),
+                    ("/docs/only/".to_string(), 0b10),
+                    ("/docs/setup/".to_string(), 0b01)
+                ]
+            );
             // The Gate: a path without a language under the folder goes to a language that has the page
             let app = site("content");
             let routed = |path, accept| resolved(&app, path, accept);
             crate::locale::set_record(Some(bytes));
-            assert!(matches!(routed("/docs", Some("ja")), ResolvedGet::Redirect(to) if to == "/ja/docs/"));
-            assert!(matches!(routed("/docs", Some("en")), ResolvedGet::Redirect(to) if to == "/en/docs/"));
-            assert!(matches!(routed("/docs/setup", Some("ja")), ResolvedGet::Redirect(to) if to == "/en/docs/setup/"));
-            assert!(matches!(routed("/docs/only", None), ResolvedGet::Redirect(to) if to == "/ja/docs/only/"));
-            assert!(matches!(routed("/docs/missing", Some("ja")), ResolvedGet::LocaleNotFound));
-            assert!(matches!(routed("/ja/docs/setup", None), ResolvedGet::LocaleNotFound));
+            assert!(
+                matches!(routed("/docs", Some("ja")), ResolvedGet::Redirect(to) if to == "/ja/docs/")
+            );
+            assert!(
+                matches!(routed("/docs", Some("en")), ResolvedGet::Redirect(to) if to == "/en/docs/")
+            );
+            assert!(
+                matches!(routed("/docs/setup", Some("ja")), ResolvedGet::Redirect(to) if to == "/en/docs/setup/")
+            );
+            assert!(
+                matches!(routed("/docs/only", None), ResolvedGet::Redirect(to) if to == "/ja/docs/only/")
+            );
+            assert!(matches!(
+                routed("/docs/missing", Some("ja")),
+                ResolvedGet::LocaleNotFound
+            ));
+            assert!(matches!(
+                routed("/ja/docs/setup", None),
+                ResolvedGet::LocaleNotFound
+            ));
             // A route under the folder is the route's; a path outside the folder is not looked up, even without a record
-            assert!(matches!(routed("/docs/about", Some("ja")), ResolvedGet::Redirect(url) if url == "/ja/docs/about"));
+            assert!(
+                matches!(routed("/docs/about", Some("ja")), ResolvedGet::Redirect(url) if url == "/ja/docs/about")
+            );
             crate::locale::set_record(None);
             assert!(matches!(routed("/docsx", None), ResolvedGet::Unmatched));
             assert!(matches!(routed("/other", None), ResolvedGet::Unmatched));
-            assert!(matches!(routed("/docs/setup", None), ResolvedGet::Broken(_)));
+            assert!(matches!(
+                routed("/docs/setup", None),
+                ResolvedGet::Broken(_)
+            ));
             // A route at the path of a page of the folder without its language answers that page's URLs: the build stops
             std::fs::write(dir.join("content/ja/about.md"), "# 概要\n").unwrap();
-            let why = site("content").write_prerendered_with(&dir.join("out-about"), None).unwrap_err();
+            let why = site("content")
+                .write_prerendered_with(&dir.join("out-about"), None)
+                .unwrap_err();
             assert!(why.starts_with("/ja/docs/about/: a page of the Markdown of content (ja/about.md), and the page at /docs/about answers it"), "{why}");
             std::fs::remove_file(dir.join("content/ja/about.md")).unwrap();
             // A translation written as a folder in each language (setup/index.md): one page in both languages
@@ -14405,18 +19615,36 @@ mod tests {
                 std::fs::write(dir.join("nested").join(file), "# Setup\n").unwrap();
             }
             let nested = dir.join("out-nested");
-            assert_eq!(site("nested").write_prerendered_with(&nested, Some(&nested.join("record.bin"))), Ok(4));
-            let entries = hermet_syntax::langs_record::read(&std::fs::read(nested.join("record.bin")).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
+            assert_eq!(
+                site("nested").write_prerendered_with(&nested, Some(&nested.join("record.bin"))),
+                Ok(4)
+            );
+            let entries = hermet_syntax::langs_record::read(
+                &std::fs::read(nested.join("record.bin")).unwrap(),
+            )
+            .unwrap()
+            .entries()
+            .map(|(path, mask)| (path.to_string(), mask))
+            .collect::<Vec<_>>();
             assert_eq!(entries, [("/docs/setup/".to_string(), 0b11)]);
             // A folder without a page still has its record: a path under it is then a 404
             let empty = dir.join("out-empty");
-            assert_eq!(site("empty").write_prerendered_with(&empty, Some(&empty.join("record.bin"))), Ok(2));
-            assert!(hermet_syntax::langs_record::read(&std::fs::read(empty.join("record.bin")).unwrap()).unwrap().is_empty());
+            assert_eq!(
+                site("empty").write_prerendered_with(&empty, Some(&empty.join("record.bin"))),
+                Ok(2)
+            );
+            assert!(hermet_syntax::langs_record::read(
+                &std::fs::read(empty.join("record.bin")).unwrap()
+            )
+            .unwrap()
+            .is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
 
         async fn post(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
-            Ok(Article { said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()) })
+            Ok(Article {
+                said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()),
+            })
         }
 
         /// With a prefix on every language, the languages each URL of a list was written in go to the record, for the
@@ -14429,32 +19657,78 @@ mod tests {
                 App::new(&GENERATED)
                     .locales::<Prefixed>()
                     .page(Page::at("/", post).prerender())
-                    .page(Page::at("/posts/{slug}", post).prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into(), "/en/posts/b".into(), "/ja/posts/c/".into()]))
+                    .page(Page::at("/posts/{slug}", post).prerender_each(|| {
+                        vec![
+                            "/en/posts/a".into(),
+                            "/ja/posts/a".into(),
+                            "/en/posts/b".into(),
+                            "/ja/posts/c/".into(),
+                        ]
+                    }))
                     .page(Page::at("/status", status).prerender().unlocalized())
             };
-            assert_eq!(__erase_app(site()).write_prerendered_with(&out, Some(&record)), Ok(7));
-            assert!(read(&out, "en.html").contains("<body>en /en</body>") && read(&out, "ja.html").contains("<body>ja /ja</body>"));
+            assert_eq!(
+                __erase_app(site()).write_prerendered_with(&out, Some(&record)),
+                Ok(7)
+            );
+            assert!(
+                read(&out, "en.html").contains("<body>en /en</body>")
+                    && read(&out, "ja.html").contains("<body>ja /ja</body>")
+            );
             assert!(read(&out, "ja/posts/c/index.html").contains("<body>ja /ja/posts/c/</body>"));
-            assert!(read(&out, "status.html").contains("<body>en /status</body>"), "one page, at its path");
+            assert!(
+                read(&out, "status.html").contains("<body>en /status</body>"),
+                "one page, at its path"
+            );
             let bytes = std::fs::read(&record).unwrap();
             let read = hermet_syntax::langs_record::read(&bytes).unwrap();
             assert_eq!(read.languages(), 2);
-            assert_eq!(read.entries().collect::<Vec<_>>(), [("/posts/a", 0b11), ("/posts/b", 0b01), ("/posts/c/", 0b10)]);
+            assert_eq!(
+                read.entries().collect::<Vec<_>>(),
+                [("/posts/a", 0b11), ("/posts/b", 0b01), ("/posts/c/", 0b10)]
+            );
             // The same pages write the same record
             let again = out_dir("record-again");
-            __erase_app(site()).write_prerendered_with(&again, Some(&again.join("record.bin"))).unwrap();
+            __erase_app(site())
+                .write_prerendered_with(&again, Some(&again.join("record.bin")))
+                .unwrap();
             assert_eq!(std::fs::read(again.join("record.bin")).unwrap(), bytes);
             // A URL that names no language, on a site where every language has a prefix
             let none = out_dir("record-none");
-            let why = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/posts/{slug}", post).prerender_each(|| vec!["/posts/a".into()]))).write_prerendered_with(&none, None).unwrap_err();
+            let why =
+                __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(
+                    Page::at("/posts/{slug}", post).prerender_each(|| vec!["/posts/a".into()]),
+                ))
+                .write_prerendered_with(&none, None)
+                .unwrap_err();
             assert!(why.starts_with("/posts/a: the page at /posts/{slug} lists this URL in .prerender_each(…), and it names no language, and every language of the site has a prefix"), "{why}");
             // A list that writes nothing still has its record: a path without a language is then a 404
             let empty = out_dir("record-empty");
-            assert_eq!(__erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/posts/{slug}", post).prerender_each(Vec::new))).write_prerendered_with(&empty, Some(&empty.join("record.bin"))), Ok(0));
-            assert!(hermet_syntax::langs_record::read(&std::fs::read(empty.join("record.bin")).unwrap()).unwrap().is_empty());
+            assert_eq!(
+                __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Prefixed>()
+                        .page(Page::at("/posts/{slug}", post).prerender_each(Vec::new))
+                )
+                .write_prerendered_with(&empty, Some(&empty.join("record.bin"))),
+                Ok(0)
+            );
+            assert!(hermet_syntax::langs_record::read(
+                &std::fs::read(empty.join("record.bin")).unwrap()
+            )
+            .unwrap()
+            .is_empty());
             // No page of a list: no record, also when static generation names the file
             let without = out_dir("record-without");
-            assert_eq!(__erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/", post).prerender())).write_prerendered_with(&without, Some(&without.join("record.bin"))), Ok(2));
+            assert_eq!(
+                __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Prefixed>()
+                        .page(Page::at("/", post).prerender())
+                )
+                .write_prerendered_with(&without, Some(&without.join("record.bin"))),
+                Ok(2)
+            );
             assert!(!without.join("record.bin").exists());
             for dir in [out, again, none, empty, without] {
                 let _ = std::fs::remove_dir_all(dir);
@@ -14471,15 +19745,42 @@ mod tests {
                 App::new(&GENERATED)
                     .locales::<Lang>()
                     .email_login(login_in_languages().then(then))
-                    .page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/1".into(), "/articles/2".into(), "/ja/articles/2/".into()]))
-                    .page(Page::at("/posts/{slug}", article).prerender_each(|| vec!["/posts/a".into()]))
+                    .page(Page::at("/articles/{id}", article).prerender_each(|| {
+                        vec![
+                            "/ja/articles/1".into(),
+                            "/articles/2".into(),
+                            "/ja/articles/2/".into(),
+                        ]
+                    }))
+                    .page(
+                        Page::at("/posts/{slug}", article)
+                            .prerender_each(|| vec!["/posts/a".into()]),
+                    )
             };
-            assert_eq!(__erase_app(site("/articles/2?from=login")).write_prerendered_with(&out, Some(&record)), Ok(4));
-            let read = hermet_syntax::langs_record::read(&std::fs::read(&record).unwrap()).unwrap().entries().map(|(path, mask)| (path.to_string(), mask)).collect::<Vec<_>>();
-            assert_eq!(read, [("/articles/2".to_string(), 0b001), ("/articles/2/".to_string(), 0b010)]);
+            assert_eq!(
+                __erase_app(site("/articles/2?from=login"))
+                    .write_prerendered_with(&out, Some(&record)),
+                Ok(4)
+            );
+            let read = hermet_syntax::langs_record::read(&std::fs::read(&record).unwrap())
+                .unwrap()
+                .entries()
+                .map(|(path, mask)| (path.to_string(), mask))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                read,
+                [
+                    ("/articles/2".to_string(), 0b001),
+                    ("/articles/2/".to_string(), 0b010)
+                ]
+            );
             // `then` at a page that is not in a list: no record
             let without = out_dir("record-then-without");
-            assert_eq!(__erase_app(site("/account")).write_prerendered_with(&without, Some(&without.join("record.bin"))), Ok(4));
+            assert_eq!(
+                __erase_app(site("/account"))
+                    .write_prerendered_with(&without, Some(&without.join("record.bin"))),
+                Ok(4)
+            );
             assert!(!without.join("record.bin").exists());
             for dir in [out, without] {
                 let _ = std::fs::remove_dir_all(dir);
@@ -14489,22 +19790,50 @@ mod tests {
         #[test]
         fn a_page_at_its_path_only_reads_the_default_language_there() {
             // A load that reads the language, on a page marked .unlocalized(), on a site with a prefix on every language
-            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
-            assert!(matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en"));
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/status", status).until_deploy().unlocalized()),
+            );
+            assert!(
+                matches!(resolved(&app, "/status", None), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "en")
+            );
             // At no language's path, the default language's included: only /status reaches the Shared Renderer, so the page
             // has one cache entry
             for other in ["/en/status", "/ja/status"] {
-                assert!(matches!(resolved(&app, other, None), ResolvedGet::LocaleNotFound), "{other}");
+                assert!(
+                    matches!(resolved(&app, other, None), ResolvedGet::LocaleNotFound),
+                    "{other}"
+                );
             }
             let (page, params, locale) = match resolve_get(&app, "/status", None).unwrap() {
-                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                    (page, params, locale)
+                }
                 _ => panic!("the status page is a page"),
             };
-            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
-            let html = rendered(crate::prerender::finished(load_in(locale, "/status", &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let load_in = app
+                .core
+                .load_in
+                .expect("a site with languages calls a load in its language");
+            let html = rendered(crate::prerender::finished(load_in(
+                locale,
+                "/status",
+                &Default::default(),
+                &page.body.load,
+                Shared {
+                    env: None,
+                    names: Default::default(),
+                },
+                params,
+                None,
+            )));
             // ctx.locale() is the default language, ctx.url() the path itself, and <html lang> the default language.
             // No other language's URL is written (no hreflang)
-            assert_eq!(html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>");
+            assert_eq!(
+                html,
+                "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>"
+            );
             assert!(crate::locale::rendering_is_empty());
         }
 
@@ -14550,7 +19879,9 @@ mod tests {
                 }
             }
         }
-        async fn same_name_island(_ctx: context::ServerIsland<same_name::Lang>) -> crate::Result<Bit> {
+        async fn same_name_island(
+            _ctx: context::ServerIsland<same_name::Lang>,
+        ) -> crate::Result<Bit> {
             Ok(Bit)
         }
 
@@ -14568,7 +19899,9 @@ mod tests {
         impl<I: WireOne> crate::DocumentTemplate for Wired<I> {}
         impl<I: WireOne> crate::Template for Wired<I> {
             fn __hermet_render(&self, out: &mut String) {
-                out.push_str("<html><head></head><body><div data-island=\"cart\"></div></body></html>");
+                out.push_str(
+                    "<html><head></head><body><div data-island=\"cart\"></div></body></html>",
+                );
             }
         }
         macro_rules! wires {
@@ -14589,7 +19922,8 @@ mod tests {
         async fn fragment() -> crate::Result<Bit> {
             Ok(Bit)
         }
-        fn load<I: WireOne>() -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = crate::Result<Wired<I>>>>> {
+        fn load<I: WireOne>(
+        ) -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = crate::Result<Wired<I>>>>> {
             || Box::pin(async { Ok(Wired(std::marker::PhantomData)) })
         }
 
@@ -14622,7 +19956,9 @@ mod tests {
         /// A load that renders a part itself, as `Markup::of` does, outside the template's rendering
         async fn with_part(ctx: context::BundledPage<Lang>) -> crate::Result<WithPart> {
             let _: Lang = ctx.locale();
-            Ok(WithPart { part: Markup::of(&LangField) })
+            Ok(WithPart {
+                part: Markup::of(&LangField),
+            })
         }
         fn field_of(tag: &str) -> String {
             format!("<input type=\"hidden\" name=\"hermet-lang\" value=\"{tag}\">")
@@ -14657,27 +19993,49 @@ mod tests {
             }
         }
         async fn plain_part(_ctx: context::BundledPage) -> crate::Result<PlainPart> {
-            Ok(PlainPart { part: Markup::of(&LangField) })
+            Ok(PlainPart {
+                part: Markup::of(&LangField),
+            })
         }
 
         #[test]
-        fn a_site_without_languages_refuses_a_page_that_writes_the_field_and_a_generated_page_with_one() {
+        fn a_site_without_languages_refuses_a_page_that_writes_the_field_and_a_generated_page_with_one(
+        ) {
             // The page's template: refused when the manifest is complete, as {hermet:lang} is
             let refused = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/contact", form_alone).until_deploy()));
+                let _ = __erase_app(
+                    App::new(&GENERATED).page(Page::at("/contact", form_alone).until_deploy()),
+                );
             });
-            assert!(refused.contains("page /contact writes {hermet:lang-field}, and the site declares no languages"), "{refused}");
-            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/contact", form_alone).until_deploy()).locales::<Lang>());
+            assert!(
+                refused.contains(
+                    "page /contact writes {hermet:lang-field}, and the site declares no languages"
+                ),
+                "{refused}"
+            );
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .page(Page::at("/contact", form_alone).until_deploy())
+                    .locales::<Lang>(),
+            );
             // A part its load renders is not seen by the manifest: static generation stops at that page, and writes nothing
             let out = out_dir("misplaced");
-            let generated = __erase_app(App::new(&GENERATED).page(Page::at("/contact", plain_part).prerender()));
-            let Err(why) = generated.write_prerendered_with(&out, None) else { panic!("static generation stops") };
+            let generated = __erase_app(
+                App::new(&GENERATED).page(Page::at("/contact", plain_part).prerender()),
+            );
+            let Err(why) = generated.write_prerendered_with(&out, None) else {
+                panic!("static generation stops")
+            };
             assert!(why.starts_with("/contact: the page at /contact: a template writes {hermet:lang-field} where no page's language is known"), "{why}");
             assert!(!out.join("contact.html").exists());
             let _ = std::fs::remove_dir_all(out);
             // The same page on a site with languages is written in each language
             let out = out_dir("placed");
-            let generated = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", plain_part).prerender()));
+            let generated = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/contact", plain_part).prerender()),
+            );
             assert_eq!(generated.write_prerendered_with(&out, None), Ok(3));
             assert!(read(&out, "ja/contact.html").contains(&field_of("ja")));
             let _ = std::fs::remove_dir_all(out);
@@ -14691,59 +20049,201 @@ mod tests {
             let site = App::new(&GENERATED).locales::<Lang>();
             let routes = site.routes();
             let site = site
-                .page(Page::at(routes.shared("/shared"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: format!("shared {} {}", ctx.locale().tag(), ctx.url().as_str()) }) }).cache(Cache::Ttl(60)))
-                .page(Page::at(routes.bundled("/bundled"), |ctx| async move { Ok(Article { said: format!("bundled {} {}", ctx.locale().tag(), ctx.url().as_str()) }) }).until_deploy())
-                .page(Page::at(routes.per_member("/member"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: format!("{} {} {}", ctx.member().name(), ctx.locale().tag(), ctx.url().as_str()) }) }).only_for([REGULAR]).cache(Cache::None))
-                .page(Page::at(routes.per_member_bundled("/bundled-member"), |ctx| async move { Ok(Article { said: format!("{} {} {}", ctx.member().name(), ctx.locale().tag(), ctx.url().as_str()) }) }).only_for([REGULAR]).until_deploy())
+                .page(
+                    Page::at(routes.shared("/shared"), |ctx| async move {
+                        let _ = ctx.shared();
+                        Ok(Article {
+                            said: format!("shared {} {}", ctx.locale().tag(), ctx.url().as_str()),
+                        })
+                    })
+                    .cache(Cache::Ttl(60)),
+                )
+                .page(
+                    Page::at(routes.bundled("/bundled"), |ctx| async move {
+                        Ok(Article {
+                            said: format!("bundled {} {}", ctx.locale().tag(), ctx.url().as_str()),
+                        })
+                    })
+                    .until_deploy(),
+                )
+                .page(
+                    Page::at(routes.per_member("/member"), |ctx| async move {
+                        let _ = ctx.shared();
+                        Ok(Article {
+                            said: format!(
+                                "{} {} {}",
+                                ctx.member().name(),
+                                ctx.locale().tag(),
+                                ctx.url().as_str()
+                            ),
+                        })
+                    })
+                    .only_for([REGULAR])
+                    .cache(Cache::None),
+                )
+                .page(
+                    Page::at(
+                        routes.per_member_bundled("/bundled-member"),
+                        |ctx| async move {
+                            Ok(Article {
+                                said: format!(
+                                    "{} {} {}",
+                                    ctx.member().name(),
+                                    ctx.locale().tag(),
+                                    ctx.url().as_str()
+                                ),
+                            })
+                        },
+                    )
+                    .only_for([REGULAR])
+                    .until_deploy(),
+                )
                 // A closure that reads no language, a page in some of the languages, and one at its path only
-                .page(Page::at(routes.shared("/plain"), |ctx| async move { let _ = ctx.shared(); Ok(Article { said: "plain".to_string() }) }).cache(Cache::None))
-                .page(Page::at(routes.bundled("/some"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).until_deploy().only_in([Lang::Ja]))
-                .page(Page::at(routes.bundled("/alone"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).until_deploy().unlocalized());
+                .page(
+                    Page::at(routes.shared("/plain"), |ctx| async move {
+                        let _ = ctx.shared();
+                        Ok(Article {
+                            said: "plain".to_string(),
+                        })
+                    })
+                    .cache(Cache::None),
+                )
+                .page(
+                    Page::at(routes.bundled("/some"), |ctx| async move {
+                        Ok(Article {
+                            said: ctx.locale().tag().to_string(),
+                        })
+                    })
+                    .until_deploy()
+                    .only_in([Lang::Ja]),
+                )
+                .page(
+                    Page::at(routes.bundled("/alone"), |ctx| async move {
+                        Ok(Article {
+                            said: ctx.locale().tag().to_string(),
+                        })
+                    })
+                    .until_deploy()
+                    .unlocalized(),
+                );
             let app = __erase_app(site);
-            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
+            let load_in = app
+                .core
+                .load_in
+                .expect("a site with languages calls a load in its language");
             for (path, member, said) in [
                 ("/shared", None, "shared en /shared"),
                 ("/ja/shared", None, "shared ja /ja/shared"),
                 ("/ar/bundled", None, "bundled ar /ar/bundled"),
                 ("/ja/member", Some(REGULAR), "regular ja /ja/member"),
-                ("/bundled-member", Some(REGULAR), "regular en /bundled-member"),
+                (
+                    "/bundled-member",
+                    Some(REGULAR),
+                    "regular en /bundled-member",
+                ),
                 ("/ja/plain", None, "plain"),
                 ("/ja/some", None, "ja"),
                 ("/alone", None, "en"),
             ] {
                 let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                        (page, params, locale)
+                    }
                     _ => panic!("{path} is a page"),
                 };
-                let html = rendered(crate::prerender::finished(load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, member)));
-                assert!(html.contains(&format!("<body>{said}</body>")), "{path}: {html}");
+                let html = rendered(crate::prerender::finished(load_in(
+                    locale,
+                    path,
+                    &Default::default(),
+                    &page.body.load,
+                    Shared {
+                        env: None,
+                        names: Default::default(),
+                    },
+                    params,
+                    member,
+                )));
+                assert!(
+                    html.contains(&format!("<body>{said}</body>")),
+                    "{path}: {html}"
+                );
             }
             // Generated at build time, one page per language
             let site = App::new(&GENERATED).locales::<Lang>();
             let routes = site.routes();
             let out = out_dir("routes");
-            let app = __erase_app(site.page(Page::at(routes.bundled("/hello"), |ctx| async move { Ok(Article { said: ctx.locale().tag().to_string() }) }).prerender()));
+            let app = __erase_app(
+                site.page(
+                    Page::at(routes.bundled("/hello"), |ctx| async move {
+                        Ok(Article {
+                            said: ctx.locale().tag().to_string(),
+                        })
+                    })
+                    .prerender(),
+                ),
+            );
             assert_eq!(app.write_prerendered_with(&out, None), Ok(3));
-            assert!(read(&out, "ja/hello.html").contains("<body>ja") && read(&out, "ar/hello.html").contains("<body>ar"));
+            assert!(
+                read(&out, "ja/hello.html").contains("<body>ja")
+                    && read(&out, "ar/hello.html").contains("<body>ar")
+            );
             let _ = std::fs::remove_dir_all(out);
         }
 
         #[test]
         fn what_a_load_renders_itself_is_in_the_pages_language() {
-            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", with_part).until_deploy()));
-            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
-            for (path, tag) in [("/contact", "en"), ("/ja/contact", "ja"), ("/ar/contact", "ar")] {
+            let app = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/contact", with_part).until_deploy()),
+            );
+            let load_in = app
+                .core
+                .load_in
+                .expect("a site with languages calls a load in its language");
+            for (path, tag) in [
+                ("/contact", "en"),
+                ("/ja/contact", "ja"),
+                ("/ar/contact", "ar"),
+            ] {
                 let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                        (page, params, locale)
+                    }
                     _ => panic!("the contact page is a page"),
                 };
-                let html = rendered(crate::prerender::finished(load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
-                assert_eq!(html, format!("<html lang=\"{tag}\"><head></head><body>{}</body></html>", field_of(tag)), "{path}");
-                assert!(crate::locale::rendering_is_empty(), "nothing is left set after the load");
+                let html = rendered(crate::prerender::finished(load_in(
+                    locale,
+                    path,
+                    &Default::default(),
+                    &page.body.load,
+                    Shared {
+                        env: None,
+                        names: Default::default(),
+                    },
+                    params,
+                    None,
+                )));
+                assert_eq!(
+                    html,
+                    format!(
+                        "<html lang=\"{tag}\"><head></head><body>{}</body></html>",
+                        field_of(tag)
+                    ),
+                    "{path}"
+                );
+                assert!(
+                    crate::locale::rendering_is_empty(),
+                    "nothing is left set after the load"
+                );
             }
             // Generated at build time: the load is polled in the language of each URL
             let out = out_dir("part");
-            let generated = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", with_part).prerender()));
+            let generated = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/contact", with_part).prerender()),
+            );
             assert_eq!(generated.write_prerendered_with(&out, None), Ok(3));
             assert!(read(&out, "ja/contact.html").contains(&field_of("ja")));
             assert!(read(&out, "ar/contact.html").contains(&field_of("ar")));
@@ -14753,37 +20253,52 @@ mod tests {
 
         #[test]
         fn a_form_with_languages_takes_one_language_of_the_site_and_refuses_the_rest() {
-            let read = |body: &str| form_language::<Lang>(FormData::parse(body)).map(|(locale, form)| (locale, form.pairs().to_vec()));
+            let read = |body: &str| {
+                form_language::<Lang>(FormData::parse(body))
+                    .map(|(locale, form)| (locale, form.pairs().to_vec()))
+            };
             let name = || vec![("name".to_string(), "Aki".to_string())];
-            assert_eq!(read("hermet-lang=ja&name=Aki"), Some((Lang::Ja, name())), "the field is taken out of the values");
+            assert_eq!(
+                read("hermet-lang=ja&name=Aki"),
+                Some((Lang::Ja, name())),
+                "the field is taken out of the values"
+            );
             assert_eq!(read("name=Aki&hermet-lang=ar"), Some((Lang::Ar, name())));
             assert_eq!(read("hermet-lang=en"), Some((Lang::En, Vec::new())));
             // Refused (400), without calling the handler
             for body in [
-                "name=Aki",                                // missing
-                "hermet-lang=&name=Aki",                   // empty
-                "hermet-lang",                             // empty, without =
-                "hermet-lang=ja&hermet-lang=ja",           // twice, the same
-                "hermet-lang=ja&name=Aki&hermet-lang=en",  // twice, two languages
-                "hermet-lang=fr",                          // not a language of the site
-                "hermet-lang=JA",                          // not as Hermet writes it
+                "name=Aki",                               // missing
+                "hermet-lang=&name=Aki",                  // empty
+                "hermet-lang",                            // empty, without =
+                "hermet-lang=ja&hermet-lang=ja",          // twice, the same
+                "hermet-lang=ja&name=Aki&hermet-lang=en", // twice, two languages
+                "hermet-lang=fr",                         // not a language of the site
+                "hermet-lang=JA",                         // not as Hermet writes it
                 "hermet-lang=ja-JP",
-                "hermet-lang=%2Fja",                       // a URL's prefix
+                "hermet-lang=%2Fja", // a URL's prefix
                 "hermet-lang=%20ja",
-                "hermet-lang=ja&name=%zz",                 // a body that cannot be read
-                "Hermet-Lang=ja",                          // another field's name
+                "hermet-lang=ja&name=%zz", // a body that cannot be read
+                "Hermet-Lang=ja",          // another field's name
             ] {
                 assert_eq!(read(body), None, "{body}");
             }
             // A form whose handler takes context::Form reads no language: its values are as they were sent
-            assert_eq!(FormData::parse("hermet-lang=JA&name=Aki").unwrap().get("hermet-lang"), Some("JA"));
+            assert_eq!(
+                FormData::parse("hermet-lang=JA&name=Aki")
+                    .unwrap()
+                    .get("hermet-lang"),
+                Some("JA")
+            );
         }
 
         /// A future that is pending once, as an await of a binding is
         struct YieldOnce(bool);
         impl Future for YieldOnce {
             type Output = ();
-            fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            fn poll(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<()> {
                 if std::mem::replace(&mut self.0, true) {
                     return std::task::Poll::Ready(());
                 }
@@ -14799,27 +20314,48 @@ mod tests {
             let field = || Markup::of(&LangField).into_html();
             crate::locale::render_in(Some(en), || {
                 // A closure that renders before it returns its future, and its future renders after an await
-                let mut work = in_form_language::<Lang, (String, String)>(FormData::parse("name=Aki&hermet-lang=ja"), |locale, form| {
-                    assert_eq!((locale, form.get("hermet-lang")), (Lang::Ja, None));
-                    let before = field();
-                    Box::pin(async move {
-                        YieldOnce(false).await;
-                        (before, field())
-                    })
-                })
+                let mut work = in_form_language::<Lang, (String, String)>(
+                    FormData::parse("name=Aki&hermet-lang=ja"),
+                    |locale, form| {
+                        assert_eq!((locale, form.get("hermet-lang")), (Lang::Ja, None));
+                        let before = field();
+                        Box::pin(async move {
+                            YieldOnce(false).await;
+                            (before, field())
+                        })
+                    },
+                )
                 .expect("a language of the site");
-                assert_eq!(crate::locale::rendering(), Some(en), "put back once the future is made");
+                assert_eq!(
+                    crate::locale::rendering(),
+                    Some(en),
+                    "put back once the future is made"
+                );
                 let waker = std::task::Waker::noop();
                 let mut cx = std::task::Context::from_waker(waker);
                 assert!(work.as_mut().poll(&mut cx).is_pending());
-                assert_eq!(crate::locale::rendering(), Some(en), "put back between polls");
-                let std::task::Poll::Ready((before, after)) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
+                assert_eq!(
+                    crate::locale::rendering(),
+                    Some(en),
+                    "put back between polls"
+                );
+                let std::task::Poll::Ready((before, after)) = work.as_mut().poll(&mut cx) else {
+                    panic!("ready after one await")
+                };
                 assert_eq!((before, after), (field_of("ja"), field_of("ja")));
-                assert_eq!(crate::locale::rendering(), Some(en), "put back after the handler");
+                assert_eq!(
+                    crate::locale::rendering(),
+                    Some(en),
+                    "put back after the handler"
+                );
             });
             assert!(crate::locale::rendering_is_empty());
             // A form that is refused (400) calls nothing
-            assert!(in_form_language::<Lang, ()>(FormData::parse("hermet-lang=fr"), |_, _| panic!("not called")).is_none());
+            assert!(in_form_language::<Lang, ()>(
+                FormData::parse("hermet-lang=fr"),
+                |_, _| panic!("not called")
+            )
+            .is_none());
         }
 
         #[test]
@@ -14841,14 +20377,18 @@ mod tests {
             let mut work = island(Some(ja));
             assert!(crate::locale::rendering_is_empty());
             assert!(work.as_mut().poll(&mut cx).is_pending());
-            let std::task::Poll::Ready(Ok(Some(written))) = work.as_mut().poll(&mut cx) else { panic!("ready after one await") };
+            let std::task::Poll::Ready(Ok(Some(written))) = work.as_mut().poll(&mut cx) else {
+                panic!("ready after one await")
+            };
             assert_eq!(written, format!("{}|{}", field_of("ja"), field_of("ja")));
             assert!(crate::locale::rendering_is_empty());
             // In no language (a page a form without the language shows again): the field is written as nothing, and the
             // Island fails, as one that returns an error does (logged; its placeholder is kept)
             let mut work = island(None);
             assert!(work.as_mut().poll(&mut cx).is_pending());
-            let std::task::Poll::Ready(Err(e)) = work.as_mut().poll(&mut cx) else { panic!("the Island fails") };
+            let std::task::Poll::Ready(Err(e)) = work.as_mut().poll(&mut cx) else {
+                panic!("the Island fails")
+            };
             assert!(e.to_string().contains("{hermet:lang-field}"), "{e}");
         }
 
@@ -14857,21 +20397,60 @@ mod tests {
             // The handler's work runs in the form's language (context::Form<Lang>): what it renders itself is in it, and
             // so is the page it shows, and its Islands
             let ja = crate::locale::locale_index(Lang::Ja);
-            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async { InvalidPage::of_in(Lang::Ja, &WithPart { part: Markup::of(&LangField) }) });
-            let page = crate::prerender::finished(crate::locale::in_language(Some(ja), work)).expect("ready");
-            assert_eq!(page.html, format!("<html lang=\"ja\"><head></head><body>{}</body></html>", field_of("ja")));
+            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async {
+                InvalidPage::of_in(
+                    Lang::Ja,
+                    &WithPart {
+                        part: Markup::of(&LangField),
+                    },
+                )
+            });
+            let page = crate::prerender::finished(crate::locale::in_language(Some(ja), work))
+                .expect("ready");
+            assert_eq!(
+                page.html,
+                format!(
+                    "<html lang=\"ja\"><head></head><body>{}</body></html>",
+                    field_of("ja")
+                )
+            );
             assert_eq!(page.language, Some(ja), "its Islands run in it");
             assert!(page.other_language.is_none());
             // Written in the language given, also outside the work's language
-            let ar = InvalidPage::of_in(Lang::Ar, &Article { said: "refused".into() });
-            assert!(ar.html.starts_with("<html lang=\"ar\" dir=\"rtl\">"), "{}", ar.html);
+            let ar = InvalidPage::of_in(
+                Lang::Ar,
+                &Article {
+                    said: "refused".into(),
+                },
+            );
+            assert!(
+                ar.html.starts_with("<html lang=\"ar\" dir=\"rtl\">"),
+                "{}",
+                ar.html
+            );
             assert!(crate::locale::rendering_is_empty());
             // InvalidPage::of, in such a handler, keeps the language its document was written in for its Islands
-            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async { InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData)) });
-            assert_eq!(crate::prerender::finished(crate::locale::in_language(Some(ja), work)).expect("ready").language, Some(ja));
-            assert_eq!(InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData)).language, None, "a handler that takes no language");
+            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async {
+                InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData))
+            });
+            assert_eq!(
+                crate::prerender::finished(crate::locale::in_language(Some(ja), work))
+                    .expect("ready")
+                    .language,
+                Some(ja)
+            );
+            assert_eq!(
+                InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData)).language,
+                None,
+                "a handler that takes no language"
+            );
             // In a layout too
-            let laid = InvalidPage::in_layout_in(Lang::Ja, LangField, |main: PageMain<LangField>| WithPart { part: main.into_markup().0 });
+            let laid =
+                InvalidPage::in_layout_in(Lang::Ja, LangField, |main: PageMain<LangField>| {
+                    WithPart {
+                        part: main.into_markup().0,
+                    }
+                });
             assert!(laid.html.contains(&field_of("ja")), "{}", laid.html);
         }
 
@@ -14879,13 +20458,43 @@ mod tests {
         fn an_island_of_another_language_type_stops_the_page_a_form_shows_before_it_runs() {
             let shown = |page: InvalidPage| (page.islands.len(), page.other_language);
             // The form's language type, or none: run in the form's language
-            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfLang>(std::marker::PhantomData))), (1, None));
-            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<SortedOfLang>(std::marker::PhantomData))), (1, None));
-            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfAnyone>(std::marker::PhantomData))), (1, None));
+            assert_eq!(
+                shown(InvalidPage::of_in(
+                    Lang::Ja,
+                    &Wired::<CartOfLang>(std::marker::PhantomData)
+                )),
+                (1, None)
+            );
+            assert_eq!(
+                shown(InvalidPage::of_in(
+                    Lang::Ja,
+                    &Wired::<SortedOfLang>(std::marker::PhantomData)
+                )),
+                (1, None)
+            );
+            assert_eq!(
+                shown(InvalidPage::of_in(
+                    Lang::Ja,
+                    &Wired::<CartOfAnyone>(std::marker::PhantomData)
+                )),
+                (1, None)
+            );
             // Another type, and another type of the same name: compared by TypeId, whatever the derive or a hand-written impl
             for (refused, type_name) in [
-                (shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfPrefixed>(std::marker::PhantomData))), std::any::type_name::<Prefixed>()),
-                (shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfSameName>(std::marker::PhantomData))), std::any::type_name::<same_name::Lang>()),
+                (
+                    shown(InvalidPage::of_in(
+                        Lang::Ja,
+                        &Wired::<CartOfPrefixed>(std::marker::PhantomData),
+                    )),
+                    std::any::type_name::<Prefixed>(),
+                ),
+                (
+                    shown(InvalidPage::of_in(
+                        Lang::Ja,
+                        &Wired::<CartOfSameName>(std::marker::PhantomData),
+                    )),
+                    std::any::type_name::<same_name::Lang>(),
+                ),
             ] {
                 let why = refused.1.expect("refused");
                 assert!(why.starts_with(&format!("the Server Island \"cart\" takes the language type {type_name}, and the form's is {}", std::any::type_name::<Lang>())), "{why}");
@@ -14896,12 +20505,31 @@ mod tests {
         fn an_island_receives_the_language_of_its_page() {
             let app = __erase_app(app());
             let of = |path| <Lang as SiteLocale>::current(island_lang(&app, path));
-            assert_eq!((of("/articles/1"), of("/ja/articles/1"), of("/ar/articles/1"), of("/ja/campaign")), (Lang::En, Lang::Ja, Lang::Ar, Lang::Ja));
+            assert_eq!(
+                (
+                    of("/articles/1"),
+                    of("/ja/articles/1"),
+                    of("/ar/articles/1"),
+                    of("/ja/campaign")
+                ),
+                (Lang::En, Lang::Ja, Lang::Ar, Lang::Ja)
+            );
             // A page marked .unlocalized(): the default language, on a site with a prefix on every language too
             assert_eq!(of("/status"), Lang::En);
-            let prefixed = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
-            assert_eq!(<Prefixed as SiteLocale>::current(island_lang(&prefixed, "/status")), Prefixed::En);
-            assert_eq!(<Prefixed as SiteLocale>::current(island_lang(&prefixed, "/ja/status")), Prefixed::En, "a 404, which runs no Island");
+            let prefixed = __erase_app(
+                App::new(&GENERATED)
+                    .locales::<Prefixed>()
+                    .page(Page::at("/status", status).until_deploy().unlocalized()),
+            );
+            assert_eq!(
+                <Prefixed as SiteLocale>::current(island_lang(&prefixed, "/status")),
+                Prefixed::En
+            );
+            assert_eq!(
+                <Prefixed as SiteLocale>::current(island_lang(&prefixed, "/ja/status")),
+                Prefixed::En,
+                "a 404, which runs no Island"
+            );
         }
 
         #[test]
@@ -14915,56 +20543,138 @@ mod tests {
                     .page(Page::at("/cart", load::<CartOfLang>()).until_deploy())
                     .page(Page::at("/sorted", load::<SortedOfLang>()).until_deploy())
                     .page(Page::at("/anyone", load::<CartOfAnyone>()).until_deploy())
-                    .page(Page::at("/framed", fragment).layout(|_main: crate::PageMain<Bit>| Wired::<CartOfLang>(std::marker::PhantomData)).until_deploy())
-                    .page(Page::at("/one", load::<CartOfLang>()).until_deploy().unlocalized()),
+                    .page(
+                        Page::at("/framed", fragment)
+                            .layout(|_main: crate::PageMain<Bit>| {
+                                Wired::<CartOfLang>(std::marker::PhantomData)
+                            })
+                            .until_deploy(),
+                    )
+                    .page(
+                        Page::at("/one", load::<CartOfLang>())
+                            .until_deploy()
+                            .unlocalized(),
+                    ),
             );
             // An Island that takes no language is on a site without languages
-            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/anyone", load::<CartOfAnyone>()).until_deploy()));
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .page(Page::at("/anyone", load::<CartOfAnyone>()).until_deploy()),
+            );
         }
 
         #[test]
         fn an_island_of_another_language_type_stops_the_manifest() {
             let other = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/cart", load::<CartOfPrefixed>()).until_deploy()));
+                let _ = __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Lang>()
+                        .page(Page::at("/cart", load::<CartOfPrefixed>()).until_deploy()),
+                );
             });
-            assert!(other.contains("page /cart: the Server Island \"cart\" takes the language type") && other.contains("Prefixed, and the site's is"), "{other}");
+            assert!(
+                other.contains("page /cart: the Server Island \"cart\" takes the language type")
+                    && other.contains("Prefixed, and the site's is"),
+                "{other}"
+            );
             // A type of the same name is another type
             let same_name = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/cart", load::<CartOfSameName>()).until_deploy()));
+                let _ = __erase_app(
+                    App::new(&GENERATED)
+                        .locales::<Lang>()
+                        .page(Page::at("/cart", load::<CartOfSameName>()).until_deploy()),
+                );
             });
-            assert!(same_name.contains("same_name::Lang, and the site's is"), "{same_name}");
+            assert!(
+                same_name.contains("same_name::Lang, and the site's is"),
+                "{same_name}"
+            );
             // In the layout, and on a page added before the languages
             let framed = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/framed", fragment).layout(|_main: crate::PageMain<Bit>| Wired::<CartOfPrefixed>(std::marker::PhantomData)).until_deploy()).locales::<Lang>());
+                let _ = __erase_app(
+                    App::new(&GENERATED)
+                        .page(
+                            Page::at("/framed", fragment)
+                                .layout(|_main: crate::PageMain<Bit>| {
+                                    Wired::<CartOfPrefixed>(std::marker::PhantomData)
+                                })
+                                .until_deploy(),
+                        )
+                        .locales::<Lang>(),
+                );
             });
-            assert!(framed.contains("page /framed: the Server Island \"cart\""), "{framed}");
+            assert!(
+                framed.contains("page /framed: the Server Island \"cart\""),
+                "{framed}"
+            );
             // On a site without languages
             let without = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/cart", load::<CartOfLang>()).until_deploy()));
+                let _ = __erase_app(
+                    App::new(&GENERATED)
+                        .page(Page::at("/cart", load::<CartOfLang>()).until_deploy()),
+                );
             });
-            assert!(without.contains("takes the language type") && without.contains("the site declares no languages"), "{without}");
+            assert!(
+                without.contains("takes the language type")
+                    && without.contains("the site declares no languages"),
+                "{without}"
+            );
         }
 
         #[test]
         fn the_key_of_a_kept_page_holds_the_declaration() {
-            static KEYED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "0123456789abcdef0123456789abcdef", websocket_classes: None, page_styles: &[], lazy_head: None };
+            static KEYED: crate::Generated = crate::Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "0123456789abcdef0123456789abcdef",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            };
             let without = App::new(&KEYED);
             let with = App::new(&KEYED).locales::<Lang>();
             assert_eq!(without.core.html_key, "0123456789abcdef0123456789abcdef");
-            assert!(with.core.html_key.starts_with("0123456789abcdef0123456789abcdef-"));
+            assert!(with
+                .core
+                .html_key
+                .starts_with("0123456789abcdef0123456789abcdef-"));
             assert_eq!(with.core.html_key.len(), 32 + 1 + 16);
             // A build without the key keeps no page across deploys, with languages or without
             assert_eq!(App::new(&GENERATED).locales::<Lang>().core.html_key, "");
             // The key of a kept page, the same on both sides of a deploy that keeps the declaration and another on both
             // sides of one that changes it (each change: locale/serve.rs, the_fingerprint_is_what_the_declaration_decides)
             let kept = |app: App| {
-                let page = app.core.pages.iter().find(|page| page.kept.is_some()).expect("the page is kept");
-                page.kept_key(html_key(&app)).expect("the build has its key")
+                let page = app
+                    .core
+                    .pages
+                    .iter()
+                    .find(|page| page.kept.is_some())
+                    .expect("the page is kept");
+                page.kept_key(html_key(&app))
+                    .expect("the build has its key")
             };
-            let page = || Page::at("/articles/{id}", article).cache(Cache::Ttl(3600)).keep_across_deploys(1);
+            let page = || {
+                Page::at("/articles/{id}", article)
+                    .cache(Cache::Ttl(3600))
+                    .keep_across_deploys(1)
+            };
             let lang = || __erase_app(App::new(&KEYED).locales::<Lang>().page(page()));
             assert_eq!(kept(lang()), kept(lang()));
-            assert_ne!(kept(lang()), kept(__erase_app(App::new(&KEYED).locales::<Prefixed>().page(Page::at("/articles/{id}", post).cache(Cache::Ttl(3600)).keep_across_deploys(1)))));
+            assert_ne!(
+                kept(lang()),
+                kept(__erase_app(
+                    App::new(&KEYED).locales::<Prefixed>().page(
+                        Page::at("/articles/{id}", post)
+                            .cache(Cache::Ttl(3600))
+                            .keep_across_deploys(1)
+                    )
+                ))
+            );
         }
 
         fn stopped(build: impl FnOnce() + std::panic::UnwindSafe) -> String {
@@ -14976,22 +20686,53 @@ mod tests {
         #[test]
         fn a_file_at_the_path_of_a_page_in_a_language_is_refused() {
             let site = |files: &'static [&'static str]| -> &'static crate::Generated {
-                Box::leak(Box::new(crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: files, public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None }))
+                Box::leak(Box::new(crate::Generated {
+                    head: "",
+                    csp: "default-src 'none'",
+                    form_redirects: &[],
+                    fixed_files: files,
+                    public_origin: None,
+                    page_scripts: &[],
+                    files: &[],
+                    html_key: "",
+                    websocket_classes: None,
+                    page_styles: &[],
+                    lazy_head: None,
+                }))
             };
             let page = |path: &str| -> Page { Page::at(path, campaign).until_deploy() };
-            let refused = |file: &str, path: &str| format!("page path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page {path} in a language)");
+            let refused = |file: &str, path: &str| {
+                format!("page path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them (the page {path} in a language)")
+            };
 
             // The languages in the order of Locale::ALL, whatever the order of the files. The page before the languages, too
             for (files, path, file) in [
                 (&["/ja"] as &[&str], "/", "/ja"),
                 (&["/ja/robots.txt"], "/robots.txt", "/ja/robots.txt"),
-                (&["/ar/docs/about", "/icon.png", "/ja/docs/about"], "/docs/about", "/ja/docs/about"),
+                (
+                    &["/ar/docs/about", "/icon.png", "/ja/docs/about"],
+                    "/docs/about",
+                    "/ja/docs/about",
+                ),
             ] {
-                assert_eq!(stopped(|| drop(App::new(site(files)).locales::<Lang>().page(page(path)))), refused(file, path));
-                assert_eq!(stopped(|| drop(App::new(site(files)).page(page(path)).locales::<Lang>())), refused(file, path));
+                assert_eq!(
+                    stopped(|| drop(App::new(site(files)).locales::<Lang>().page(page(path)))),
+                    refused(file, path)
+                );
+                assert_eq!(
+                    stopped(|| drop(App::new(site(files)).page(page(path)).locales::<Lang>())),
+                    refused(file, path)
+                );
             }
             // The default language, when it has a prefix
-            assert_eq!(stopped(|| drop(App::new(site(&["/en/about"])).locales::<Prefixed>().page(Page::at("/about", campaign).until_deploy()))), refused("/en/about", "/about"));
+            assert_eq!(
+                stopped(|| drop(
+                    App::new(site(&["/en/about"]))
+                        .locales::<Prefixed>()
+                        .page(Page::at("/about", campaign).until_deploy())
+                )),
+                refused("/en/about", "/about")
+            );
 
             // A trailing slash, more or less of the path, another case, a prefix that only starts the same, and a
             // {param}, which the file answers for (as at a path without a language)
@@ -15009,38 +20750,71 @@ mod tests {
                 ("/fr/robots.txt", "/robots.txt"),
                 ("/ja/icons/app.png", "/icons/{file}"),
             ] {
-                let _ = App::new(site(Box::leak(Box::new([file.to_string().leak() as &str])))).locales::<Lang>().page(page(path));
+                let _ = App::new(site(Box::leak(Box::new([file.to_string().leak() as &str]))))
+                    .locales::<Lang>()
+                    .page(page(path));
             }
             // A page that is not in the language of the file
-            let _ = App::new(site(&["/ja/robots.txt"])).locales::<Lang>().page(page("/robots.txt").unlocalized());
-            let _ = App::new(site(&["/ja/robots.txt"])).locales::<Lang>().page(page("/robots.txt").only_in([Lang::En, Lang::Ar]));
+            let _ = App::new(site(&["/ja/robots.txt"]))
+                .locales::<Lang>()
+                .page(page("/robots.txt").unlocalized());
+            let _ = App::new(site(&["/ja/robots.txt"]))
+                .locales::<Lang>()
+                .page(page("/robots.txt").only_in([Lang::En, Lang::Ar]));
         }
 
         #[test]
         fn the_manifest_stops_what_the_languages_cannot_serve() {
             let at_language_path = stopped(|| {
-                let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/ja/about", campaign).until_deploy());
+                let _ = App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/ja/about", campaign).until_deploy());
             });
-            assert!(at_language_path.contains("page path /ja/about starts with /ja/, the path of the language ja"), "{at_language_path}");
+            assert!(
+                at_language_path
+                    .contains("page path /ja/about starts with /ja/, the path of the language ja"),
+                "{at_language_path}"
+            );
             let declared_after = stopped(|| {
-                let _ = App::new(&GENERATED).page(Page::at("/ar/about", fixed).until_deploy()).locales::<Lang>();
+                let _ = App::new(&GENERATED)
+                    .page(Page::at("/ar/about", fixed).until_deploy())
+                    .locales::<Lang>();
             });
-            assert!(declared_after.contains("route path /ar/about starts with /ar/"), "{declared_after}");
+            assert!(
+                declared_after.contains("route path /ar/about starts with /ar/"),
+                "{declared_after}"
+            );
             let written = stopped(|| {
-                let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/about", fixed).until_deploy());
+                let _ = App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .page(Page::at("/about", fixed).until_deploy());
             });
-            assert!(written.contains("writes lang or dir on <html> as text"), "{written}");
+            assert!(
+                written.contains("writes lang or dir on <html> as text"),
+                "{written}"
+            );
             // The same when the languages are declared after the page
             let written_before = stopped(|| {
-                let _ = App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy()).locales::<Lang>();
+                let _ = App::new(&GENERATED)
+                    .page(Page::at("/about", fixed).until_deploy())
+                    .locales::<Lang>();
             });
             assert!(written_before.contains("page /about is in each of the site's languages, and its template writes lang or dir on <html> as text"), "{written_before}");
             // What is allowed: a page marked .unlocalized() keeps the language it writes, and can be generated; a page in
             // each language can be generated too, in either order (#302)
-            let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/about", fixed).prerender().unlocalized());
-            let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/about", campaign).prerender());
-            let _ = App::new(&GENERATED).page(Page::at("/about", campaign).prerender()).locales::<Lang>();
-            let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/articles/{id}", article).prerender_each(|| vec!["/ja/articles/1".into()]));
+            let _ = App::new(&GENERATED)
+                .locales::<Lang>()
+                .page(Page::at("/about", fixed).prerender().unlocalized());
+            let _ = App::new(&GENERATED)
+                .locales::<Lang>()
+                .page(Page::at("/about", campaign).prerender());
+            let _ = App::new(&GENERATED)
+                .page(Page::at("/about", campaign).prerender())
+                .locales::<Lang>();
+            let _ = App::new(&GENERATED).locales::<Lang>().page(
+                Page::at("/articles/{id}", article)
+                    .prerender_each(|| vec!["/ja/articles/1".into()]),
+            );
             // A site without languages is as before: a page writes its language as text
             let _ = App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy());
         }
@@ -15048,13 +20822,20 @@ mod tests {
         #[test]
         fn a_complete_manifest_without_languages_refuses_a_page_that_writes_one() {
             let refused = stopped(|| {
-                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", campaign).until_deploy()));
+                let _ = __erase_app(
+                    App::new(&GENERATED).page(Page::at("/about", campaign).until_deploy()),
+                );
             });
             assert!(refused.contains("page /about writes {hermet:lang} or {hermet:dir}, and the site declares no languages"), "{refused}");
             // The languages may come after the page: the manifest is checked when it is complete
-            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", campaign).until_deploy()).locales::<Lang>());
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .page(Page::at("/about", campaign).until_deploy())
+                    .locales::<Lang>(),
+            );
             // A page that writes its language as text is as before
-            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy()));
+            let _ =
+                __erase_app(App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy()));
         }
 
         #[test]
@@ -15062,33 +20843,86 @@ mod tests {
             // What a form's handler renders on a site with languages is in the site's default language, while the
             // site's work runs; a poll puts back what was there
             let localized = __erase_app(app());
-            let work: Boxed<std::result::Result<Response, Reject>> = Box::pin(async { Err(Reject::Invalid(InvalidPage::of(&Article { said: "a form's page".into() }))) });
-            let Some(Err(Reject::Invalid(page))) = crate::prerender::finished(in_site(&localized, || work)) else { panic!("the handler answers its page") };
-            assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>a form's page</body></html>");
-            assert!(crate::locale::site_default_is_empty(), "nothing is left set after the poll");
+            let work: Boxed<std::result::Result<Response, Reject>> = Box::pin(async {
+                Err(Reject::Invalid(InvalidPage::of(&Article {
+                    said: "a form's page".into(),
+                })))
+            });
+            let Some(Err(Reject::Invalid(page))) =
+                crate::prerender::finished(in_site(&localized, || work))
+            else {
+                panic!("the handler answers its page")
+            };
+            assert_eq!(
+                page.html,
+                "<html lang=\"en\" dir=\"ltr\"><head></head><body>a form's page</body></html>"
+            );
+            assert!(
+                crate::locale::site_default_is_empty(),
+                "nothing is left set after the poll"
+            );
             // A handler that renders before it returns its future (a closure, not an async fn): that page is in the
             // site's default language too, and nothing is left set once the future is made
-            let mut work = in_site(&localized, || -> Boxed<std::result::Result<Response, Reject>> {
-                let page = InvalidPage::of(&Article { said: "rendered at the call".into() });
-                Box::pin(async move { Err(Reject::Invalid(page)) })
-            });
-            assert!(crate::locale::site_default_is_empty(), "nothing is left set once the work is made");
+            let mut work = in_site(
+                &localized,
+                || -> Boxed<std::result::Result<Response, Reject>> {
+                    let page = InvalidPage::of(&Article {
+                        said: "rendered at the call".into(),
+                    });
+                    Box::pin(async move { Err(Reject::Invalid(page)) })
+                },
+            );
+            assert!(
+                crate::locale::site_default_is_empty(),
+                "nothing is left set once the work is made"
+            );
             let waker = std::task::Waker::noop();
-            let std::task::Poll::Ready(Err(Reject::Invalid(page))) = work.as_mut().poll(&mut std::task::Context::from_waker(waker)) else { panic!("the handler answers its page") };
+            let std::task::Poll::Ready(Err(Reject::Invalid(page))) = work
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(waker))
+            else {
+                panic!("the handler answers its page")
+            };
             assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>rendered at the call</body></html>");
             // A site with languages built and served on this thread, then a site without languages on the same thread:
             // the second has no language to write, and does not take the first one's
-            let (page, params, locale) = match resolve_get(&localized, "/ja/articles/1", None).unwrap() {
-                ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
-                _ => panic!("the article is a page"),
-            };
-            let load_in = localized.core.load_in.expect("a site with languages calls a load in its language");
-            let _ = rendered(crate::prerender::finished(load_in(locale, "/ja/articles/1", &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let (page, params, locale) =
+                match resolve_get(&localized, "/ja/articles/1", None).unwrap() {
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                        (page, params, locale)
+                    }
+                    _ => panic!("the article is a page"),
+                };
+            let load_in = localized
+                .core
+                .load_in
+                .expect("a site with languages calls a load in its language");
+            let _ = rendered(crate::prerender::finished(load_in(
+                locale,
+                "/ja/articles/1",
+                &Default::default(),
+                &page.body.load,
+                Shared {
+                    env: None,
+                    names: Default::default(),
+                },
+                params,
+                None,
+            )));
             let without = Page::at("/about", campaign).until_deploy();
             let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::prerender::finished((without.body.load)(Shared { env: None, names: Default::default() }, RouteParams::default(), None))
+                crate::prerender::finished((without.body.load)(
+                    Shared {
+                        env: None,
+                        names: Default::default(),
+                    },
+                    RouteParams::default(),
+                    None,
+                ))
             }));
-            let Err(panic) = html else { panic!("the template of the site without languages stops") };
+            let Err(panic) = html else {
+                panic!("the template of the site without languages stops")
+            };
             assert!(crate::prerender::panic_text(&panic).contains("the site declares no languages"));
         }
 
@@ -15098,7 +20932,10 @@ mod tests {
             struct Yield(bool);
             impl Future for Yield {
                 type Output = ();
-                fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                fn poll(
+                    mut self: Pin<&mut Self>,
+                    cx: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<()> {
                     if std::mem::replace(&mut self.0, true) {
                         std::task::Poll::Ready(())
                     } else {
@@ -15121,18 +20958,36 @@ mod tests {
                     (before, written())
                 })
             };
-            let ja = crate::locale::PageLocale { index: 1, tag: "ja", dir: "ltr" };
-            let ar = crate::locale::PageLocale { index: 2, tag: "ar", dir: "rtl" };
-            let mut first = Box::pin(crate::locale::InSite { default: ja, work: work() });
-            let mut second = Box::pin(crate::locale::InSite { default: ar, work: work() });
+            let ja = crate::locale::PageLocale {
+                index: 1,
+                tag: "ja",
+                dir: "ltr",
+            };
+            let ar = crate::locale::PageLocale {
+                index: 2,
+                tag: "ar",
+                dir: "rtl",
+            };
+            let mut first = Box::pin(crate::locale::InSite {
+                default: ja,
+                work: work(),
+            });
+            let mut second = Box::pin(crate::locale::InSite {
+                default: ar,
+                work: work(),
+            });
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             // first, second, first, second: each poll sets its own and puts back what was there
             assert!(first.as_mut().poll(&mut cx).is_pending());
             assert!(crate::locale::site_default_is_empty());
             assert!(second.as_mut().poll(&mut cx).is_pending());
             assert!(crate::locale::site_default_is_empty());
-            let std::task::Poll::Ready(one) = first.as_mut().poll(&mut cx) else { panic!("the first handler is done") };
-            let std::task::Poll::Ready(two) = second.as_mut().poll(&mut cx) else { panic!("the second handler is done") };
+            let std::task::Poll::Ready(one) = first.as_mut().poll(&mut cx) else {
+                panic!("the first handler is done")
+            };
+            let std::task::Poll::Ready(two) = second.as_mut().poll(&mut cx) else {
+                panic!("the second handler is done")
+            };
             assert_eq!(one, ("ja ltr".to_string(), "ja ltr".to_string()));
             assert_eq!(two, ("ar rtl".to_string(), "ar rtl".to_string()));
             assert!(crate::locale::site_default_is_empty());
@@ -15140,15 +20995,24 @@ mod tests {
             let mut outer = Box::pin(crate::locale::InSite {
                 default: ja,
                 work: Box::pin(async move {
-                    let mut inner = Box::pin(crate::locale::InSite { default: ar, work: Box::pin(async move { written() }) as Pin<Box<dyn Future<Output = String>>> });
-                    let inner_wrote = match inner.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                    let mut inner = Box::pin(crate::locale::InSite {
+                        default: ar,
+                        work: Box::pin(async move { written() })
+                            as Pin<Box<dyn Future<Output = String>>>,
+                    });
+                    let inner_wrote = match inner
+                        .as_mut()
+                        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    {
                         std::task::Poll::Ready(text) => text,
                         std::task::Poll::Pending => unreachable!(),
                     };
                     (inner_wrote, written())
                 }) as Pin<Box<dyn Future<Output = (String, String)>>>,
             });
-            let std::task::Poll::Ready(nested) = outer.as_mut().poll(&mut cx) else { panic!("done") };
+            let std::task::Poll::Ready(nested) = outer.as_mut().poll(&mut cx) else {
+                panic!("done")
+            };
             assert_eq!(nested, ("ar rtl".to_string(), "ja ltr".to_string()));
             assert!(crate::locale::site_default_is_empty());
         }
@@ -15161,16 +21025,38 @@ mod tests {
                 .locales::<Lang>()
                 .page(Page::at("/", campaign).until_deploy())
                 .page(Page::at("/articles/{id}", article).until_deploy())
-                .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
-                .page(Page::at("/plans", campaign).until_deploy().only_in([Lang::En]))
+                .page(
+                    Page::at("/campaign", campaign)
+                        .until_deploy()
+                        .only_in([Lang::Ja]),
+                )
+                .page(
+                    Page::at("/plans", campaign)
+                        .until_deploy()
+                        .only_in([Lang::En]),
+                )
                 .page(Page::at("/api/status", fixed).until_deploy().unlocalized())
                 .page(Page::at("/about", campaign).prerender());
             assert_eq!(list(__erase_app(app)), "/ /ja /ar /articles/{id} /ja/articles/{id} /ar/articles/{id} /ja/campaign /plans /api/status");
             // A prefix on every language: no page is rendered without one
-            let app = App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/", status).until_deploy()).page(Page::at("/docs/{slug}", status).until_deploy().only_in([Prefixed::Ja])).page(Page::at("/api/status", fixed).until_deploy().unlocalized());
-            assert_eq!(list(__erase_app(app)), "/en /ja /ja/docs/{slug} /api/status");
+            let app = App::new(&GENERATED)
+                .locales::<Prefixed>()
+                .page(Page::at("/", status).until_deploy())
+                .page(
+                    Page::at("/docs/{slug}", status)
+                        .until_deploy()
+                        .only_in([Prefixed::Ja]),
+                )
+                .page(Page::at("/api/status", fixed).until_deploy().unlocalized());
+            assert_eq!(
+                list(__erase_app(app)),
+                "/en /ja /ja/docs/{slug} /api/status"
+            );
             // No languages, and no page
-            assert_eq!(list(App::new(&GENERATED).page(Page::at("/status", fixed).until_deploy())), "/status");
+            assert_eq!(
+                list(App::new(&GENERATED).page(Page::at("/status", fixed).until_deploy())),
+                "/status"
+            );
             assert_eq!(list(App::new(&GENERATED)), "");
         }
 
@@ -15178,9 +21064,18 @@ mod tests {
         fn a_site_without_languages_has_no_language_to_write() {
             let page = Page::at("/about", campaign).until_deploy();
             let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::prerender::finished((page.body.load)(Shared { env: None, names: Default::default() }, RouteParams::default(), None))
+                crate::prerender::finished((page.body.load)(
+                    Shared {
+                        env: None,
+                        names: Default::default(),
+                    },
+                    RouteParams::default(),
+                    None,
+                ))
             }));
-            let Err(panic) = html else { panic!("the template stops") };
+            let Err(panic) = html else {
+                panic!("the template stops")
+            };
             let text = crate::prerender::panic_text(&panic);
             assert!(text.contains("the site declares no languages"), "{text}");
         }
@@ -15193,7 +21088,11 @@ mod tests {
                     .guest_redirect("/login")
                     .page(Page::at("/login", campaign).until_deploy())
                     .page(Page::at("/articles/{id}", article).until_deploy())
-                    .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                    .page(
+                        Page::at("/campaign", campaign)
+                            .until_deploy()
+                            .only_in([Lang::Ja]),
+                    )
                     .page(Page::at("/status", fixed).until_deploy().unlocalized()),
             );
 
@@ -15210,55 +21109,122 @@ mod tests {
                     Ok(Some("ar".to_string()))
                 };
                 let _ = take_find_get_calls();
-                let (page, params, locale) = match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
-                    _ => panic!("{path} should match a page"),
-                };
+                let (page, params, locale) =
+                    match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
+                        ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                            (page, params, locale)
+                        }
+                        _ => panic!("{path} should match a page"),
+                    };
                 assert_eq!(locale.map(|l| l.tag), Some(expected_tag), "{path}");
-                assert_eq!(app.login_link_in(path, path, locale).as_ref().map(Url::as_str), Some(expected_login), "{path}");
-                assert_eq!(app.guest_location_in(path, path, locale).and_then(std::result::Result::ok).as_deref(), Some(expected_login), "{path}");
-                assert_eq!(<Lang as SiteLocale>::current(locale).tag(), expected_tag, "{path}");
-                assert_eq!(take_find_get_calls(), 1, "Gate GET {path} must call find_get exactly once");
-                assert_eq!(accept_reads, 0, "Gate GET {path} must not read Accept-Language");
+                assert_eq!(
+                    app.login_link_in(path, path, locale)
+                        .as_ref()
+                        .map(Url::as_str),
+                    Some(expected_login),
+                    "{path}"
+                );
+                assert_eq!(
+                    app.guest_location_in(path, path, locale)
+                        .and_then(std::result::Result::ok)
+                        .as_deref(),
+                    Some(expected_login),
+                    "{path}"
+                );
+                assert_eq!(
+                    <Lang as SiteLocale>::current(locale).tag(),
+                    expected_tag,
+                    "{path}"
+                );
+                assert_eq!(
+                    take_find_get_calls(),
+                    1,
+                    "Gate GET {path} must call find_get exactly once"
+                );
+                assert_eq!(
+                    accept_reads, 0,
+                    "Gate GET {path} must not read Accept-Language"
+                );
 
                 // Renderer GET: resolve_get + load_in must also call find_get exactly once.
                 let load_in = app.core.load_in.expect("localized app has load_in");
                 let _ = take_find_get_calls();
                 let (r_page, r_params, r_locale) = match resolve_get(&app, path, None).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                        (page, params, locale)
+                    }
                     _ => panic!("{path} should match in Renderer"),
                 };
                 assert!(std::ptr::eq(page, r_page));
-                let _ = (params, rendered(crate::prerender::finished(load_in(r_locale, path, &Default::default(), &r_page.body.load, Shared { env: None, names: Default::default() }, r_params, None))));
-                assert_eq!(take_find_get_calls(), 1, "Renderer GET {path} must call find_get exactly once");
+                let _ = (
+                    params,
+                    rendered(crate::prerender::finished(load_in(
+                        r_locale,
+                        path,
+                        &Default::default(),
+                        &r_page.body.load,
+                        Shared {
+                            env: None,
+                            names: Default::default(),
+                        },
+                        r_params,
+                        None,
+                    ))),
+                );
+                assert_eq!(
+                    take_find_get_calls(),
+                    1,
+                    "Renderer GET {path} must call find_get exactly once"
+                );
             }
 
             // 404 vs 405 precedence: LocaleNotFound returns 404 before POST-only forms; Unmatched falls through to 405.
-            async fn submit(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<crate::Redirect, Reject> {
+            async fn submit(
+                _ctx: context::Form,
+                _form: crate::FormData,
+            ) -> std::result::Result<crate::Redirect, Reject> {
                 Err(Reject::BadRequest)
             }
             let app_with_form = __erase_app(
                 App::new(&GENERATED)
                     .locales::<Lang>()
-                    .page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]))
+                    .page(
+                        Page::at("/campaign", campaign)
+                            .until_deploy()
+                            .only_in([Lang::Ja]),
+                    )
                     .form(Form::at("/campaign", submit))
                     .form(Form::at("/only-post", submit)),
             );
             let _ = take_find_get_calls();
-            assert!(matches!(resolve_get(&app_with_form, "/campaign", None).unwrap(), ResolvedGet::LocaleNotFound));
+            assert!(matches!(
+                resolve_get(&app_with_form, "/campaign", None).unwrap(),
+                ResolvedGet::LocaleNotFound
+            ));
             assert_eq!(take_find_get_calls(), 1);
-            assert!(matches!(resolve_get(&app_with_form, "/ja/only-post", None).unwrap(), ResolvedGet::LocaleNotFound));
+            assert!(matches!(
+                resolve_get(&app_with_form, "/ja/only-post", None).unwrap(),
+                ResolvedGet::LocaleNotFound
+            ));
             assert_eq!(take_find_get_calls(), 1);
-            assert!(matches!(resolve_get(&app_with_form, "/only-post", None).unwrap(), ResolvedGet::Unmatched));
+            assert!(matches!(
+                resolve_get(&app_with_form, "/only-post", None).unwrap(),
+                ResolvedGet::Unmatched
+            ));
             assert_eq!(take_find_get_calls(), 1);
 
             // Unprefixed redirect for Found::Listed: 1 find_get, 1 Accept-Language read, <= 2 record_lookup calls.
             let prefixed = __erase_app(
-                App::new(&GENERATED)
-                    .locales::<Prefixed>()
-                    .page(Page::at("/posts/{slug}", status).prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()])),
+                App::new(&GENERATED).locales::<Prefixed>().page(
+                    Page::at("/posts/{slug}", status)
+                        .prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()]),
+                ),
             );
-            let record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)])).unwrap();
+            let record = hermet_syntax::langs_record::write(
+                2,
+                &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)]),
+            )
+            .unwrap();
             crate::locale::set_record(Some(record));
             let mut accept_reads = 0usize;
             let mut read_accept = || {
@@ -15267,10 +21233,23 @@ mod tests {
             };
             let _ = take_find_get_calls();
             let _ = crate::locale::take_record_lookups();
-            assert!(matches!(resolve_get(&prefixed, "/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/posts/a"));
-            assert_eq!(take_find_get_calls(), 1, "unprefixed listed redirect must call find_get once");
-            assert_eq!(accept_reads, 1, "unprefixed listed redirect reads Accept-Language once");
-            assert_eq!(crate::locale::take_record_lookups(), 2, "unprefixed listed redirect must call record_lookup at most twice");
+            assert!(
+                matches!(resolve_get(&prefixed, "/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/posts/a")
+            );
+            assert_eq!(
+                take_find_get_calls(),
+                1,
+                "unprefixed listed redirect must call find_get once"
+            );
+            assert_eq!(
+                accept_reads, 1,
+                "unprefixed listed redirect reads Accept-Language once"
+            );
+            assert_eq!(
+                crate::locale::take_record_lookups(),
+                2,
+                "unprefixed listed redirect must call record_lookup at most twice"
+            );
 
             // Prefixed listed page hit does not read Accept-Language or langs record.
             let mut accept_reads = 0usize;
@@ -15280,7 +21259,9 @@ mod tests {
             };
             let _ = take_find_get_calls();
             let _ = crate::locale::take_record_lookups();
-            assert!(matches!(resolve_get(&prefixed, "/ja/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja"));
+            assert!(
+                matches!(resolve_get(&prefixed, "/ja/posts/a", Some(&mut read_accept)).unwrap(), ResolvedGet::Matched(GetRoute::Page(_), _, Some(l)) if l.tag == "ja")
+            );
             assert_eq!(take_find_get_calls(), 1);
             assert_eq!(accept_reads, 0);
             assert_eq!(crate::locale::take_record_lookups(), 0);
@@ -15295,13 +21276,17 @@ mod tests {
                     std::fs::create_dir_all(content.join(file).parent().unwrap()).unwrap();
                     std::fs::write(content.join(file), "# Setup\n").unwrap();
                 }
-                let content_str: &'static str = Box::leak(content.to_str().unwrap().to_string().into_boxed_str());
-                let md_app = __erase_app(
-                    App::new(&GENERATED)
-                        .locales::<Prefixed>()
-                        .markdown(crate::Markdown::__folder(content_str, "content").at("/docs/"), crate::markdown::page),
-                );
-                let md_record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/docs/setup/".to_string(), 0b11)])).unwrap();
+                let content_str: &'static str =
+                    Box::leak(content.to_str().unwrap().to_string().into_boxed_str());
+                let md_app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().markdown(
+                    crate::Markdown::__folder(content_str, "content").at("/docs/"),
+                    crate::markdown::page,
+                ));
+                let md_record = hermet_syntax::langs_record::write(
+                    2,
+                    &std::collections::BTreeMap::from([("/docs/setup/".to_string(), 0b11)]),
+                )
+                .unwrap();
                 crate::locale::set_record(Some(md_record));
                 let mut accept_reads = 0usize;
                 let mut read_accept = || {
@@ -15310,10 +21295,23 @@ mod tests {
                 };
                 let _ = take_find_get_calls();
                 let _ = crate::locale::take_record_lookups();
-                assert!(matches!(resolve_get(&md_app, "/docs/setup", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/docs/setup/"));
-                assert_eq!(take_find_get_calls(), 1, "unprefixed folder redirect must call find_get once");
-                assert_eq!(accept_reads, 1, "unprefixed folder redirect reads Accept-Language once");
-                assert_eq!(crate::locale::take_record_lookups(), 2, "unprefixed folder redirect must call record_lookup at most twice");
+                assert!(
+                    matches!(resolve_get(&md_app, "/docs/setup", Some(&mut read_accept)).unwrap(), ResolvedGet::Redirect(to) if to == "/ja/docs/setup/")
+                );
+                assert_eq!(
+                    take_find_get_calls(),
+                    1,
+                    "unprefixed folder redirect must call find_get once"
+                );
+                assert_eq!(
+                    accept_reads, 1,
+                    "unprefixed folder redirect reads Accept-Language once"
+                );
+                assert_eq!(
+                    crate::locale::take_record_lookups(),
+                    2,
+                    "unprefixed folder redirect must call record_lookup at most twice"
+                );
                 crate::locale::set_record(None);
                 let _ = std::fs::remove_dir_all(dir);
             }
@@ -15323,14 +21321,20 @@ mod tests {
         #[ignore]
         fn bench_localized_get_routing() {
             fn build_localized_app() -> App {
-                let mut site = App::new(&GENERATED).locales::<Lang>().guest_redirect("/login");
+                let mut site = App::new(&GENERATED)
+                    .locales::<Lang>()
+                    .guest_redirect("/login");
                 site = site.page(Page::at("/login", campaign).until_deploy());
                 for i in 0..95 {
                     let p = format!("/section-{i}/{{slug}}/{{id}}");
                     site = site.page(Page::at(&p, article).until_deploy());
                 }
                 site = site.page(Page::at("/articles/{id}", article).until_deploy());
-                site = site.page(Page::at("/campaign", campaign).until_deploy().only_in([Lang::Ja]));
+                site = site.page(
+                    Page::at("/campaign", campaign)
+                        .until_deploy()
+                        .only_in([Lang::Ja]),
+                );
                 site = site.page(Page::at("/status", fixed).until_deploy().unlocalized());
                 __erase_app(site)
             }
@@ -15341,7 +21345,10 @@ mod tests {
                     let p = format!("/section-{i}/{{slug}}/{{id}}");
                     site = site.page(Page::at(&p, status).until_deploy());
                 }
-                site = site.page(Page::at("/posts/{slug}", status).prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()]));
+                site = site.page(
+                    Page::at("/posts/{slug}", status)
+                        .prerender_each(|| vec!["/en/posts/a".into(), "/ja/posts/a".into()]),
+                );
                 __erase_app(site)
             }
 
@@ -15365,17 +21372,24 @@ mod tests {
 
             let app = build_localized_app();
             let prefixed = build_prefixed_listed_app();
-            let record = hermet_syntax::langs_record::write(2, &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)])).unwrap();
+            let record = hermet_syntax::langs_record::write(
+                2,
+                &std::collections::BTreeMap::from([("/posts/a".to_string(), 0b11)]),
+            )
+            .unwrap();
             crate::locale::set_record(Some(record));
 
             // Gate prefixed page hit with Islands + guest_redirect (single resolve_get + login_link_in + guest_location_in)
             measure("gate_prefixed_page_with_islands_and_login", 51, 500, || {
                 let path = std::hint::black_box("/ja/articles/42");
                 let mut read_accept = || Ok(Some("ja".to_string()));
-                let (page, params, locale) = match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
-                    _ => panic!("expected page"),
-                };
+                let (page, params, locale) =
+                    match resolve_get(&app, path, Some(&mut read_accept)).unwrap() {
+                        ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                            (page, params, locale)
+                        }
+                        _ => panic!("expected page"),
+                    };
                 let link = app.login_link_in(path, path, locale);
                 let guest = app.guest_location_in(path, path, locale);
                 std::hint::black_box((page.pattern.source(), params, link, guest, locale));
@@ -15386,10 +21400,23 @@ mod tests {
             measure("renderer_prefixed_page", 51, 500, || {
                 let path = std::hint::black_box("/ja/articles/42");
                 let (page, params, locale) = match resolve_get(&app, path, None).unwrap() {
-                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
+                    ResolvedGet::Matched(GetRoute::Page(page), params, locale) => {
+                        (page, params, locale)
+                    }
                     _ => panic!("expected page"),
                 };
-                let fut = load_in(locale, path, &Default::default(), &page.body.load, Shared { env: None, names: Default::default() }, params, None);
+                let fut = load_in(
+                    locale,
+                    path,
+                    &Default::default(),
+                    &page.body.load,
+                    Shared {
+                        env: None,
+                        names: Default::default(),
+                    },
+                    params,
+                    None,
+                );
                 let _ = std::hint::black_box(fut);
             });
 
@@ -15414,7 +21441,9 @@ mod tests {
 
             for route_count in [50usize, 200usize] {
                 let files_vec: Vec<&'static str> = (0..route_count)
-                    .map(|i| Box::leak(format!("/static-file-{i}.txt").into_boxed_str()) as &'static str)
+                    .map(|i| {
+                        Box::leak(format!("/static-file-{i}.txt").into_boxed_str()) as &'static str
+                    })
                     .collect();
                 let files: &'static [&'static str] = Box::leak(files_vec.into_boxed_slice());
                 let generated: &'static Generated = Box::leak(Box::new(Generated {
@@ -15432,7 +21461,13 @@ mod tests {
                 }));
 
                 let page_paths: Vec<String> = (0..route_count)
-                    .map(|i| if i % 3 == 0 { format!("/p-{i}/{{slug}}") } else { format!("/p-{i}") })
+                    .map(|i| {
+                        if i % 3 == 0 {
+                            format!("/p-{i}/{{slug}}")
+                        } else {
+                            format!("/p-{i}")
+                        }
+                    })
                     .collect();
 
                 let rounds = 20usize;
@@ -15466,16 +21501,25 @@ mod tests {
 
     #[test]
     fn indexed_routes_dispatch_and_allow_for_across_all_kinds() {
-        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
             Err(Reject::BadRequest)
         }
         async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
             Ok(true)
         }
-        async fn post_api(_ctx: context::ApiPost, _body: ApiBody) -> std::result::Result<Json<bool>, Reject> {
+        async fn post_api(
+            _ctx: context::ApiPost,
+            _body: ApiBody,
+        ) -> std::result::Result<Json<bool>, Reject> {
             Ok(Json::new(true))
         }
-        async fn hook_handle(_ctx: context::Webhook, _body: WebhookBody) -> std::result::Result<(), Reject> {
+        async fn hook_handle(
+            _ctx: context::Webhook,
+            _body: WebhookBody,
+        ) -> std::result::Result<(), Reject> {
             Ok(())
         }
 
@@ -15502,9 +21546,16 @@ mod tests {
             .api(Api::post("/api/ping", post_api))
             .api(Api::post("/api/only-post", post_api))
             .form(Form::at("/contact", form_handle))
-            .webhook(Webhook::at("/hooks/stripe", Verify::hmac_sha256("x-sig", "SECRET"), hook_handle));
+            .webhook(Webhook::at(
+                "/hooks/stripe",
+                Verify::hmac_sha256("x-sig", "SECRET"),
+                hook_handle,
+            ));
         // What `hermet build` compares the site's routes with (#88)
-        assert_eq!(app.endpoints(), "GET:/api/ping POST:/api/ping POST:/api/only-post POST:/contact POST:/hooks/stripe");
+        assert_eq!(
+            app.endpoints(),
+            "GET:/api/ping POST:/api/ping POST:/api/only-post POST:/contact POST:/hooks/stripe"
+        );
         assert_eq!(app.rendered_pages(), "/ /docs/{slug} /docs/search");
 
         // Precedence: fixed beats param regardless of registration order
@@ -15515,15 +21566,27 @@ mod tests {
         assert_eq!(params.get("slug"), Some("intro"));
 
         // get_pattern_for resolves both fixed GET APIs and trie GET routes
-        assert_eq!(app.get_pattern_for("/api/ping").map(Pattern::source).as_deref(), Some("/api/ping"));
-        assert_eq!(app.get_pattern_for("/docs/search").map(Pattern::source).as_deref(), Some("/docs/search"));
+        assert_eq!(
+            app.get_pattern_for("/api/ping")
+                .map(Pattern::source)
+                .as_deref(),
+            Some("/api/ping")
+        );
+        assert_eq!(
+            app.get_pattern_for("/docs/search")
+                .map(Pattern::source)
+                .as_deref(),
+            Some("/docs/search")
+        );
         assert!(app.get_pattern_for("/api/only-post").is_none());
 
         // Pages, shared GET APIs and logged-in GET APIs are in one trie: each path leads to its own kind and its own route
         async fn shared_text(_ctx: context::SharedApiGet) -> Result<crate::Text> {
             Ok(crate::Text::plain("x"))
         }
-        async fn own_text(_ctx: context::LoggedInApiGet) -> std::result::Result<crate::Text, Reject> {
+        async fn own_text(
+            _ctx: context::LoggedInApiGet,
+        ) -> std::result::Result<crate::Text, Reject> {
             Ok(crate::Text::plain("x"))
         }
         let mixed = App::new(&UNSORTED)
@@ -15550,7 +21613,11 @@ mod tests {
             ("/x/me", "logged in", "/x/me", None),
             ("/x/me/own", "logged in", "/x/{id}/own", Some("me")),
         ] {
-            assert_eq!(found(path), Some((kind, source.to_string(), id.map(str::to_string))), "{path}");
+            assert_eq!(
+                found(path),
+                Some((kind, source.to_string(), id.map(str::to_string))),
+                "{path}"
+            );
         }
         assert_eq!(found("/x/7/none"), None);
 
@@ -15566,15 +21633,286 @@ mod tests {
             let _ = App::new(&UNSORTED).page(Page::at("/alpha.txt", dummy_page).until_deploy());
         })
         .unwrap_err();
-        let msg = err.downcast_ref::<String>().map(String::as_str).or_else(|| err.downcast_ref::<&str>().copied()).unwrap_or("");
-        assert!(msg.contains("page path /alpha.txt is also the file public/alpha.txt"), "{msg}");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            msg.contains("page path /alpha.txt is also the file public/alpha.txt"),
+            "{msg}"
+        );
 
         let sw_err = std::panic::catch_unwind(|| {
             let _ = App::new(&UNSORTED).form(Form::at("/sw.js", form_handle));
         })
         .unwrap_err();
-        let sw_msg = sw_err.downcast_ref::<String>().map(String::as_str).or_else(|| sw_err.downcast_ref::<&str>().copied()).unwrap_or("");
-        assert!(sw_msg.contains("form path /sw.js is also the site's Service Worker"), "{sw_msg}");
+        let sw_msg = sw_err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| sw_err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            sw_msg.contains("form path /sw.js is also the site's Service Worker"),
+            "{sw_msg}"
+        );
+    }
+
+    #[test]
+    fn duplicate_shape_panics_across_all_get_and_post_combinations() {
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(
+            _ctx: context::ApiPost,
+            _body: ApiBody,
+        ) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(
+            _ctx: context::Webhook,
+            _body: WebhookBody,
+        ) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(
+            _ctx: context::ProgramApi,
+            _body: ApiBody,
+        ) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        static EMPTY: Generated = Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: None,
+        };
+
+        let panic_msg = |f: Box<dyn FnOnce() + std::panic::UnwindSafe>| -> String {
+            let err = std::panic::catch_unwind(f).expect_err("expected duplicate route panic");
+            err.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_default()
+        };
+
+        // Every ordered pair of GET routes (page, GET API) rejects identical shapes with exact wording.
+        #[derive(Clone, Copy)]
+        enum GetKind {
+            Page,
+            GetApi,
+        }
+        impl GetKind {
+            fn label(self) -> &'static str {
+                match self {
+                    Self::Page => "page",
+                    Self::GetApi => "GET API",
+                }
+            }
+            fn add(self, app: App, path: &str) -> App {
+                match self {
+                    Self::Page => app.page(Page::at(path, dummy_page).until_deploy()),
+                    Self::GetApi => app.api(Api::get(path, get_api)),
+                }
+            }
+        }
+        for first in [GetKind::Page, GetKind::GetApi] {
+            for second in [GetKind::Page, GetKind::GetApi] {
+                let msg = panic_msg(Box::new(move || {
+                    let app = first.add(App::new(&EMPTY), "/dup");
+                    let _ = second.add(app, "/dup");
+                }));
+                let expected = format!("{} path /dup has the same shape as /dup, declared earlier (the later one would never be selected)", second.label());
+                assert_eq!(msg, expected);
+            }
+        }
+
+        // Every ordered pair of POST routes (form, POST API, webhook, program API) rejects identical shapes with exact wording.
+        #[derive(Clone, Copy)]
+        enum PostKind {
+            Form,
+            PostApi,
+            Webhook,
+            ProgramApi,
+        }
+        impl PostKind {
+            fn label(self) -> &'static str {
+                match self {
+                    Self::Form => "form",
+                    Self::PostApi => "API",
+                    Self::Webhook => "Webhook",
+                    Self::ProgramApi => "Program API",
+                }
+            }
+            fn add(self, app: App, path: &str) -> App {
+                match self {
+                    Self::Form => app.form(Form::at(path, form_handle)),
+                    Self::PostApi => app.api(Api::post(path, post_api)),
+                    Self::Webhook => app.webhook(Webhook::at(
+                        path,
+                        Verify::hmac_sha256("x-sig", "SECRET"),
+                        hook_handle,
+                    )),
+                    Self::ProgramApi => app.program_api(crate::ProgramApi::at(
+                        path,
+                        crate::Callers::anyone(),
+                        program_handle,
+                    )),
+                }
+            }
+        }
+        let post_kinds = [
+            PostKind::Form,
+            PostKind::PostApi,
+            PostKind::Webhook,
+            PostKind::ProgramApi,
+        ];
+        for first in post_kinds {
+            for second in post_kinds {
+                let msg = panic_msg(Box::new(move || {
+                    let app = first.add(App::new(&EMPTY), "/dup");
+                    let _ = second.add(app, "/dup");
+                }));
+                let expected = format!("{} path /dup has the same shape as /dup, declared earlier (the later one would never be selected)", second.label());
+                assert_eq!(msg, expected);
+            }
+        }
+
+        // Sharing a path between one GET route and one POST route is allowed for every pair.
+        for get_kind in [GetKind::Page, GetKind::GetApi] {
+            for post_kind in post_kinds {
+                let app = post_kind.add(get_kind.add(App::new(&EMPTY), "/shared"), "/shared");
+                assert_eq!(app.allow_for("/shared"), "GET, HEAD, POST");
+                assert_eq!(
+                    app.get_pattern_for("/shared")
+                        .map(Pattern::source)
+                        .as_deref(),
+                    Some("/shared")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn post_trie_distinguishes_bare_services_and_websocket_get_pattern_precedence() {
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(
+            _ctx: context::ApiPost,
+            _body: ApiBody,
+        ) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(
+            _ctx: context::Webhook,
+            _body: WebhookBody,
+        ) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(
+            _ctx: context::ProgramApi,
+            _body: ApiBody,
+        ) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        static EMPTY: Generated = Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: None,
+        };
+
+        let app = App::new(&EMPTY)
+            .page(Page::at("/ws/{slug}", dummy_page).until_deploy())
+            .api(Api::get("/ws/status", get_api))
+            .api(Api::post("/api/write", post_api))
+            .form(Form::at("/contact", form_handle))
+            .webhook(Webhook::at(
+                "/hooks/stripe",
+                Verify::hmac_sha256("x-sig", "SECRET"),
+                hook_handle,
+            ))
+            .program_api(crate::ProgramApi::at(
+                "/program/orders",
+                crate::Callers::anyone(),
+                program_handle,
+            ));
+
+        // Bare-service 405 classification via post_trie: ProgramApi is bare (empty 405 body),
+        // while Webhook, Form, and POST API are non-bare (plain 405 body).
+        let is_bare_405 = |path: &str| -> Option<bool> {
+            let (index, _) = app.core.post_trie.lookup(path)?;
+            Some(
+                matches!(PostIndex::decode(index), PostIndex::Service(i) if app.core.services[i].bare),
+            )
+        };
+        assert_eq!(is_bare_405("/program/orders"), Some(true));
+        assert_eq!(is_bare_405("/hooks/stripe"), Some(false));
+        assert_eq!(is_bare_405("/contact"), Some(false));
+        assert_eq!(is_bare_405("/api/write"), Some(false));
+        assert_eq!(is_bare_405("/ws/status"), None);
+        assert_eq!(app.allow_for("/program/orders"), "POST");
+        assert_eq!(app.allow_for("/hooks/stripe"), "POST");
+        assert_eq!(app.allow_for("/ws/status"), "GET, HEAD");
+
+        // get_owner resolves fixed GET APIs via get_api_trie.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(
+                app.get_owner("/ws/status", None),
+                Some(("the page", "/ws/{slug}".to_string()))
+            );
+            let own_page = &app.core.pages[0];
+            assert_eq!(
+                app.get_owner("/ws/status", Some(own_page)),
+                Some(("the GET API", "/ws/status".to_string()))
+            );
+            assert_eq!(app.get_owner("/ws/other", Some(own_page)), None);
+        }
+
+        // WebSocket precedence relies on app.get_pattern_for(path) returning the fixed GET API
+        // before parameterized pages, so a fixed GET API beats a parameterized WebSocket route `/ws/{room}`.
+        let ws_pattern = Pattern::parse("/ws/{room}");
+        let status_pat = app
+            .get_pattern_for("/ws/status")
+            .expect("fixed GET API matches /ws/status");
+        assert_eq!(status_pat.source(), "/ws/status");
+        assert!(status_pat.beats(&ws_pattern));
+
+        let other_pat = app
+            .get_pattern_for("/ws/general")
+            .expect("page matches /ws/general");
+        assert_eq!(other_pat.source(), "/ws/{slug}");
+        assert!(!other_pat.beats(&ws_pattern));
     }
 
     #[test]
@@ -15583,7 +21921,10 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
             Err(Reject::BadRequest)
         }
 
@@ -15607,7 +21948,13 @@ mod tests {
             }));
 
             let page_paths: Vec<String> = (0..count)
-                .map(|i| if i % 2 == 0 { format!("/page-{i}") } else { format!("/page-{i}/{{slug}}") })
+                .map(|i| {
+                    if i % 2 == 0 {
+                        format!("/page-{i}")
+                    } else {
+                        format!("/page-{i}/{{slug}}")
+                    }
+                })
                 .collect();
             let form_paths: Vec<String> = (0..count / 2).map(|i| format!("/form-{i}")).collect();
 
@@ -15680,13 +22027,18 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
             Err(Reject::BadRequest)
         }
 
         for route_count in [50usize, 200usize] {
             let files_vec: Vec<&'static str> = (0..route_count)
-                .map(|i| Box::leak(format!("/static-file-{i}.txt").into_boxed_str()) as &'static str)
+                .map(|i| {
+                    Box::leak(format!("/static-file-{i}.txt").into_boxed_str()) as &'static str
+                })
                 .collect();
             let files: &'static [&'static str] = Box::leak(files_vec.into_boxed_slice());
             let generated: &'static Generated = Box::leak(Box::new(Generated {
@@ -15704,7 +22056,13 @@ mod tests {
             }));
 
             let page_paths: Vec<String> = (0..route_count)
-                .map(|i| if i % 3 == 0 { format!("/p-{i}/{{slug}}") } else { format!("/p-{i}") })
+                .map(|i| {
+                    if i % 3 == 0 {
+                        format!("/p-{i}/{{slug}}")
+                    } else {
+                        format!("/p-{i}")
+                    }
+                })
                 .collect();
             let form_paths: Vec<String> = (0..route_count / 4).map(|i| format!("/f-{i}")).collect();
 
@@ -15723,6 +22081,277 @@ mod tests {
             let elapsed = start.elapsed();
             let us_per_build = elapsed.as_micros() / rounds as u128;
             eprintln!("manifest_build ({route_count} pages, {} forms, {route_count} fixed_files): {elapsed:?} (~{us_per_build} us/build)", form_paths.len());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual scaling benchmark, compares elapsed times"]
+    fn manifest_build_and_post_get_api_scaling_regression() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(
+            _ctx: context::ApiPost,
+            _body: ApiBody,
+        ) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(
+            _ctx: context::Webhook,
+            _body: WebhookBody,
+        ) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(
+            _ctx: context::ProgramApi,
+            _body: ApiBody,
+        ) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        fn build_and_time(count: usize) -> (u128, u128) {
+            let generated: &'static Generated = Box::leak(Box::new(Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            }));
+
+            let per_kind = count / 5;
+            let get_api_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/api/get-{i}")).collect();
+            let form_paths: Vec<String> = (0..per_kind).map(|i| format!("/form-{i}")).collect();
+            let post_api_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/api/post-{i}")).collect();
+            let webhook_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/hooks/w-{i}")).collect();
+            let program_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/program/p-{i}")).collect();
+
+            let mut build_samples = Vec::with_capacity(5);
+            let mut last_app = None;
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut app = App::new(generated);
+                for p in &get_api_paths {
+                    app = app.api(Api::get(p, get_api));
+                }
+                for p in &form_paths {
+                    app = app.form(Form::at(p, form_handle));
+                }
+                for p in &post_api_paths {
+                    app = app.api(Api::post(p, post_api));
+                }
+                for p in &webhook_paths {
+                    app = app.webhook(Webhook::at(
+                        p,
+                        Verify::hmac_sha256("x-sig", "SECRET"),
+                        hook_handle,
+                    ));
+                }
+                for p in &program_paths {
+                    app = app.program_api(crate::ProgramApi::at(
+                        p,
+                        crate::Callers::anyone(),
+                        program_handle,
+                    ));
+                }
+                build_samples.push(start.elapsed().as_nanos());
+                last_app = Some(app);
+            }
+            build_samples.sort_unstable();
+
+            let app = last_app.unwrap();
+            let last = per_kind - 1;
+            let queries = [
+                format!("/api/get-{last}"),
+                format!("/form-{last}"),
+                format!("/api/post-{last}"),
+                format!("/hooks/w-{last}"),
+                format!("/program/p-{last}"),
+                "/missing/route".to_string(),
+            ];
+            let mut lookup_samples = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut hits = 0usize;
+                for _ in 0..300 {
+                    for q in &queries {
+                        if app.get_pattern_for(black_box(q.as_str())).is_some() {
+                            hits += 1;
+                        }
+                        hits += app.allow_for(black_box(q.as_str())).len();
+                    }
+                }
+                black_box(hits);
+                lookup_samples.push(start.elapsed().as_nanos());
+            }
+            lookup_samples.sort_unstable();
+            (build_samples[2], lookup_samples[2])
+        }
+
+        let _ = build_and_time(40);
+        let (build_40, lookup_40) = build_and_time(40);
+        let (build_200, lookup_200) = build_and_time(200);
+        let build_40 = build_40.max(1);
+        let lookup_40 = lookup_40.max(1);
+
+        eprintln!(
+            "post_get_api_scaling: build 40={build_40}ns, 200={build_200}ns ({:.2}x); lookup 40={lookup_40}ns, 200={lookup_200}ns ({:.2}x)",
+            build_200 as f64 / build_40 as f64,
+            lookup_200 as f64 / lookup_40 as f64,
+        );
+
+        // 5x routes: quadratic O(P^2 + G*A) grows ~25x, trie build grows ~5-6x.
+        assert!(
+            build_200 <= build_40 * 14,
+            "POST/GET API manifest build regressed toward quadratic scaling: 40 routes={build_40}ns, 200 routes={build_200}ns (ratio={:.2}x)",
+            build_200 as f64 / build_40 as f64
+        );
+        // 5x routes: linear lookup grows ~5x, trie lookup stays near-constant (~1x).
+        assert!(
+            lookup_200 <= lookup_40 * 3,
+            "POST/GET API lookup regressed toward linear scaling: 40 routes={lookup_40}ns, 200 routes={lookup_200}ns (ratio={:.2}x)",
+            lookup_200 as f64 / lookup_40 as f64
+        );
+    }
+
+    /// Benchmarks App manifest construction and lookup across 50 and 200 GET API / POST routes.
+    /// Run with: cargo test --locked --release -p hermet --lib post_get_api_timing_over_50_to_200_routes -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual post/get-api benchmark"]
+    fn post_get_api_timing_over_50_to_200_routes() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(
+            _ctx: context::ApiPost,
+            _body: ApiBody,
+        ) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(
+            _ctx: context::Form,
+            _form: crate::FormData,
+        ) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(
+            _ctx: context::Webhook,
+            _body: WebhookBody,
+        ) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(
+            _ctx: context::ProgramApi,
+            _body: ApiBody,
+        ) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        for route_count in [50usize, 200usize] {
+            let generated: &'static Generated = Box::leak(Box::new(Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            }));
+
+            let per_kind = route_count / 5;
+            let get_api_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/api/get-{i}")).collect();
+            let form_paths: Vec<String> = (0..per_kind).map(|i| format!("/form-{i}")).collect();
+            let post_api_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/api/post-{i}")).collect();
+            let webhook_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/hooks/w-{i}")).collect();
+            let program_paths: Vec<String> =
+                (0..per_kind).map(|i| format!("/program/p-{i}")).collect();
+
+            let rounds = 20usize;
+            let start = Instant::now();
+            let mut last_app = None;
+            for _ in 0..rounds {
+                let mut app = App::new(generated);
+                for p in &get_api_paths {
+                    app = app.api(Api::get(p, get_api));
+                }
+                for p in &form_paths {
+                    app = app.form(Form::at(p, form_handle));
+                }
+                for p in &post_api_paths {
+                    app = app.api(Api::post(p, post_api));
+                }
+                for p in &webhook_paths {
+                    app = app.webhook(Webhook::at(
+                        p,
+                        Verify::hmac_sha256("x-sig", "SECRET"),
+                        hook_handle,
+                    ));
+                }
+                for p in &program_paths {
+                    app = app.program_api(crate::ProgramApi::at(
+                        p,
+                        crate::Callers::anyone(),
+                        program_handle,
+                    ));
+                }
+                black_box(app.core.apis.len() + app.core.forms.len() + app.core.services.len());
+                last_app = Some(app);
+            }
+            let build_us = start.elapsed().as_micros() / rounds as u128;
+
+            let app = last_app.unwrap();
+            let last = per_kind - 1;
+            let queries = [
+                format!("/api/get-{last}"),
+                format!("/form-{last}"),
+                format!("/api/post-{last}"),
+                format!("/hooks/w-{last}"),
+                format!("/program/p-{last}"),
+                "/missing/route".to_string(),
+            ];
+            let iters = 2_000usize;
+            let start = Instant::now();
+            let mut acc = 0usize;
+            for _ in 0..iters {
+                for q in &queries {
+                    if app.get_pattern_for(black_box(q.as_str())).is_some() {
+                        acc += 1;
+                    }
+                    acc += app.allow_for(black_box(q.as_str())).len();
+                }
+            }
+            black_box(acc);
+            let total_lookups = (iters * queries.len()) as u128;
+            let ns_per_lookup = start.elapsed().as_nanos() / total_lookups;
+            eprintln!("post_get_api_bench ({route_count} routes = {per_kind}x5): build ~{build_us} us/build, lookup ~{ns_per_lookup} ns/query");
         }
     }
 }

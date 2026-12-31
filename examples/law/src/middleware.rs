@@ -13,13 +13,17 @@ async fn external_checks(req: Incoming, _env: Bindings) -> Result<Flow> {
         "/checks/mw-undeclared" => crate::api::auth::EXTERNAL_UNDECLARED,
         _ => return Ok(Flow::Next),
     };
-    Ok(Flow::RedirectExternal(ExternalUrl::https(to).expect("an https URL")))
+    Ok(Flow::RedirectExternal(
+        ExternalUrl::https(to).expect("an https URL"),
+    ))
 }
 
 /// GET and HEAD on the top page (/) go to the list of statutes (302).
 async fn home(req: Incoming, _env: Bindings) -> Result<Flow> {
     if req.path() == "/" && matches!(req.method(), "GET" | "HEAD") {
-        return Ok(Flow::Redirect(LocalUrl::new("/laws").expect("a same-site path")));
+        return Ok(Flow::Redirect(
+            LocalUrl::new("/laws").expect("a same-site path"),
+        ));
     }
     Ok(Flow::Next)
 }

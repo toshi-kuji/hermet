@@ -5,8 +5,16 @@ use hermet::{context, File, FileKind, Reject, Result};
 
 /// Entry point for checks (tests/audio.cjs): `/checks/private-default`. A `logged_in(…)` route, for any member type.
 /// Returns a small CSV to logged-in users. For guests, Hermet returns 401 without calling this (login is required by default).
-pub async fn private_default(ctx: context::LoggedInApiGet) -> std::result::Result<Option<File>, Reject> {
-    Ok(Some(File::bytes(FileKind::Csv, format!("user\n{}\n", ctx.session().user.id).into_bytes()).download_as("me.csv")))
+pub async fn private_default(
+    ctx: context::LoggedInApiGet,
+) -> std::result::Result<Option<File>, Reject> {
+    Ok(Some(
+        File::bytes(
+            FileKind::Csv,
+            format!("user\n{}\n", ctx.session().user.id).into_bytes(),
+        )
+        .download_as("me.csv"),
+    ))
 }
 
 /// `GET /audio-shared/{slug}/{num}`: the same read-aloud for everyone (`Api::get(shared(…), …)`; cached by the Shared Renderer, which also handles Range).
@@ -17,7 +25,11 @@ pub async fn shared(ctx: context::SharedApiGet) -> Result<Option<File>> {
     if !crate::laws::exists(ctx.shared(), slug, num).await? {
         return Ok(None);
     }
-    Ok(Some(File::r2(FileKind::Mpeg, BUCKET, &format!("{SHARED_PREFIX}{slug}/{num}.mp3"))))
+    Ok(Some(File::r2(
+        FileKind::Mpeg,
+        BUCKET,
+        &format!("{SHARED_PREFIX}{slug}/{num}.mp3"),
+    )))
 }
 
 /// Name of the R2 binding for audio.
@@ -40,5 +52,9 @@ pub async fn article(ctx: context::LoggedInApiGet) -> std::result::Result<Option
     if !crate::laws::exists(ctx.shared(), slug, num).await? {
         return Ok(None);
     }
-    Ok(Some(File::r2(FileKind::Mpeg, BUCKET, &format!("{slug}/{num}.mp3"))))
+    Ok(Some(File::r2(
+        FileKind::Mpeg,
+        BUCKET,
+        &format!("{slug}/{num}.mp3"),
+    )))
 }

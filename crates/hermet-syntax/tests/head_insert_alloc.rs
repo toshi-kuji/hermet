@@ -75,7 +75,10 @@ fn insert_canonical_single_allocation_and_zero_doc_buffers_on_err() {
     let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_canonical(&page, url));
     let out = res.expect("insert_canonical should succeed");
     assert!(out.contains("<link rel=\"canonical\" href=\"https://example.com/en/page\"></head>"));
-    assert_eq!(allocs, 1, "expected exactly 1 allocation on insert_canonical, got {allocs} ({bytes} B)");
+    assert_eq!(
+        allocs, 1,
+        "expected exactly 1 allocation on insert_canonical, got {allocs} ({bytes} B)"
+    );
     assert!(
         bytes <= page.len() + 256,
         "expected ~1.0x page size allocation, got {bytes} B for {} B page",
@@ -83,18 +86,36 @@ fn insert_canonical_single_allocation_and_zero_doc_buffers_on_err() {
     );
 
     // Duplicate canonical returns Err with 0 document buffers (only the small error String).
-    let dup_page = build_page(100_000, "<link rel=\"canonical\" href=\"https://example.com/own\">");
+    let dup_page = build_page(
+        100_000,
+        "<link rel=\"canonical\" href=\"https://example.com/own\">",
+    );
     let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_canonical(&dup_page, url));
     assert!(res.is_err());
-    assert!(allocs <= 1, "expected at most 1 small error allocation, got {allocs} ({bytes} B)");
-    assert!(bytes < 512, "expected 0 document buffers on duplicate Err, got {bytes} B");
+    assert!(
+        allocs <= 1,
+        "expected at most 1 small error allocation, got {allocs} ({bytes} B)"
+    );
+    assert!(
+        bytes < 512,
+        "expected 0 document buffers on duplicate Err, got {bytes} B"
+    );
 
     // Missing <head> returns Err with 0 document buffers (only the small error String).
-    let no_head = format!("<!doctype html><html><body>{}</body></html>", "x".repeat(100_000));
+    let no_head = format!(
+        "<!doctype html><html><body>{}</body></html>",
+        "x".repeat(100_000)
+    );
     let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_canonical(&no_head, url));
     assert!(res.is_err());
-    assert!(allocs <= 1, "expected at most 1 small error allocation, got {allocs} ({bytes} B)");
-    assert!(bytes < 512, "expected 0 document buffers on missing-head Err, got {bytes} B");
+    assert!(
+        allocs <= 1,
+        "expected at most 1 small error allocation, got {allocs} ({bytes} B)"
+    );
+    assert!(
+        bytes < 512,
+        "expected 0 document buffers on missing-head Err, got {bytes} B"
+    );
 }
 
 #[test]
@@ -109,9 +130,15 @@ fn insert_alternates_single_allocation_and_zero_on_skip() {
 
     // Insertion allocates at most 1 output buffer (~1.0x page size).
     let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_alternates(&page, &links));
-    let out = res.expect("insert_alternates should succeed").expect("should insert alternates");
-    assert!(out.contains("<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/en/page\">"));
-    assert_eq!(allocs, 1, "expected exactly 1 allocation on insert_alternates, got {allocs} ({bytes} B)");
+    let out = res
+        .expect("insert_alternates should succeed")
+        .expect("should insert alternates");
+    assert!(out
+        .contains("<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/en/page\">"));
+    assert_eq!(
+        allocs, 1,
+        "expected exactly 1 allocation on insert_alternates, got {allocs} ({bytes} B)"
+    );
     assert!(
         bytes <= page.len() + 512,
         "expected ~1.0x page size allocation, got {bytes} B for {} B page",
@@ -119,18 +146,38 @@ fn insert_alternates_single_allocation_and_zero_on_skip() {
     );
 
     // Existing alternate hreflang returns Ok(None) with 0 heap allocations.
-    let skip_page = build_page(100_000, "<link rel=\"alternate\" hreflang=\"en\" href=\"/en\">");
-    let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_alternates(&skip_page, &links));
+    let skip_page = build_page(
+        100_000,
+        "<link rel=\"alternate\" hreflang=\"en\" href=\"/en\">",
+    );
+    let (res, allocs, bytes) =
+        measure_allocs(|| hermet_syntax::insert_alternates(&skip_page, &links));
     assert_eq!(res, Ok(None));
-    assert_eq!(allocs, 0, "expected 0 allocations on Ok(None) skip, got {allocs} ({bytes} B)");
-    assert_eq!(bytes, 0, "expected 0 bytes allocated on Ok(None) skip, got {bytes} B");
+    assert_eq!(
+        allocs, 0,
+        "expected 0 allocations on Ok(None) skip, got {allocs} ({bytes} B)"
+    );
+    assert_eq!(
+        bytes, 0,
+        "expected 0 bytes allocated on Ok(None) skip, got {bytes} B"
+    );
 
     // Missing <head> returns Err with 0 document buffers (only the small error String).
-    let no_head = format!("<!doctype html><html><body>{}</body></html>", "x".repeat(100_000));
-    let (res, allocs, bytes) = measure_allocs(|| hermet_syntax::insert_alternates(&no_head, &links));
+    let no_head = format!(
+        "<!doctype html><html><body>{}</body></html>",
+        "x".repeat(100_000)
+    );
+    let (res, allocs, bytes) =
+        measure_allocs(|| hermet_syntax::insert_alternates(&no_head, &links));
     assert!(res.is_err());
-    assert!(allocs <= 1, "expected at most 1 small error allocation, got {allocs} ({bytes} B)");
-    assert!(bytes < 512, "expected 0 document buffers on missing-head Err, got {bytes} B");
+    assert!(
+        allocs <= 1,
+        "expected at most 1 small error allocation, got {allocs} ({bytes} B)"
+    );
+    assert!(
+        bytes < 512,
+        "expected 0 document buffers on missing-head Err, got {bytes} B"
+    );
 }
 
 #[test]
@@ -147,13 +194,23 @@ fn head_insert_bench() {
 
     for target in [10_000, 50_000, 100_000] {
         let page = build_page(target, "");
-        let skip_alt = build_page(target, "<link rel=\"alternate\" hreflang=\"en\" href=\"/en\">");
-        let dup_canon = build_page(target, "<link rel=\"canonical\" href=\"https://example.com/own\">");
+        let skip_alt = build_page(
+            target,
+            "<link rel=\"alternate\" hreflang=\"en\" href=\"/en\">",
+        );
+        let dup_canon = build_page(
+            target,
+            "<link rel=\"canonical\" href=\"https://example.com/own\">",
+        );
 
-        let (_, alt_allocs, alt_bytes) = measure_allocs(|| hermet_syntax::insert_alternates(&page, &links).unwrap());
-        let (_, alt_skip_allocs, alt_skip_bytes) = measure_allocs(|| hermet_syntax::insert_alternates(&skip_alt, &links).unwrap());
-        let (_, can_allocs, can_bytes) = measure_allocs(|| hermet_syntax::insert_canonical(&page, url).unwrap());
-        let (_, can_err_allocs, can_err_bytes) = measure_allocs(|| hermet_syntax::insert_canonical(&dup_canon, url).unwrap_err());
+        let (_, alt_allocs, alt_bytes) =
+            measure_allocs(|| hermet_syntax::insert_alternates(&page, &links).unwrap());
+        let (_, alt_skip_allocs, alt_skip_bytes) =
+            measure_allocs(|| hermet_syntax::insert_alternates(&skip_alt, &links).unwrap());
+        let (_, can_allocs, can_bytes) =
+            measure_allocs(|| hermet_syntax::insert_canonical(&page, url).unwrap());
+        let (_, can_err_allocs, can_err_bytes) =
+            measure_allocs(|| hermet_syntax::insert_canonical(&dup_canon, url).unwrap_err());
 
         let t0 = Instant::now();
         for _ in 0..iters {

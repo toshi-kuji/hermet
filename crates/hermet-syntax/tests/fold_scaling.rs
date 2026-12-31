@@ -7,7 +7,13 @@ use std::time::Instant;
 fn independent_folders() {
     // Two single-page folders per prefix exercise the second pass. Two pages
     // per folder also exercise the first pass, with and without a second pass.
-    for (groups, folders, pages) in [(100, 2, 1), (200, 2, 1), (400, 2, 1), (1, 100, 2), (1, 200, 2)] {
+    for (groups, folders, pages) in [
+        (100, 2, 1),
+        (200, 2, 1),
+        (400, 2, 1),
+        (1, 100, 2),
+        (1, 200, 2),
+    ] {
         let mut staged = String::new();
         let mut files = Vec::new();
         for g in 0..groups {
@@ -25,11 +31,19 @@ fn independent_folders() {
             let (output, why) = fold_page_rules_for_build("", &staged, &files, "");
             times.push(start.elapsed());
             assert!(why.is_empty(), "{why:?}");
-            let expected = if groups * folders <= 100 { groups * folders } else { groups };
+            let expected = if groups * folders <= 100 {
+                groups * folders
+            } else {
+                groups
+            };
             assert_eq!(parse_headers(&output).len(), expected);
         }
         times.sort();
-        println!("{groups} x {folders} x {pages} ({} pages), median of five: {:.2?}", files.len(), times[2]);
+        println!(
+            "{groups} x {folders} x {pages} ({} pages), median of five: {:.2?}",
+            files.len(),
+            times[2]
+        );
     }
 }
 
@@ -62,6 +76,9 @@ fn scale_500_to_4000_pages() {
             assert_eq!(parse_headers(&output).len(), expected);
         }
         times.sort();
-        println!("pages={pages:4} dirs={dirs:3}, median of five: {:.2?}", times[2]);
+        println!(
+            "pages={pages:4} dirs={dirs:3}, median of five: {:.2?}",
+            times[2]
+        );
     }
 }

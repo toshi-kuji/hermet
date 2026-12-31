@@ -24,6 +24,12 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
         Some(s) => format!("{}'s cart", s.user.id),
         None => "Guest cart".to_string(),
     };
-    let count = crate::api::cart::items(ctx.bindings(), ctx.session()).await?.len();
-    Ok(CartView { greeting, count, product_id: id.to_string() })
+    let count = crate::api::cart::items(ctx.bindings(), ctx.session())
+        .await?
+        .len();
+    Ok(CartView {
+        greeting,
+        count,
+        product_id: id.to_string(),
+    })
 }

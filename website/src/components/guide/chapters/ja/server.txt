@@ -80,7 +80,7 @@ The login page, with this page in `?next=`. `None` when the site has no login pa
 ログインページ。`?next=`にこのページが入ります。サイトにログインページがなければ`None`です
 
 On a site with languages, when the function takes `context::ServerIsland<Lang>`: the language of the page the Island is on (the default language on a page marked `.unlocalized()`). An Island of another language type stops `hermet build`. See "Serving a site in its languages" in the README
-複数の言語があるサイトで、関数が`context::ServerIsland<Lang>`を受け取るとき、Islandがあるページの言語（`.unlocalized()`を付けたページでは、既定の言語）。別の言語の型を使うIslandがあると、`hermet build`が止まります。READMEの「Serving a site in its languages」（英語）をご覧ください
+複数の言語があるサイトで、関数が`context::ServerIsland<Lang>`を受け取るとき、Islandがあるページの言語（`.unlocalized()`を付けたページでは、既定の言語）。別の言語の型を使うIslandがあると、`hermet build`が止まります。READMEの「{en:Serving a site in its languages}」（英語）をご覧ください
 
 The context has no operation that logs the user out or purges the cache. A GET can arrive just because someone followed a link on another site, and such a GET must not cause these things. Write operations that require the user's intent, such as purchases or contract changes, in a form or a POST API. A write such as recording "this page was viewed" is fine in a Server Island.
 このコンテキストには、ユーザーをログアウトさせる操作も、キャッシュをパージする操作もありません。GETは、誰かが別のサイトのリンクをたどっただけでも届きます。そのようなGETで、これらのことが起きてはいけないからです。購入や契約の変更のように、ユーザーの意思が必要な書き込みは、フォームかPOSTのAPIで行ってください。「このページを見た」と記録するような書き込みは、Server Islandで行ってもかまいません。
@@ -98,7 +98,7 @@ The shared HTML is the same whatever the query, so the cache is still used. Only
 クエリが何であっても共有HTMLは同じなので、キャッシュはそのまま使われます。変わるのはIslandの内容だけです。
 
 The function takes `ctx: context::ServerIslandWithQuery` and reads the values with `ctx.query()`. `ctx.query()` exists only on this type: an Island that is not registered `with query(…)` cannot call it, and compilation stops. If it returns `Ok(None)`, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.
-関数は`ctx: context::ServerIslandWithQuery`を受け取り、`ctx.query()`で値を読みます。`ctx.query()`があるのはこの型だけです。`with query(…)`を付けて登録していないIslandからは呼び出せず、コンパイルが止まります。描画の関数が`Ok(None)`を返すと、プレースホルダーにもとからある内容がそのまま残ります。くわしい書き方は、READMEの「Passing the page's query to a Server Island」（英語）をご覧ください。
+関数は`ctx: context::ServerIslandWithQuery`を受け取り、`ctx.query()`で値を読みます。`ctx.query()`があるのはこの型だけです。`with query(…)`を付けて登録していないIslandからは呼び出せず、コンパイルが止まります。描画の関数が`Ok(None)`を返すと、プレースホルダーにもとからある内容がそのまま残ります。くわしい書き方は、READMEの「{en:Passing the page's query to a Server Island}」（英語）をご覧ください。
 
 The files of a Server Island
 Server Islandのファイル
@@ -143,7 +143,7 @@ When it fails
 失敗したとき
 
 "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual
-その場所に「Could not load.」と表示されます。ほかのIslandとページの残りの部分は、ふつうに届きます
+その場所に「{en:Could not load.}」と表示されます。ほかのIslandとページの残りの部分は、ふつうに届きます
 
 Time limit
 時間の制限

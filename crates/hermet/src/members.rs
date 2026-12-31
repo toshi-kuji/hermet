@@ -19,13 +19,18 @@ use std::{
 };
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
+use worker::{
+    console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State,
+};
 
 pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
 pub use crate::registry::{Closing, OperationRefused};
 use crate::{
-    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Entered, Notice, Record, Refused, Registered, RoomRef, STORE_AFTER_GATE_MS, STORE_RETRY_FIRST_MS},
+    registry::{
+        uuid_v7, uuid_v7_time_ms, EndRefused, Entered, Notice, Record, Refused, Registered,
+        RoomRef, STORE_AFTER_GATE_MS, STORE_RETRY_FIRST_MS,
+    },
     runtime,
     websocket::{namespace, ROOM_ORIGIN},
     WEBSOCKET_ROOM_BINDING,
@@ -62,7 +67,11 @@ fn record_parts(mut text: &str) -> Result<Vec<&str>> {
 
 // Empty tails overwrite obsolete pieces in the same atomic write. A single
 // entry retains the original storage representation.
-fn storage_rows<'a>(text: &'a str, previous: Option<&str>, admission: bool) -> Result<Vec<(String, std::borrow::Cow<'a, str>)>> {
+fn storage_rows<'a>(
+    text: &'a str,
+    previous: Option<&str>,
+    admission: bool,
+) -> Result<Vec<(String, std::borrow::Cow<'a, str>)>> {
     use std::borrow::Cow;
     if admission && text.len() > ADMISSION_BYTES {
         return Err(failed("WebSocket registry at capacity"));
@@ -72,8 +81,16 @@ fn storage_rows<'a>(text: &'a str, previous: Option<&str>, admission: bool) -> R
         rows.push((RECORD_KEY.to_string(), Cow::Borrowed(text)));
     } else {
         let parts = record_parts(text)?;
-        rows.push((RECORD_KEY.to_string(), Cow::Owned(format!("{PARTS_PREFIX}{}", parts.len()))));
-        rows.extend(parts.into_iter().enumerate().map(|(i, part)| (part_key(i), Cow::Borrowed(part))));
+        rows.push((
+            RECORD_KEY.to_string(),
+            Cow::Owned(format!("{PARTS_PREFIX}{}", parts.len())),
+        ));
+        rows.extend(
+            parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, part)| (part_key(i), Cow::Borrowed(part))),
+        );
     }
     if let Some(old) = previous.filter(|old| old.len() > PART_BYTES) {
         for i in rows.len() - 1..record_parts(old)?.len() {
@@ -84,8 +101,13 @@ fn storage_rows<'a>(text: &'a str, previous: Option<&str>, admission: bool) -> R
 }
 
 fn part_count(header: &str) -> Result<usize> {
-    let Some(n) = header.strip_prefix(PARTS_PREFIX) else { return Ok(0) };
-    n.parse().ok().filter(|n| (2..=MAX_PARTS).contains(n)).ok_or_else(|| failed("invalid registry part count"))
+    let Some(n) = header.strip_prefix(PARTS_PREFIX) else {
+        return Ok(0);
+    };
+    n.parse()
+        .ok()
+        .filter(|n| (2..=MAX_PARTS).contains(n))
+        .ok_or_else(|| failed("invalid registry part count"))
 }
 
 fn part_key(i: usize) -> String {
@@ -134,16 +156,32 @@ pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 /// first release, and stays: the rule above holds from it on.
 #[derive(Serialize, Deserialize)]
 enum Ask {
-    Register { session: String, created_ms: u64, expires_ms: u64, route: String },
+    Register {
+        session: String,
+        created_ms: u64,
+        expires_ms: u64,
+        route: String,
+    },
     /// A room's question before it accepts a connection, from a room of before 2026-12-14: answered `Done(())`
-    Use { number: u64, room: RoomRef },
+    Use {
+        number: u64,
+        room: RoomRef,
+    },
     /// The same question, answered with the number the use was given and the record's lifetime
     /// (`Done(Entered)`). A record of before answers 400, and the room asks again with `Use`
-    Enter { number: u64, room: RoomRef },
+    Enter {
+        number: u64,
+        room: RoomRef,
+    },
     /// A room: the session's last connection in it closed, none is being accepted, and the room saw the use
     /// numbered `upto` of the record of `lifetime` (`Record::leave`). Answered `Done(())`, also when the record keeps
     /// the room. A record of before answers 400, and keeps the room
-    Leave { session: String, room: RoomRef, upto: u64, lifetime: u64 },
+    Leave {
+        session: String,
+        room: RoomRef,
+        upto: u64,
+        lifetime: u64,
+    },
     End(SessionEnd),
     /// `store`: the record is to write the user's latest time of revocation to the session store within the call,
     /// and to say in its answer what became of the write ([`RevokedAt::store`]). A Gate from before the record
@@ -156,11 +194,16 @@ enum Ask {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         automatic: bool,
     },
-    Disconnect { operation: String, room: RoomRef },
+    Disconnect {
+        operation: String,
+        room: RoomRef,
+    },
     /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
     /// are answered 500 with nothing done; `lose-answer:<n>`: the next n are carried out and then answered 500
     #[cfg(feature = "test-faults")]
-    TestFault { fault: String },
+    TestFault {
+        fault: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -219,8 +262,18 @@ struct SessionEndForm {
 
 impl From<SessionEnd> for SessionEndForm {
     fn from(end: SessionEnd) -> Self {
-        let (only_known, unseen) = if end.unseen { (None, Some(true)) } else { (Some(false), None) };
-        SessionEndForm { session: end.session, expires_ms: end.expires_ms, only_known, unseen, signed_expiry: end.signed }
+        let (only_known, unseen) = if end.unseen {
+            (None, Some(true))
+        } else {
+            (Some(false), None)
+        };
+        SessionEndForm {
+            session: end.session,
+            expires_ms: end.expires_ms,
+            only_known,
+            unseen,
+            signed_expiry: end.signed,
+        }
     }
 }
 
@@ -232,7 +285,12 @@ impl TryFrom<SessionEndForm> for SessionEnd {
             (Some(unseen), None) | (None, Some(unseen)) => unseen,
             _ => return Err("the end of a session says one of `only_known` and `unseen`"),
         };
-        Ok(SessionEnd { session: form.session, expires_ms: form.expires_ms, unseen, signed: form.signed_expiry })
+        Ok(SessionEnd {
+            session: form.session,
+            expires_ms: form.expires_ms,
+            unseen,
+            signed: form.signed_expiry,
+        })
     }
 }
 
@@ -285,11 +343,16 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 fn post(url: &str, body: &str) -> Result<Request> {
     let mut init = RequestInit::new();
-    init.with_method(Method::Post).with_body(Some(worker::wasm_bindgen::JsValue::from_str(body)));
+    init.with_method(Method::Post)
+        .with_body(Some(worker::wasm_bindgen::JsValue::from_str(body)));
     Request::new_with_init(url, &init)
 }
 
-async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Told<T, R> {
+async fn tell<T: DeserializeOwned, R: DeserializeOwned>(
+    env: &Env,
+    tag: &str,
+    ask: &Ask,
+) -> Told<T, R> {
     match call(env, tag, ask).await {
         Called::Told(told) => told,
         Called::Unread => Told::Unreachable("the record's object answered 400".to_string()),
@@ -302,17 +365,31 @@ enum Called<T, R> {
     Unread,
 }
 
-async fn call<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Called<T, R> {
+async fn call<T: DeserializeOwned, R: DeserializeOwned>(
+    env: &Env,
+    tag: &str,
+    ask: &Ask,
+) -> Called<T, R> {
     let Some(records) = namespace(env, WEBSOCKET_REGISTRY_BINDING) else {
         return Called::Told(Told::Unbound);
     };
     let answer = async {
-        let request = post(REGISTRY_ORIGIN, &serde_json::to_string(ask).map_err(failed)?)?;
-        let mut answer = records.get_by_name(&format!("v1:{tag}"))?.fetch_with_request(request).await?;
+        let request = post(
+            REGISTRY_ORIGIN,
+            &serde_json::to_string(ask).map_err(failed)?,
+        )?;
+        let mut answer = records
+            .get_by_name(&format!("v1:{tag}"))?
+            .fetch_with_request(request)
+            .await?;
         match answer.status_code() {
-            200 => serde_json::from_str::<Answer<T, R>>(&answer.text().await?).map(Some).map_err(failed),
+            200 => serde_json::from_str::<Answer<T, R>>(&answer.text().await?)
+                .map(Some)
+                .map_err(failed),
             400 => Ok(None),
-            status => Err(Error::RustError(format!("the record's object answered {status}"))),
+            status => Err(Error::RustError(format!(
+                "the record's object answered {status}"
+            ))),
         }
     };
     match answer.await {
@@ -341,7 +418,12 @@ fn tell_wait(tried: u32, elapsed_ms: u64) -> Option<u64> {
 /// can end late), and no try begins at or after it. It is not a time limit of one call to the record: Hermet sets
 /// none, and a call ends when the platform answers it or fails it. The whole of this function can therefore take
 /// longer than `TELL_WITHIN_MS`, by the length of the last call.
-async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask, what: &str) -> Told<T, R> {
+async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(
+    env: &Env,
+    tag: &str,
+    ask: &Ask,
+    what: &str,
+) -> Told<T, R> {
     let began = runtime::now_ms();
     let mut tried = 0;
     loop {
@@ -353,7 +435,10 @@ async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: 
         let Some(wait) = tell_wait(tried, runtime::now_ms().saturating_sub(began)) else {
             return told;
         };
-        console_warn!("WebSocket record: {what} was not answered ({e}); try {} of {TELL_TRIES} follows", tried + 1);
+        console_warn!(
+            "WebSocket record: {what} was not answered ({e}); try {} of {TELL_TRIES} follows",
+            tried + 1
+        );
         worker::Delay::from(Duration::from_millis(wait)).await;
         if runtime::now_ms().saturating_sub(began) >= TELL_WITHIN_MS {
             console_warn!("WebSocket record: {what}: the wait ended {TELL_WITHIN_MS} ms or more after the first try began; no further try");
@@ -365,9 +450,19 @@ async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: 
 /// For Hermet's own tests: makes the record of a user fail its next calls that tell of a closing (`Ask::TestFault`).
 #[cfg(feature = "test-faults")]
 pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<()> {
-    match tell::<(), ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: fault.to_string() }).await {
+    match tell::<(), ()>(
+        env,
+        &crate::user_tag(user_id),
+        &Ask::TestFault {
+            fault: fault.to_string(),
+        },
+    )
+    .await
+    {
         Told::Done(()) => Ok(()),
-        Told::Unbound => Err(Error::RustError("this Worker has no binding to the record".into())),
+        Told::Unbound => Err(Error::RustError(
+            "this Worker has no binding to the record".into(),
+        )),
         Told::Refused(()) => Err(Error::RustError("the record refused the fault".into())),
         Told::Unreachable(e) => Err(Error::RustError(e)),
     }
@@ -378,9 +473,19 @@ pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<
 /// its alarm, the runs of its alarm, the notices it carried to rooms (each try), and the size of the record as stored now. The counts are the object's own, in memory: they start again when the object does.
 #[cfg(feature = "test-faults")]
 pub(crate) async fn test_counts(env: &Env, user_id: &str) -> Result<String> {
-    match tell::<String, ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: "counts".to_string() }).await {
+    match tell::<String, ()>(
+        env,
+        &crate::user_tag(user_id),
+        &Ask::TestFault {
+            fault: "counts".to_string(),
+        },
+    )
+    .await
+    {
         Told::Done(counts) => Ok(counts),
-        Told::Unbound => Err(Error::RustError("this Worker has no binding to the record".into())),
+        Told::Unbound => Err(Error::RustError(
+            "this Worker has no binding to the record".into(),
+        )),
         Told::Refused(()) => Err(Error::RustError("the record refused the question".into())),
         Told::Unreachable(e) => Err(Error::RustError(e)),
     }
@@ -398,29 +503,92 @@ impl<T, R> Told<T, R> {
 }
 
 /// The Gate's registration of a handshake, before the site's function runs.
-pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Told<Registered, Refused> {
-    tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
+pub(crate) async fn register(
+    env: &Env,
+    tag: &str,
+    session: &str,
+    created_ms: u64,
+    expires_ms: u64,
+    route: &str,
+) -> Told<Registered, Refused> {
+    tell(
+        env,
+        tag,
+        &Ask::Register {
+            session: session.to_string(),
+            created_ms,
+            expires_ms,
+            route: route.to_string(),
+        },
+    )
+    .await
 }
 
 /// A room's question before it accepts a connection. Answers the number the use was given, with the record's
 /// lifetime; `None` from a record of before 2026-12-14, which gives none (asked with `Use` after it answered 400 to
 /// `Enter`).
-pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: RoomRef) -> Told<Option<Entered>, Refused> {
-    match call(env, tag, &Ask::Enter { number, room: room.clone() }).await {
+pub(crate) async fn use_registration(
+    env: &Env,
+    tag: &str,
+    number: u64,
+    room: RoomRef,
+) -> Told<Option<Entered>, Refused> {
+    match call(
+        env,
+        tag,
+        &Ask::Enter {
+            number,
+            room: room.clone(),
+        },
+    )
+    .await
+    {
         Called::Told(told) => told.map(Some),
-        Called::Unread => tell::<(), Refused>(env, tag, &Ask::Use { number, room }).await.map(|()| None),
+        Called::Unread => tell::<(), Refused>(env, tag, &Ask::Use { number, room })
+            .await
+            .map(|()| None),
     }
 }
 
 /// A room: the session's last connection in it closed (`Record::leave`). One try: when it fails, the record keeps
 /// the room, and the end of the session tells it as before.
-pub(crate) async fn leave(env: &Env, tag: &str, session: &str, room: RoomRef, seen: Entered) -> Told<(), ()> {
-    tell(env, tag, &Ask::Leave { session: session.to_string(), room, upto: seen.number, lifetime: seen.lifetime }).await
+pub(crate) async fn leave(
+    env: &Env,
+    tag: &str,
+    session: &str,
+    room: RoomRef,
+    seen: Entered,
+) -> Told<(), ()> {
+    tell(
+        env,
+        tag,
+        &Ask::Leave {
+            session: session.to_string(),
+            room,
+            upto: seen.number,
+            lifetime: seen.lifetime,
+        },
+    )
+    .await
 }
 
 /// The closing of a user's connections in one room (`RoomCall::disconnect_member`).
-pub(crate) async fn disconnect(env: &Env, user_id: &str, operation: &str, room: RoomRef) -> Told<Closing, OperationRefused> {
-    tell_closing(env, &crate::user_tag(user_id), &Ask::Disconnect { operation: operation.to_string(), room }, "the closing of a user's connections in a room").await
+pub(crate) async fn disconnect(
+    env: &Env,
+    user_id: &str,
+    operation: &str,
+    room: RoomRef,
+) -> Told<Closing, OperationRefused> {
+    tell_closing(
+        env,
+        &crate::user_tag(user_id),
+        &Ask::Disconnect {
+            operation: operation.to_string(),
+            room,
+        },
+        "the closing of a user's connections in a room",
+    )
+    .await
 }
 
 type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -431,11 +599,21 @@ type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// `unseen`: the session store did not show a session for the cookie. `signed`: `expires_ms` is the expiry the
 /// cookie carried under the site's MAC. `Err`: the record holds as many ends of such sessions as it keeps, and did
 /// not record this one.
-pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool, signed: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
+pub(crate) fn session_ended<'a>(
+    env: &'a Env,
+    tag: &'a str,
+    id: &'a str,
+    expires_ms: u64,
+    unseen: bool,
+    signed: bool,
+) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move {
         let session = crate::session_ref(id);
         let value = retry_value(tag, &session, expires_ms, unseen);
-        (end(env, tag, session, expires_ms, unseen, signed).await, value)
+        (
+            end(env, tag, session, expires_ms, unseen, signed).await,
+            value,
+        )
     })
 }
 
@@ -447,40 +625,74 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 /// Both shapes remain readable. A retry uses the record's own expiry for known sessions.
 /// Unknown sessions always count against the limit, regardless of the stored flag.
 fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
-    format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
+    format!(
+        "v1.{tag}.{session}.{expires_ms}{}",
+        if unseen { ".u" } else { "" }
+    )
 }
 
 /// The parts of a [`retry_value`]: the user tag, the session's name, its expiry, and whether the session store did
 /// not show the session. `None`: not such a value.
 fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
     let mut parts = value.split('.');
-    let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
+    let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
         return None;
     };
-    if !crate::valid_session_id(tag) || !crate::valid_session_id(session) || !matches!(unseen, None | Some("u")) {
+    if !crate::valid_session_id(tag)
+        || !crate::valid_session_id(session)
+        || !matches!(unseen, None | Some("u"))
+    {
         return None;
     }
     Some((tag, session, expires_ms.parse().ok()?, unseen.is_some()))
 }
 
-async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool, signed: bool) -> std::result::Result<Closing, EndRefused> {
-    Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen, signed }), "the end of a session").await {
-        Told::Done(closing) => closing,
-        Told::Refused(refused) => return Err(refused),
-        // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
-        // stay where a deploy does not delete them). What ends it is then the room's own check, where a version
-        // with the routes runs the room
-        Told::Unbound => {
-            console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until its room checks the session store itself, or the session's expiry");
-            Closing::Unrecorded
-        }
-        Told::Unreachable(e) => {
-            console_error!(
+async fn end(
+    env: &Env,
+    tag: &str,
+    session: String,
+    expires_ms: u64,
+    unseen: bool,
+    signed: bool,
+) -> std::result::Result<Closing, EndRefused> {
+    Ok(
+        match tell_closing::<Closing, EndRefused>(
+            env,
+            tag,
+            &Ask::End(SessionEnd {
+                session,
+                expires_ms,
+                unseen,
+                signed,
+            }),
+            "the end of a session",
+        )
+        .await
+        {
+            Told::Done(closing) => closing,
+            Told::Refused(refused) => return Err(refused),
+            // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
+            // stay where a deploy does not delete them). What ends it is then the room's own check, where a version
+            // with the routes runs the room
+            Told::Unbound => {
+                console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until its room checks the session store itself, or the session's expiry");
+                Closing::Unrecorded
+            }
+            Told::Unreachable(e) => {
+                console_error!(
                 "session: the record of the user's WebSocket connections did not answer to the end of a session in {TELL_TRIES} tries ({e}). The session is ended. Whether the record has it is not known, and it is not guaranteed that anything tries again: until the site's retry_session_disconnect (with the value of end_with_disconnect) reaches the record, a connection of the session is closed only by its room's own check of the session store, before the room next sends to it"
             );
-            Closing::Unrecorded
-        }
-    })
+                Closing::Unrecorded
+            }
+        },
+    )
 }
 
 /// Goes on with the closing of an ended session's connections, from the value [`session_ended`] gave. `None`: not
@@ -489,14 +701,16 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
     Box::pin(async move {
         let (tag, session, expires_ms, _) = retry_parts(value)?;
         let until = expires_ms.min(crate::unseen_end_until_ms(runtime::now_ms()));
-        Some(match end(env, tag, session.to_string(), until, true, false).await {
-            Ok(closing) => closing,
-            // The record has not got the end and has no room for it now: the answer of before stands
-            Err(EndRefused::Full) => {
-                console_warn!("session: the record of the user's WebSocket connections keeps no further end of a session the session store did not show ({} are kept): the end is still not recorded", crate::registry::UNSEEN_ENDS_MAX);
-                Closing::Unrecorded
-            }
-        })
+        Some(
+            match end(env, tag, session.to_string(), until, true, false).await {
+                Ok(closing) => closing,
+                // The record has not got the end and has no room for it now: the answer of before stands
+                Err(EndRefused::Full) => {
+                    console_warn!("session: the record of the user's WebSocket connections keeps no further end of a session the session store did not show ({} are kept): the end is still not recorded", crate::registry::UNSEEN_ENDS_MAX);
+                    Closing::Unrecorded
+                }
+            },
+        )
     })
 }
 
@@ -504,7 +718,12 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
 /// has none): the user's latest time of revocation and the state of the closing.
 ///
 /// The record writes the time to the session store within the call, and the answer says what became of that write.
-pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option<&'a str>, at_ms: u64) -> Hooked<'a, Told<RevokedAt, OperationRefused>> {
+pub(crate) fn user_revoked<'a>(
+    env: &'a Env,
+    user_id: &'a str,
+    operation: Option<&'a str>,
+    at_ms: u64,
+) -> Hooked<'a, Told<RevokedAt, OperationRefused>> {
     Box::pin(async move {
         let automatic = operation.is_none();
         let operation = match operation {
@@ -514,19 +733,45 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
                 Err(e) => return Told::Unreachable(e.to_string()),
             },
         };
-        tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: true, automatic }, "a revocation").await
+        tell_closing::<RevokedAt, OperationRefused>(
+            env,
+            &crate::user_tag(user_id),
+            &Ask::Revoke {
+                operation,
+                at_ms,
+                store: true,
+                automatic,
+            },
+            "a revocation",
+        )
+        .await
     })
 }
 
 /// For Hermet's own tests: a revocation told to the record as a Gate of 0.11.0 tells it, which does not ask the
 /// record to write the session store (it writes the marker itself after the answer).
 #[cfg(feature = "test-faults")]
-pub(crate) async fn test_user_revoked_as_before(env: &Env, user_id: &str, at_ms: u64) -> Told<RevokedAt, OperationRefused> {
+pub(crate) async fn test_user_revoked_as_before(
+    env: &Env,
+    user_id: &str,
+    at_ms: u64,
+) -> Told<RevokedAt, OperationRefused> {
     let operation = match OperationId::generate() {
         Ok(operation) => operation.0,
         Err(e) => return Told::Unreachable(e.to_string()),
     };
-    tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: false, automatic: false }, "a revocation").await
+    tell_closing::<RevokedAt, OperationRefused>(
+        env,
+        &crate::user_tag(user_id),
+        &Ask::Revoke {
+            operation,
+            at_ms,
+            store: false,
+            automatic: false,
+        },
+        "a revocation",
+    )
+    .await
 }
 
 /// The ID of one operation that closes connections (`disconnect_member`, `revoke_user_with_disconnect`): a UUIDv7.
@@ -651,7 +896,11 @@ enum StoreOutcome {
     /// KV holds at least this revocation timestamp (either just written or already confirmed in memory).
     Written(u64),
     /// KV write failed (rate-limited or other error); `seen` is the failure count read when the try began.
-    Failed { seen: u32, by_alarm: bool, status: Stored },
+    Failed {
+        seen: u32,
+        by_alarm: bool,
+        status: Stored,
+    },
 }
 
 /// A notice can take longer than the delay before a repair. An earlier KV result
@@ -670,17 +919,27 @@ impl StoreProgress {
 
     fn remember(&self, generation: u64, at_ms: u64) {
         if generation == self.generation.get() {
-            self.stored_ms.set(Some(self.stored_ms.get().map_or(at_ms, |s| s.max(at_ms))));
+            self.stored_ms
+                .set(Some(self.stored_ms.get().map_or(at_ms, |s| s.max(at_ms))));
         }
     }
 
-    fn apply(&self, generation: u64, outcome: &StoreOutcome, record: &mut Record, now: u64, variation: f64) {
+    fn apply(
+        &self,
+        generation: u64,
+        outcome: &StoreOutcome,
+        record: &mut Record,
+        now: u64,
+        variation: f64,
+    ) {
         if generation != self.generation.get() {
             return;
         }
         match outcome {
             StoreOutcome::Written(at_ms) => record.stored(*at_ms),
-            StoreOutcome::Failed { seen, by_alarm, .. } => record.not_stored(*seen, *by_alarm, now, variation),
+            StoreOutcome::Failed { seen, by_alarm, .. } => {
+                record.not_stored(*seen, *by_alarm, now, variation)
+            }
             StoreOutcome::AlreadyPersisted => {}
         }
     }
@@ -776,17 +1035,28 @@ impl WebSocketRegistryObject {
         if self.as_without_rooms.get() {
             return true;
         }
-        *self.no_rooms.get_or_init(|| (self.app)().core.websocket_hooks.is_some_and(|hooks| !hooks.rooms))
+        *self.no_rooms.get_or_init(|| {
+            (self.app)()
+                .core
+                .websocket_hooks
+                .is_some_and(|hooks| !hooks.rooms)
+        })
     }
 
     /// The user tag this record is named with.
     fn tag(&self) -> Option<String> {
-        self.state.id().name()?.strip_prefix("v1:").map(str::to_string)
+        self.state
+            .id()
+            .name()?
+            .strip_prefix("v1:")
+            .map(str::to_string)
     }
 
     async fn read_text(&self) -> Result<Option<String>> {
         let storage = self.state.storage();
-        let Some(header) = storage.get::<String>(RECORD_KEY).await? else { return Ok(None) };
+        let Some(header) = storage.get::<String>(RECORD_KEY).await? else {
+            return Ok(None);
+        };
         let n = part_count(&header)?;
         if n == 0 {
             return Ok(Some(header));
@@ -799,7 +1069,11 @@ impl WebSocketRegistryObject {
         }
         let mut text = String::new();
         for key in &keys[1..] {
-            let part = values.get(&key.as_str().into()).as_string().filter(|s| !s.is_empty()).ok_or_else(|| failed("missing registry part"))?;
+            let part = values
+                .get(&key.as_str().into())
+                .as_string()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| failed("missing registry part"))?;
             text.push_str(&part);
         }
         Ok(Some(text))
@@ -809,7 +1083,11 @@ impl WebSocketRegistryObject {
         self.count(6);
         let text = self.read_text().await?;
         let record: Record = match &text {
-            Some(text) => serde_json::from_str(text).map_err(|e| Error::RustError(format!("the record of a user's WebSocket connections cannot be read: {e}")))?,
+            Some(text) => serde_json::from_str(text).map_err(|e| {
+                Error::RustError(format!(
+                    "the record of a user's WebSocket connections cannot be read: {e}"
+                ))
+            })?,
             None => Record::default(),
         };
         self.work_at_load.set(record.next_alarm_ms().is_some());
@@ -865,9 +1143,16 @@ impl WebSocketRegistryObject {
             self.count(1);
             *self.stored.borrow_mut() = Some(text);
         }
-        let at = record.next_alarm_ms().unwrap_or_else(|| record.empty_at_ms(marker_ms)).max(now + 1);
+        let at = record
+            .next_alarm_ms()
+            .unwrap_or_else(|| record.empty_at_ms(marker_ms))
+            .max(now + 1);
         let stale_work = self.work_at_load.get();
-        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at || ((set as u64) < at && stale_work)) {
+        if storage
+            .get_alarm()
+            .await?
+            .is_none_or(|set| set as u64 > at || ((set as u64) < at && stale_work))
+        {
             storage.set_alarm(alarm_at(at)).await?;
             self.count(2);
         }
@@ -887,18 +1172,28 @@ impl WebSocketRegistryObject {
                     String::new()
                 }
             };
-            if let Some(ms) = fault.strip_prefix("store-slow-").and_then(|ms| ms.parse::<u64>().ok()) {
+            if let Some(ms) = fault
+                .strip_prefix("store-slow-")
+                .and_then(|ms| ms.parse::<u64>().ok())
+            {
                 worker::Delay::from(Duration::from_millis(ms)).await;
             }
             match fault.as_str() {
                 "store-fail" => return Err("test fault: the session store is not written".into()),
-                "store-limit" => return Err("test fault: KV PUT failed: 429 Too Many Requests".into()),
+                "store-limit" => {
+                    return Err("test fault: KV PUT failed: 429 Too Many Requests".into())
+                }
                 _ => {}
             }
         }
         let binding = (self.app)().core.sessions.as_ref().map(|sessions| sessions.kv).ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
         let kv = self.env.kv(binding).map_err(|e| e.to_string())?;
-        kv.put(&crate::revoked_key(tag), at_ms.to_string()).map_err(|e| e.to_string())?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(|e| e.to_string())
+        kv.put(&crate::revoked_key(tag), at_ms.to_string())
+            .map_err(|e| e.to_string())?
+            .expiration_ttl(crate::marker_ttl_secs())
+            .execute()
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Writes the user's latest time of revocation to the session store, if it is still to be written, without
@@ -909,7 +1204,13 @@ impl WebSocketRegistryObject {
     /// the latest time it finds there. So of two writes of this object, the later one begins after the earlier one
     /// has ended and never carries an earlier time: the order in which KV receives them is the order of the times.
     /// The turn is dropped right after `put_marker` ends so slow room notices never block a later KV write.
-    async fn store_io(&self, generation: u64, tag: &str, initial: Option<(u64, u32)>, at_least: Option<u64>) -> Result<StoreOutcome> {
+    async fn store_io(
+        &self,
+        generation: u64,
+        tag: &str,
+        initial: Option<(u64, u32)>,
+        at_least: Option<u64>,
+    ) -> Result<StoreOutcome> {
         let (turn, waited) = self.storing.take().await;
         let (at_ms, seen) = if waited {
             let current = self.load().await?;
@@ -951,7 +1252,11 @@ impl WebSocketRegistryObject {
                     console_error!("record: the user's time of revocation could not be written to the session store ({e}). Until it is, the user's sessions from before it are accepted where the Gate reads the store. The record writes it again");
                     Stored::Failed
                 };
-                Ok(StoreOutcome::Failed { seen, by_alarm: at_least.is_none(), status })
+                Ok(StoreOutcome::Failed {
+                    seen,
+                    by_alarm: at_least.is_none(),
+                    status,
+                })
             }
         }
     }
@@ -960,10 +1265,20 @@ impl WebSocketRegistryObject {
     async fn notify(&self, tag: &str, notice: &Notice) -> bool {
         self.count(5);
         let call = async {
-            let rooms = namespace(&self.env, WEBSOCKET_ROOM_BINDING).ok_or_else(|| Error::RustError("this version has no binding to the rooms".into()))?;
-            let name = crate::websocket_object_name(&notice.room.route, &notice.room.room).map_err(failed)?;
-            let body = serde_json::to_string(&RoomNotice { user: tag.to_string(), notice: notice.clone() }).map_err(failed)?;
-            let answer = rooms.get_by_name(&name)?.fetch_with_request(post(&format!("{ROOM_ORIGIN}/close"), &body)?).await?;
+            let rooms = namespace(&self.env, WEBSOCKET_ROOM_BINDING).ok_or_else(|| {
+                Error::RustError("this version has no binding to the rooms".into())
+            })?;
+            let name = crate::websocket_object_name(&notice.room.route, &notice.room.room)
+                .map_err(failed)?;
+            let body = serde_json::to_string(&RoomNotice {
+                user: tag.to_string(),
+                notice: notice.clone(),
+            })
+            .map_err(failed)?;
+            let answer = rooms
+                .get_by_name(&name)?
+                .fetch_with_request(post(&format!("{ROOM_ORIGIN}/close"), &body)?)
+                .await?;
             Ok::<u16, Error>(answer.status_code())
         };
         let wait = worker::Delay::from(Duration::from_millis(NOTICE_TIMEOUT_MS));
@@ -986,13 +1301,24 @@ impl WebSocketRegistryObject {
 
     /// Carries notices to their rooms side by side, without reading or saving the record.
     async fn carry_io(&self, tag: &str, notices: &[Notice]) -> Vec<bool> {
-        all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await
+        all(notices
+            .iter()
+            .map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>)
+            .collect())
+        .await
     }
 
     /// Runs the session store write and/or room notices concurrently when both are needed, then reloads and saves
     /// the record once with both outcomes merged. Does no post-I/O load or save when neither branch has changes to
     /// persist.
-    async fn store_and_carry(&self, tag: &str, record: &mut Record, do_store: bool, at_least: Option<u64>, notices: Vec<Notice>) -> Result<Option<Stored>> {
+    async fn store_and_carry(
+        &self,
+        tag: &str,
+        record: &mut Record,
+        do_store: bool,
+        at_least: Option<u64>,
+        notices: Vec<Notice>,
+    ) -> Result<Option<Stored>> {
         if !do_store && notices.is_empty() {
             return Ok(None);
         }
@@ -1000,13 +1326,26 @@ impl WebSocketRegistryObject {
         let initial_storing = if do_store { record.storing() } else { None };
         // How often each notice was tried when this try begins: a try that fails counts once, also when another
         // carries the same notice at the same time (a call of the site's and the alarm)
-        let seen_notices: Vec<u32> = notices.iter().map(|notice| record.attempts(notice.closing).unwrap_or(0)).collect();
+        let seen_notices: Vec<u32> = notices
+            .iter()
+            .map(|notice| record.attempts(notice.closing).unwrap_or(0))
+            .collect();
         let (store_outcome, confirmed) = match (do_store, notices.is_empty()) {
             (true, false) => {
-                let (store_res, confirmed) = futures_util::future::join(self.store_io(generation, tag, initial_storing, at_least), self.carry_io(tag, &notices)).await;
+                let (store_res, confirmed) = futures_util::future::join(
+                    self.store_io(generation, tag, initial_storing, at_least),
+                    self.carry_io(tag, &notices),
+                )
+                .await;
                 (Some(store_res?), confirmed)
             }
-            (true, true) => (Some(self.store_io(generation, tag, initial_storing, at_least).await?), Vec::new()),
+            (true, true) => (
+                Some(
+                    self.store_io(generation, tag, initial_storing, at_least)
+                        .await?,
+                ),
+                Vec::new(),
+            ),
             (false, false) => (None, self.carry_io(tag, &notices).await),
             (false, true) => unreachable!(),
         };
@@ -1018,7 +1357,8 @@ impl WebSocketRegistryObject {
             let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
             *record = self.load().await?;
             if let Some(outcome) = &store_outcome {
-                self.progress.apply(generation, outcome, record, now, variation);
+                self.progress
+                    .apply(generation, outcome, record, now, variation);
             }
             for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen_notices) {
                 if confirmed {
@@ -1038,7 +1378,8 @@ impl WebSocketRegistryObject {
     /// Carries notices to their rooms, side by side, and writes into the record which of them were confirmed. Other
     /// calls can reach the record while the rooms are asked, so the record is read again before it is changed.
     async fn carry(&self, tag: &str, record: &mut Record, notices: Vec<Notice>) -> Result<()> {
-        self.store_and_carry(tag, record, false, None, notices).await?;
+        self.store_and_carry(tag, record, false, None, notices)
+            .await?;
         Ok(())
     }
 
@@ -1058,24 +1399,43 @@ impl WebSocketRegistryObject {
                 let (kind, times) = fault.split_once(':').unwrap_or((fault.as_str(), "0"));
                 if kind == "without-rooms" {
                     self.as_without_rooms.set(times != "0");
-                    return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                    return Response::ok(
+                        serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?,
+                    );
                 }
                 if kind == "ignore-leave" {
                     self.ignore_leave.set(times != "0");
-                    return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                    return Response::ok(
+                        serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?,
+                    );
                 }
                 if kind == "counts" {
-                    let [calls, record_writes, alarm_writes, alarm_runs, saves, notices, loads] = self.counts.take();
+                    let [calls, record_writes, alarm_writes, alarm_runs, saves, notices, loads] =
+                        self.counts.take();
                     let stored_bytes = self.read_text().await?.map_or(0, |text| text.len());
                     let counts = format!("{{\"calls\":{calls},\"loads\":{loads},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"notices\":{notices},\"stored_bytes\":{stored_bytes}}}");
-                    return Response::ok(serde_json::to_string(&Answer::<String, ()>::Done(counts)).map_err(failed)?);
+                    return Response::ok(
+                        serde_json::to_string(&Answer::<String, ()>::Done(counts))
+                            .map_err(failed)?,
+                    );
                 }
-                let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
+                let which = if kind.starts_with("store-") {
+                    &self.store_fault
+                } else {
+                    &self.fault
+                };
                 *which.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
-                return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                return Response::ok(
+                    serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?,
+                );
             }
             let mut fault = self.fault.borrow_mut();
-            if fault.1 > 0 && matches!(ask, Ask::End { .. } | Ask::Revoke { .. } | Ask::Disconnect { .. }) {
+            if fault.1 > 0
+                && matches!(
+                    ask,
+                    Ask::End { .. } | Ask::Revoke { .. } | Ask::Disconnect { .. }
+                )
+            {
                 fault.1 -= 1;
                 if fault.0 == "fail" {
                     return Response::error("test fault: the record does not answer", 500);
@@ -1103,14 +1463,25 @@ impl WebSocketRegistryObject {
         // and it drops what the record holds of rooms. So it takes no registration, the handshake fails (503),
         // and the member connects again once the user's record runs the version with the rooms. Nothing is read,
         // dropped or written for such a call
-        if self.no_rooms() && matches!(ask, Ask::Register { .. } | Ask::Use { .. } | Ask::Enter { .. }) {
+        if self.no_rooms()
+            && matches!(
+                ask,
+                Ask::Register { .. } | Ask::Use { .. } | Ask::Enter { .. }
+            )
+        {
             console_warn!("WebSocket record: a call that opens a connection came to a version built without the rooms' class; 503");
             return Response::error("Service Unavailable", 503);
         }
         let now = runtime::now_ms();
         let mut record = self.load().await?;
         record.owner_tag = Some(tag.to_owned());
-        if let Ask::Revoke { operation, automatic: false, .. } | Ask::Disconnect { operation, .. } = &ask {
+        if let Ask::Revoke {
+            operation,
+            automatic: false,
+            ..
+        }
+        | Ask::Disconnect { operation, .. } = &ask
+        {
             if !record.accepts_operation(operation, now) {
                 return Response::error("Operation history is full", 503);
             }
@@ -1130,13 +1501,20 @@ impl WebSocketRegistryObject {
             }
         }
         match ask {
-            Ask::Register { session, created_ms, expires_ms, route } => {
+            Ask::Register {
+                session,
+                created_ms,
+                expires_ms,
+                route,
+            } => {
                 let registered = record.register(now, &session, created_ms, expires_ms, &route);
                 self.save_inner(&mut record, now, true).await?;
                 answer(of(registered))
             }
             Ask::Use { number, room } => {
-                let used = record.use_registration(now, number, &room, fresh_lifetime(now)).map(|_| ());
+                let used = record
+                    .use_registration(now, number, &room, fresh_lifetime(now))
+                    .map(|_| ());
                 self.save_inner(&mut record, now, true).await?;
                 answer(of(used))
             }
@@ -1145,7 +1523,12 @@ impl WebSocketRegistryObject {
                 self.save_inner(&mut record, now, true).await?;
                 answer(of(used))
             }
-            Ask::Leave { session, room, upto, lifetime } => {
+            Ask::Leave {
+                session,
+                room,
+                upto,
+                lifetime,
+            } => {
                 #[cfg(feature = "test-faults")]
                 if self.ignore_leave.get() {
                     return answer(Answer::<(), ()>::Done(()));
@@ -1156,7 +1539,12 @@ impl WebSocketRegistryObject {
                 }
                 answer(Answer::<(), ()>::Done(()))
             }
-            Ask::End(SessionEnd { session, expires_ms, unseen, signed }) => {
+            Ask::End(SessionEnd {
+                session,
+                expires_ms,
+                unseen,
+                signed,
+            }) => {
                 // A known session must still be allowed to close. Unseen ends
                 // have their own independent bound, including for retries.
                 let admission = !unseen && !record.knows_session(&session);
@@ -1172,9 +1560,16 @@ impl WebSocketRegistryObject {
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
                 self.save_inner(&mut record, now, admission).await?;
                 self.carry(tag, &mut record, fixed.notices).await?;
-                answer(Answer::<Closing, EndRefused>::Done(record.session_closing(&session).state))
+                answer(Answer::<Closing, EndRefused>::Done(
+                    record.session_closing(&session).state,
+                ))
             }
-            Ask::Revoke { operation, at_ms, store, automatic } => {
+            Ask::Revoke {
+                operation,
+                at_ms,
+                store,
+                automatic,
+            } => {
                 let result = if automatic {
                     record.revoke_automatic(now, &operation, at_ms)
                 } else {
@@ -1197,23 +1592,39 @@ impl WebSocketRegistryObject {
                     false
                 };
                 self.save(&mut record, now).await?;
-                let stored = self.store_and_carry(tag, &mut record, to_write, Some(revoked.at_ms), revoked.fixed.notices).await?;
+                let stored = self
+                    .store_and_carry(
+                        tag,
+                        &mut record,
+                        to_write,
+                        Some(revoked.at_ms),
+                        revoked.fixed.notices,
+                    )
+                    .await?;
                 let stored = match (store, to_write) {
                     (false, _) => None,
                     (true, false) => Some(Stored::Stored),
                     (true, true) => stored,
                 };
                 let closing = record.revocation_closing(&operation, revoked.at_ms);
-                answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
-            },
-            Ask::Disconnect { operation, room } => match record.disconnect(now, &operation, &room) {
-                Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
-                Ok(fixed) => {
-                    self.save(&mut record, now).await?;
-                    self.carry(tag, &mut record, fixed.notices).await?;
-                    answer(Answer::<_, OperationRefused>::Done(record.operation_closing(&operation)))
+                answer(Answer::<_, OperationRefused>::Done(RevokedAt {
+                    latest_ms: revoked.latest_ms,
+                    closing,
+                    store: stored,
+                }))
+            }
+            Ask::Disconnect { operation, room } => {
+                match record.disconnect(now, &operation, &room) {
+                    Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
+                    Ok(fixed) => {
+                        self.save(&mut record, now).await?;
+                        self.carry(tag, &mut record, fixed.notices).await?;
+                        answer(Answer::<_, OperationRefused>::Done(
+                            record.operation_closing(&operation),
+                        ))
+                    }
                 }
-            },
+            }
             #[cfg(feature = "test-faults")]
             Ask::TestFault { .. } => Response::error("Bad Request", 400),
         }
@@ -1244,7 +1655,8 @@ impl WebSocketRegistryObject {
         }
         let store = record.store_due(now);
         self.save(&mut record, now).await?;
-        self.store_and_carry(&tag, &mut record, store, None, due).await?;
+        self.store_and_carry(&tag, &mut record, store, None, due)
+            .await?;
         Response::empty()
     }
 }
@@ -1252,12 +1664,16 @@ impl WebSocketRegistryObject {
 /// The lifetime a record takes at its first numbered use (`Record::use_registration`): random, and the time when
 /// no random number can be had (two records of one user are not made in the same millisecond).
 fn fresh_lifetime(now_ms: u64) -> u64 {
-    runtime::random_16().map_or(now_ms, |random| u64::from_le_bytes(random[..8].try_into().unwrap_or_default()))
+    runtime::random_16().map_or(now_ms, |random| {
+        u64::from_le_bytes(random[..8].try_into().unwrap_or_default())
+    })
 }
 
 /// A time of an object's alarm (Unix milliseconds).
 pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
-    worker::durable::ScheduledTime::new(worker::js_sys::Date::new(&worker::wasm_bindgen::JsValue::from_f64(ms as f64)))
+    worker::durable::ScheduledTime::new(worker::js_sys::Date::new(
+        &worker::wasm_bindgen::JsValue::from_f64(ms as f64),
+    ))
 }
 
 #[cfg(test)]
@@ -1282,7 +1698,13 @@ mod tests {
         progress.apply(old, &StoreOutcome::Written(now), &mut record, repair, 0.5);
         assert_eq!(progress.stored_ms.get(), None);
         assert_eq!(record.storing(), Some((now, 1)));
-        progress.apply(progress.generation.get(), &StoreOutcome::Written(now), &mut record, repair, 0.5);
+        progress.apply(
+            progress.generation.get(),
+            &StoreOutcome::Written(now),
+            &mut record,
+            repair,
+            0.5,
+        );
         assert!(record.storing().is_none());
     }
 
@@ -1299,8 +1721,13 @@ mod tests {
     fn large_existing_record_keeps_the_revocation_and_returns_to_one_value() {
         let now = 1_800_000_000_000;
         let mut record = Record::default();
-        let reg = record.register(now, "s", now, now + 60_000, "chat").unwrap();
-        let room = RoomRef { route: "chat".into(), room: "x".repeat(PART_BYTES) };
+        let reg = record
+            .register(now, "s", now, now + 60_000, "chat")
+            .unwrap();
+        let room = RoomRef {
+            route: "chat".into(),
+            room: "x".repeat(PART_BYTES),
+        };
         record.use_registration(now, reg.number, &room, 1).unwrap();
         let old = serde_json::to_string(&record).unwrap();
         let op = uuid_v7(now, &[1; 10]);
@@ -1361,30 +1788,102 @@ mod tests {
         // Written as the text, and the text read back and written again is the same text
         fn holds<T: Serialize + DeserializeOwned>(value: &T, text: &str) {
             assert_eq!(serde_json::to_string(value).unwrap(), text);
-            assert_eq!(serde_json::to_string(&serde_json::from_str::<T>(text).unwrap()).unwrap(), text);
+            assert_eq!(
+                serde_json::to_string(&serde_json::from_str::<T>(text).unwrap()).unwrap(),
+                text
+            );
         }
-        let room = || RoomRef { route: "chat".into(), room: "lobby".into() };
+        let room = || RoomRef {
+            route: "chat".into(),
+            room: "lobby".into(),
+        };
 
         // The Gate (and a room, for `Use`) to the record
-        holds(&Ask::Register { session: "s".into(), created_ms: 1, expires_ms: 2, route: "chat".into() }, r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#);
-        holds(&Ask::Use { number: 3, room: room() }, r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
-        holds(&Ask::Enter { number: 3, room: room() }, r#"{"Enter":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
-        holds(&Ask::Leave { session: "s".into(), room: room(), upto: 4, lifetime: 9 }, r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4,"lifetime":9}}"#);
+        holds(
+            &Ask::Register {
+                session: "s".into(),
+                created_ms: 1,
+                expires_ms: 2,
+                route: "chat".into(),
+            },
+            r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#,
+        );
+        holds(
+            &Ask::Use {
+                number: 3,
+                room: room(),
+            },
+            r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#,
+        );
+        holds(
+            &Ask::Enter {
+                number: 3,
+                room: room(),
+            },
+            r#"{"Enter":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#,
+        );
+        holds(
+            &Ask::Leave {
+                session: "s".into(),
+                room: room(),
+                upto: 4,
+                lifetime: 9,
+            },
+            r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4,"lifetime":9}}"#,
+        );
         // The end of a session: a session the session store showed, and an ID it did not show
-        let end = |unseen, signed| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen, signed });
+        let end = |unseen, signed| {
+            Ask::End(SessionEnd {
+                session: "s".into(),
+                expires_ms: 2,
+                unseen,
+                signed,
+            })
+        };
         const SHOWN: &str = r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#;
         const UNSEEN: &str = r#"{"End":{"session":"s","expires_ms":2,"unseen":true}}"#;
         holds(&end(false, false), SHOWN);
         holds(&end(true, false), UNSEEN);
         // ... with the expiry its cookie carried (Issue #322)
-        holds(&end(true, true), r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"signed_expiry":true}}"#);
+        holds(
+            &end(true, true),
+            r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"signed_expiry":true}}"#,
+        );
         // A revocation: as a Gate of before the record wrote the session store says it, and with the request to write
-        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: false, automatic: false }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
-        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: true, automatic: false }, r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#);
-        holds(&Ask::Disconnect { operation: "o".into(), room: room() }, r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#);
+        holds(
+            &Ask::Revoke {
+                operation: "o".into(),
+                at_ms: 4,
+                store: false,
+                automatic: false,
+            },
+            r#"{"Revoke":{"operation":"o","at_ms":4}}"#,
+        );
+        holds(
+            &Ask::Revoke {
+                operation: "o".into(),
+                at_ms: 4,
+                store: true,
+                automatic: false,
+            },
+            r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#,
+        );
+        holds(
+            &Ask::Disconnect {
+                operation: "o".into(),
+                room: room(),
+            },
+            r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#,
+        );
 
         // The record's answers
-        holds(&Answer::<Registered, Refused>::Done(Registered { number: 3, deadline_ms: 5 }), r#"{"Done":{"number":3,"deadline_ms":5}}"#);
+        holds(
+            &Answer::<Registered, Refused>::Done(Registered {
+                number: 3,
+                deadline_ms: 5,
+            }),
+            r#"{"Done":{"number":3,"deadline_ms":5}}"#,
+        );
         for (refused, text) in [
             (Refused::SessionEnded, r#"{"Refused":"SessionEnded"}"#),
             (Refused::SessionExpired, r#"{"Refused":"SessionExpired"}"#),
@@ -1396,20 +1895,54 @@ mod tests {
             holds(&Answer::<Registered, Refused>::Refused(refused), text);
         }
         holds(&Answer::<(), Refused>::Done(()), r#"{"Done":null}"#);
-        holds(&Answer::<Entered, Refused>::Done(Entered { number: 4, lifetime: 9 }), r#"{"Done":{"number":4,"lifetime":9}}"#);
+        holds(
+            &Answer::<Entered, Refused>::Done(Entered {
+                number: 4,
+                lifetime: 9,
+            }),
+            r#"{"Done":{"number":4,"lifetime":9}}"#,
+        );
         holds(&Answer::<(), ()>::Done(()), r#"{"Done":null}"#);
         // The record answers these three states of a closing. `Unrecorded` is the Gate's own answer when the
         // record gave none, and is not sent
-        for (closing, text) in [(Closing::Complete, r#"{"Done":"Complete"}"#), (Closing::Pending, r#"{"Done":"Pending"}"#), (Closing::ExpiredUnconfirmed, r#"{"Done":"ExpiredUnconfirmed"}"#)] {
+        for (closing, text) in [
+            (Closing::Complete, r#"{"Done":"Complete"}"#),
+            (Closing::Pending, r#"{"Done":"Pending"}"#),
+            (
+                Closing::ExpiredUnconfirmed,
+                r#"{"Done":"ExpiredUnconfirmed"}"#,
+            ),
+        ] {
             holds(&Answer::<Closing, EndRefused>::Done(closing), text);
             holds(&Answer::<Closing, OperationRefused>::Done(closing), text);
         }
-        holds(&Answer::<Closing, EndRefused>::Refused(EndRefused::Full), r#"{"Refused":"Full"}"#);
+        holds(
+            &Answer::<Closing, EndRefused>::Refused(EndRefused::Full),
+            r#"{"Refused":"Full"}"#,
+        );
         // The answer to a revocation: without the write (to a Gate that did not ask, and from a record of before),
         // and with what became of it
-        holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Pending, store: None }), r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#);
-        for (stored, text) in [(Stored::Stored, "Stored"), (Stored::Limited, "Limited"), (Stored::Failed, "Failed")] {
-            holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Complete, store: Some(stored) }), &format!(r#"{{"Done":{{"latest_ms":4,"closing":"Complete","store":"{text}"}}}}"#));
+        holds(
+            &Answer::<RevokedAt, OperationRefused>::Done(RevokedAt {
+                latest_ms: 4,
+                closing: Closing::Pending,
+                store: None,
+            }),
+            r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#,
+        );
+        for (stored, text) in [
+            (Stored::Stored, "Stored"),
+            (Stored::Limited, "Limited"),
+            (Stored::Failed, "Failed"),
+        ] {
+            holds(
+                &Answer::<RevokedAt, OperationRefused>::Done(RevokedAt {
+                    latest_ms: 4,
+                    closing: Closing::Complete,
+                    store: Some(stored),
+                }),
+                &format!(r#"{{"Done":{{"latest_ms":4,"closing":"Complete","store":"{text}"}}}}"#),
+            );
         }
         for (refused, text) in [
             (OperationRefused::NotAnId, r#"{"Refused":"NotAnId"}"#),
@@ -1418,31 +1951,82 @@ mod tests {
             (OperationRefused::Conflict, r#"{"Refused":"Conflict"}"#),
         ] {
             holds(&Answer::<Closing, OperationRefused>::Refused(refused), text);
-            holds(&Answer::<RevokedAt, OperationRefused>::Refused(refused), text);
+            holds(
+                &Answer::<RevokedAt, OperationRefused>::Refused(refused),
+                text,
+            );
         }
 
         // The record to a room (the room confirms with the status 204)
-        let notice = |sessions, reason| RoomNotice { user: "t".into(), notice: Notice { closing: 6, room: room(), sessions, number: 3, refuse_until_ms: 7, reason } };
-        holds(&notice(Some(vec!["s".to_string()]), Reason::SessionEnded), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":["s"],"number":3,"refuse_until_ms":7,"reason":"SessionEnded"}}"#);
-        holds(&notice(None, Reason::Removed), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":null,"number":3,"refuse_until_ms":7,"reason":"Removed"}}"#);
+        let notice = |sessions, reason| RoomNotice {
+            user: "t".into(),
+            notice: Notice {
+                closing: 6,
+                room: room(),
+                sessions,
+                number: 3,
+                refuse_until_ms: 7,
+                reason,
+            },
+        };
+        holds(
+            &notice(Some(vec!["s".to_string()]), Reason::SessionEnded),
+            r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":["s"],"number":3,"refuse_until_ms":7,"reason":"SessionEnded"}}"#,
+        );
+        holds(
+            &notice(None, Reason::Removed),
+            r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":null,"number":3,"refuse_until_ms":7,"reason":"Removed"}}"#,
+        );
 
         // What else is read: `only_known: true`, which a Gate of before 2026-12-12 (`main`, no release) wrote for the
         // cookies this Gate writes `unseen: true` for, and `unseen: false`
-        for (text, unseen) in [(SHOWN, false), (UNSEEN, true), (r#"{"End":{"session":"s","expires_ms":2,"only_known":true}}"#, true), (r#"{"End":{"session":"s","expires_ms":2,"unseen":false}}"#, false)] {
-            let Ok(Ask::End(SessionEnd { session, expires_ms, unseen: read, signed })) = serde_json::from_str::<Ask>(text) else {
+        for (text, unseen) in [
+            (SHOWN, false),
+            (UNSEEN, true),
+            (
+                r#"{"End":{"session":"s","expires_ms":2,"only_known":true}}"#,
+                true,
+            ),
+            (
+                r#"{"End":{"session":"s","expires_ms":2,"unseen":false}}"#,
+                false,
+            ),
+        ] {
+            let Ok(Ask::End(SessionEnd {
+                session,
+                expires_ms,
+                unseen: read,
+                signed,
+            })) = serde_json::from_str::<Ask>(text)
+            else {
                 panic!("{text} is not read as the end of a session");
             };
-            assert_eq!((session.as_str(), expires_ms, read, signed), ("s", 2, unseen, false), "{text}");
+            assert_eq!(
+                (session.as_str(), expires_ms, read, signed),
+                ("s", 2, unseen, false),
+                "{text}"
+            );
         }
         // ... and not a message with neither field, or with both
         assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2}}"#).is_err());
-        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"only_known":true}}"#).is_err());
-        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"only_known":false}}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(
+            r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"only_known":true}}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<Ask>(
+            r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"only_known":false}}"#
+        )
+        .is_err());
         // A message of the version before #322 has no `signed_expiry`: read as without it, and the end is kept for as
         // long as a session can last. A record of that version passes the field over (below), so it reads the
         // message of this version the same way
         // A field this version does not know is passed over: what a later version adds does not stop this one
-        assert!(matches!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"only_known":false,"later":1}}"#), Ok(Ask::End(SessionEnd { unseen: false, .. }))));
+        assert!(matches!(
+            serde_json::from_str::<Ask>(
+                r#"{"End":{"session":"s","expires_ms":2,"only_known":false,"later":1}}"#
+            ),
+            Ok(Ask::End(SessionEnd { unseen: false, .. }))
+        ));
 
         // The two versions of a revocation beside each other. A record of before reads the message with the request
         // to write and passes the request over: its answer has no `store`, and the Gate writes the store itself.
@@ -1451,14 +2035,20 @@ mod tests {
         enum AskOfBefore {
             Revoke { operation: String, at_ms: u64 },
         }
-        let AskOfBefore::Revoke { operation, at_ms } = serde_json::from_str::<AskOfBefore>(r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#).unwrap();
+        let AskOfBefore::Revoke { operation, at_ms } = serde_json::from_str::<AskOfBefore>(
+            r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#,
+        )
+        .unwrap();
         assert_eq!((operation.as_str(), at_ms), ("o", 4));
         #[derive(Deserialize)]
         struct RevokedAtBefore {
             latest_ms: u64,
             closing: Closing,
         }
-        let Answer::<RevokedAtBefore, OperationRefused>::Done(before) = serde_json::from_str(r#"{"Done":{"latest_ms":4,"closing":"Complete","store":"Limited"}}"#).unwrap() else {
+        let Answer::<RevokedAtBefore, OperationRefused>::Done(before) = serde_json::from_str(
+            r#"{"Done":{"latest_ms":4,"closing":"Complete","store":"Limited"}}"#,
+        )
+        .unwrap() else {
             panic!("not read as done");
         };
         assert_eq!((before.latest_ms, before.closing), (4, Closing::Complete));
@@ -1469,9 +2059,17 @@ mod tests {
         // keep nothing of it, so the Gate must not take its answer for the end
         #[derive(Deserialize)]
         enum AskBefore {
-            End { session: String, expires_ms: u64, only_known: bool },
+            End {
+                session: String,
+                expires_ms: u64,
+                only_known: bool,
+            },
         }
-        let AskBefore::End { session, expires_ms, only_known } = serde_json::from_str::<AskBefore>(SHOWN).unwrap();
+        let AskBefore::End {
+            session,
+            expires_ms,
+            only_known,
+        } = serde_json::from_str::<AskBefore>(SHOWN).unwrap();
         assert_eq!((session.as_str(), expires_ms, only_known), ("s", 2, false));
         assert!(serde_json::from_str::<AskBefore>(UNSEEN).is_err());
     }
@@ -1481,12 +2079,24 @@ mod tests {
     fn the_retry_value() {
         const TAG: &str = "AAAAAAAAAAAAAAAAAAAAAA";
         const SESSION: &str = "BBBBBBBBBBBBBBBBBBBB-_";
-        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, false), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000");
-        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, true), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u");
+        assert_eq!(
+            retry_value(TAG, SESSION, 1_800_000_000_000, false),
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"
+        );
+        assert_eq!(
+            retry_value(TAG, SESSION, 1_800_000_000_000, true),
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"
+        );
         // Four parts are read as a session the session store showed. A Gate of before 2026-12-12 wrote four parts
         // for an ID the store did not show as well: such a value is read the same way, and which it was is not known
-        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"), Some((TAG, SESSION, 1_800_000_000_000, false)));
-        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"), Some((TAG, SESSION, 1_800_000_000_000, true)));
+        assert_eq!(
+            retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"),
+            Some((TAG, SESSION, 1_800_000_000_000, false))
+        );
+        assert_eq!(
+            retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"),
+            Some((TAG, SESSION, 1_800_000_000_000, true))
+        );
         for not_one in [
             "",
             "v2.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000",

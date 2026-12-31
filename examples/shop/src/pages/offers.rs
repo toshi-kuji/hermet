@@ -4,7 +4,10 @@
 
 use hermet::{context, Markup, MemberPageBody, PageBody, Result};
 
-use crate::{components::{framed, PageView}, members::VIP};
+use crate::{
+    components::{framed, PageView},
+    members::VIP,
+};
 
 pub struct OffersView {
     title: &'static str,
@@ -36,6 +39,11 @@ pub async fn load(ctx: context::MemberPage) -> Result<Option<OffersView>> {
         m if m == VIP => Markup::of(&VipOffers),
         _ => Markup::of(&RegularOffers),
     };
-    let view = OffersView { title: "Member offers", list, member: ctx.member().name(), rendered_at: worker::Date::now().to_string() };
+    let view = OffersView {
+        title: "Member offers",
+        list,
+        member: ctx.member().name(),
+        rendered_at: worker::Date::now().to_string(),
+    };
     Ok(Some(view))
 }

@@ -15,9 +15,12 @@ hermet::template!(Built, "pages/built.html");
 #[hermet::build_time]
 pub async fn load() -> Result<Option<Built>> {
     // Stands for a conversion (Markdown to HTML, for example): what it returns goes through the trusted HTML check
-    let converted = "<p>HERMET_PRERENDER_WORKER_BUILT: checked by <code>built_html</code> at build time.</p>";
+    let converted =
+        "<p>HERMET_PRERENDER_WORKER_BUILT: checked by <code>built_html</code> at build time.</p>";
     let body = hermet::built_html(converted).map_err(worker::Error::RustError)?;
-    let data = Markup::json_ld(&serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "Converted at build time" }))?;
+    let data = Markup::json_ld(
+        &serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "Converted at build time" }),
+    )?;
     Ok(Some(Built { body, data }))
 }
 

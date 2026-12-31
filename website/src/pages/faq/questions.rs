@@ -140,7 +140,7 @@ pub const GROUPS: &[Group] = &[
                 ja: Text {
                     question: "名前の由来は何ですか？",
                     answer: &[
-                        P("2つの言葉に由来します。1つは**Hermetic**（密閉された）。ある人のために作ったものは、共有キャッシュから切り離されています。もう1つは**Hermit crab**（ヤドカリ）。全員が共有する1つの殻がキャッシュされたHTMLで、その中に住む個人のものがServer Islandです。"),
+                        P("2つの言葉に由来します。1つは**{en:Hermetic}**（密閉された）。ある人のために作ったものは、共有キャッシュから切り離されています。もう1つは**{en:Hermit crab}**（ヤドカリ）。全員が共有する1つの殻がキャッシュされたHTMLで、その中に住む個人のものがServer Islandです。"),
                     ],
                     more: "[Hermetとは](/guide/what)",
                 },
@@ -244,7 +244,7 @@ pub const GROUPS: &[Group] = &[
                 ja: Text {
                     question: "Server Islandが遅いときや失敗したときは、どうなりますか？",
                     answer: &[
-                        P("共有HTMLとほかのIslandは、いつもどおり届きます。エラーを返したIslandや、時間内に終わらなかったIslandの場所には、「Could not load.」と表示されます。制限時間は、既定では5秒で、アプリ全体の設定として変えられます。"),
+                        P("共有HTMLとほかのIslandは、いつもどおり届きます。エラーを返したIslandや、時間内に終わらなかったIslandの場所には、「{en:Could not load.}」と表示されます。制限時間は、既定では5秒で、アプリ全体の設定として変えられます。"),
                         P("カートを読み込めないときも、商品の説明は読めます。"),
                     ],
                     more: "[Server Island](/guide/server)",

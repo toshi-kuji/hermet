@@ -27,7 +27,13 @@ fn main() -> std::process::ExitCode {
     };
     let pages = hermet::render_main(manifest::app);
     // Without the output directory, render_main has said how the program is called
-    let Some(out) = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|_| pages == ExitCode::SUCCESS) else { return pages };
+    let Some(out) = std::env::args_os()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .filter(|_| pages == ExitCode::SUCCESS)
+    else {
+        return pages;
+    };
     if let Err(err) = figures.write(&out) {
         eprintln!("render: write book diagrams: {err}");
         return ExitCode::FAILURE;
@@ -36,10 +42,19 @@ fn main() -> std::process::ExitCode {
     // text/plain without a charset, and the files hold characters outside ASCII
     let write = |name: &str, text: Result<String, String>| -> Result<(), String> {
         std::fs::write(out.join(name), text?).map_err(|e| e.to_string())?;
-        let mut rules = std::fs::OpenOptions::new().append(true).create(true).open(out.join("_headers")).map_err(|e| e.to_string())?;
+        let mut rules = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(out.join("_headers"))
+            .map_err(|e| e.to_string())?;
         rules.write_all(format!("/{name}\n  Content-Type: text/plain; charset=utf-8\n  X-Content-Type-Options: nosniff\n").as_bytes()).map_err(|e| e.to_string())
     };
-    let written = write("llms.txt", pages::guide::llms_index()).map_err(|why| format!("llms.txt: {why}")).and_then(|()| write("llms-full.txt", pages::guide::llms_full()).map_err(|why| format!("llms-full.txt: {why}")));
+    let written = write("llms.txt", pages::guide::llms_index())
+        .map_err(|why| format!("llms.txt: {why}"))
+        .and_then(|()| {
+            write("llms-full.txt", pages::guide::llms_full())
+                .map_err(|why| format!("llms-full.txt: {why}"))
+        });
     match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {

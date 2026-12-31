@@ -38,5 +38,7 @@ pub fn page() -> BundledPageBody {
 }
 
 pub async fn load(_ctx: context::BundledPage) -> Result<Option<Twice>> {
-    Ok(Some(Twice { title: "Island registered twice" }))
+    Ok(Some(Twice {
+        title: "Island registered twice",
+    }))
 }

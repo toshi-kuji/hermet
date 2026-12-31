@@ -18,7 +18,10 @@
 use std::{io, path::Path, process::ExitCode};
 
 use cap_fs_ext::DirExt;
-use cap_std::{ambient_authority, fs::{Dir, OpenOptions}};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 
 use crate::Args;
 
@@ -35,9 +38,15 @@ pub(crate) const WORKER_REV: &str = "123b3a7023db1cea8768c93561eb459d6f273bf0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     /// `{ git = "…", tag = "…" }`
-    Tag { git: &'static str, tag: &'static str },
+    Tag {
+        git: &'static str,
+        tag: &'static str,
+    },
     /// `{ git = "…", rev = "…" }`
-    Rev { git: &'static str, rev: &'static str },
+    Rev {
+        git: &'static str,
+        rev: &'static str,
+    },
 }
 
 impl Source {
@@ -65,12 +74,31 @@ impl Source {
 /// The dependencies on Hermet that `hermet new` writes, and where each comes from. `hermet update` brings a site to
 /// exactly this (crate::update): a change of form or of version here is a change of both commands.
 pub(crate) fn sources() -> [(&'static [&'static str], Source); 2] {
-    [(&["hermet", "hermet-build", "hermet-config"], Source::Tag { git: HERMET_GIT, tag: HERMET_TAG }), (&["worker"], Source::Rev { git: WORKER_GIT, rev: WORKER_REV })]
+    [
+        (
+            &["hermet", "hermet-build", "hermet-config"],
+            Source::Tag {
+                git: HERMET_GIT,
+                tag: HERMET_TAG,
+            },
+        ),
+        (
+            &["worker"],
+            Source::Rev {
+                git: WORKER_GIT,
+                rev: WORKER_REV,
+            },
+        ),
+    ]
 }
 
 /// The source of one of the dependencies of [`sources`].
 fn source(krate: &str) -> Source {
-    sources().into_iter().find(|(names, _)| names.contains(&krate)).map(|(_, source)| source).expect("a dependency hermet new writes")
+    sources()
+        .into_iter()
+        .find(|(names, _)| names.contains(&krate))
+        .map(|(_, source)| source)
+        .expect("a dependency hermet new writes")
 }
 
 /// An inline table of a dependency with `features = […]` as its last key (`hermet new --template docs` turns on a
@@ -79,8 +107,15 @@ fn with_features(table: &str, features: &[&str]) -> String {
     if features.is_empty() {
         return table.to_string();
     }
-    let list = features.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>().join(", ");
-    format!("{}, features = [{list}] }}", table.trim_end_matches('}').trim_end())
+    let list = features
+        .iter()
+        .map(|f| format!("{f:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{}, features = [{list}] }}",
+        table.trim_end_matches('}').trim_end()
+    )
 }
 
 /// The `Cargo.toml` of a new site. With `hermet_path`, the three crates of Hermet are taken from that checkout.
@@ -89,11 +124,16 @@ pub(crate) fn cargo_toml(name: &str, hermet_path: Option<&str>) -> Result<String
 }
 
 /// [`cargo_toml`], with `features` of the `hermet` crate turned on.
-pub(crate) fn cargo_toml_with(name: &str, hermet_path: Option<&str>, features: &[&str]) -> Result<String, String> {
+pub(crate) fn cargo_toml_with(
+    name: &str,
+    hermet_path: Option<&str>,
+    features: &[&str],
+) -> Result<String, String> {
     let hermet = |krate: &str| match hermet_path {
         // A relative path is taken relative to the current directory, not the generated project, and written as an absolute path
         Some(p) => {
-            let base = crate::canonical(Path::new(p)).map_err(|e| format!("cannot read --hermet-path ({p}): {e}"))?;
+            let base = crate::canonical(Path::new(p))
+                .map_err(|e| format!("cannot read --hermet-path ({p}): {e}"))?;
             let at = base.join("crates").join(krate);
             if !at.join("Cargo.toml").is_file() {
                 return Err(format!("no crates/{krate} in {}", base.display()));
@@ -102,7 +142,12 @@ pub(crate) fn cargo_toml_with(name: &str, hermet_path: Option<&str>, features: &
         }
         None => Ok(source(krate).written()),
     };
-    Ok(CARGO_TOML.replace("{name}", name).replace("{hermet}", &with_features(&hermet("hermet")?, features)).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", &source("worker").written()))
+    Ok(CARGO_TOML
+        .replace("{name}", name)
+        .replace("{hermet}", &with_features(&hermet("hermet")?, features))
+        .replace("{hermet_build}", &hermet("hermet-build")?)
+        .replace("{hermet_config}", &hermet("hermet-config")?)
+        .replace("{worker}", &source("worker").written()))
 }
 
 /// The configuration of a new site. A real Rust file, so that the test can evaluate it; the Worker name in it stands for
@@ -131,8 +176,18 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     while let Some(arg) = args.next() {
         match arg {
             "--hermet-path" => hermet_path = Some(args.value("--hermet-path")?.to_string()),
-            "--template" if template.is_some() => return Err("new: --template is given twice: a project starts from one template".to_string()),
-            "--template" => template = Some(args.value("--template").map_err(|e| format!("{e}. {}", templates_listed()))?),
+            "--template" if template.is_some() => {
+                return Err(
+                    "new: --template is given twice: a project starts from one template"
+                        .to_string(),
+                )
+            }
+            "--template" => {
+                template = Some(
+                    args.value("--template")
+                        .map_err(|e| format!("{e}. {}", templates_listed()))?,
+                )
+            }
             a if a.starts_with("--") => return Err(format!("new: unknown argument: {a}")),
             a if project.is_none() => project = Some(a),
             a => return Err(format!("new: unexpected argument: {a}")),
@@ -140,12 +195,25 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     }
     // A name that is no template stops here, before a path is looked at
     let template = match template {
-        Some(name) => Some(TEMPLATES.iter().find(|template| template.name == name).ok_or_else(|| format!("new: there is no template named {name}. {}", templates_listed()))?),
+        Some(name) => Some(
+            TEMPLATES
+                .iter()
+                .find(|template| template.name == name)
+                .ok_or_else(|| {
+                    format!(
+                        "new: there is no template named {name}. {}",
+                        templates_listed()
+                    )
+                })?,
+        ),
         None => None,
     };
     let project = project.ok_or("missing project name")?;
     // `.` (and `./`): the current folder itself. Any other path is a folder to make, as before
-    let current = !project.is_empty() && Path::new(project).components().all(|part| part == std::path::Component::CurDir);
+    let current = !project.is_empty()
+        && Path::new(project)
+            .components()
+            .all(|part| part == std::path::Component::CurDir);
     // Use the current folder's path for its name and messages only. Open "." itself for the work.
     let dir = if current && here == Path::new(".") {
         std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?
@@ -161,7 +229,10 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
         check_name(name).map_err(|e| format!("{e}. `hermet new .` names the project after the current folder: rename the folder, or make the project in a new one (hermet new my-site)"))?;
         name
     } else {
-        let name = Path::new(project).file_name().and_then(|n| n.to_str()).ok_or("cannot read the project name")?;
+        let name = Path::new(project)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("cannot read the project name")?;
         check_name(name)?;
         name
     };
@@ -170,7 +241,8 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
         None => files(name, hermet_path.as_deref())?,
     };
     let root = if current {
-        Dir::open_ambient_dir(here, ambient_authority()).map_err(|e| format!("cannot open {}: {e}", dir.display()))?
+        Dir::open_ambient_dir(here, ambient_authority())
+            .map_err(|e| format!("cannot open {}: {e}", dir.display()))?
     } else {
         new_folder(&dir).map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => format!("{project} already exists. To make the project in a folder that exists, run `hermet new .` in it"),
@@ -191,9 +263,17 @@ fn create(here: &Path, args: &[String]) -> Result<Vec<String>, String> {
     for (index, (file, body)) in files.iter().enumerate() {
         let to = dir.join(file);
         let written: Vec<&str> = files[..index].iter().map(|(file, _)| *file).collect();
-        write_new(&root, file, body).map_err(|failed| not_written(&to.display().to_string(), &failed, &written))?;
+        write_new(&root, file, body)
+            .map_err(|failed| not_written(&to.display().to_string(), &failed, &written))?;
     }
-    let mut printed = vec![if current { format!("Created the project {name} in the current folder ({} files).", files.len()) } else { format!("Created {project} ({} files).", files.len()) }];
+    let mut printed = vec![if current {
+        format!(
+            "Created the project {name} in the current folder ({} files).",
+            files.len()
+        )
+    } else {
+        format!("Created {project} ({} files).", files.len())
+    }];
     printed.extend(next_steps((!current).then_some(project), template));
     Ok(printed)
 }
@@ -233,7 +313,14 @@ pub(crate) const TEMPLATES: [Template; 4] = [
 
 /// The names of the templates, for a message about a name that is not one.
 fn templates_listed() -> String {
-    format!("The templates: {} (hermet new --help says what each one is)", TEMPLATES.iter().map(|template| template.name).collect::<Vec<_>>().join(", "))
+    format!(
+        "The templates: {} (hermet new --help says what each one is)",
+        TEMPLATES
+            .iter()
+            .map(|template| template.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// What stops the files of a project from being written under `dir` as new files, one line for each path: a file that
@@ -262,10 +349,24 @@ fn in_the_way<'a>(dir: &Dir, files: impl Iterator<Item = &'a str>) -> Vec<String
                     break;
                 }
                 Ok(meta) if meta.file_type().is_symlink() => {
-                    tell(format!("{shown}: a symbolic link{}", if last { "" } else { ", and the files under it would be written where it leads" }));
+                    tell(format!(
+                        "{shown}: a symbolic link{}",
+                        if last {
+                            ""
+                        } else {
+                            ", and the files under it would be written where it leads"
+                        }
+                    ));
                     break;
                 }
-                Ok(meta) if last => tell(format!("{shown}: {}", if meta.is_dir() { "a folder, where the project has a file" } else { "exists, and would be overwritten" })),
+                Ok(meta) if last => tell(format!(
+                    "{shown}: {}",
+                    if meta.is_dir() {
+                        "a folder, where the project has a file"
+                    } else {
+                        "exists, and would be overwritten"
+                    }
+                )),
                 Ok(meta) if !meta.is_dir() => {
                     tell(format!("{shown}: a file, where the project has a folder"));
                     break;
@@ -329,10 +430,13 @@ fn write_new(root: &Dir, path: &str, body: &str) -> Result<(), Failed> {
                 parent.open_dir_nofollow(name)
             }
             result => result,
-        }.map_err(Failed::Make)?;
+        }
+        .map_err(Failed::Make)?;
         parent = &opened;
     }
-    let file = parent.open_with(file, OpenOptions::new().write(true).create_new(true)).map_err(Failed::Make)?;
+    let file = parent
+        .open_with(file, OpenOptions::new().write(true).create_new(true))
+        .map_err(Failed::Make)?;
     put(file, body)
 }
 
@@ -344,7 +448,14 @@ fn put(mut file: impl std::io::Write, body: &str) -> Result<(), Failed> {
 /// The message when a file of the project could not be written, after the paths were found free: what stopped it,
 /// and what the command leaves behind, which is the owner's to remove. A file whose writing stopped is there too.
 fn not_written(to: &str, failed: &Failed, written: &[&str]) -> String {
-    let before = if written.is_empty() { String::new() } else { format!(" Written before it, and still there: {}.", written.join(", ")) };
+    let before = if written.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Written before it, and still there: {}.",
+            written.join(", ")
+        )
+    };
     match failed {
         Failed::Make(e) => format!("cannot make {to}: {e}.{before}"),
         Failed::Write(e) => format!("cannot write {to}: {e}. The file was made, and is there with a part of its text or none: remove it before you run the command again.{before}"),
@@ -353,7 +464,10 @@ fn not_written(to: &str, failed: &Failed, written: &[&str]) -> String {
 
 /// The files of a new site, by their paths in it: the smallest site that runs. `AGENTS.md` holds the notes for AI
 /// coding agents (crate::agents), the same text `hermet agents` prints.
-pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+pub(crate) fn files(
+    name: &str,
+    hermet_path: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
     Ok(vec![
         ("Cargo.toml", cargo_toml(name, hermet_path)?),
         ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
@@ -362,7 +476,7 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
         ("src/bin/render.rs", RENDER_RS.to_string()),
-        ("src/manifest.rs", MANIFEST_RS.replace("{name}", name)),
+        ("src/manifest.rs", manifest(MANIFEST_RS, name)),
         ("src/global.css", GLOBAL_CSS.to_string()),
         ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
         ("src/components/layout.html", LAYOUT_HTML.to_string()),
@@ -372,21 +486,49 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
     ])
 }
 
+/// `src/manifest.rs` with the line of the home page, laid out as `cargo fmt` does for a name of this length: a chain of
+/// calls over 60 characters has each call on a line of its own.
+fn manifest(text: &str, name: &str) -> String {
+    let page = format!(r#"Page::at("/", home::load).layout(layout("{name}")).prerender()"#);
+    let line = if page.len() <= 60 {
+        format!(".page({page})")
+    } else {
+        format!(
+            r#".page(
+            Page::at("/", home::load)
+                .layout(layout("{name}"))
+                .prerender(),
+        )"#
+        )
+    };
+    text.replace("{home_page}", &line)
+}
+
 /// The files of the template `blog` (Issue #415), by their paths in it.
 ///
 /// The site without a template, and a blog beside its home page: the folder `content/blog/` (an index and two posts),
 /// served at `/blog/` with a page function of the site's own (`src/pages/post.rs`, with its HTML), which adds the
 /// links to the pages before and after. The home page links to the blog. Every other file is the one the site
 /// without a template has, so what is said of that site holds here too.
-pub(crate) fn blog_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+pub(crate) fn blog_files(
+    name: &str,
+    hermet_path: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
     let mut files = files(name, hermet_path)?;
     for (path, text) in [
-        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown"])?),
-        ("src/manifest.rs", BLOG_MANIFEST_RS.replace("{name}", name)),
+        (
+            "Cargo.toml",
+            cargo_toml_with(name, hermet_path, &["markdown"])?,
+        ),
+        ("src/manifest.rs", manifest(BLOG_MANIFEST_RS, name)),
         ("src/pages/mod.rs", BLOG_PAGES_MOD_RS.to_string()),
         ("src/pages/home.html", BLOG_HOME_HTML.to_string()),
     ] {
-        files.iter_mut().find(|(file, _)| *file == path).expect("a file of the site without a template").1 = text;
+        files
+            .iter_mut()
+            .find(|(file, _)| *file == path)
+            .expect("a file of the site without a template")
+            .1 = text;
     }
     files.extend([
         ("src/pages/post.rs", BLOG_POST_RS.to_string()),
@@ -394,7 +536,10 @@ pub(crate) fn blog_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
         ("src/pages/post_link.html", BLOG_POST_LINK_HTML.to_string()),
         ("content/blog/index.md", BLOG_INDEX_MD.to_string()),
         ("content/blog/first-post.md", BLOG_FIRST_POST_MD.to_string()),
-        ("content/blog/second-post.md", BLOG_SECOND_POST_MD.to_string()),
+        (
+            "content/blog/second-post.md",
+            BLOG_SECOND_POST_MD.to_string(),
+        ),
     ]);
     Ok(files)
 }
@@ -407,17 +552,29 @@ pub(crate) fn blog_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
 /// and the configuration. The folder holds Markdown alone, without a `style.css` or a `layout.html`: the look is the
 /// standard one until the owner adds a file. `AGENTS.md` has the notes of every site, and after them what is true of
 /// this one ([`MARKDOWN_AGENTS`]): outside the two lines of the notes, so that `hermet update` leaves it as it is.
-pub(crate) fn docs_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+pub(crate) fn docs_files(
+    name: &str,
+    hermet_path: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
     Ok(vec![
-        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown"])?),
+        (
+            "Cargo.toml",
+            cargo_toml_with(name, hermet_path, &["markdown"])?,
+        ),
         ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
         ("build.rs", BUILD_RS.to_string()),
         (".gitignore", GITIGNORE.to_string()),
-        ("AGENTS.md", format!("{}{MARKDOWN_AGENTS}", crate::agents::notes())),
+        (
+            "AGENTS.md",
+            format!("{}{MARKDOWN_AGENTS}", crate::agents::notes()),
+        ),
         ("src/lib.rs", MARKDOWN_LIB_RS.to_string()),
         ("src/bin/render.rs", MARKDOWN_RENDER_RS.to_string()),
         ("src/manifest.rs", MARKDOWN_MANIFEST_RS.to_string()),
-        ("content/index.md", MARKDOWN_INDEX_MD.replace("{name}", name)),
+        (
+            "content/index.md",
+            MARKDOWN_INDEX_MD.replace("{name}", name),
+        ),
         ("content/about.md", MARKDOWN_ABOUT_MD.to_string()),
     ])
 }
@@ -431,9 +588,15 @@ pub(crate) fn docs_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
 /// own (`src/pages/article.rs`, with its HTML) writes the list of pages, the links to the pages before and after and
 /// the link to the same page in the other language, each in the page's language. The site has the CSS of the site
 /// without a template, and no page that is not from the folder.
-pub(crate) fn i18n_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+pub(crate) fn i18n_files(
+    name: &str,
+    hermet_path: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
     Ok(vec![
-        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown", "locales"])?),
+        (
+            "Cargo.toml",
+            cargo_toml_with(name, hermet_path, &["markdown", "locales"])?,
+        ),
         ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
         ("build.rs", BUILD_RS.to_string()),
         (".gitignore", GITIGNORE.to_string()),
@@ -446,14 +609,29 @@ pub(crate) fn i18n_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
         ("src/pages/mod.rs", I18N_PAGES_MOD_RS.to_string()),
         ("src/pages/article.rs", I18N_ARTICLE_RS.to_string()),
         ("src/pages/article.html", I18N_ARTICLE_HTML.to_string()),
-        ("src/pages/article_link.html", I18N_ARTICLE_LINK_HTML.to_string()),
-        ("src/pages/article_current.html", I18N_ARTICLE_CURRENT_HTML.to_string()),
-        ("src/pages/article_language.html", I18N_ARTICLE_LANGUAGE_HTML.to_string()),
+        (
+            "src/pages/article_link.html",
+            I18N_ARTICLE_LINK_HTML.to_string(),
+        ),
+        (
+            "src/pages/article_current.html",
+            I18N_ARTICLE_CURRENT_HTML.to_string(),
+        ),
+        (
+            "src/pages/article_language.html",
+            I18N_ARTICLE_LANGUAGE_HTML.to_string(),
+        ),
         ("content/en/index.md", I18N_EN_INDEX_MD.to_string()),
-        ("content/en/two-languages.md", I18N_EN_TWO_LANGUAGES_MD.to_string()),
+        (
+            "content/en/two-languages.md",
+            I18N_EN_TWO_LANGUAGES_MD.to_string(),
+        ),
         ("content/en/translate.md", I18N_EN_TRANSLATE_MD.to_string()),
         ("content/ja/index.md", I18N_JA_INDEX_MD.to_string()),
-        ("content/ja/two-languages.md", I18N_JA_TWO_LANGUAGES_MD.to_string()),
+        (
+            "content/ja/two-languages.md",
+            I18N_JA_TWO_LANGUAGES_MD.to_string(),
+        ),
     ])
 }
 
@@ -463,10 +641,21 @@ pub(crate) fn i18n_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
 /// a task and to mark it done. The list is kept in the page's memory, and the page says that a reload clears it:
 /// nothing is sent to the Worker, and the site has no database. Every other file is the one the site without a
 /// template has.
-pub(crate) fn todo_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+pub(crate) fn todo_files(
+    name: &str,
+    hermet_path: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
     let mut files = files(name, hermet_path)?;
-    for (path, text) in [("src/components/mod.rs", TODO_COMPONENTS_MOD_RS), ("src/pages/home.rs", TODO_HOME_RS), ("src/pages/home.html", TODO_HOME_HTML)] {
-        files.iter_mut().find(|(file, _)| *file == path).expect("a file of the site without a template").1 = text.to_string();
+    for (path, text) in [
+        ("src/components/mod.rs", TODO_COMPONENTS_MOD_RS),
+        ("src/pages/home.rs", TODO_HOME_RS),
+        ("src/pages/home.html", TODO_HOME_HTML),
+    ] {
+        files
+            .iter_mut()
+            .find(|(file, _)| *file == path)
+            .expect("a file of the site without a template")
+            .1 = text.to_string();
     }
     files.push(("src/components/todo.html", TODO_HTML.to_string()));
     Ok(files)
@@ -478,7 +667,11 @@ pub(crate) fn todo_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&
 /// is in the current one.
 fn next_steps(dir: Option<&str>, template: Option<&Template>) -> Vec<String> {
     let mut steps = next_steps_of(dir);
-    steps.push(template.map_or(FIRST, |template| template.first).to_string());
+    steps.push(
+        template
+            .map_or(FIRST, |template| template.first)
+            .to_string(),
+    );
     steps
 }
 
@@ -515,7 +708,9 @@ fn next_steps_of(dir: Option<&str>) -> Vec<String> {
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 63
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && !name.ends_with('-');
     if !ok {
@@ -533,9 +728,11 @@ fn check_name(name: &str) -> Result<(), String> {
 
 /// The words of Rust (edition 2021) that cannot name a crate in a path: the keywords, and the words kept for later.
 const RUST_KEYWORDS: [&str; 50] = [
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
-    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+    "where", "while", "abstract", "become", "box", "do", "final", "macro", "override", "priv",
+    "try", "typeof", "unsized", "virtual", "yield",
 ];
 
 /// The crates a new site's code names: a site's crate with one of these names does not compile.
@@ -638,7 +835,7 @@ pub fn app() -> App {
         // For a page the Worker renders when it is asked for, write `.until_deploy()` (kept until the next deploy) or
         // `.cache(…)` (kept for a time) in its place.
         // The next page, a form or an API is one more line of this chain: `.page(…)`, `.form(…)`, `.api(…)`
-        .page(Page::at("/", home::load).layout(layout("{name}")).prerender())
+        {home_page}
 }
 "#;
 
@@ -699,7 +896,10 @@ hermet::template!(Layout, "components/layout.html");
 /// Puts a page into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
 pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
     let title = title.into();
-    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup() }
+    move |main: PageMain<V>| Layout {
+        title: title.clone(),
+        main: main.into_markup(),
+    }
 }
 "#;
 
@@ -762,7 +962,7 @@ pub fn app() -> App {
         // The home page. `home::load` (src/pages/home.rs) makes what src/pages/home.html shows, and `.layout(…)` puts
         // the page into the shared layout (src/components/layout.html) with its <title>.
         // `.prerender()`: `hermet build` writes the HTML to a file, and Cloudflare serves the file
-        .page(Page::at("/", home::load).layout(layout("{name}")).prerender())
+        {home_page}
         // The blog. Each .md file of content/blog/ becomes a page when the site is built: content/blog/index.md is
         // /blog/, and content/blog/first-post.md is /blog/first-post/. `post::page` (src/pages/post.rs) puts each
         // file into src/pages/post.html.
@@ -771,7 +971,8 @@ pub fn app() -> App {
 }
 "#;
 
-const BLOG_PAGES_MOD_RS: &str = "//! The pages' Rust files, one line for each.\n\npub mod home;\npub mod post;\n";
+const BLOG_PAGES_MOD_RS: &str =
+    "//! The pages' Rust files, one line for each.\n\npub mod home;\npub mod post;\n";
 
 const BLOG_HOME_HTML: &str = r#"<h1>Hello, {name}!</h1>
 <p>Edit <code>src/pages/home.html</code> to change this page. The blog is the folder of Markdown files <code>content/blog/</code>.</p>
@@ -805,9 +1006,20 @@ hermet::template!(PostLink, "pages/post_link.html");
 pub fn page(page: &MarkdownPage) -> Post {
     // The pages of the folder are in the order of `order` at the top of each file: index.md, then the posts.
     // The words of the links are here: change "Next" to "Next article", and every page follows
-    let link = |label, to: &MarkdownEntry| PostLink { label, href: Url::local(to.url()).expect("a page's URL is a path of the site"), title: to.title().to_string() };
-    let turn = [page.previous().map(|to| link("Previous", to)), page.next().map(|to| link("Next", to))];
-    Post { title: page.title().to_string(), body: page.body(), turn: Markup::each(turn.into_iter().flatten()) }
+    let link = |label, to: &MarkdownEntry| PostLink {
+        label,
+        href: Url::local(to.url()).expect("a page's URL is a path of the site"),
+        title: to.title().to_string(),
+    };
+    let turn = [
+        page.previous().map(|to| link("Previous", to)),
+        page.next().map(|to| link("Next", to)),
+    ];
+    Post {
+        title: page.title().to_string(),
+        body: page.body(),
+        turn: Markup::each(turn.into_iter().flatten()),
+    }
 }
 "#;
 
@@ -1223,7 +1435,8 @@ pub fn app() -> App<Lang> {
 }
 "#;
 
-const I18N_PAGES_MOD_RS: &str = "//! The pages' Rust files, one line for each.\n\npub mod article;\n";
+const I18N_PAGES_MOD_RS: &str =
+    "//! The pages' Rust files, one line for each.\n\npub mod article;\n";
 
 /// `src/pages/article.rs`: the page function of the template `i18n`. It reads the page's language, and takes the words
 /// from `src/lang.rs`.
@@ -1280,19 +1493,39 @@ pub fn page(page: &MarkdownPage<Lang>) -> Article {
     // The language of the file's folder: `Lang::Ja` for content/ja/index.md. The words come from it (src/lang.rs)
     let lang = page.locale();
     let url = |url: &str| Url::local(url).expect("a page's URL is a path of the site");
-    let link = |to: &MarkdownEntry, text: String| Link { href: url(to.url()), text };
+    let link = |to: &MarkdownEntry, text: String| Link {
+        href: url(to.url()),
+        text,
+    };
     // The pages of this language, in the order of `order` at the top of each file
     let pages = page.pages().iter().map(|to| {
         if to.url() == page.url() {
-            Markup::of(&CurrentLink { href: url(to.url()), text: to.title().to_string() })
+            Markup::of(&CurrentLink {
+                href: url(to.url()),
+                text: to.title().to_string(),
+            })
         } else {
             Markup::of(&link(to, to.title().to_string()))
         }
     });
     // The other languages that have this page: `url_in` is `None` where the file is missing, and no link is written
-    let languages = Lang::ALL.iter().filter(|other| **other != lang).filter_map(|other| page.url_in(*other).map(|to| LanguageLink { href: url(to), tag: other.tag(), name: other.name() }));
+    let languages = Lang::ALL
+        .iter()
+        .filter(|other| **other != lang)
+        .filter_map(|other| {
+            page.url_in(*other).map(|to| LanguageLink {
+                href: url(to),
+                tag: other.tag(),
+                name: other.name(),
+            })
+        });
     // The pages before and after, in this language: each is a page, or `None` at an end
-    let turn = [page.previous().map(|to| link(to, lang.previous_article(to.title()))), page.next().map(|to| link(to, lang.next_article(to.title())))];
+    let turn = [
+        page.previous()
+            .map(|to| link(to, lang.previous_article(to.title()))),
+        page.next()
+            .map(|to| link(to, lang.next_article(to.title()))),
+    ];
     Article {
         title: page.title().to_string(),
         skip_label: lang.skip_to_content(),
@@ -1352,7 +1585,8 @@ const I18N_ARTICLE_CURRENT_HTML: &str = "<a href=\"{href}\" aria-current=\"page\
 
 /// The link to the same page in another language: `lang` says which language its text is in, and `hreflang` which
 /// language it leads to.
-const I18N_ARTICLE_LANGUAGE_HTML: &str = "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n";
+const I18N_ARTICLE_LANGUAGE_HTML: &str =
+    "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n";
 
 /// `content/en/index.md`: the first page in English, at `/`.
 const I18N_EN_INDEX_MD: &str = r#"+++
@@ -1454,7 +1688,10 @@ hermet::template!(Layout, "components/layout.html");
 /// Puts a page into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
 pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
     let title = title.into();
-    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup() }
+    move |main: PageMain<V>| Layout {
+        title: title.clone(),
+        main: main.into_markup(),
+    }
 }
 
 /// The list of tasks (`todo.html`): a Client Island. Its work is the `<script>` of its HTML file, which runs in the
@@ -1536,7 +1773,9 @@ hermet::template!(HomeView, "pages/home.html");
 /// Makes the page. The list starts empty for every visitor: the tasks are added in the browser, and are not sent to
 /// the Worker.
 pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
-    Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))
+    Ok(Some(HomeView {
+        todo: Markup::of(&TodoList {}),
+    }))
 }
 "#;
 
@@ -1557,23 +1796,76 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// The text without its spaces and line breaks, which depend on the length of the project's name.
+    fn unspaced(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    /// The Rust files of a new site are as `cargo fmt` writes them, with every template: a site's first `cargo fmt`
+    /// changes nothing. For names of up to 34 characters: with a longer one a line of `cloudflare.rs` passes 100.
+    #[test]
+    fn the_rust_files_of_a_new_site_are_formatted() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let makers = TEMPLATES.iter().map(|t| (t.name, t.files));
+        let mut seen = std::collections::BTreeSet::new();
+        for (template, make) in std::iter::once(("no template", files as _)).chain(makers) {
+            for length in 1..=34 {
+                for (path, text) in make(&"a".repeat(length), None).unwrap() {
+                    if !path.ends_with(".rs") || !seen.insert(text.clone()) {
+                        continue;
+                    }
+                    let mut rustfmt = Command::new("rustfmt")
+                        .args(["--check", "--edition", "2021"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .expect("rustfmt runs (rustup component add rustfmt)");
+                    let mut stdin = rustfmt.stdin.take().unwrap();
+                    stdin.write_all(text.as_bytes()).unwrap();
+                    drop(stdin);
+                    let out = rustfmt.wait_with_output().unwrap();
+                    // For code on stdin the exit code is 0 with a difference too: the difference is what it prints
+                    assert!(
+                        out.status.success() && out.stdout.is_empty(),
+                        "{template}, a name of {length} characters, {path}:\n{}",
+                        String::from_utf8_lossy(&out.stdout)
+                    );
+                }
+            }
+        }
+    }
 
     /// What a new site deploys: its Worker, built by static generation (the home page is rendered at build time), with the Gate and Shared Renderer cache settings Hermet adds, no
     /// cron, and workers.dev on.
     #[test]
     fn the_template_deploys_one_worker_with_the_gate_and_shared_renderer_settings() {
         use hermet_build::target;
-        let evaluated = hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &template::site()).unwrap();
+        let evaluated = hermet_config::evaluate(
+            &hermet_config::Ctx::with_env("default", []),
+            &template::site(),
+        )
+        .unwrap();
         let after = target::Resolved::from_config_json(&evaluated.to_json(), false).unwrap();
         assert_eq!(after.name.as_deref(), Some(TEMPLATE_NAME));
-        assert!(target::diagnose_resolved(&after).is_empty(), "{:?}", target::diagnose_resolved(&after));
+        assert!(
+            target::diagnose_resolved(&after).is_empty(),
+            "{:?}",
+            target::diagnose_resolved(&after)
+        );
         let metadata = after.upload_metadata("index.js", None);
         assert!(metadata.contains(r#""cache_options":{"cross_version_cache":true,"enabled":true}"#) && metadata.contains(r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}"#) && metadata.contains(r#""exports":{"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
         assert_eq!(after.schedules_json().unwrap(), "[]");
-        assert_eq!(after.subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
+        assert_eq!(
+            after.subdomain_json(),
+            r#"{"enabled":true,"previews_enabled":true}"#
+        );
         assert_eq!(after.main(), Some("build/index.js"));
         // Build::prerender(): the build is static generation, which builds the Worker and runs the render program
-        assert!(matches!(target::build_command(&after.table), Ok(target::Build::Prerender)));
+        assert!(matches!(
+            target::build_command(&after.table),
+            Ok(target::Build::Prerender)
+        ));
         // Only `default` is defined: the steps printed name default's file
         assert_eq!(template::site().mode_names().unwrap(), ["default"]);
         assert!(next_steps(Some("x"), None).contains(&"  hermet dev".to_string()));
@@ -1587,19 +1879,39 @@ mod tests {
     fn a_project_name_that_cannot_name_the_sites_crate_is_refused() {
         for name in ["match", "type", "async", "dyn", "try", "self", "crate"] {
             let e = super::check_name(name).unwrap_err();
-            assert!(e.contains(&format!("({name}) is a word of the Rust language")) && e.contains("Choose another name") && e.contains("cloudflare.rs"), "{e}");
+            assert!(
+                e.contains(&format!("({name}) is a word of the Rust language"))
+                    && e.contains("Choose another name")
+                    && e.contains("cloudflare.rs"),
+                "{e}"
+            );
         }
         for name in ["hermet", "worker", "std"] {
             let e = super::check_name(name).unwrap_err();
-            assert!(e.contains(&format!("({name}) is the name of a crate the site uses")) && e.contains("Choose another name"), "{e}");
+            assert!(
+                e.contains(&format!("({name}) is the name of a crate the site uses"))
+                    && e.contains("Choose another name"),
+                "{e}"
+            );
         }
-        for name in ["my-site", "match-maker", "worker-1", "hermet-site", "types", "render", "core"] {
+        for name in [
+            "my-site",
+            "match-maker",
+            "worker-1",
+            "hermet-site",
+            "types",
+            "render",
+            "core",
+        ] {
             assert_eq!(super::check_name(name), Ok(()), "{name}");
         }
     }
 
     fn template(name: &str) -> &'static Template {
-        TEMPLATES.iter().find(|template| template.name == name).unwrap()
+        TEMPLATES
+            .iter()
+            .find(|template| template.name == name)
+            .unwrap()
     }
 
     /// `hermet new --template blog`: the site without a template, with a blog beside its home page. The files the two
@@ -1611,43 +1923,140 @@ mod tests {
         let written = (template("blog").files)("my-blog", None).unwrap();
         let plain = files("my-blog", None).unwrap();
         let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
-        let added = ["src/pages/post.rs", "src/pages/post.html", "src/pages/post_link.html", "content/blog/index.md", "content/blog/first-post.md", "content/blog/second-post.md"];
-        assert_eq!(names, plain.iter().map(|(name, _)| *name).chain(added).collect::<Vec<_>>());
-        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
-        let changed: Vec<&str> = plain.iter().filter(|(name, plain)| text(name) != plain).map(|(name, _)| *name).collect();
-        assert_eq!(changed, ["Cargo.toml", "src/manifest.rs", "src/pages/mod.rs", "src/pages/home.html"]);
+        let added = [
+            "src/pages/post.rs",
+            "src/pages/post.html",
+            "src/pages/post_link.html",
+            "content/blog/index.md",
+            "content/blog/first-post.md",
+            "content/blog/second-post.md",
+        ];
+        assert_eq!(
+            names,
+            plain
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(added)
+                .collect::<Vec<_>>()
+        );
+        let text = |name: &str| {
+            written
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, text)| text.as_str())
+                .unwrap()
+        };
+        let changed: Vec<&str> = plain
+            .iter()
+            .filter(|(name, plain)| text(name) != plain)
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                "Cargo.toml",
+                "src/manifest.rs",
+                "src/pages/mod.rs",
+                "src/pages/home.html"
+            ]
+        );
 
-        assert_eq!(text("Cargo.toml"), cargo_toml_with("my-blog", None, &["markdown"]).unwrap());
+        assert_eq!(
+            text("Cargo.toml"),
+            cargo_toml_with("my-blog", None, &["markdown"]).unwrap()
+        );
         // The home page as without a template, and after it the folder at /blog/ with the site's own page
         let manifest = text("src/manifest.rs");
-        assert!(manifest.contains(".page(Page::at(\"/\", home::load).layout(layout(\"my-blog\")).prerender())") && manifest.contains(".markdown(hermet::markdown!(\"content/blog\").at(\"/blog/\"), post::page)"), "{manifest}");
-        assert!(text("src/pages/mod.rs").contains("pub mod home;") && text("src/pages/mod.rs").contains("pub mod post;"));
+        assert!(
+            unspaced(manifest).contains(
+                r#".page(Page::at("/",home::load).layout(layout("my-blog")).prerender()"#
+            ) && manifest.contains(
+                ".markdown(hermet::markdown!(\"content/blog\").at(\"/blog/\"), post::page)"
+            ),
+            "{manifest}"
+        );
+        assert!(
+            text("src/pages/mod.rs").contains("pub mod home;")
+                && text("src/pages/mod.rs").contains("pub mod post;")
+        );
         // The home page: the greeting with the field of home.rs, the file to change, the blog and the guide
         let home = text("src/pages/home.html");
-        assert!(home.contains("<h1>Hello, {name}!</h1>") && home.contains("<code>src/pages/home.html</code>") && home.contains("<a href=\"/blog/\">") && home.contains("<a href=\"https://hermet.build/guide\">"), "{home}");
+        assert!(
+            home.contains("<h1>Hello, {name}!</h1>")
+                && home.contains("<code>src/pages/home.html</code>")
+                && home.contains("<a href=\"/blog/\">")
+                && home.contains("<a href=\"https://hermet.build/guide\">"),
+            "{home}"
+        );
         // The page of the blog: a whole document with the body and the links, and the words of the links in the Rust
         let (post, html) = (text("src/pages/post.rs"), text("src/pages/post.html"));
-        assert!(post.contains("pub fn page(page: &MarkdownPage) -> Post") && post.contains("link(\"Previous\", to)") && post.contains("link(\"Next\", to)") && post.contains("change \"Next\" to \"Next article\""), "{post}");
-        assert!(html.starts_with("<!doctype html>") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>") && html.contains("{body}") && html.contains("{turn}") && html.contains("<a href=\"/blog/\">"), "{html}");
+        assert!(
+            post.contains("pub fn page(page: &MarkdownPage) -> Post")
+                && post.contains("link(\"Previous\", to)")
+                && post.contains("link(\"Next\", to)")
+                && post.contains("change \"Next\" to \"Next article\""),
+            "{post}"
+        );
+        assert!(
+            html.starts_with("<!doctype html>")
+                && html.contains("{hermet:head}")
+                && html.contains("<title>{title}</title>")
+                && html.contains("{body}")
+                && html.contains("{turn}")
+                && html.contains("<a href=\"/blog/\">"),
+            "{html}"
+        );
         assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n<header class=\"top\">\n<nav aria-label=\"Site\"><a href=\"/\">Home</a> · <a href=\"/blog/\">Blog</a></nav>\n</header>\n<main class=\"main\" id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
-        assert!(html.contains(".skip-link") && html.contains(".top {") && html.contains(".main:focus:not(:focus-visible)"), "{html}");
+        assert!(
+            html.contains(".skip-link")
+                && html.contains(".top {")
+                && html.contains(".main:focus:not(:focus-visible)"),
+            "{html}"
+        );
         let css = text("src/global.css");
-        assert!(!css.contains(".skip-link") && !css.contains("body > header") && !css.contains("aria-current"), "{css}");
-        assert_eq!(text("src/pages/post_link.html"), "<a href=\"{href}\">{label}: {title}</a>\n");
+        assert!(
+            !css.contains(".skip-link")
+                && !css.contains("body > header")
+                && !css.contains("aria-current"),
+            "{css}"
+        );
+        assert_eq!(
+            text("src/pages/post_link.html"),
+            "<a href=\"{href}\">{label}: {title}</a>\n"
+        );
         // The index comes first and links to each post by its file; the posts follow in their order
         let index = text("content/blog/index.md");
-        assert!(index.contains("order = 0") && index.contains("](first-post.md)") && index.contains("](second-post.md)"), "{index}");
-        assert!(text("content/blog/first-post.md").contains("order = 1") && text("content/blog/second-post.md").contains("order = 2"));
+        assert!(
+            index.contains("order = 0")
+                && index.contains("](first-post.md)")
+                && index.contains("](second-post.md)"),
+            "{index}"
+        );
+        assert!(
+            text("content/blog/first-post.md").contains("order = 1")
+                && text("content/blog/second-post.md").contains("order = 2")
+        );
         // Every file of the site a file names is a file of the site
         for (name, body) in &written {
-            for path in body.split(|c: char| !(c.is_alphanumeric() || "/._-".contains(c))).filter(|word| (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')) {
+            for path in body
+                .split(|c: char| !(c.is_alphanumeric() || "/._-".contains(c)))
+                .filter(|word| {
+                    (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')
+                })
+            {
                 let path = path.trim_end_matches('.');
-                assert!(names.contains(&path), "{name} names {path}, which the template does not write");
+                assert!(
+                    names.contains(&path),
+                    "{name} names {path}, which the template does not write"
+                );
             }
         }
         // The notes for agents are the ones of every site
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
-        assert!(next_steps(Some("my-blog"), Some(template("blog"))).last().unwrap().contains("content/blog/"));
+        assert!(next_steps(Some("my-blog"), Some(template("blog")))
+            .last()
+            .unwrap()
+            .contains("content/blog/"));
     }
 
     /// `hermet new --template i18n`: a site in English and Japanese. The languages and the words of the site's own HTML
@@ -1661,16 +2070,46 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "src/lang.rs", "src/global.css",
-                "src/pages/mod.rs", "src/pages/article.rs", "src/pages/article.html", "src/pages/article_link.html", "src/pages/article_current.html", "src/pages/article_language.html", "content/en/index.md",
-                "content/en/two-languages.md", "content/en/translate.md", "content/ja/index.md", "content/ja/two-languages.md",
+                "Cargo.toml",
+                "cloudflare.rs",
+                "build.rs",
+                ".gitignore",
+                "AGENTS.md",
+                "src/lib.rs",
+                "src/bin/render.rs",
+                "src/manifest.rs",
+                "src/lang.rs",
+                "src/global.css",
+                "src/pages/mod.rs",
+                "src/pages/article.rs",
+                "src/pages/article.html",
+                "src/pages/article_link.html",
+                "src/pages/article_current.html",
+                "src/pages/article_language.html",
+                "content/en/index.md",
+                "content/en/two-languages.md",
+                "content/en/translate.md",
+                "content/ja/index.md",
+                "content/ja/two-languages.md",
             ]
         );
-        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        let text = |name: &str| {
+            written
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, text)| text.as_str())
+                .unwrap()
+        };
 
         // Both features, and the rest of Cargo.toml as without a template
-        assert_eq!(text("Cargo.toml").replace(", features = [\"markdown\", \"locales\"]", ""), cargo_toml("my-guide", None).unwrap());
-        assert!(text("cloudflare.rs").contains("Worker::new(\"my-guide\")") && text("cloudflare.rs").contains("Build::prerender()"));
+        assert_eq!(
+            text("Cargo.toml").replace(", features = [\"markdown\", \"locales\"]", ""),
+            cargo_toml("my-guide", None).unwrap()
+        );
+        assert!(
+            text("cloudflare.rs").contains("Worker::new(\"my-guide\")")
+                && text("cloudflare.rs").contains("Build::prerender()")
+        );
         for module in ["pub mod lang;", "pub mod manifest;", "pub mod pages;"] {
             assert!(text("src/lib.rs").contains(module), "{module}");
         }
@@ -1680,51 +2119,157 @@ mod tests {
         assert!(lang.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}") && !lang.contains("prefix ="), "{lang}");
         // The words: every match names both languages, and none has an arm for the rest
         assert_eq!(lang.matches("match self {").count(), 6, "{lang}");
-        assert!(lang.matches("Lang::En => ").count() == 6 && lang.matches("Lang::Ja => ").count() == 6 && !lang.contains("_ =>\n") && !lang.contains("\n            _ =>"), "{lang}");
-        for words in ["\"English\"", "\"日本語\"", "\"Skip to main content\"", "\"本文へスキップ\"", "\"Pages\"", "format!(\"Next article: {title}\")", "format!(\"次の記事：{title}\")", "format!(\"Previous article: {title}\")", "format!(\"前の記事：{title}\")"] {
+        assert!(
+            lang.matches("Lang::En => ").count() == 6
+                && lang.matches("Lang::Ja => ").count() == 6
+                && !lang.contains("_ =>\n")
+                && !lang.contains("\n            _ =>"),
+            "{lang}"
+        );
+        for words in [
+            "\"English\"",
+            "\"日本語\"",
+            "\"Skip to main content\"",
+            "\"本文へスキップ\"",
+            "\"Pages\"",
+            "format!(\"Next article: {title}\")",
+            "format!(\"次の記事：{title}\")",
+            "format!(\"Previous article: {title}\")",
+            "format!(\"前の記事：{title}\")",
+        ] {
             assert!(lang.contains(words), "{words}");
         }
         // The manifest: the languages of the type, and the folder at / with the site's own page
         let manifest = text("src/manifest.rs");
-        assert!(manifest.contains("pub fn app() -> App<Lang> {") && manifest.contains("        .locales()\n") && manifest.contains(".markdown(hermet::markdown!(\"content\").at(\"/\"), article::page)"), "{manifest}");
+        assert!(
+            manifest.contains("pub fn app() -> App<Lang> {")
+                && manifest.contains("        .locales()\n")
+                && manifest
+                    .contains(".markdown(hermet::markdown!(\"content\").at(\"/\"), article::page)"),
+            "{manifest}"
+        );
         // The page function: the page's language, the pages of that language, and the other languages that have the page
         let article = text("src/pages/article.rs");
-        assert!(article.contains("pub fn page(page: &MarkdownPage<Lang>) -> Article {") && article.contains("let lang = page.locale();") && article.contains("page.url_in(*other)") && article.contains("page.pages()") && article.contains("page.previous()") && article.contains("page.next()"), "{article}");
-        assert!(article.contains("lang.next_article(to.title())") && article.contains("lang.previous_article(to.title())") && article.contains("skip_label: lang.skip_to_content()") && article.contains("pages_label: lang.pages()") && article.contains("turn_label: lang.turn()") && article.contains("to.url() == page.url()"), "{article}");
+        assert!(
+            article.contains("pub fn page(page: &MarkdownPage<Lang>) -> Article {")
+                && article.contains("let lang = page.locale();")
+                && article.contains("page.url_in(*other)")
+                && article.contains("page.pages()")
+                && article.contains("page.previous()")
+                && article.contains("page.next()"),
+            "{article}"
+        );
+        assert!(
+            article.contains("lang.next_article(to.title())")
+                && article.contains("lang.previous_article(to.title())")
+                && article.contains("skip_label: lang.skip_to_content()")
+                && article.contains("pages_label: lang.pages()")
+                && article.contains("turn_label: lang.turn()")
+                && article.contains("to.url() == page.url()"),
+            "{article}"
+        );
         // The document says its language with Hermet's values, and names its lists in the page's language
         let html = text("src/pages/article.html");
-        assert!(html.starts_with("<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>"), "{html}");
+        assert!(
+            html.starts_with(
+                "<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n"
+            ) && html.contains("{hermet:head}")
+                && html.contains("<title>{title}</title>"),
+            "{html}"
+        );
         assert!(html.contains("<body>\n<a class=\"skip-link\" href=\"#main-content\">{skip_label}</a>\n<header class=\"top\">\n") && html.contains("</header>\n<main class=\"main\" id=\"main-content\" tabindex=\"-1\">\n"), "{html}");
-        assert!(html.contains(".skip-link") && html.contains(".pages a[aria-current=\"page\"]") && html.contains(".main:focus:not(:focus-visible)"), "{html}");
-        assert!(html.contains("aria-label=\"{pages_label}\">{pages}</nav>") && html.contains("{languages}") && html.contains("{body}") && html.contains("aria-label=\"{turn_label}\">{turn}</nav>"), "{html}");
-        assert_eq!(text("src/pages/article_link.html"), "<a href=\"{href}\">{text}</a>\n");
-        assert_eq!(text("src/pages/article_current.html"), "<a href=\"{href}\" aria-current=\"page\">{text}</a>\n");
-        assert_eq!(text("src/pages/article_language.html"), "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n");
+        assert!(
+            html.contains(".skip-link")
+                && html.contains(".pages a[aria-current=\"page\"]")
+                && html.contains(".main:focus:not(:focus-visible)"),
+            "{html}"
+        );
+        assert!(
+            html.contains("aria-label=\"{pages_label}\">{pages}</nav>")
+                && html.contains("{languages}")
+                && html.contains("{body}")
+                && html.contains("aria-label=\"{turn_label}\">{turn}</nav>"),
+            "{html}"
+        );
+        assert_eq!(
+            text("src/pages/article_link.html"),
+            "<a href=\"{href}\">{text}</a>\n"
+        );
+        assert_eq!(
+            text("src/pages/article_current.html"),
+            "<a href=\"{href}\" aria-current=\"page\">{text}</a>\n"
+        );
+        assert_eq!(
+            text("src/pages/article_language.html"),
+            "<a href=\"{href}\" lang=\"{tag}\" hreflang=\"{tag}\">{name}</a>\n"
+        );
         // The content: a file at the same path in both folders is one page in two languages. Each first page links to
         // the pages of its own language, by their files
-        let both: Vec<&str> = names.iter().filter_map(|name| name.strip_prefix("content/en/")).filter(|file| names.contains(&format!("content/ja/{file}").as_str())).collect();
+        let both: Vec<&str> = names
+            .iter()
+            .filter_map(|name| name.strip_prefix("content/en/"))
+            .filter(|file| names.contains(&format!("content/ja/{file}").as_str()))
+            .collect();
         assert_eq!(both, ["index.md", "two-languages.md"]);
         assert!(!names.contains(&"content/ja/translate.md"));
         let (en, ja) = (text("content/en/index.md"), text("content/ja/index.md"));
-        assert!(en.contains("# Hello, Hermet!") && en.contains("](two-languages.md)") && en.contains("](translate.md)") && en.contains("](/ja/)"), "{en}");
-        assert!(ja.contains("# こんにちは、Hermet！") && ja.contains("](two-languages.md)") && !ja.contains("translate.md") && ja.contains("](/)"), "{ja}");
+        assert!(
+            en.contains("# Hello, Hermet!")
+                && en.contains("](two-languages.md)")
+                && en.contains("](translate.md)")
+                && en.contains("](/ja/)"),
+            "{en}"
+        );
+        assert!(
+            ja.contains("# こんにちは、Hermet！")
+                && ja.contains("](two-languages.md)")
+                && !ja.contains("translate.md")
+                && ja.contains("](/)"),
+            "{ja}"
+        );
         for (file, order) in [("index.md", "order = 0"), ("two-languages.md", "order = 1")] {
-            assert!(text(&format!("content/en/{file}")).contains(order) && text(&format!("content/ja/{file}")).contains(order), "{file}");
+            assert!(
+                text(&format!("content/en/{file}")).contains(order)
+                    && text(&format!("content/ja/{file}")).contains(order),
+                "{file}"
+            );
         }
         // The article in one language says which file is missing, and it is
-        assert!(text("content/en/translate.md").contains("order = 2") && text("content/en/translate.md").contains("there is no `content/ja/translate.md`"));
+        assert!(
+            text("content/en/translate.md").contains("order = 2")
+                && text("content/en/translate.md")
+                    .contains("there is no `content/ja/translate.md`")
+        );
         // Every file of the site a file names is a file of the site, but the one that is missing by design
         for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
-            for path in body.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))).filter(|word| (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')) {
+            for path in body
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .filter(|word| {
+                    (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')
+                })
+            {
                 let path = path.trim_end_matches('.');
-                assert!(names.contains(&path) || path == "content/ja/translate.md", "{name} names {path}, which the template does not write");
+                assert!(
+                    names.contains(&path) || path == "content/ja/translate.md",
+                    "{name} names {path}, which the template does not write"
+                );
             }
         }
-        assert!(!written.iter().any(|(_, text)| text.contains("{name}") && !text.contains("{name}</a>")));
+        assert!(!written
+            .iter()
+            .any(|(_, text)| text.contains("{name}") && !text.contains("{name}</a>")));
         // The notes for agents are the ones of every site
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
-        let first = next_steps(Some("my-guide"), Some(template("i18n"))).last().unwrap().clone();
-        assert!(first.contains("src/lang.rs") && first.contains("content/en/translate.md") && names.contains(&"src/lang.rs"), "{first}");
+        let first = next_steps(Some("my-guide"), Some(template("i18n")))
+            .last()
+            .unwrap()
+            .clone();
+        assert!(
+            first.contains("src/lang.rs")
+                && first.contains("content/en/translate.md")
+                && names.contains(&"src/lang.rs"),
+            "{first}"
+        );
     }
 
     /// `hermet new --template todo`: the site without a template, with a list of tasks on its page. The files the two
@@ -1735,10 +2280,34 @@ mod tests {
         let written = (template("todo").files)("my-list", None).unwrap();
         let plain = files("my-list", None).unwrap();
         let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, plain.iter().map(|(name, _)| *name).chain(["src/components/todo.html"]).collect::<Vec<_>>());
-        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
-        let changed: Vec<&str> = plain.iter().filter(|(name, plain)| text(name) != plain).map(|(name, _)| *name).collect();
-        assert_eq!(changed, ["src/components/mod.rs", "src/pages/home.rs", "src/pages/home.html"]);
+        assert_eq!(
+            names,
+            plain
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(["src/components/todo.html"])
+                .collect::<Vec<_>>()
+        );
+        let text = |name: &str| {
+            written
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, text)| text.as_str())
+                .unwrap()
+        };
+        let changed: Vec<&str> = plain
+            .iter()
+            .filter(|(name, plain)| text(name) != plain)
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                "src/components/mod.rs",
+                "src/pages/home.rs",
+                "src/pages/home.html"
+            ]
+        );
 
         // The component: its element, a form to add a task, a polite status region, the list, and the <template> a task is copied from
         let todo = text("src/components/todo.html");
@@ -1746,39 +2315,96 @@ mod tests {
         assert!(todo.contains("<template>\n    <li><label><input type=\"checkbox\"> <span class=\"task\"></span></label></li>\n  </template>"), "{todo}");
         // One script, which defines the element, copies the <template>, writes the task as text, and updates the status region
         assert_eq!(todo.matches("<script").count(), 1, "{todo}");
-        assert!(todo.contains("<script type=\"module\">") && todo.contains("customElements.define(\"x-todo\"") && todo.contains("template.content.firstElementChild.cloneNode(true)") && todo.contains(".textContent = text") && todo.contains("this.querySelector('[role=\"status\"]')") && todo.contains("status.textContent =") && !todo.contains("innerHTML"), "{todo}");
+        assert!(
+            todo.contains("<script type=\"module\">")
+                && todo.contains("customElements.define(\"x-todo\"")
+                && todo.contains("template.content.firstElementChild.cloneNode(true)")
+                && todo.contains(".textContent = text")
+                && todo.contains("this.querySelector('[role=\"status\"]')")
+                && todo.contains("status.textContent =")
+                && !todo.contains("innerHTML"),
+            "{todo}"
+        );
         // A task that is done uses explicit light/dark muted color tokens (no opacity dimming) in the CSS of the component
         assert!(!todo.contains("opacity: 0.6"), "{todo}");
-        assert!(todo.contains("--todo-muted: #59636e;") && todo.contains("@media (prefers-color-scheme: dark)") && todo.contains("--todo-muted: #9198a1;"), "{todo}");
+        assert!(
+            todo.contains("--todo-muted: #59636e;")
+                && todo.contains("@media (prefers-color-scheme: dark)")
+                && todo.contains("--todo-muted: #9198a1;"),
+            "{todo}"
+        );
         assert!(todo.contains(".todo :checked + .task { text-decoration: line-through; color: var(--todo-muted); }"), "{todo}");
         assert!(todo.contains(".todo .sr-only { position: fixed; top: 0; left: 0; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }"), "{todo}");
-        assert!(todo.contains(".todo .task { overflow-wrap: anywhere; }"), "{todo}");
+        assert!(
+            todo.contains(".todo .task { overflow-wrap: anywhere; }"),
+            "{todo}"
+        );
         // Nothing is sent before the script listens: the form's controls are disabled in the HTML, and the script
         // enables them after it has added its listener
-        let (listens, enables) = (todo.find("form.addEventListener(\"submit\"").unwrap(), todo.find("for (const control of form.elements) control.disabled = false;").unwrap());
+        let (listens, enables) = (
+            todo.find("form.addEventListener(\"submit\"").unwrap(),
+            todo.find("for (const control of form.elements) control.disabled = false;")
+                .unwrap(),
+        );
         assert!(listens < enables, "{todo}");
         // Nothing is stored or sent
-        for absent in ["localStorage", "sessionStorage", "fetch(", "method=\"post\"", "action="] {
+        for absent in [
+            "localStorage",
+            "sessionStorage",
+            "fetch(",
+            "method=\"post\"",
+            "action=",
+        ] {
             assert!(!todo.contains(absent), "{absent}");
         }
         // The type has no field, and the page puts the component in as Markup
         let components = text("src/components/mod.rs");
-        assert!(components.contains("pub struct TodoList {}\nhermet::template!(TodoList, \"components/todo.html\");") && components.contains("hermet::template!(Layout, \"components/layout.html\");"), "{components}");
-        assert!(text("src/pages/home.rs").contains("Ok(Some(HomeView { todo: Markup::of(&TodoList {}) }))"));
+        assert!(
+            components.contains(
+                "pub struct TodoList {}\nhermet::template!(TodoList, \"components/todo.html\");"
+            ) && components.contains("hermet::template!(Layout, \"components/layout.html\");"),
+            "{components}"
+        );
+        assert!(unspaced(text("src/pages/home.rs"))
+            .contains("Ok(Some(HomeView{todo:Markup::of(&TodoList{})"));
         let home = text("src/pages/home.html");
-        assert!(home.starts_with("<h1>Tasks</h1>\n") && home.contains("\n{todo}\n") && home.contains("The list is kept in memory, in this page: reloading the page clears it.") && home.contains("<code>src/components/todo.html</code>") && home.contains("<a href=\"https://hermet.build/guide/client\">"), "{home}");
+        assert!(
+            home.starts_with("<h1>Tasks</h1>\n")
+                && home.contains("\n{todo}\n")
+                && home.contains(
+                    "The list is kept in memory, in this page: reloading the page clears it."
+                )
+                && home.contains("<code>src/components/todo.html</code>")
+                && home.contains("<a href=\"https://hermet.build/guide/client\">"),
+            "{home}"
+        );
         // No feature, no database, no second page
         assert_eq!(text("Cargo.toml"), cargo_toml("my-list", None).unwrap());
-        assert_eq!(text("src/manifest.rs"), MANIFEST_RS.replace("{name}", "my-list"));
-        assert_eq!(text("cloudflare.rs"), CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-list"));
+        assert_eq!(
+            text("src/manifest.rs"),
+            super::manifest(MANIFEST_RS, "my-list")
+        );
+        assert_eq!(
+            text("cloudflare.rs"),
+            CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-list")
+        );
         // Every file of the site a file names is a file of the site
         for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
-            for path in body.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))).filter(|word| word.starts_with("src/") && word.contains('.')) {
-                assert!(names.contains(&path.trim_end_matches('.')), "{name} names {path}, which the template does not write");
+            for path in body
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .filter(|word| word.starts_with("src/") && word.contains('.'))
+            {
+                assert!(
+                    names.contains(&path.trim_end_matches('.')),
+                    "{name} names {path}, which the template does not write"
+                );
             }
         }
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
-        assert!(next_steps(Some("my-list"), Some(template("todo"))).last().unwrap().contains("src/components/todo.html"));
+        assert!(next_steps(Some("my-list"), Some(template("todo")))
+            .last()
+            .unwrap()
+            .contains("src/components/todo.html"));
     }
 
     /// `hermet new --template docs`: the site has one folder of Markdown and nothing of the site without a template
@@ -1788,36 +2414,90 @@ mod tests {
     fn the_docs_template_has_one_folder_of_markdown_and_no_page_of_its_own() {
         let written = (template("docs").files)("my-docs", None).unwrap();
         let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "content/index.md", "content/about.md"]);
-        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        assert_eq!(
+            names,
+            [
+                "Cargo.toml",
+                "cloudflare.rs",
+                "build.rs",
+                ".gitignore",
+                "AGENTS.md",
+                "src/lib.rs",
+                "src/bin/render.rs",
+                "src/manifest.rs",
+                "content/index.md",
+                "content/about.md"
+            ]
+        );
+        let text = |name: &str| {
+            written
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, text)| text.as_str())
+                .unwrap()
+        };
 
         // The feature, after the place the crate comes from; the two other crates of Hermet as without a template
         let cargo = text("Cargo.toml");
         assert!(cargo.contains(&format!("hermet = {{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\", features = [\"markdown\"] }}\n")), "{cargo}");
-        assert_eq!(cargo.replace(", features = [\"markdown\"]", ""), cargo_toml("my-docs", None).unwrap());
-        assert_eq!(with_features("{ path = \"/a b/crates/hermet\" }", &["markdown"]), "{ path = \"/a b/crates/hermet\", features = [\"markdown\"] }");
+        assert_eq!(
+            cargo.replace(", features = [\"markdown\"]", ""),
+            cargo_toml("my-docs", None).unwrap()
+        );
+        assert_eq!(
+            with_features("{ path = \"/a b/crates/hermet\" }", &["markdown"]),
+            "{ path = \"/a b/crates/hermet\", features = [\"markdown\"] }"
+        );
         assert_eq!(with_features("{ path = \"/a\" }", &[]), "{ path = \"/a\" }");
 
         // The manifest gives the folder to the standard page at /, and the library has no module but the manifest
-        assert!(text("src/manifest.rs").contains(".markdown(hermet::markdown!(\"content\").at(\"/\"), hermet::markdown::page)"));
-        assert!(text("src/lib.rs").contains("pub mod manifest;") && !text("src/lib.rs").contains("pub mod pages") && !text("src/lib.rs").contains("pub mod components"));
-        assert!(text("cloudflare.rs").contains("Worker::new(\"my-docs\")") && text("cloudflare.rs").contains("Build::prerender()"));
+        assert!(text("src/manifest.rs").contains(
+            ".markdown(hermet::markdown!(\"content\").at(\"/\"), hermet::markdown::page)"
+        ));
+        assert!(
+            text("src/lib.rs").contains("pub mod manifest;")
+                && !text("src/lib.rs").contains("pub mod pages")
+                && !text("src/lib.rs").contains("pub mod components")
+        );
+        assert!(
+            text("cloudflare.rs").contains("Worker::new(\"my-docs\")")
+                && text("cloudflare.rs").contains("Build::prerender()")
+        );
         // The first page has the project's name, and links to the second by its file
-        assert!(text("content/index.md").contains("title = \"my-docs\"") && text("content/index.md").contains("# my-docs\n") && text("content/index.md").contains("](about.md)"));
+        assert!(
+            text("content/index.md").contains("title = \"my-docs\"")
+                && text("content/index.md").contains("# my-docs\n")
+                && text("content/index.md").contains("](about.md)")
+        );
         assert!(!written.iter().any(|(_, text)| text.contains("{name}")));
         // The second page names the two files the folder can have, and the folder has neither
-        assert!(text("content/about.md").contains("`content/style.css`") && text("content/about.md").contains("`content/layout.html`"));
+        assert!(
+            text("content/about.md").contains("`content/style.css`")
+                && text("content/about.md").contains("`content/layout.html`")
+        );
 
         // AGENTS.md: the notes as `hermet agents` prints them (hermet update finds them and their hash holds), and
         // then what is true of this site
         let agents = text("AGENTS.md");
         let notes = crate::agents::notes();
-        assert!(agents.starts_with(&notes) && agents[notes.len()..].starts_with("\n## This site\n"), "{agents}");
-        assert!(agents[notes.len()..].contains("`content/`") && agents[notes.len()..].contains("served at `/`"));
+        assert!(
+            agents.starts_with(&notes) && agents[notes.len()..].starts_with("\n## This site\n"),
+            "{agents}"
+        );
+        assert!(
+            agents[notes.len()..].contains("`content/`")
+                && agents[notes.len()..].contains("served at `/`")
+        );
         assert_eq!(crate::agents::find(agents).len(), 1);
         // The steps of every site, and then where to start in this one: a file the template wrote
-        let (steps, plain) = (next_steps(Some("my-docs"), Some(template("docs"))), next_steps(Some("my-docs"), None));
-        assert!(steps.len() == 11 && steps[..10] == plain[..10] && steps[10] != plain[10], "{steps:?}");
+        let (steps, plain) = (
+            next_steps(Some("my-docs"), Some(template("docs"))),
+            next_steps(Some("my-docs"), None),
+        );
+        assert!(
+            steps.len() == 11 && steps[..10] == plain[..10] && steps[10] != plain[10],
+            "{steps:?}"
+        );
         assert!(steps[10].contains("content/about.md") && names.contains(&"content/about.md"));
     }
 
@@ -1832,44 +2512,115 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "src/global.css", "src/components/mod.rs",
-                "src/components/layout.html", "src/pages/mod.rs", "src/pages/home.rs", "src/pages/home.html",
+                "Cargo.toml",
+                "cloudflare.rs",
+                "build.rs",
+                ".gitignore",
+                "AGENTS.md",
+                "src/lib.rs",
+                "src/bin/render.rs",
+                "src/manifest.rs",
+                "src/global.css",
+                "src/components/mod.rs",
+                "src/components/layout.html",
+                "src/pages/mod.rs",
+                "src/pages/home.rs",
+                "src/pages/home.html",
             ]
         );
-        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        let text = |name: &str| {
+            written
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, text)| text.as_str())
+                .unwrap()
+        };
 
         // The page: the greeting (its name comes from home.rs), the file to change, and the guide
         let home = text("src/pages/home.html");
-        assert!(home.starts_with("<h1>Hello, {name}!</h1>\n") && text("src/pages/home.rs").contains("Ok(Some(HomeView { name: \"Hermet\" }))"), "{home}");
-        assert!(home.contains("Edit <code>src/pages/home.html</code> to get started.") && home.contains("<code>src/pages/home.rs</code>"), "{home}");
-        assert!(home.contains("<a href=\"https://hermet.build/guide\">Read the guide</a>"), "{home}");
+        assert!(
+            home.starts_with("<h1>Hello, {name}!</h1>\n")
+                && text("src/pages/home.rs").contains("Ok(Some(HomeView { name: \"Hermet\" }))"),
+            "{home}"
+        );
+        assert!(
+            home.contains("Edit <code>src/pages/home.html</code> to get started.")
+                && home.contains("<code>src/pages/home.rs</code>"),
+            "{home}"
+        );
+        assert!(
+            home.contains("<a href=\"https://hermet.build/guide\">Read the guide</a>"),
+            "{home}"
+        );
         // Every file a text of the project names is a file of the project
         for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
-            for path in body.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))).filter(|word| word.starts_with("src/") && word.contains('.')) {
-                assert!(names.contains(&path.trim_end_matches('.')), "{name} names {path}, which the project does not have");
+            for path in body
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .filter(|word| word.starts_with("src/") && word.contains('.'))
+            {
+                assert!(
+                    names.contains(&path.trim_end_matches('.')),
+                    "{name} names {path}, which the project does not have"
+                );
             }
         }
 
         // One page, at /, and one line of the manifest for it
         let manifest = text("src/manifest.rs");
         assert_eq!(manifest.matches("\n        .").count(), 1, "{manifest}");
-        assert!(manifest.contains(r#".page(Page::at("/", home::load).layout(layout("my-site")).prerender())"#), "{manifest}");
+        assert!(
+            unspaced(manifest).contains(
+                r#".page(Page::at("/",home::load).layout(layout("my-site")).prerender()"#
+            ),
+            "{manifest}"
+        );
         assert_eq!(text("src/pages/mod.rs").matches("mod ").count(), 1);
-        assert_eq!(text("src/components/mod.rs").matches("hermet::template!(").count(), 1);
+        assert_eq!(
+            text("src/components/mod.rs")
+                .matches("hermet::template!(")
+                .count(),
+            1
+        );
         // Nothing of the features a template or an example shows: no island, no script, no form, no Markdown
         for (name, body) in written.iter().filter(|(name, _)| *name != "AGENTS.md") {
-            for absent in ["<script", "hermet:client", "hermet:island", "<hermet-island", "island!", "<form", "markdown", "Locale", "/about", "counter"] {
+            for absent in [
+                "<script",
+                "hermet:client",
+                "hermet:island",
+                "<hermet-island",
+                "island!",
+                "<form",
+                "markdown",
+                "Locale",
+                "/about",
+                "counter",
+            ] {
                 assert!(!body.contains(absent), "{name} has {absent}");
             }
         }
-        assert!(text("Cargo.toml").contains(&format!("hermet = {{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\" }}\n")) && !text("Cargo.toml").contains("features"));
-        assert!(!names.iter().any(|name| name.starts_with("content/") || name.starts_with("static/") || name.ends_with(".js")));
+        assert!(
+            text("Cargo.toml").contains(&format!(
+                "hermet = {{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\" }}\n"
+            )) && !text("Cargo.toml").contains("features")
+        );
+        assert!(!names.iter().any(|name| name.starts_with("content/")
+            || name.starts_with("static/")
+            || name.ends_with(".js")));
         // What every site has stays: the render program, in use (the page is rendered at build time), and the notes
-        assert!(text("cloudflare.rs").contains("Build::prerender()") && text("src/bin/render.rs").contains("hermet::render_main!(manifest::app);"));
+        assert!(
+            text("cloudflare.rs").contains("Build::prerender()")
+                && text("src/bin/render.rs").contains("hermet::render_main!(manifest::app);")
+        );
         assert_eq!(text("AGENTS.md"), crate::agents::notes());
         // The steps end with where to start
         let steps = next_steps(Some("my-site"), None);
-        assert!(steps.len() == 11 && steps[10] == FIRST && FIRST.contains("src/pages/home.html") && FIRST.contains("src/pages/home.rs"), "{steps:?}");
+        assert!(
+            steps.len() == 11
+                && steps[10] == FIRST
+                && FIRST.contains("src/pages/home.html")
+                && FIRST.contains("src/pages/home.rs"),
+            "{steps:?}"
+        );
     }
 
     /// `--template`: a name that is no template, a name left out, and the option given twice are told with the names
@@ -1877,15 +2628,37 @@ mod tests {
     #[test]
     fn a_template_that_does_not_exist_is_refused_before_a_file_is_written() {
         let base = temp("template");
-        let names = TEMPLATES.iter().map(|template| template.name).collect::<Vec<_>>().join(", ");
+        let names = TEMPLATES
+            .iter()
+            .map(|template| template.name)
+            .collect::<Vec<_>>()
+            .join(", ");
         let listed = format!("The templates: {names} (hermet new --help says what each one is)");
-        assert_eq!(create(&base, &args(&["my-site", "--template", "shop"])).unwrap_err(), format!("new: there is no template named shop. {listed}"));
-        assert_eq!(create(&base, &args(&[".", "--template", "Docs"])).unwrap_err(), format!("new: there is no template named Docs. {listed}"));
-        assert_eq!(create(&base, &args(&["my-site", "--template"])).unwrap_err(), format!("missing value for --template. {listed}"));
-        assert_eq!(create(&base, &args(&["my-site", "--template", "docs", "--template", "docs"])).unwrap_err(), "new: --template is given twice: a project starts from one template");
+        assert_eq!(
+            create(&base, &args(&["my-site", "--template", "shop"])).unwrap_err(),
+            format!("new: there is no template named shop. {listed}")
+        );
+        assert_eq!(
+            create(&base, &args(&[".", "--template", "Docs"])).unwrap_err(),
+            format!("new: there is no template named Docs. {listed}")
+        );
+        assert_eq!(
+            create(&base, &args(&["my-site", "--template"])).unwrap_err(),
+            format!("missing value for --template. {listed}")
+        );
+        assert_eq!(
+            create(
+                &base,
+                &args(&["my-site", "--template", "docs", "--template", "docs"])
+            )
+            .unwrap_err(),
+            "new: --template is given twice: a project starts from one template"
+        );
         // Also where the folder is taken: the name of the template is what is wrong first
         fs::create_dir_all(base.join("taken")).unwrap();
-        assert!(create(&base, &args(&["taken", "--template", "shop"])).unwrap_err().starts_with("new: there is no template named shop."));
+        assert!(create(&base, &args(&["taken", "--template", "shop"]))
+            .unwrap_err()
+            .starts_with("new: there is no template named shop."));
         assert_eq!(entries(&base), ["taken"]);
         assert!(entries(&base.join("taken")).is_empty());
         // Each template is written by its name, before or after the project's
@@ -1893,9 +2666,18 @@ mod tests {
             let dir = base.join(template.name);
             fs::create_dir_all(&dir).unwrap();
             let printed = create(&dir, &args(&["--template", template.name, "a"])).unwrap();
-            assert_eq!(create(&dir, &args(&["b", "--template", template.name])).unwrap()[1..].join("\n").replace("cd b", "cd a"), printed[1..].join("\n"));
+            assert_eq!(
+                create(&dir, &args(&["b", "--template", template.name])).unwrap()[1..]
+                    .join("\n")
+                    .replace("cd b", "cd a"),
+                printed[1..].join("\n")
+            );
             let expected: Vec<(String, String)> = {
-                let mut files: Vec<(String, String)> = (template.files)("a", None).unwrap().into_iter().map(|(name, text)| (name.to_string(), text)).collect();
+                let mut files: Vec<(String, String)> = (template.files)("a", None)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(name, text)| (name.to_string(), text))
+                    .collect();
                 files.sort();
                 files
             };
@@ -1938,7 +2720,11 @@ mod tests {
 
     /// The names at the top of `dir`, sorted.
     fn entries(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
         names.sort();
         names
     }
@@ -1954,8 +2740,21 @@ mod tests {
             let named = base.join(kind).join("named");
             fs::create_dir_all(&named).unwrap();
             let printed = create(&named, &args(&[&["my-site"], flags].concat())).unwrap();
-            assert_eq!(printed[0], format!("Created my-site ({} files).", tree(&named.join("my-site")).len()));
-            assert_eq!(printed.iter().filter(|line| *line == "  cd my-site").count(), 2, "{printed:?}");
+            assert_eq!(
+                printed[0],
+                format!(
+                    "Created my-site ({} files).",
+                    tree(&named.join("my-site")).len()
+                )
+            );
+            assert_eq!(
+                printed
+                    .iter()
+                    .filter(|line| *line == "  cd my-site")
+                    .count(),
+                2,
+                "{printed:?}"
+            );
 
             // The current folder, which a `git init` and a file of the owner's are in
             let here = base.join(kind).join("here").join("my-site");
@@ -1964,16 +2763,55 @@ mod tests {
             fs::write(here.join("NOTES.txt"), "mine\n").unwrap();
             let printed = create(&here, &args(&[&["."], flags].concat())).unwrap();
             let mut written = tree(&here);
-            let kept: Vec<(String, String)> = written.iter().filter(|(name, _)| name == ".git/HEAD" || name == "NOTES.txt").cloned().collect();
-            assert_eq!(kept, [(".git/HEAD".to_string(), "ref: refs/heads/main\n".to_string()), ("NOTES.txt".to_string(), "mine\n".to_string())]);
+            let kept: Vec<(String, String)> = written
+                .iter()
+                .filter(|(name, _)| name == ".git/HEAD" || name == "NOTES.txt")
+                .cloned()
+                .collect();
+            assert_eq!(
+                kept,
+                [
+                    (
+                        ".git/HEAD".to_string(),
+                        "ref: refs/heads/main\n".to_string()
+                    ),
+                    ("NOTES.txt".to_string(), "mine\n".to_string())
+                ]
+            );
             written.retain(|(name, _)| name != ".git/HEAD" && name != "NOTES.txt");
             assert_eq!(written, tree(&named.join("my-site")), "{kind}");
-            assert!(written.iter().any(|(name, text)| name == "cloudflare.rs" && text.contains("Worker::new(\"my-site\")")));
-            assert_eq!(printed[0], format!("Created the project my-site in the current folder ({} files).", written.len()));
+            assert!(written
+                .iter()
+                .any(|(name, text)| name == "cloudflare.rs"
+                    && text.contains("Worker::new(\"my-site\")")));
+            assert_eq!(
+                printed[0],
+                format!(
+                    "Created the project my-site in the current folder ({} files).",
+                    written.len()
+                )
+            );
             // The same steps, without the two lines that enter the folder
-            let steps = |printed: &[String]| printed[1..].iter().filter(|line| !line.starts_with("  cd ")).cloned().collect::<Vec<_>>();
-            assert!(!printed.iter().any(|line| line.contains("cd ")) && steps(&printed) == steps(&create(&base.join(kind), &args(&[&["my-site"], flags].concat())).unwrap()), "{printed:?}");
-            assert!(printed.contains(&"  hermet check".to_string()) && printed.contains(&"  hermet dev".to_string()));
+            let steps = |printed: &[String]| {
+                printed[1..]
+                    .iter()
+                    .filter(|line| !line.starts_with("  cd "))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                !printed.iter().any(|line| line.contains("cd "))
+                    && steps(&printed)
+                        == steps(
+                            &create(&base.join(kind), &args(&[&["my-site"], flags].concat()))
+                                .unwrap()
+                        ),
+                "{printed:?}"
+            );
+            assert!(
+                printed.contains(&"  hermet check".to_string())
+                    && printed.contains(&"  hermet dev".to_string())
+            );
         }
         // `./` is the current folder too
         let slash = base.join("slash").join("my-site");
@@ -1991,7 +2829,20 @@ mod tests {
     #[test]
     fn a_current_folder_whose_name_cannot_name_the_project_is_refused() {
         let base = temp("here-name");
-        for (folder, why) in [("My Site", "the project name (My Site) must start with a lowercase letter"), ("match", "the project name (match) is a word of the Rust language"), ("worker", "the project name (worker) is the name of a crate the site uses")] {
+        for (folder, why) in [
+            (
+                "My Site",
+                "the project name (My Site) must start with a lowercase letter",
+            ),
+            (
+                "match",
+                "the project name (match) is a word of the Rust language",
+            ),
+            (
+                "worker",
+                "the project name (worker) is the name of a crate the site uses",
+            ),
+        ] {
             let here = base.join(folder);
             fs::create_dir_all(&here).unwrap();
             let e = create(&here, &args(&["."])).unwrap_err();
@@ -2001,7 +2852,11 @@ mod tests {
         // A folder without a name (the root of the file system)
         let root = base.ancestors().last().unwrap();
         let e = create(root, &args(&["."])).unwrap_err();
-        assert!(e.starts_with("`hermet new .` names the project after the current folder, and ") && e.ends_with("hermet new my-site"), "{e}");
+        assert!(
+            e.starts_with("`hermet new .` names the project after the current folder, and ")
+                && e.ends_with("hermet new my-site"),
+            "{e}"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -2027,7 +2882,10 @@ mod tests {
                 here.display()
             )
         );
-        assert_eq!(tree(&here), [("src/pages/home.html".to_string(), "mine\n".to_string())]);
+        assert_eq!(
+            tree(&here),
+            [("src/pages/home.html".to_string(), "mine\n".to_string())]
+        );
         assert_eq!(entries(&here), [".git", "src"]);
         assert_eq!(entries(&here.join("src")), ["pages"]);
 
@@ -2037,10 +2895,18 @@ mod tests {
         fs::write(here.join("src"), "mine\n").unwrap();
         fs::write(here.join(".gitignore"), "/mine\n").unwrap();
         let e = create(&here, &args(&["."])).unwrap_err();
-        assert!(e.starts_with("hermet new only makes new files, and 3 of the paths it writes are taken in "), "{e}");
+        assert!(
+            e.starts_with(
+                "hermet new only makes new files, and 3 of the paths it writes are taken in "
+            ),
+            "{e}"
+        );
         assert!(e.contains(":\n  Cargo.toml: a folder, where the project has a file\n  .gitignore: exists, and would be overwritten\n  src: a file, where the project has a folder\nNothing was written. Move them away, "), "{e}");
         assert_eq!(entries(&here), [".gitignore", "Cargo.toml", "src"]);
-        assert_eq!(fs::read_to_string(here.join(".gitignore")).unwrap(), "/mine\n");
+        assert_eq!(
+            fs::read_to_string(here.join(".gitignore")).unwrap(),
+            "/mine\n"
+        );
 
         // The command a second time: every file is there, with what its owner wrote since
         let here = base.join("twice");
@@ -2049,12 +2915,25 @@ mod tests {
         fs::write(here.join("src/pages/home.html"), "<h1>Mine</h1>\n").unwrap();
         let before = tree(&here);
         let e = create(&here, &args(&["."])).unwrap_err();
-        assert!(e.starts_with(&format!("hermet new only makes new files, and {} of the paths it writes are taken in ", before.len())), "{e}");
-        assert!(e.contains("\n  src/pages/home.html: exists, and would be overwritten\n"), "{e}");
+        assert!(
+            e.starts_with(&format!(
+                "hermet new only makes new files, and {} of the paths it writes are taken in ",
+                before.len()
+            )),
+            "{e}"
+        );
+        assert!(
+            e.contains("\n  src/pages/home.html: exists, and would be overwritten\n"),
+            "{e}"
+        );
         assert_eq!(tree(&here), before);
         // With another set of files (a template), the files of both that are there are named, and nothing is added
         let e = create(&here, &args(&[".", "--template", "docs"])).unwrap_err();
-        assert!(e.contains("\n  src/manifest.rs: exists, and would be overwritten\n") && !e.contains("content/"), "{e}");
+        assert!(
+            e.contains("\n  src/manifest.rs: exists, and would be overwritten\n")
+                && !e.contains("content/"),
+            "{e}"
+        );
         assert_eq!(tree(&here), before);
         fs::remove_dir_all(&base).unwrap();
     }
@@ -2069,7 +2948,10 @@ mod tests {
         write_new(&root, "a/b/file.txt", "first\n").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
         let failed = write_new(&root, "a/b/file.txt", "second\n").unwrap_err();
-        assert!(matches!(&failed, Failed::Make(e) if e.kind() == std::io::ErrorKind::AlreadyExists), "{failed:?}");
+        assert!(
+            matches!(&failed, Failed::Make(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{failed:?}"
+        );
         assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
         drop(root);
         fs::remove_dir_all(&base).unwrap();
@@ -2089,11 +2971,18 @@ mod tests {
         for link in [base.join("outside"), "inside".into()] {
             let target = site.join("src").join(&link);
             fs::create_dir(&target).unwrap();
-            assert!(in_the_way(&root, ["src/pages/home.rs", "src/pages/more/home.rs"].into_iter()).is_empty());
+            assert!(in_the_way(
+                &root,
+                ["src/pages/home.rs", "src/pages/more/home.rs"].into_iter()
+            )
+            .is_empty());
             fs::remove_dir(&pages).unwrap();
             std::os::unix::fs::symlink(&link, &pages).unwrap();
             for file in ["src/pages/home.rs", "src/pages/more/home.rs"] {
-                assert!(matches!(write_new(&root, file, "new"), Err(Failed::Make(_))));
+                assert!(matches!(
+                    write_new(&root, file, "new"),
+                    Err(Failed::Make(_))
+                ));
             }
             assert!(entries(&target).is_empty());
             fs::remove_file(&pages).unwrap();
@@ -2114,7 +3003,10 @@ mod tests {
         fs::rename(&site, &moved).unwrap();
         std::os::unix::fs::symlink(&other, &site).unwrap();
         write_new(&root, "src/home.rs", "new").unwrap();
-        assert_eq!(fs::read_to_string(moved.join("src/home.rs")).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(moved.join("src/home.rs")).unwrap(),
+            "new"
+        );
         assert!(entries(&other).is_empty());
         fs::remove_dir_all(&base).unwrap();
     }
@@ -2124,7 +3016,10 @@ mod tests {
         let base = temp("relative");
         let root = new_folder(&base.join("site")).unwrap();
         for path in ["../other", "src/../../other", "/other"] {
-            assert!(matches!(write_new(&root, path, "new"), Err(Failed::Make(_))));
+            assert!(matches!(
+                write_new(&root, path, "new"),
+                Err(Failed::Make(_))
+            ));
         }
         assert!(!base.join("other").exists());
         drop(root);
@@ -2135,7 +3030,8 @@ mod tests {
     /// written before it, and the file itself when its writing stopped part of the way (a full disk).
     #[test]
     fn a_file_that_is_not_written_is_told_with_what_is_left_behind() {
-        let full = || std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device");
+        let full =
+            || std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device");
         assert_eq!(
             not_written("my-site/src/lib.rs", &Failed::Write(full()), &["Cargo.toml", "build.rs"]),
             "cannot write my-site/src/lib.rs: no space left on device. The file was made, and is there with a part of its text or none: remove it before you run the command again. Written before it, and still there: Cargo.toml, build.rs."
@@ -2145,7 +3041,10 @@ mod tests {
         struct Full;
         impl std::io::Write for Full {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "no space left on device",
+                ))
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -2155,8 +3054,14 @@ mod tests {
         assert!(put(Vec::new(), "text").is_ok());
         // A file that was not made is not said to be there
         let taken = || std::io::Error::new(std::io::ErrorKind::AlreadyExists, "File exists");
-        assert_eq!(not_written("src/lib.rs", &Failed::Make(taken()), &["Cargo.toml"]), "cannot make src/lib.rs: File exists. Written before it, and still there: Cargo.toml.");
-        assert_eq!(not_written("Cargo.toml", &Failed::Make(taken()), &[]), "cannot make Cargo.toml: File exists.");
+        assert_eq!(
+            not_written("src/lib.rs", &Failed::Make(taken()), &["Cargo.toml"]),
+            "cannot make src/lib.rs: File exists. Written before it, and still there: Cargo.toml."
+        );
+        assert_eq!(
+            not_written("Cargo.toml", &Failed::Make(taken()), &[]),
+            "cannot make Cargo.toml: File exists."
+        );
     }
 
     /// The folder of a new project is made by the command or not at all: one that is there when it is made (it came
@@ -2168,11 +3073,20 @@ mod tests {
         new_folder(&dir).unwrap();
         assert!(dir.is_dir());
         fs::write(dir.join("theirs.txt"), "theirs\n").unwrap();
-        assert_eq!(new_folder(&dir).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(tree(&dir), [("theirs.txt".to_string(), "theirs\n".to_string())]);
+        assert_eq!(
+            new_folder(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            tree(&dir),
+            [("theirs.txt".to_string(), "theirs\n".to_string())]
+        );
         // In a folder that is not there yet, as `hermet new a/b/my-site` names it
         let printed = create(&base, &args(&["c/d/my-site"])).unwrap();
-        assert!(printed[0].starts_with("Created c/d/my-site (") && base.join("c/d/my-site/Cargo.toml").is_file());
+        assert!(
+            printed[0].starts_with("Created c/d/my-site (")
+                && base.join("c/d/my-site/Cargo.toml").is_file()
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -2191,13 +3105,23 @@ mod tests {
         std::os::unix::fs::symlink(outside.join("file"), here.join("build.rs")).unwrap();
         std::os::unix::fs::symlink(outside.join("none"), here.join("AGENTS.md")).unwrap();
         let e = create(&here, &args(&["."])).unwrap_err();
-        assert!(e.starts_with("hermet new only makes new files, and 3 of the paths it writes are taken in "), "{e}");
+        assert!(
+            e.starts_with(
+                "hermet new only makes new files, and 3 of the paths it writes are taken in "
+            ),
+            "{e}"
+        );
         assert!(e.contains(":\n  build.rs: a symbolic link\n  AGENTS.md: a symbolic link\n  src: a symbolic link, and the files under it would be written where it leads\nNothing was written."), "{e}");
         assert_eq!(entries(&here), ["AGENTS.md", "build.rs", "src"]);
-        assert_eq!(tree(&outside), [("file".to_string(), "theirs\n".to_string())]);
+        assert_eq!(
+            tree(&outside),
+            [("file".to_string(), "theirs\n".to_string())]
+        );
         // A name that is a link is taken, for a new folder too: also one that leads nowhere
         std::os::unix::fs::symlink(base.join("none"), base.join("dangling")).unwrap();
-        assert!(create(&base, &args(&["dangling"])).unwrap_err().starts_with("dangling already exists"));
+        assert!(create(&base, &args(&["dangling"]))
+            .unwrap_err()
+            .starts_with("dangling already exists"));
         assert!(!base.join("none").exists());
         fs::remove_dir_all(&base).unwrap();
     }
@@ -2205,7 +3129,10 @@ mod tests {
     #[test]
     fn the_project_name_becomes_the_worker_name() {
         let text = CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-site");
-        assert!(text.contains("Worker::new(\"my-site\")") && !text.contains(TEMPLATE_NAME), "{text}");
+        assert!(
+            text.contains("Worker::new(\"my-site\")") && !text.contains(TEMPLATE_NAME),
+            "{text}"
+        );
         assert_eq!(CLOUDFLARE_RS.matches(TEMPLATE_NAME).count(), 1);
     }
 
@@ -2214,22 +3141,54 @@ mod tests {
     #[test]
     fn the_layout_takes_its_title_from_the_manifest() {
         let generated = files("demo", None).unwrap();
-        let file = |path: &str| generated.iter().find(|(p, _)| *p == path).map(|(_, body)| body.as_str()).unwrap();
+        let file = |path: &str| {
+            generated
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, body)| body.as_str())
+                .unwrap()
+        };
 
         let components_mod = file("src/components/mod.rs");
-        assert!(components_mod.contains("title: String,"), "{components_mod}");
+        assert!(
+            components_mod.contains("title: String,"),
+            "{components_mod}"
+        );
         assert!(components_mod.contains("pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static"), "{components_mod}");
 
         let layout_html = file("src/components/layout.html");
-        assert!(layout_html.contains("<title>{title}</title>") && layout_html.contains("{hermet:head}") && layout_html.contains("<main>\n{main}\n</main>"), "{layout_html}");
-        assert!(!layout_html.contains("{name}") && !layout_html.contains("<title>demo</title>"), "{layout_html}");
+        assert!(
+            layout_html.contains("<title>{title}</title>")
+                && layout_html.contains("{hermet:head}")
+                && layout_html.contains("<main>\n{main}\n</main>"),
+            "{layout_html}"
+        );
+        assert!(
+            !layout_html.contains("{name}") && !layout_html.contains("<title>demo</title>"),
+            "{layout_html}"
+        );
 
         let manifest = file("src/manifest.rs");
-        assert!(manifest.contains(r#".page(Page::at("/", home::load).layout(layout("demo")).prerender())"#), "{manifest}");
+        assert!(
+            manifest
+                .contains(r#".page(Page::at("/", home::load).layout(layout("demo")).prerender())"#),
+            "{manifest}"
+        );
         assert!(!manifest.contains("{name}"), "{manifest}");
 
         let home = file("src/pages/home.rs");
-        assert!(home.contains("use hermet::{context, Result};") && home.contains("pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>>"), "{home}");
-        assert!(!["RouteParams", "GetDeps", "Session", "Shared"].iter().any(|old| home.contains(old)), "{home}");
+        assert!(
+            home.contains("use hermet::{context, Result};")
+                && home.contains(
+                    "pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>>"
+                ),
+            "{home}"
+        );
+        assert!(
+            !["RouteParams", "GetDeps", "Session", "Shared"]
+                .iter()
+                .any(|old| home.contains(old)),
+            "{home}"
+        );
     }
 }

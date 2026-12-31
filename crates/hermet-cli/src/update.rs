@@ -81,9 +81,19 @@ struct OldEntry {
 fn old_entries(site: &Path, files: &[File]) -> Result<Vec<OldEntry>, String> {
     let mut old = Vec::new();
     for package in files.iter().filter_map(|f| f.path.parent()) {
-        for (path, text, edits) in entry_point::old_files(package).map_err(|e| display_text(&e).into_owned())? {
-            let moved = (path == package.join("src").join("lib.rs")).then(|| moved_entry(&text, &edits)).flatten();
-            old.push(OldEntry { shown: shown(site, &path), path, text, edits, moved });
+        for (path, text, edits) in
+            entry_point::old_files(package).map_err(|e| display_text(&e).into_owned())?
+        {
+            let moved = (path == package.join("src").join("lib.rs"))
+                .then(|| moved_entry(&text, &edits))
+                .flatten();
+            old.push(OldEntry {
+                shown: shown(site, &path),
+                path,
+                text,
+                edits,
+                moved,
+            });
         }
     }
     Ok(old)
@@ -93,7 +103,13 @@ fn old_entries(site: &Path, files: &[File]) -> Result<Vec<OldEntry>, String> {
 /// now. `None` for a file with any other text. Line endings stay as they are (Git may have changed them to `\r\n`).
 fn moved_entry(text: &str, edits: &[entry_point::Edit]) -> Option<String> {
     let hash = hermet_syntax::sha256(text.replace("\r\n", "\n").as_bytes());
-    if !GENERATED.contains(&hash.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()) {
+    if !GENERATED.contains(
+        &hash
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            .as_str(),
+    ) {
         return None;
     }
     let mut out = text.to_string();
@@ -101,8 +117,11 @@ fn moved_entry(text: &str, edits: &[entry_point::Edit]) -> Option<String> {
         out.replace_range(edit.span.clone(), edit.to);
     }
     Some(
-        out.replace("Runs on every request and calls the Renderer.", "Runs on every request handled by the Worker.")
-            .replace("/// Renderer: ", "/// Shared Renderer: "),
+        out.replace(
+            "Runs on every request and calls the Renderer.",
+            "Runs on every request handled by the Worker.",
+        )
+        .replace("/// Renderer: ", "/// Shared Renderer: "),
     )
 }
 
@@ -128,23 +147,50 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
-    let site = crate::canonical(dir).map_err(|e| format!("cannot read the site folder {}: {e}", display_text(&dir.to_string_lossy())))?;
+    let site = crate::canonical(dir).map_err(|e| {
+        format!(
+            "cannot read the site folder {}: {e}",
+            display_text(&dir.to_string_lossy())
+        )
+    })?;
     if !site.join("Cargo.toml").is_file() {
-        return Err(format!("no Cargo.toml in {}: run it in the site folder, or give it with --dir.", display_text(&site.to_string_lossy())));
+        return Err(format!(
+            "no Cargo.toml in {}: run it in the site folder, or give it with --dir.",
+            display_text(&site.to_string_lossy())
+        ));
     }
     let manifests = manifests(&site)?;
     let own = env!("CARGO_PKG_VERSION");
     let mut files = Vec::new();
     for (path, cargo_reads) in manifests {
-        let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", display_text(&path.to_string_lossy())))?;
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", display_text(&path.to_string_lossy())))?;
         let shown = shown(&site, &path);
         let found = entries(&text);
-        files.push(File { path, shown, text, found, cargo_reads });
+        files.push(File {
+            path,
+            shown,
+            text,
+            found,
+            cargo_reads,
+        });
     }
     let decided = decide(&files);
 
     if !decided.refused.is_empty() {
-        eprintln!("hermet update: nothing was changed. {} not as hermet new writes {}:", if decided.refused.len() == 1 { "A dependency on Hermet is" } else { "Some dependencies on Hermet are" }, if decided.refused.len() == 1 { "it" } else { "them" });
+        eprintln!(
+            "hermet update: nothing was changed. {} not as hermet new writes {}:",
+            if decided.refused.len() == 1 {
+                "A dependency on Hermet is"
+            } else {
+                "Some dependencies on Hermet are"
+            },
+            if decided.refused.len() == 1 {
+                "it"
+            } else {
+                "them"
+            }
+        );
         for refusal in &decided.refused {
             eprintln!("  {}", display_text(refusal));
         }
@@ -152,23 +198,46 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     if decided.seen == 0 {
-        eprintln!("hermet update: no dependency on Hermet in {}: this does not look like a Hermet site.", files.iter().map(|f| f.shown.as_str()).collect::<Vec<_>>().join(", "));
+        eprintln!(
+            "hermet update: no dependency on Hermet in {}: this does not look like a Hermet site.",
+            files
+                .iter()
+                .map(|f| f.shown.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         return Ok(ExitCode::from(1));
     }
     // The notes for AI coding agents under the site folder (crate::agents). They are looked at before "nothing to
     // change" is said: a site whose dependencies are at this version can still carry the notes of an older one
     let notes = agents::search(&site);
-    let old_notes: Vec<(usize, &agents::Found)> = notes.iter().enumerate().flat_map(|(file, (_, _, found))| found.iter().filter(|f| matches!(f.state, State::Old(_))).map(move |f| (file, f))).collect();
+    let old_notes: Vec<(usize, &agents::Found)> = notes
+        .iter()
+        .enumerate()
+        .flat_map(|(file, (_, _, found))| {
+            found
+                .iter()
+                .filter(|f| matches!(f.state, State::Old(_)))
+                .map(move |f| (file, f))
+        })
+        .collect();
     let kept_notes = || {
         let kept: Vec<String> = notes
             .iter()
-            .flat_map(|(path, _, found)| found.iter().filter_map(|f| match &f.state {
-                State::Kept(why) => Some(format!("  {}:{}  {why}", shown(&site, path), f.line + 1)),
-                _ => None,
-            }))
+            .flat_map(|(path, _, found)| {
+                found.iter().filter_map(|f| match &f.state {
+                    State::Kept(why) => {
+                        Some(format!("  {}:{}  {why}", shown(&site, path), f.line + 1))
+                    }
+                    _ => None,
+                })
+            })
             .collect();
         if !kept.is_empty() {
-            println!("Notes for AI coding agents kept as they are ({}):", count(kept.len(), "place", "places"));
+            println!(
+                "Notes for AI coding agents kept as they are ({}):",
+                count(kept.len(), "place", "places")
+            );
             for line in &kept {
                 println!("{}", display_text(line));
             }
@@ -177,35 +246,77 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     };
     // The old name of the Shared Renderer's entry point is looked for in every case too: a site moved by hand can have it
     let old_entries = old_entries(&site, &files)?;
-    let moved: Vec<(&OldEntry, &String)> = old_entries.iter().filter_map(|e| Some((e, e.moved.as_ref()?))).collect();
+    let moved: Vec<(&OldEntry, &String)> = old_entries
+        .iter()
+        .filter_map(|e| Some((e, e.moved.as_ref()?)))
+        .collect();
     let kept_entries = || {
         for entry in old_entries.iter().filter(|e| e.moved.is_none()) {
             println!("{} still has the old name of the Shared Renderer's entry point, and it is not as hermet new wrote it, so it is kept as it is. The site does not build until these lines are changed:", entry.shown);
             for edit in &entry.edits {
-                println!("  {}:{}  {}", entry.shown, edit.line, display_text(&edit.text()));
+                println!(
+                    "  {}:{}  {}",
+                    entry.shown,
+                    edit.line,
+                    display_text(&edit.text())
+                );
             }
         }
     };
     if decided.changes.is_empty() && old_notes.is_empty() && moved.is_empty() {
-        let nothing = if old_entries.is_empty() { " Nothing to change." } else { "" };
-        println!("The site is already at Hermet {own} ({} in {}).{nothing}", count(decided.seen, "dependency", "dependencies"), count(decided.files_seen, "file", "files"));
+        let nothing = if old_entries.is_empty() {
+            " Nothing to change."
+        } else {
+            ""
+        };
+        println!(
+            "The site is already at Hermet {own} ({} in {}).{nothing}",
+            count(decided.seen, "dependency", "dependencies"),
+            count(decided.files_seen, "file", "files")
+        );
         kept_notes();
         kept_entries();
         return Ok(ExitCode::SUCCESS);
     }
 
-    println!("{} to Hermet {own}:", if plan_only { "hermet update --plan: this would move the site" } else { "hermet update: moving the site" });
-    let width = decided.changes.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    println!(
+        "{} to Hermet {own}:",
+        if plan_only {
+            "hermet update --plan: this would move the site"
+        } else {
+            "hermet update: moving the site"
+        }
+    );
+    let width = decided
+        .changes
+        .iter()
+        .map(|c| c.name.len())
+        .max()
+        .unwrap_or(0);
     for change in &decided.changes {
-        println!("  {}:{}  {:width$}  {} -> {}", files[change.file].shown, change.line + 1, display_text(&change.name), display_text(short(&change.old)), short(&change.new));
+        println!(
+            "  {}:{}  {:width$}  {} -> {}",
+            files[change.file].shown,
+            change.line + 1,
+            display_text(&change.name),
+            display_text(short(&change.old)),
+            short(&change.new)
+        );
     }
     for (file, found) in &old_notes {
         if let State::Old(from) = &found.state {
-            println!("  {}:{}  the notes for AI coding agents  {from} -> {own}", shown(&site, &notes[*file].0), found.line + 1);
+            println!(
+                "  {}:{}  the notes for AI coding agents  {from} -> {own}",
+                shown(&site, &notes[*file].0),
+                found.line + 1
+            );
         }
     }
     for (entry, _) in &moved {
-        println!("  {}:{}  the entry point of the Shared Renderer  Renderer -> SharedRenderer", entry.shown, entry.edits[0].line);
+        println!(
+            "  {}:{}  the entry point of the Shared Renderer  Renderer -> SharedRenderer",
+            entry.shown, entry.edits[0].line
+        );
     }
     kept_notes();
     kept_entries();
@@ -218,29 +329,54 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     for (index, file) in files.iter().enumerate() {
         let mine: Vec<&Change> = decided.changes.iter().filter(|c| c.file == index).collect();
         if !mine.is_empty() {
-            writes.push(Write { path: &file.path, shown: file.shown.clone(), old: &file.text, new: rewritten(&file.text, &mine) });
+            writes.push(Write {
+                path: &file.path,
+                shown: file.shown.clone(),
+                old: &file.text,
+                new: rewritten(&file.text, &mine),
+            });
         }
     }
     let manifests_written = writes.len();
     for (path, text, found) in &notes {
         if found.iter().any(|f| matches!(f.state, State::Old(_))) {
-            writes.push(Write { path, shown: shown(&site, path), old: text, new: agents::replaced(text, found) });
+            writes.push(Write {
+                path,
+                shown: shown(&site, path),
+                old: text,
+                new: agents::replaced(text, found),
+            });
         }
     }
     let notes_written = writes.len() - manifests_written;
     for (entry, new) in &moved {
-        writes.push(Write { path: &entry.path, shown: entry.shown.clone(), old: &entry.text, new: (*new).clone() });
+        writes.push(Write {
+            path: &entry.path,
+            shown: entry.shown.clone(),
+            old: &entry.text,
+            new: (*new).clone(),
+        });
     }
     write_all(&writes)?;
     let mut done = Vec::new();
     if !decided.changes.is_empty() {
-        done.push(format!("{} in {}", count(decided.changes.len(), "line", "lines"), count(manifests_written, "file", "files")));
+        done.push(format!(
+            "{} in {}",
+            count(decided.changes.len(), "line", "lines"),
+            count(manifests_written, "file", "files")
+        ));
     }
     if !old_notes.is_empty() {
-        done.push(format!("the notes for AI coding agents in {}", count(notes_written, "file", "files")));
+        done.push(format!(
+            "the notes for AI coding agents in {}",
+            count(notes_written, "file", "files")
+        ));
     }
     if !moved.is_empty() {
-        done.push(format!("the entry point of the Shared Renderer in {}", count(moved.len(), "file", "files")));
+        done.push(format!(
+            "the entry point of the Shared Renderer in {}",
+            count(moved.len(), "file", "files")
+        ));
     }
     println!("Changed {}.", done.join(", and "));
     if decided.changes.is_empty() {
@@ -290,22 +426,39 @@ fn manifests(site: &Path) -> Result<Vec<(PathBuf, Vec<String>)>, String> {
         .current_dir(site)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| hermet_build::cargo_start_problem("list the site's manifests (cargo metadata)", &e))?;
+        .map_err(|e| {
+            hermet_build::cargo_start_problem("list the site's manifests (cargo metadata)", &e)
+        })?;
     if !output.status.success() {
-        return Err(format!("cargo could not read the site's manifests:\n{}", String::from_utf8_lossy(&output.stderr).trim_end()));
+        return Err(format!(
+            "cargo could not read the site's manifests:\n{}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        ));
     }
     let unreadable = || "cannot read what cargo metadata printed".to_string();
-    let json = String::from_utf8(output.stdout).ok().and_then(|text| Json::parse(&text)).ok_or_else(unreadable)?;
-    let root = json.get("workspace_root").and_then(Json::str).ok_or_else(unreadable)?;
+    let json = String::from_utf8(output.stdout)
+        .ok()
+        .and_then(|text| Json::parse(&text))
+        .ok_or_else(unreadable)?;
+    let root = json
+        .get("workspace_root")
+        .and_then(Json::str)
+        .ok_or_else(unreadable)?;
     let mut found = vec![(Path::new(root).join("Cargo.toml"), Vec::new())];
     for package in json.get("packages").ok_or_else(unreadable)?.list() {
-        let path = PathBuf::from(package.get("manifest_path").and_then(Json::str).ok_or_else(unreadable)?);
+        let path = PathBuf::from(
+            package
+                .get("manifest_path")
+                .and_then(Json::str)
+                .ok_or_else(unreadable)?,
+        );
         let dependencies = package.get("dependencies").ok_or_else(unreadable)?.list();
         let mut read: Vec<String> = dependencies
             .iter()
             .filter_map(|dependency| {
                 let name = dependency.get("name").and_then(Json::str)?;
-                is_hermets(name, dependency.get("source").and_then(Json::str)).then(|| name.to_string())
+                is_hermets(name, dependency.get("source").and_then(Json::str))
+                    .then(|| name.to_string())
             })
             .collect();
         read.sort();
@@ -313,10 +466,15 @@ fn manifests(site: &Path) -> Result<Vec<(PathBuf, Vec<String>)>, String> {
         found.push((path, read));
     }
     // Cargo prints the paths its own way; they are compared as the system resolves them
-    let mut found: Vec<(PathBuf, Vec<String>)> = found.into_iter().map(|(path, read)| (crate::canonical(&path).unwrap_or(path), read)).collect();
+    let mut found: Vec<(PathBuf, Vec<String>)> = found
+        .into_iter()
+        .map(|(path, read)| (crate::canonical(&path).unwrap_or(path), read))
+        .collect();
     let own = site.join("Cargo.toml");
     // A workspace's root that is also a package comes twice: the one with what Cargo reads in it is kept
-    found.sort_by(|a, b| (a.0 != own, &a.0, a.1.is_empty()).cmp(&(b.0 != own, &b.0, b.1.is_empty())));
+    found.sort_by(|a, b| {
+        (a.0 != own, &a.0, a.1.is_empty()).cmp(&(b.0 != own, &b.0, b.1.is_empty()))
+    });
     found.dedup_by(|later, first| later.0 == first.0);
     Ok(found)
 }
@@ -324,8 +482,12 @@ fn manifests(site: &Path) -> Result<Vec<(PathBuf, Vec<String>)>, String> {
 /// Whether a dependency as Cargo reports it (its package name, and its source: `git+https://…?tag=v0.1.0`, or none for a
 /// path) is one of Hermet's: a name `hermet new` writes, or a repository it writes.
 fn is_hermets(name: &str, source: Option<&str>) -> bool {
-    let repository = source.and_then(|s| s.strip_prefix("git+")).map(|s| s.split(['?', '#']).next().unwrap_or(s));
-    sources().iter().any(|(names, target)| names.contains(&name) || repository.is_some_and(|r| same_repository(target.git(), r)))
+    let repository = source
+        .and_then(|s| s.strip_prefix("git+"))
+        .map(|s| s.split(['?', '#']).next().unwrap_or(s));
+    sources().iter().any(|(names, target)| {
+        names.contains(&name) || repository.is_some_and(|r| same_repository(target.git(), r))
+    })
 }
 
 /// One manifest of the site.
@@ -400,7 +562,13 @@ fn entries(text: &str) -> Vec<Entry> {
             at = match header(trimmed).as_deref().and_then(dependency_table) {
                 Some(None) => In::Dependencies,
                 Some(Some(name)) => {
-                    found.push(Entry { name: name.to_string(), line: line_of(text, start), inherited: false, version_only: false, keys: Vec::new() });
+                    found.push(Entry {
+                        name: name.to_string(),
+                        line: line_of(text, start),
+                        inherited: false,
+                        version_only: false,
+                        keys: Vec::new(),
+                    });
                     In::One(found.len() - 1)
                 }
                 None => In::Other,
@@ -425,14 +593,26 @@ fn entries(text: &str) -> Vec<Entry> {
                     let index = match dotted.iter().find(|(known, _)| *known == name) {
                         Some((_, index)) => *index,
                         None => {
-                            found.push(Entry { name: name.clone(), line: number, inherited: false, version_only: false, keys: Vec::new() });
+                            found.push(Entry {
+                                name: name.clone(),
+                                line: number,
+                                inherited: false,
+                                version_only: false,
+                                keys: Vec::new(),
+                            });
                             dotted.push((name, found.len() - 1));
                             found.len() - 1
                         }
                     };
                     set(&mut found[index], text, &sub, value_at, end);
                 } else {
-                    let mut entry = Entry { name: unquoted(key), line: number, inherited: false, version_only: false, keys: Vec::new() };
+                    let mut entry = Entry {
+                        name: unquoted(key),
+                        line: number,
+                        inherited: false,
+                        version_only: false,
+                        keys: Vec::new(),
+                    };
                     if text[value_at..].starts_with('{') {
                         let (keys, inherited, after) = inline_table(text, value_at + 1);
                         entry.keys = keys;
@@ -462,17 +642,28 @@ fn set(entry: &mut Entry, text: &str, key: &str, value_at: usize, value_end: usi
         if key == "package" {
             entry.name = value.clone();
         }
-        entry.keys.push(Key { name: key.to_string(), value, line: line_of(text, span.0), span });
+        entry.keys.push(Key {
+            name: key.to_string(),
+            value,
+            line: line_of(text, span.0),
+            span,
+        });
     }
 }
 
 /// The line (0-based) of a byte of the text.
 fn line_of(text: &str, at: usize) -> usize {
-    text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count()
+    text.as_bytes()[..at]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
 }
 
 fn is_dependencies(segment: &str) -> bool {
-    matches!(segment, "dependencies" | "dev-dependencies" | "build-dependencies")
+    matches!(
+        segment,
+        "dependencies" | "dev-dependencies" | "build-dependencies"
+    )
 }
 
 /// Whether a table header is one where Cargo reads dependencies, by its whole path: `Some(None)` for a table of
@@ -569,7 +760,9 @@ fn dotted_key(key: &str) -> Option<(String, String)> {
 }
 
 fn unquoted(key: &str) -> String {
-    key.trim().trim_matches(|c| c == '"' || c == '\'').to_string()
+    key.trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string()
 }
 
 /// A string on one line that starts at `at` (`"…"` or `'…'`): its content as written, and the content's bytes in `text`.
@@ -680,7 +873,12 @@ fn inline_table(text: &str, at: usize) -> (Vec<Key>, bool, usize) {
         if key == "workspace" {
             inherited = text[value_at..end].trim() == "true";
         } else if let Some((value, span)) = string(text, value_at) {
-            keys.push(Key { name: key, value, line: line_of(text, span.0), span });
+            keys.push(Key {
+                name: key,
+                value,
+                line: line_of(text, span.0),
+                span,
+            });
         }
         at = end.max(value_at + 1);
     }
@@ -711,16 +909,30 @@ struct Decided {
 /// What to change in the site's manifests, or why nothing can be. Reads only; writes nothing.
 fn decide(files: &[File]) -> Decided {
     let targets = sources();
-    let mut decided = Decided { changes: Vec::new(), refused: Vec::new(), seen: 0, files_seen: 0, from: None };
+    let mut decided = Decided {
+        changes: Vec::new(),
+        refused: Vec::new(),
+        seen: 0,
+        files_seen: 0,
+        from: None,
+    };
     let mut oldest: Option<(u64, u64, u64)> = None;
     for (index, file) in files.iter().enumerate() {
         let mut seen_here = false;
         for entry in &file.found {
             // A dependency is Hermet's when it has one of the names `hermet new` writes, or comes from one of the
             // repositories it writes (another crate of Hermet a site names itself)
-            let by_name = targets.iter().find(|(names, _)| names.contains(&entry.name.as_str()));
-            let by_git = entry.get("git").and_then(|git| targets.iter().find(|(_, source)| same_repository(source.git(), &git.value)));
-            let Some((_, target)) = by_name.or(by_git) else { continue };
+            let by_name = targets
+                .iter()
+                .find(|(names, _)| names.contains(&entry.name.as_str()));
+            let by_git = entry.get("git").and_then(|git| {
+                targets
+                    .iter()
+                    .find(|(_, source)| same_repository(source.git(), &git.value))
+            });
+            let Some((_, target)) = by_name.or(by_git) else {
+                continue;
+            };
             if entry.inherited {
                 continue;
             }
@@ -729,7 +941,10 @@ fn decide(files: &[File]) -> Decided {
             let place = format!("{}:{}", file.shown, entry.line + 1);
             let expected = format!("expected {} = {}", entry.name, target.written());
             let (key, value) = target.pin();
-            let other_pins: Vec<&str> = ["tag", "rev", "branch", "version"].into_iter().filter(|k| *k != key && entry.get(k).is_some()).collect();
+            let other_pins: Vec<&str> = ["tag", "rev", "branch", "version"]
+                .into_iter()
+                .filter(|k| *k != key && entry.get(k).is_some())
+                .collect();
             let what = if entry.get("path").is_some() {
                 Some("a path".to_string())
             } else if entry.version_only {
@@ -737,14 +952,20 @@ fn decide(files: &[File]) -> Decided {
             } else {
                 match entry.get("git") {
                     None => Some("not from a git repository".to_string()),
-                    Some(git) if !same_repository(target.git(), &git.value) => Some(format!("from another repository ({})", git.value)),
-                    Some(_) if !other_pins.is_empty() => Some(format!("pinned by {}", other_pins.join(" and "))),
+                    Some(git) if !same_repository(target.git(), &git.value) => {
+                        Some(format!("from another repository ({})", git.value))
+                    }
+                    Some(_) if !other_pins.is_empty() => {
+                        Some(format!("pinned by {}", other_pins.join(" and ")))
+                    }
                     Some(_) if entry.get(key).is_none() => Some(format!("without a {key}")),
                     Some(_) => None,
                 }
             };
             if let Some(what) = what {
-                decided.refused.push(format!("{place}: {} is {what}; {expected}", entry.name));
+                decided
+                    .refused
+                    .push(format!("{place}: {} is {what}; {expected}", entry.name));
                 continue;
             }
             let pin = entry.get(key).expect("checked above");
@@ -768,7 +989,14 @@ fn decide(files: &[File]) -> Decided {
                 }
             }
             if pin.value != value {
-                decided.changes.push(Change { file: index, line: pin.line, span: pin.span, name: entry.name.clone(), old: pin.value.clone(), new: value.to_string() });
+                decided.changes.push(Change {
+                    file: index,
+                    line: pin.line,
+                    span: pin.span,
+                    name: entry.name.clone(),
+                    old: pin.value.clone(),
+                    new: value.to_string(),
+                });
             }
         }
         decided.files_seen += usize::from(seen_here);
@@ -785,7 +1013,10 @@ fn decide(files: &[File]) -> Decided {
 
 /// `vX.Y.Z` as numbers.
 pub(crate) fn version(tag: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = tag.strip_prefix('v')?.split('.').map(|p| p.parse::<u64>().ok());
+    let mut parts = tag
+        .strip_prefix('v')?
+        .split('.')
+        .map(|p| p.parse::<u64>().ok());
     match (parts.next()?, parts.next()?, parts.next()?, parts.next()) {
         (Some(a), Some(b), Some(c), None) => Some((a, b, c)),
         _ => None,
@@ -794,7 +1025,12 @@ pub(crate) fn version(tag: &str) -> Option<(u64, u64, u64)> {
 
 /// Two addresses of one repository: with or without a trailing `/` or `.git`, in any letter case.
 fn same_repository(a: &str, b: &str) -> bool {
-    let plain = |url: &str| url.trim_end_matches('/').trim_end_matches(".git").trim_end_matches('/').to_ascii_lowercase();
+    let plain = |url: &str| {
+        url.trim_end_matches('/')
+            .trim_end_matches(".git")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
     plain(a) == plain(b)
 }
 
@@ -822,11 +1058,19 @@ struct Write<'a> {
 fn write_all(writes: &[Write]) -> Result<(), String> {
     for (index, write) in writes.iter().enumerate() {
         if let Err(e) = replace_file(write.path, &write.new) {
-            let mut message = format!("cannot write {}: {e}", display_text(&write.path.to_string_lossy()));
+            let mut message = format!(
+                "cannot write {}: {e}",
+                display_text(&write.path.to_string_lossy())
+            );
             for before in &writes[..index] {
                 match replace_file(before.path, before.old) {
-                    Ok(()) => message.push_str(&format!("\n{} was put back as it was", before.shown)),
-                    Err(e) => message.push_str(&format!("\n{} could NOT be put back ({e}): it is at the new version", before.shown)),
+                    Ok(()) => {
+                        message.push_str(&format!("\n{} was put back as it was", before.shown))
+                    }
+                    Err(e) => message.push_str(&format!(
+                        "\n{} could NOT be put back ({e}): it is at the new version",
+                        before.shown
+                    )),
                 }
             }
             return Err(message);
@@ -855,10 +1099,16 @@ fn create_replacement(path: &Path) -> std::io::Result<fs::File> {
 /// takes its name.
 fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut tries = 0;
     let (beside, mut file) = loop {
-        let beside = path.with_file_name(format!(".{name}.hermet-update-{}-{tries}", std::process::id()));
+        let beside = path.with_file_name(format!(
+            ".{name}.hermet-update-{}-{tries}",
+            std::process::id()
+        ));
         match create_replacement(&beside) {
             Ok(file) => break (beside, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
@@ -883,14 +1133,21 @@ mod tests {
     use super::*;
 
     fn file(shown: &str, text: &str) -> File {
-        File { path: PathBuf::from(shown), shown: shown.to_string(), text: text.to_string(), found: entries(text), cargo_reads: Vec::new() }
+        File {
+            path: PathBuf::from(shown),
+            shown: shown.to_string(),
+            text: text.to_string(),
+            found: entries(text),
+            cargo_reads: Vec::new(),
+        }
     }
 
     /// The manifest `hermet new` writes, at another tag and another commit of workers-rs.
     fn older(text: &str) -> String {
         let (tag, rev) = (crate::new::HERMET_TAG, crate::new::WORKER_REV);
         assert!(text.contains(tag) && text.contains(rev), "{text}");
-        text.replace(tag, "v0.0.1").replace(rev, "0000000000000000000000000000000000000000")
+        text.replace(tag, "v0.0.1")
+            .replace(rev, "0000000000000000000000000000000000000000")
     }
 
     fn apply(text: &str) -> Result<String, Vec<String>> {
@@ -912,8 +1169,14 @@ mod tests {
         // The three crates of Hermet and worker, each on its own line, and the version the site came from
         let names: Vec<&str> = decided.changes.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["hermet", "worker", "hermet-build", "hermet-config"]);
-        assert_eq!((decided.seen, decided.files_seen, decided.from.as_deref()), (4, 1, Some("0.0.1")));
-        assert_eq!(rewritten(&old, &decided.changes.iter().collect::<Vec<_>>()), new);
+        assert_eq!(
+            (decided.seen, decided.files_seen, decided.from.as_deref()),
+            (4, 1, Some("0.0.1"))
+        );
+        assert_eq!(
+            rewritten(&old, &decided.changes.iter().collect::<Vec<_>>()),
+            new
+        );
         // And the site as this hermet new writes it has nothing to change
         let files = [file("Cargo.toml", &new)];
         let decided = decide(&files);
@@ -930,8 +1193,14 @@ mod tests {
         let files = [file("Cargo.toml", &old)];
         let decided = decide(&files);
         assert!(decided.refused.is_empty(), "{:?}", decided.refused);
-        assert_eq!((decided.changes.len(), decided.seen, decided.from.as_deref()), (4, 4, Some("0.0.1")));
-        assert_eq!(rewritten(&old, &decided.changes.iter().collect::<Vec<_>>()), new);
+        assert_eq!(
+            (decided.changes.len(), decided.seen, decided.from.as_deref()),
+            (4, 4, Some("0.0.1"))
+        );
+        assert_eq!(
+            rewritten(&old, &decided.changes.iter().collect::<Vec<_>>()),
+            new
+        );
         let decided = decide(&[file("Cargo.toml", &new)]);
         assert!(decided.changes.is_empty() && decided.refused.is_empty() && decided.seen == 4);
     }
@@ -943,14 +1212,26 @@ mod tests {
             "[package]\nname = \"site\"\nversion = \"0.0.1\"   # the site's own version, not Hermet's\r\n\n[dependencies]\n  hermet   = {{ features = [\"a,b\", \"}}\"], tag = \"v0.0.1\" ,git=\"{git}\" }} # keep me\n\n[build-dependencies.hermet-build]\n# a comment\ngit = '{git}.git'\ntag = 'v0.0.2'\n\n[features]\nhermet = []\n"
         );
         let new = apply(&old).unwrap();
-        assert_eq!(new, old.replace("tag = \"v0.0.1\" ,", &format!("tag = \"{tag}\" ,")).replace("tag = 'v0.0.2'", &format!("tag = '{tag}'")));
+        assert_eq!(
+            new,
+            old.replace("tag = \"v0.0.1\" ,", &format!("tag = \"{tag}\" ,"))
+                .replace("tag = 'v0.0.2'", &format!("tag = '{tag}'"))
+        );
         // The package's own version and the feature named hermet were not read as dependencies
-        assert!(new.contains("version = \"0.0.1\"   # the site's own version") && new.contains("hermet = []"));
+        assert!(
+            new.contains("version = \"0.0.1\"   # the site's own version")
+                && new.contains("hermet = []")
+        );
     }
 
     #[test]
     fn every_way_a_dependency_is_written() {
-        let (git, tag, worker_git, rev) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG, crate::new::WORKER_GIT, crate::new::WORKER_REV);
+        let (git, tag, worker_git, rev) = (
+            crate::new::HERMET_GIT,
+            crate::new::HERMET_TAG,
+            crate::new::WORKER_GIT,
+            crate::new::WORKER_REV,
+        );
         let old = format!(
             "[workspace.dependencies]\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n\n[dependencies]\nhermet.workspace = true\nhermet-config = {{ workspace = true }}\nrenamed = {{ package = \"hermet-build\", git = \"{git}/\", tag = \"v0.0.1\" }}\nhermet-syntax = {{ git = \"{git}\", tag = \"v0.0.1\" }}\nserde = \"1\"\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies.worker]\ngit = \"{worker_git}\"\nrev = \"0000000000000000000000000000000000000000\"\n"
         );
@@ -958,34 +1239,91 @@ mod tests {
         let decided = decide(&files);
         assert!(decided.refused.is_empty(), "{:?}", decided.refused);
         // The two that only say `workspace = true` are not counted; another crate from Hermet's repository is moved too
-        let moved: Vec<(&str, &str)> = decided.changes.iter().map(|c| (c.name.as_str(), c.new.as_str())).collect();
-        assert_eq!(moved, [("hermet", tag), ("hermet-build", tag), ("hermet-syntax", tag), ("worker", rev)]);
+        let moved: Vec<(&str, &str)> = decided
+            .changes
+            .iter()
+            .map(|c| (c.name.as_str(), c.new.as_str()))
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                ("hermet", tag),
+                ("hermet-build", tag),
+                ("hermet-syntax", tag),
+                ("worker", rev)
+            ]
+        );
         assert_eq!(decided.seen, 4);
     }
 
     #[test]
     fn a_line_the_owner_changed_stops_everything() {
-        let (git, tag, worker_git) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG, crate::new::WORKER_GIT);
+        let (git, tag, worker_git) = (
+            crate::new::HERMET_GIT,
+            crate::new::HERMET_TAG,
+            crate::new::WORKER_GIT,
+        );
         let cases: [(String, &str); 9] = [
-            ("hermet = { path = \"../hermet/crates/hermet\" }".to_string(), "hermet is a path"),
-            (format!("hermet = {{ git = \"{git}\", branch = \"main\" }}"), "hermet is pinned by branch"),
-            (format!("hermet = {{ git = \"{git}\", rev = \"c97a057\" }}"), "hermet is pinned by rev"),
-            (format!("hermet = {{ git = \"{git}\", tag = \"v0.0.1\", rev = \"c97a057\" }}"), "hermet is pinned by rev"),
-            (format!("hermet = {{ git = \"{git}\" }}"), "hermet is without a tag"),
-            ("hermet = { git = \"https://example.com/fork/hermet\", tag = \"v0.0.1\" }".to_string(), "hermet is from another repository (https://example.com/fork/hermet)"),
-            ("hermet-build = \"0.0.1\"".to_string(), "hermet-build is a version from a registry"),
-            (format!("hermet = {{ git = \"{git}\", tag = \"nightly\" }}"), "hermet is at the tag nightly, which is not a version of Hermet"),
-            (format!("worker = {{ git = \"{worker_git}\", tag = \"v0.9.0\" }}"), "worker is pinned by tag"),
+            (
+                "hermet = { path = \"../hermet/crates/hermet\" }".to_string(),
+                "hermet is a path",
+            ),
+            (
+                format!("hermet = {{ git = \"{git}\", branch = \"main\" }}"),
+                "hermet is pinned by branch",
+            ),
+            (
+                format!("hermet = {{ git = \"{git}\", rev = \"c97a057\" }}"),
+                "hermet is pinned by rev",
+            ),
+            (
+                format!("hermet = {{ git = \"{git}\", tag = \"v0.0.1\", rev = \"c97a057\" }}"),
+                "hermet is pinned by rev",
+            ),
+            (
+                format!("hermet = {{ git = \"{git}\" }}"),
+                "hermet is without a tag",
+            ),
+            (
+                "hermet = { git = \"https://example.com/fork/hermet\", tag = \"v0.0.1\" }"
+                    .to_string(),
+                "hermet is from another repository (https://example.com/fork/hermet)",
+            ),
+            (
+                "hermet-build = \"0.0.1\"".to_string(),
+                "hermet-build is a version from a registry",
+            ),
+            (
+                format!("hermet = {{ git = \"{git}\", tag = \"nightly\" }}"),
+                "hermet is at the tag nightly, which is not a version of Hermet",
+            ),
+            (
+                format!("worker = {{ git = \"{worker_git}\", tag = \"v0.9.0\" }}"),
+                "worker is pinned by tag",
+            ),
         ];
         for (line, said) in cases {
             // A good line beside it is not changed either: the caller writes nothing when anything is refused
-            let text = format!("[dependencies]\nhermet-config = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n{line}\n");
+            let text = format!(
+                "[dependencies]\nhermet-config = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n{line}\n"
+            );
             let refused = apply(&text).unwrap_err();
-            assert!(refused.len() == 1 && refused[0].starts_with("Cargo.toml:3: ") && refused[0].contains(said) && refused[0].contains("expected "), "{line}: {refused:?}");
+            assert!(
+                refused.len() == 1
+                    && refused[0].starts_with("Cargo.toml:3: ")
+                    && refused[0].contains(said)
+                    && refused[0].contains("expected "),
+                "{line}: {refused:?}"
+            );
         }
         // The expected form is the one hermet new writes
         let refused = apply("[dependencies]\nhermet = { path = \"x\" }\n").unwrap_err();
-        assert!(refused[0].ends_with(&format!("expected hermet = {{ git = \"{git}\", tag = \"{tag}\" }}")), "{refused:?}");
+        assert!(
+            refused[0].ends_with(&format!(
+                "expected hermet = {{ git = \"{git}\", tag = \"{tag}\" }}"
+            )),
+            "{refused:?}"
+        );
     }
 
     /// A dependency written with dotted keys is one dependency: it is moved with the others, or it stops them.
@@ -998,23 +1336,54 @@ mod tests {
         let files = [file("Cargo.toml", &old)];
         let decided = decide(&files);
         assert!(decided.refused.is_empty(), "{:?}", decided.refused);
-        assert_eq!(decided.changes.iter().map(|c| (c.name.as_str(), c.line)).collect::<Vec<_>>(), [("hermet", 3), ("hermet-config", 4), ("hermet-build", 8)]);
+        assert_eq!(
+            decided
+                .changes
+                .iter()
+                .map(|c| (c.name.as_str(), c.line))
+                .collect::<Vec<_>>(),
+            [("hermet", 3), ("hermet-config", 4), ("hermet-build", 8)]
+        );
         // The one under [build-dependencies] that only says workspace = true is another entry, and is not counted
         assert_eq!(decided.seen, 3);
         assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
 
         // The same manifest with the dotted one on a branch: the inline one beside it is not moved either
         let refused = apply(&format!("[dependencies]\nhermet.git = \"{git}\"\nhermet.branch = \"main\"\nhermet-build = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n")).unwrap_err();
-        assert!(refused.len() == 1 && refused[0].starts_with("Cargo.toml:2: hermet is pinned by branch"), "{refused:?}");
+        assert!(
+            refused.len() == 1
+                && refused[0].starts_with("Cargo.toml:2: hermet is pinned by branch"),
+            "{refused:?}"
+        );
         // Half of one (the tag alone, or the repository alone) is not what hermet new writes
         let refused = apply("[dependencies]\nhermet.tag = \"v0.0.1\"\n").unwrap_err();
-        assert!(refused[0].contains("hermet is not from a git repository"), "{refused:?}");
+        assert!(
+            refused[0].contains("hermet is not from a git repository"),
+            "{refused:?}"
+        );
         let refused = apply(&format!("[dependencies]\nhermet.git = \"{git}\"\n")).unwrap_err();
-        assert!(refused[0].contains("hermet is without a tag"), "{refused:?}");
+        assert!(
+            refused[0].contains("hermet is without a tag"),
+            "{refused:?}"
+        );
 
-        assert_eq!(dotted_key("hermet.git"), Some(("hermet".to_string(), "git".to_string())));
-        assert_eq!(dotted_key("'a.b' . \"tag\""), Some(("a.b".to_string(), "tag".to_string())));
-        assert_eq!((dotted_key("hermet"), dotted_key("\"a.b\""), dotted_key("a.b.c"), dotted_key("a.")), (None, None, None, None));
+        assert_eq!(
+            dotted_key("hermet.git"),
+            Some(("hermet".to_string(), "git".to_string()))
+        );
+        assert_eq!(
+            dotted_key("'a.b' . \"tag\""),
+            Some(("a.b".to_string(), "tag".to_string()))
+        );
+        assert_eq!(
+            (
+                dotted_key("hermet"),
+                dotted_key("\"a.b\""),
+                dotted_key("a.b.c"),
+                dotted_key("a.")
+            ),
+            (None, None, None, None)
+        );
     }
 
     /// Only the tables Cargo reads dependencies from are read: a table of the site's own that ends the same way is not.
@@ -1027,17 +1396,48 @@ mod tests {
         let files = [file("Cargo.toml", &old)];
         let decided = decide(&files);
         assert!(decided.refused.is_empty(), "{:?}", decided.refused);
-        assert_eq!((decided.seen, decided.changes.iter().map(|c| c.line).collect::<Vec<_>>()), (1, vec![1]));
+        assert_eq!(
+            (
+                decided.seen,
+                decided.changes.iter().map(|c| c.line).collect::<Vec<_>>()
+            ),
+            (1, vec![1])
+        );
         assert_eq!(apply(&old).unwrap(), old.replacen("v0.0.1", tag, 1));
 
-        let table = |line: &str| header(line).as_deref().and_then(dependency_table).map(|name| name.map(str::to_string));
-        for header in ["[dependencies]", "[dev-dependencies]", "[build-dependencies]", "[workspace.dependencies]", "[target.'cfg(unix)'.dependencies]", "[target.x86_64-unknown-linux-gnu.build-dependencies]"] {
+        let table = |line: &str| {
+            header(line)
+                .as_deref()
+                .and_then(dependency_table)
+                .map(|name| name.map(str::to_string))
+        };
+        for header in [
+            "[dependencies]",
+            "[dev-dependencies]",
+            "[build-dependencies]",
+            "[workspace.dependencies]",
+            "[target.'cfg(unix)'.dependencies]",
+            "[target.x86_64-unknown-linux-gnu.build-dependencies]",
+        ] {
             assert_eq!(table(header), Some(None), "{header}");
         }
-        for header in ["[dependencies.hermet]", "[workspace.dependencies.hermet]", "[target.'cfg(unix)'.dev-dependencies.hermet]"] {
+        for header in [
+            "[dependencies.hermet]",
+            "[workspace.dependencies.hermet]",
+            "[target.'cfg(unix)'.dev-dependencies.hermet]",
+        ] {
             assert_eq!(table(header), Some(Some("hermet".to_string())), "{header}");
         }
-        for header in ["[package.metadata.dependencies]", "[package.metadata.dependencies.hermet]", "[workspace.dev-dependencies]", "[workspace.metadata.dependencies]", "[target.dependencies]", "[dependencies.hermet.features]", "[patch.crates-io]", "[features]"] {
+        for header in [
+            "[package.metadata.dependencies]",
+            "[package.metadata.dependencies.hermet]",
+            "[workspace.dev-dependencies]",
+            "[workspace.metadata.dependencies]",
+            "[target.dependencies]",
+            "[dependencies.hermet.features]",
+            "[patch.crates-io]",
+            "[features]",
+        ] {
             assert_eq!(table(header), None, "{header}");
         }
     }
@@ -1046,7 +1446,8 @@ mod tests {
     #[test]
     fn replacement_is_private_before_the_first_write() {
         use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("hermet-update-private-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("hermet-update-private-{}", std::process::id()));
         let file = create_replacement(&path).unwrap();
         let mode = file.metadata().unwrap().permissions().mode() & 0o777;
         fs::remove_file(path).unwrap();
@@ -1055,16 +1456,29 @@ mod tests {
 
     #[test]
     fn a_failed_update_restores_the_previous_file() {
-        let dir = std::env::temp_dir().join(format!("hermet-update-rollback-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("hermet-update-rollback-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let manifest = dir.join("Cargo.toml");
         let missing = dir.join("AGENTS.md");
         fs::write(&manifest, "original").unwrap();
         let writes = [
-            Write { path: &manifest, shown: "Cargo.toml".into(), old: "original", new: "updated".into() },
-            Write { path: &missing, shown: "AGENTS.md".into(), old: "", new: "notes".into() },
+            Write {
+                path: &manifest,
+                shown: "Cargo.toml".into(),
+                old: "original",
+                new: "updated".into(),
+            },
+            Write {
+                path: &missing,
+                shown: "AGENTS.md".into(),
+                old: "",
+                new: "notes".into(),
+            },
         ];
-        assert!(write_all(&writes).unwrap_err().contains("Cargo.toml was put back"));
+        assert!(write_all(&writes)
+            .unwrap_err()
+            .contains("Cargo.toml was put back"));
         assert_eq!(fs::read_to_string(&manifest).unwrap(), "original");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
@@ -1074,13 +1488,17 @@ mod tests {
     /// and the manifest keeps its permissions.
     #[test]
     fn replacing_a_file_touches_no_other_file_and_keeps_its_permissions() {
-        let dir = std::env::temp_dir().join(format!("hermet-update-replace-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("hermet-update-replace-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let manifest = dir.join("Cargo.toml");
         fs::write(&manifest, "old\n").unwrap();
         // Files of the names a replacement could use, the first of this process's own among them
-        let mine = dir.join(format!(".Cargo.toml.hermet-update-{}-0", std::process::id()));
+        let mine = dir.join(format!(
+            ".Cargo.toml.hermet-update-{}-0",
+            std::process::id()
+        ));
         for kept in [dir.join("Cargo.toml.hermet-update"), mine.clone()] {
             fs::write(kept, "the owner's backup\n").unwrap();
         }
@@ -1094,12 +1512,34 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&manifest).unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                fs::metadata(&manifest).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
         }
-        let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
-        assert_eq!(names, [mine.file_name().unwrap().to_string_lossy().into_owned(), "Cargo.toml".to_string(), "Cargo.toml.hermet-update".to_string()]);
-        assert_eq!((fs::read_to_string(dir.join("Cargo.toml.hermet-update")).unwrap(), fs::read_to_string(&mine).unwrap()), ("the owner's backup\n".to_string(), "the owner's backup\n".to_string()));
+        assert_eq!(
+            names,
+            [
+                mine.file_name().unwrap().to_string_lossy().into_owned(),
+                "Cargo.toml".to_string(),
+                "Cargo.toml.hermet-update".to_string()
+            ]
+        );
+        assert_eq!(
+            (
+                fs::read_to_string(dir.join("Cargo.toml.hermet-update")).unwrap(),
+                fs::read_to_string(&mine).unwrap()
+            ),
+            (
+                "the owner's backup\n".to_string(),
+                "the owner's backup\n".to_string()
+            )
+        );
 
         // A step that fails (the manifest is gone, so its permissions cannot be read) leaves nothing of its own behind
         fs::remove_file(&manifest).unwrap();
@@ -1118,22 +1558,60 @@ mod tests {
         assert_eq!(decide(&files).changes.len(), 1);
         files[0].cargo_reads = vec!["hermet".to_string(), "hermet-build".to_string()];
         let decided = decide(&files);
-        assert!(decided.refused.len() == 1 && decided.refused[0].starts_with("Cargo.toml: Cargo reads a dependency on hermet in this file"), "{:?}", decided.refused);
+        assert!(
+            decided.refused.len() == 1
+                && decided.refused[0]
+                    .starts_with("Cargo.toml: Cargo reads a dependency on hermet in this file"),
+            "{:?}",
+            decided.refused
+        );
         // One that only says workspace = true is found
-        let mut files = [file("Cargo.toml", "[dependencies]\nhermet.workspace = true\n")];
+        let mut files = [file(
+            "Cargo.toml",
+            "[dependencies]\nhermet.workspace = true\n",
+        )];
         files[0].cargo_reads = vec!["hermet".to_string()];
         assert!(decide(&files).refused.is_empty());
 
-        assert!(is_hermets("hermet", None) && is_hermets("worker", Some("registry+https://github.com/rust-lang/crates.io-index")));
-        assert!(is_hermets("hermet-syntax", Some("git+https://github.com/toshi-kuji/hermet?tag=v0.1.0")) && is_hermets("x", Some("git+https://github.com/Toshi-Kuji/hermet.git#abc")));
-        assert!(!is_hermets("serde", Some("registry+https://github.com/rust-lang/crates.io-index")) && !is_hermets("x", Some("git+https://github.com/toshi-kuji/hermet-other?tag=v1")) && !is_hermets("x", None));
+        assert!(
+            is_hermets("hermet", None)
+                && is_hermets(
+                    "worker",
+                    Some("registry+https://github.com/rust-lang/crates.io-index")
+                )
+        );
+        assert!(
+            is_hermets(
+                "hermet-syntax",
+                Some("git+https://github.com/toshi-kuji/hermet?tag=v0.1.0")
+            ) && is_hermets(
+                "x",
+                Some("git+https://github.com/Toshi-Kuji/hermet.git#abc")
+            )
+        );
+        assert!(
+            !is_hermets(
+                "serde",
+                Some("registry+https://github.com/rust-lang/crates.io-index")
+            ) && !is_hermets(
+                "x",
+                Some("git+https://github.com/toshi-kuji/hermet-other?tag=v1")
+            ) && !is_hermets("x", None)
+        );
     }
 
     #[test]
     fn a_site_newer_than_this_hermet_is_not_moved_back() {
         let git = crate::new::HERMET_GIT;
-        let refused = apply(&format!("[dependencies]\nhermet = {{ git = \"{git}\", tag = \"v999.0.0\" }}\n")).unwrap_err();
-        assert!(refused[0].contains("hermet is at v999.0.0, newer than this hermet") && refused[0].contains("cargo install hermet-cli --version 999.0.0 --locked"), "{refused:?}");
+        let refused = apply(&format!(
+            "[dependencies]\nhermet = {{ git = \"{git}\", tag = \"v999.0.0\" }}\n"
+        ))
+        .unwrap_err();
+        assert!(
+            refused[0].contains("hermet is at v999.0.0, newer than this hermet")
+                && refused[0].contains("cargo install hermet-cli --version 999.0.0 --locked"),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -1145,8 +1623,23 @@ mod tests {
             file("other/Cargo.toml", "[dependencies]\nserde = \"1\"\n"),
         ];
         let decided = decide(&files);
-        assert_eq!((decided.from.as_deref(), decided.changes.len(), decided.seen, decided.files_seen), (Some("0.0.2"), 2, 3, 2));
-        assert_eq!(decided.changes.iter().map(|c| (c.file, c.line)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+        assert_eq!(
+            (
+                decided.from.as_deref(),
+                decided.changes.len(),
+                decided.seen,
+                decided.files_seen
+            ),
+            (Some("0.0.2"), 2, 3, 2)
+        );
+        assert_eq!(
+            decided
+                .changes
+                .iter()
+                .map(|c| (c.file, c.line))
+                .collect::<Vec<_>>(),
+            [(0, 1), (1, 1)]
+        );
     }
 
     #[test]
@@ -1156,7 +1649,13 @@ mod tests {
         let old = format!("[dependencies]\nhermet = {{\n  git = \"{git}\", # where\n  tag = \"v0.0.1\",\n  features = [\n    \"a\",\n  ],\n}}\nserde = \"1\"\n");
         assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
         let found = entries(&old);
-        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.line)).collect::<Vec<_>>(), [("hermet", 1), ("serde", 8)]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|e| (e.name.as_str(), e.line))
+                .collect::<Vec<_>>(),
+            [("hermet", 1), ("serde", 8)]
+        );
         assert_eq!(found[0].get("tag").map(|k| k.line), Some(3));
 
         // What is inside an array or a multi-line string is not a dependency, and not a header
@@ -1164,7 +1663,10 @@ mod tests {
             "[dependencies]\nserde = {{ version = \"1\", features = [\n  \"hermet = 1\",\n  # hermet = 2\n] }}\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n\n[dependencies.other]\nversion = \"1\"\nfeatures = [\n  [\"dependencies\"],\n  \"hermet-build = 3\",\n]\n\n[package.metadata]\nnote = \"\"\"\n[dependencies]\nhermet = \"9\"\n\\\"\"\"\nhermet-config = \"8\"\n\"\"\"\nlist = [\n[dependencies]\n,\n]\n"
         );
         let found = entries(&old);
-        assert_eq!(found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["serde", "hermet", "other"]);
+        assert_eq!(
+            found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["serde", "hermet", "other"]
+        );
         assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
     }
 
@@ -1173,7 +1675,14 @@ mod tests {
         // An escape at the end of the text, before a character of several bytes, and strings that are not closed
         assert_eq!(string("\"a\\", 0), None);
         assert_eq!(string("\"\\あ\" x", 0), Some(("\\あ".to_string(), (1, 5))));
-        assert_eq!((string("\"a\nb\"", 0), string("\"\"\"a\"\"\"", 0), string("x", 0)), (None, None, None));
+        assert_eq!(
+            (
+                string("\"a\nb\"", 0),
+                string("\"\"\"a\"\"\"", 0),
+                string("x", 0)
+            ),
+            (None, None, None)
+        );
         for text in ["[dependencies]\nhermet = \"\\", "[dependencies]\nhermet = { git = \"\\あ", "[dependencies]\nhermet = {", "[dependencies]\nhermet = [\n\"\"\"\\", "[dependencies]\nhermet = { git = 'あ", "[dependencies.\"a\\", "[dependencies]\n\"hermet\\\" = 1\n= 2\nあ.い = 'う'\nhermet = { , = }\nhermet = { あ }"] {
             let _ = decide(&[file("Cargo.toml", text)]);
         }
@@ -1183,27 +1692,86 @@ mod tests {
     fn quoted_keys_and_quoted_parts_of_a_header() {
         let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
         // An escaped quote inside a part of a header does not end the part
-        assert_eq!(header("[target.\"cfg(feature = \\\"x\\\")\".dependencies]"), Some(["target", "cfg(feature = \\\"x\\\")", "dependencies"].map(String::from).to_vec()));
+        assert_eq!(
+            header("[target.\"cfg(feature = \\\"x\\\")\".dependencies]"),
+            Some(
+                ["target", "cfg(feature = \\\"x\\\")", "dependencies"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
         let old = format!("[target.\"cfg(feature = \\\"x\\\")\".dependencies]\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n");
         assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
         // `"workspace"` and `"package"` are the keys workspace and package, in a dependency's table and as dotted keys
         let old = format!("[dependencies.hermet]\n\"workspace\" = true\n\n[dependencies.renamed]\n\"package\" = \"hermet-build\"\n\"git\" = \"{git}\"\n'tag' = \"v0.0.1\"\n\n[dev-dependencies]\nhermet-config.\"workspace\" = true\nother.\"package\" = \"hermet-syntax\"\nother.git = \"{git}\"\nother.tag = \"v0.0.1\"\n");
         let found = entries(&old);
-        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.inherited)).collect::<Vec<_>>(), [("hermet", true), ("hermet-build", false), ("hermet-config", true), ("hermet-syntax", false)]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|e| (e.name.as_str(), e.inherited))
+                .collect::<Vec<_>>(),
+            [
+                ("hermet", true),
+                ("hermet-build", false),
+                ("hermet-config", true),
+                ("hermet-syntax", false)
+            ]
+        );
         assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
     }
 
     #[test]
     fn the_parts_of_a_header_and_of_a_line() {
-        assert_eq!(header("[dependencies]"), Some(vec!["dependencies".to_string()]));
-        assert_eq!(header("[ target.'cfg(unix)'.\"build-dependencies\" . hermet ] # x"), Some(["target", "cfg(unix)", "build-dependencies", "hermet"].map(String::from).to_vec()));
+        assert_eq!(
+            header("[dependencies]"),
+            Some(vec!["dependencies".to_string()])
+        );
+        assert_eq!(
+            header("[ target.'cfg(unix)'.\"build-dependencies\" . hermet ] # x"),
+            Some(
+                ["target", "cfg(unix)", "build-dependencies", "hermet"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
         assert_eq!(header("[[bin]]"), None);
-        assert_eq!((key_of("# a comment"), key_of(""), key_of("a"), key_of("a =")), (None, None, None, None));
-        assert_eq!((key_of("a = 1"), key_of("\"a = b\".c='d'")), (Some(("a", 4)), Some(("\"a = b\".c", 10))));
-        assert_eq!(string("x = \"a\\\"b\" rest", 4), Some(("a\\\"b".to_string(), (5, 9))));
+        assert_eq!(
+            (
+                key_of("# a comment"),
+                key_of(""),
+                key_of("a"),
+                key_of("a =")
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            (key_of("a = 1"), key_of("\"a = b\".c='d'")),
+            (Some(("a", 4)), Some(("\"a = b\".c", 10)))
+        );
+        assert_eq!(
+            string("x = \"a\\\"b\" rest", 4),
+            Some(("a\\\"b".to_string(), (5, 9)))
+        );
         assert_eq!(version("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!((version("1.2.3"), version("v1.2"), version("v1.2.3.4"), version("v1.2.x")), (None, None, None, None));
-        assert!(same_repository("https://github.com/A/b", "https://github.com/a/B.git/") && !same_repository("https://github.com/a/b", "https://github.com/a/bc"));
-        assert_eq!((short("v0.1.0"), short("123b3a7023db1cea8768c93561eb459d6f273bf0")), ("v0.1.0", "123b3a7"));
+        assert_eq!(
+            (
+                version("1.2.3"),
+                version("v1.2"),
+                version("v1.2.3.4"),
+                version("v1.2.x")
+            ),
+            (None, None, None, None)
+        );
+        assert!(
+            same_repository("https://github.com/A/b", "https://github.com/a/B.git/")
+                && !same_repository("https://github.com/a/b", "https://github.com/a/bc")
+        );
+        assert_eq!(
+            (
+                short("v0.1.0"),
+                short("123b3a7023db1cea8768c93561eb459d6f273bf0")
+            ),
+            ("v0.1.0", "123b3a7")
+        );
     }
 }

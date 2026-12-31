@@ -33,16 +33,32 @@ impl Words {
     pub fn read(file: &'static str) -> Result<Self, String> {
         let mut entries = Vec::new();
         for entry in file.trim().split("\n\n") {
-            entries.push(entry.split_once('\n').filter(|(_, japanese)| !japanese.is_empty() && !japanese.contains('\n')).ok_or_else(|| format!("not a text in English and its Japanese, on one line each:\n{entry}"))?);
+            entries.push(
+                entry
+                    .split_once('\n')
+                    .filter(|(_, japanese)| !japanese.is_empty() && !japanese.contains('\n'))
+                    .ok_or_else(|| {
+                        format!(
+                            "not a text in English and its Japanese, on one line each:\n{entry}"
+                        )
+                    })?,
+            );
         }
         if entries.len() < 3 {
             return Err("the chapter's name, title and summary come first".to_string());
         }
         let pairs = entries.split_off(3);
-        if let Some((_, (english, _))) = pairs.iter().enumerate().find(|(at, (english, _))| pairs[..*at].iter().any(|(other, _)| other == english)) {
+        if let Some((_, (english, _))) = pairs
+            .iter()
+            .enumerate()
+            .find(|(at, (english, _))| pairs[..*at].iter().any(|(other, _)| other == english))
+        {
             return Err(format!("twice: {english}"));
         }
-        Ok(Self { names: [entries[0], entries[1], entries[2]], pairs })
+        Ok(Self {
+            names: [entries[0], entries[1], entries[2]],
+            pairs,
+        })
     }
 
     /// The Japanese of the chapter's name in the contents, its title and its summary, which `english` has in this order.
@@ -55,14 +71,29 @@ impl Words {
 
     /// The chapter in Japanese. `html` is the chapter in English.
     pub fn fill(&self, html: &str) -> Result<Markup, String> {
-        let mut fill = Fill { words: self, used: BTreeSet::new(), missing: Vec::new() };
+        let mut fill = Fill {
+            words: self,
+            used: BTreeSet::new(),
+            missing: Vec::new(),
+        };
         let page = fill.blocks(&parse(html)?)?;
         if !fill.missing.is_empty() {
-            return Err(format!("no Japanese for these texts of the chapter:\n{}", fill.missing.join("\n")));
+            return Err(format!(
+                "no Japanese for these texts of the chapter:\n{}",
+                fill.missing.join("\n")
+            ));
         }
-        let unused: Vec<&str> = self.pairs.iter().map(|(english, _)| *english).filter(|english| !fill.used.contains(*english)).collect();
+        let unused: Vec<&str> = self
+            .pairs
+            .iter()
+            .map(|(english, _)| *english)
+            .filter(|english| !fill.used.contains(*english))
+            .collect();
         if !unused.is_empty() {
-            return Err(format!("the chapter no longer has these texts:\n{}", unused.join("\n")));
+            return Err(format!(
+                "the chapter no longer has these texts:\n{}",
+                unused.join("\n")
+            ));
         }
         Ok(page)
     }
@@ -102,10 +133,22 @@ impl Fill<'_> {
         if english.is_empty() {
             return Ok(Markup::empty());
         }
-        let text = if words { self.japanese(english) } else { english };
+        let text = if words {
+            self.japanese(english)
+        } else {
+            english
+        };
         // The title of a note comes first in it
-        if let Some((title, rest)) = text.strip_prefix("__").and_then(|text| text.split_once("__")) {
-            return Ok(Markup::each([Markup::of(&Bold { text: text::inline(Lang::Ja, title) }), text::inline(Lang::Ja, rest)]));
+        if let Some((title, rest)) = text
+            .strip_prefix("__")
+            .and_then(|text| text.split_once("__"))
+        {
+            return Ok(Markup::each([
+                Markup::of(&Bold {
+                    text: text::inline(Lang::Ja, title),
+                }),
+                text::inline(Lang::Ja, rest),
+            ]));
         }
         Ok(text::inline(Lang::Ja, &text))
     }
@@ -113,7 +156,11 @@ impl Fill<'_> {
     /// A text in an attribute, which has no marks.
     fn label(&mut self, attrs: &[(String, String)], name: &str) -> Result<String, String> {
         let english = attr(attrs, name).ok_or_else(|| format!("no {name}"))?;
-        Ok(if english.contains(char::is_alphabetic) { self.japanese(english.to_string()) } else { english.to_string() })
+        Ok(if english.contains(char::is_alphabetic) {
+            self.japanese(english.to_string())
+        } else {
+            english.to_string()
+        })
     }
 
     /// Elements with text between them (the chapter, a list, a table, an item, a note).
@@ -122,7 +169,11 @@ impl Fill<'_> {
         let mut run: Vec<&Node> = Vec::new();
         for node in nodes {
             match node {
-                Node::Element { tag, attrs, children } if !matches!(tag.as_str(), "code" | "a" | "strong" | "b") => {
+                Node::Element {
+                    tag,
+                    attrs,
+                    children,
+                } if !matches!(tag.as_str(), "code" | "a" | "strong" | "b") => {
                     out.push(self.run(&std::mem::take(&mut run))?);
                     out.push(self.block(tag, attrs, children)?);
                 }
@@ -133,7 +184,12 @@ impl Fill<'_> {
         Ok(Markup::each(out))
     }
 
-    fn block(&mut self, tag: &str, attrs: &[(String, String)], children: &[Node]) -> Result<Markup, String> {
+    fn block(
+        &mut self,
+        tag: &str,
+        attrs: &[(String, String)],
+        children: &[Node],
+    ) -> Result<Markup, String> {
         let id = attr(attrs, "id").map(str::to_string);
         let class = attr(attrs, "class");
         Ok(match (tag, id, class) {
@@ -183,14 +239,34 @@ impl Fill<'_> {
 
     /// The code sample of an `<x-code>`. Only its comments are in Japanese, and the labels of a diagram.
     fn code(&mut self, class: &str, pre: &Node) -> Result<Markup, String> {
-        let Node::Element { tag, attrs, children } = pre else { return Err("text beside a code sample".to_string()) };
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+        } = pre
+        else {
+            return Err("text beside a code sample".to_string());
+        };
         if class.split(' ').any(|class| class == "doc-diagram") {
             return match (attr(attrs, "data-lang"), children.as_slice()) {
-                (lang, [Node::Element { attrs, children, .. }]) => {
-                    let [Node::Text(text)] = children.as_slice() else { return Err("a diagram that is not plain text".to_string()) };
-                    let text = Markup::of(&AsIs { text: self.diagram(text) });
+                (
+                    lang,
+                    [Node::Element {
+                        attrs, children, ..
+                    }],
+                ) => {
+                    let [Node::Text(text)] = children.as_slice() else {
+                        return Err("a diagram that is not plain text".to_string());
+                    };
+                    let text = Markup::of(&AsIs {
+                        text: self.diagram(text),
+                    });
                     Ok(match lang {
-                        Some(lang) => Markup::of(&Code { lang: lang.to_string(), class: attr(attrs, "class").unwrap_or_default().to_string(), text }),
+                        Some(lang) => Markup::of(&Code {
+                            lang: lang.to_string(),
+                            class: attr(attrs, "class").unwrap_or_default().to_string(),
+                            text,
+                        }),
                         None => Markup::of(&CodePlain { text }),
                     })
                 }
@@ -198,10 +274,24 @@ impl Fill<'_> {
             };
         }
         match (tag.as_str(), attr(attrs, "data-lang"), children.as_slice()) {
-            ("pre", Some(lang), [Node::Element { tag, attrs, children }]) if tag == "code" => {
-                Ok(Markup::of(&Code { lang: lang.to_string(), class: attr(attrs, "class").unwrap_or_default().to_string(), text: self.tokens(children)? }))
+            (
+                "pre",
+                Some(lang),
+                [Node::Element {
+                    tag,
+                    attrs,
+                    children,
+                }],
+            ) if tag == "code" => Ok(Markup::of(&Code {
+                lang: lang.to_string(),
+                class: attr(attrs, "class").unwrap_or_default().to_string(),
+                text: self.tokens(children)?,
+            })),
+            ("pre", None, [Node::Element { tag, children, .. }]) if tag == "code" => {
+                Ok(Markup::of(&CodePlain {
+                    text: self.tokens(children)?,
+                }))
             }
-            ("pre", None, [Node::Element { tag, children, .. }]) if tag == "code" => Ok(Markup::of(&CodePlain { text: self.tokens(children)? })),
             _ => Err("not a code sample".to_string()),
         }
     }
@@ -211,12 +301,20 @@ impl Fill<'_> {
         let parts: Result<Vec<Markup>, String> = nodes
             .iter()
             .map(|node| match node {
-                Node::Text(text) => Ok(Markup::of(&AsIs { text: self.comments(text) })),
-                Node::Element { tag, attrs, children } if tag == "span" => {
+                Node::Text(text) => Ok(Markup::of(&AsIs {
+                    text: self.comments(text),
+                })),
+                Node::Element {
+                    tag,
+                    attrs,
+                    children,
+                } if tag == "span" => {
                     let class = attr(attrs, "class").unwrap_or_default().to_string();
                     let text = match children.as_slice() {
                         // Only a comment has comments: "# a" can be a string
-                        [Node::Text(text)] if !matches!(class.as_str(), "c1" | "cm" | "sd") => Markup::of(&AsIs { text: text.clone() }),
+                        [Node::Text(text)] if !matches!(class.as_str(), "c1" | "cm" | "sd") => {
+                            Markup::of(&AsIs { text: text.clone() })
+                        }
                         _ => self.tokens(children)?,
                     };
                     Ok(Markup::of(&Span { class, text }))
@@ -247,7 +345,12 @@ impl Fill<'_> {
             }
             let end = after.char_indices().map(|(at, _)| at).find(|at| {
                 let here = &after[*at..];
-                here.starts_with('\n') || here.starts_with("  ") || here.starts_with(" : ") || here.strip_prefix(' ').is_some_and(|next| next.starts_with(|c| !char::is_whitespace(c) && is_line(c)))
+                here.starts_with('\n')
+                    || here.starts_with("  ")
+                    || here.starts_with(" : ")
+                    || here.strip_prefix(' ').is_some_and(|next| {
+                        next.starts_with(|c| !char::is_whitespace(c) && is_line(c))
+                    })
             });
             let (label, after) = after.split_at(end.unwrap_or(after.len()));
             let path = !label.contains(' ') && label.contains(['.', '/']);
@@ -257,7 +360,12 @@ impl Fill<'_> {
                 let japanese = self.japanese(label.to_string());
                 out.push_str(&japanese);
                 // What follows on the line stays below what it was below: a Japanese character is about 5/3 as wide
-                let width = |text: &str| text.chars().map(|c| if c.is_ascii() { 3 } else { 5 }).sum::<usize>().div_ceil(3);
+                let width = |text: &str| {
+                    text.chars()
+                        .map(|c| if c.is_ascii() { 3 } else { 5 })
+                        .sum::<usize>()
+                        .div_ceil(3)
+                };
                 if !after.is_empty() && !after.starts_with('\n') {
                     out.push_str(&" ".repeat(width(label).saturating_sub(width(&japanese))));
                 }
@@ -271,12 +379,29 @@ impl Fill<'_> {
     fn comments(&mut self, code: &str) -> String {
         let mut out = String::new();
         for line in code.split_inclusive('\n') {
-            let start = ["// ", "/// ", "# ", "/* "].iter().filter_map(|mark| line.match_indices(mark).map(|(at, _)| at).find(|at| line[..*at].chars().next_back().is_none_or(char::is_whitespace))).min();
+            let start = ["// ", "/// ", "# ", "/* "]
+                .iter()
+                .filter_map(|mark| {
+                    line.match_indices(mark).map(|(at, _)| at).find(|at| {
+                        line[..*at]
+                            .chars()
+                            .next_back()
+                            .is_none_or(char::is_whitespace)
+                    })
+                })
+                .min();
             let (before, comment) = line.split_at(start.unwrap_or(line.len()));
-            let end = comment.find("*/").filter(|_| comment.starts_with("/*")).map_or(comment.trim_end().len(), |at| at + 2);
+            let end = comment
+                .find("*/")
+                .filter(|_| comment.starts_with("/*"))
+                .map_or(comment.trim_end().len(), |at| at + 2);
             let (comment, after) = comment.split_at(end);
             out.push_str(before);
-            out.push_str(&if comment.contains(char::is_alphabetic) { self.japanese(comment.to_string()) } else { comment.to_string() });
+            out.push_str(&if comment.contains(char::is_alphabetic) {
+                self.japanese(comment.to_string())
+            } else {
+                comment.to_string()
+            });
             out.push_str(after);
         }
         out
@@ -288,17 +413,23 @@ fn marks(node: &Node, out: &mut String) -> Result<bool, String> {
     let (tag, attrs, children) = match node {
         Node::Text(text) => {
             for c in text.chars() {
-                if matches!(c, '\\' | '`' | '*' | '[') {
+                if matches!(c, '\\' | '`' | '*' | '[' | '{') {
                     out.push('\\');
                 }
                 out.push(c);
             }
             return Ok(text.contains(char::is_alphabetic));
         }
-        Node::Element { tag, attrs, children } => (tag.as_str(), attrs, children),
+        Node::Element {
+            tag,
+            attrs,
+            children,
+        } => (tag.as_str(), attrs, children),
     };
     if tag == "code" {
-        let [Node::Text(code)] = children.as_slice() else { return Err("<code> in a line holds something besides text".to_string()) };
+        let [Node::Text(code)] = children.as_slice() else {
+            return Err("<code> in a line holds something besides text".to_string());
+        };
         let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
         let (mark, space) = ("`".repeat(longest + 1), if longest > 0 { " " } else { "" });
         out.push_str(&format!("{mark}{space}{code}{space}{mark}"));
@@ -307,7 +438,10 @@ fn marks(node: &Node, out: &mut String) -> Result<bool, String> {
     let (open, close) = match tag {
         "strong" => ("**", "**".to_string()),
         "b" => ("__", "__".to_string()),
-        "a" => ("[", format!("]({})", attr(attrs, "href").ok_or("<a> without href")?)),
+        "a" => (
+            "[",
+            format!("]({})", attr(attrs, "href").ok_or("<a> without href")?),
+        ),
         other => return Err(format!("<{other}> inside a line of text")),
     };
     out.push_str(open);
@@ -320,55 +454,121 @@ fn marks(node: &Node, out: &mut String) -> Result<bool, String> {
 }
 
 /// Text as it is.
-struct AsIs { text: String }
+struct AsIs {
+    text: String,
+}
 hermet::template!(AsIs, "components/text/plain.html");
-struct Span { class: String, text: Markup }
+struct Span {
+    class: String,
+    text: Markup,
+}
 hermet::template!(Span, "components/guide/translation/span.html");
-struct Bold { text: Markup }
+struct Bold {
+    text: Markup,
+}
 hermet::template!(Bold, "components/guide/translation/bold.html");
-struct Paragraph { text: Markup }
+struct Paragraph {
+    text: Markup,
+}
 hermet::template!(Paragraph, "components/guide/translation/paragraph.html");
-struct ParagraphId { id: String, text: Markup }
-hermet::template!(ParagraphId, "components/guide/translation/paragraph_id.html");
-struct Heading2 { text: Markup }
+struct ParagraphId {
+    id: String,
+    text: Markup,
+}
+hermet::template!(
+    ParagraphId,
+    "components/guide/translation/paragraph_id.html"
+);
+struct Heading2 {
+    text: Markup,
+}
 hermet::template!(Heading2, "components/guide/translation/heading2.html");
-struct Heading2Id { id: String, text: Markup }
+struct Heading2Id {
+    id: String,
+    text: Markup,
+}
 hermet::template!(Heading2Id, "components/guide/translation/heading2_id.html");
-struct Heading3 { id: String, text: Markup }
+struct Heading3 {
+    id: String,
+    text: Markup,
+}
 hermet::template!(Heading3, "components/guide/translation/heading3.html");
-struct List { text: Markup }
+struct List {
+    text: Markup,
+}
 hermet::template!(List, "components/guide/translation/list.html");
-struct Numbered { text: Markup }
+struct Numbered {
+    text: Markup,
+}
 hermet::template!(Numbered, "components/guide/translation/numbered.html");
-struct Steps { text: Markup }
+struct Steps {
+    text: Markup,
+}
 hermet::template!(Steps, "components/guide/translation/steps.html");
-struct Item { text: Markup }
+struct Item {
+    text: Markup,
+}
 hermet::template!(Item, "components/guide/translation/item.html");
-struct Table { label: String, text: Markup }
+struct Table {
+    label: String,
+    text: Markup,
+}
 hermet::template!(Table, "components/guide/translation/table.html");
-struct TableHead { text: Markup }
+struct TableHead {
+    text: Markup,
+}
 hermet::template!(TableHead, "components/guide/translation/table_head.html");
-struct TableBody { text: Markup }
+struct TableBody {
+    text: Markup,
+}
 hermet::template!(TableBody, "components/guide/translation/table_body.html");
-struct Row { text: Markup }
+struct Row {
+    text: Markup,
+}
 hermet::template!(Row, "components/guide/translation/row.html");
-struct HeaderCell { text: Markup }
+struct HeaderCell {
+    text: Markup,
+}
 hermet::template!(HeaderCell, "components/guide/translation/header_cell.html");
-struct Cell { label: String, text: Markup }
+struct Cell {
+    label: String,
+    text: Markup,
+}
 hermet::template!(Cell, "components/guide/translation/cell.html");
-struct Note { text: Markup }
+struct Note {
+    text: Markup,
+}
 hermet::template!(Note, "components/guide/translation/note.html");
-struct NoteId { id: String, text: Markup }
+struct NoteId {
+    id: String,
+    text: Markup,
+}
 hermet::template!(NoteId, "components/guide/translation/note_id.html");
-struct NoteKind { kind: String, text: Markup }
+struct NoteKind {
+    kind: String,
+    text: Markup,
+}
 hermet::template!(NoteKind, "components/guide/translation/note_kind.html");
-struct Sample { class: String, text: Markup }
+struct Sample {
+    class: String,
+    text: Markup,
+}
 hermet::template!(Sample, "components/guide/translation/sample.html");
-struct SampleFile { class: String, file: Markup, text: Markup }
+struct SampleFile {
+    class: String,
+    file: Markup,
+    text: Markup,
+}
 hermet::template!(SampleFile, "components/guide/translation/sample_file.html");
-struct Code { lang: String, class: String, text: Markup }
+struct Code {
+    lang: String,
+    class: String,
+    text: Markup,
+}
 hermet::template!(Code, "components/guide/translation/code.html");
-struct CodePlain { text: Markup }
+struct CodePlain {
+    text: Markup,
+}
 hermet::template!(CodePlain, "components/guide/translation/code_plain.html");
 
 #[cfg(test)]
@@ -380,30 +580,49 @@ mod tests {
 
     /// A file with a name, a title and a summary, and these texts.
     fn words(texts: &'static str) -> Words {
-        Words::read(Box::leak(format!("Name\n名前\n\nName\n題名\n\nSummary\n概要\n\n{texts}").into_boxed_str())).unwrap()
+        Words::read(Box::leak(
+            format!("Name\n名前\n\nName\n題名\n\nSummary\n概要\n\n{texts}").into_boxed_str(),
+        ))
+        .unwrap()
     }
 
     #[test]
     fn the_words_replace_the_text() {
         let html = words("Two `x`\n2つの`x`\n\n**Big** news, see [this](/faq#css).\n[これ](/faq#css)は**大きな**ニュースです。\n").fill(HTML).unwrap().to_html().replace('\n', "");
-        assert_eq!(html, r#"<h2 id="a">2つの<code>x</code></h2><ul><li><a href="/ja/faq#css">これ</a>は<strong>大きな</strong>ニュースです。</li><li><code>Shared</code></li></ul>"#);
+        assert_eq!(
+            html,
+            r#"<h2 id="a">2つの<code>x</code></h2><ul><li><a href="/ja/faq#css">これ</a>は<strong>大きな</strong>ニュースです。</li><li><code>Shared</code></li></ul>"#
+        );
     }
 
     /// The same English can have another Japanese as the name, as the title and in the text.
     #[test]
     fn a_name_has_a_place_of_its_own() {
         let words = words("Name\n氏名");
-        assert_eq!(words.names(["Name", "Name", "Summary"]), Ok(["名前", "題名", "概要"]));
-        assert!(words.names(["Name", "New name", "Summary"]).unwrap_err().ends_with("\nNew name"));
-        assert_eq!(words.fill("<p>Name</p>").unwrap().to_html().trim(), "<p>氏名</p>");
+        assert_eq!(
+            words.names(["Name", "Name", "Summary"]),
+            Ok(["名前", "題名", "概要"])
+        );
+        assert!(words
+            .names(["Name", "New name", "Summary"])
+            .unwrap_err()
+            .ends_with("\nNew name"));
+        assert_eq!(
+            words.fill("<p>Name</p>").unwrap().to_html().trim(),
+            "<p>氏名</p>"
+        );
     }
 
     /// The English changed: the text is missing under its new words, and the Japanese of the old ones is not used.
     #[test]
     fn a_change_to_the_english_stops() {
         let why = |texts| words(texts).fill(HTML).err().unwrap();
-        assert!(why("Two `y`\n2つの`y`").contains("no Japanese for these texts of the chapter:\nTwo `x`\n**Big** news"));
-        assert_eq!(why("Two `x`\n2つの`x`\n\n**Big** news, see [this](/faq#css).\nニュース\n\nOld\n古い"), "the chapter no longer has these texts:\nOld");
+        assert!(why("Two `y`\n2つの`y`")
+            .contains("no Japanese for these texts of the chapter:\nTwo `x`\n**Big** news"));
+        assert_eq!(
+            why("Two `x`\n2つの`x`\n\n**Big** news, see [this](/faq#css).\nニュース\n\nOld\n古い"),
+            "the chapter no longer has these texts:\nOld"
+        );
     }
 
     #[test]
@@ -415,24 +634,49 @@ let id = /* the row */; // 200
 </span><span class="sd">/// A badge
 </span><span class="k">pub</span> <span class="k">struct</span> <span class="nc">Badge</span></code></pre></x-code>"##;
         let words = words("// Get it\n// 取得する\n\n/* the row */\n/* 行 */\n\n// One\n// 1\n\n// Two\n// 2\n\n/// A badge\n/// バッジ");
-        let expected = html.replace("Get it", "取得する").replace("the row", "行").replace("One", "1").replace("Two", "2").replace("A badge", "バッジ").replace(['"'], "&#34;");
-        assert_eq!(words.fill(html).unwrap().to_html().replace(['"'], "&#34;"), expected);
+        let expected = html
+            .replace("Get it", "取得する")
+            .replace("the row", "行")
+            .replace("One", "1")
+            .replace("Two", "2")
+            .replace("A badge", "バッジ")
+            .replace(['"'], "&#34;");
+        assert_eq!(
+            words.fill(html).unwrap().to_html().replace(['"'], "&#34;"),
+            expected
+        );
     }
 
     #[test]
     fn only_the_labels_of_a_diagram_change() {
-        let html = |text: &str| format!(r#"<x-code class="doc-code doc-diagram"><pre class="highlight" data-lang="text"><code class="language-text">{text}</code></pre></x-code>"#);
-        let words = words("One page\nページ\n\nparts of it: a.rs\nそのパーツ: a.rs\n\noptional\n任意");
+        let html = |text: &str| {
+            format!(
+                r#"<x-code class="doc-code doc-diagram"><pre class="highlight" data-lang="text"><code class="language-text">{text}</code></pre></x-code>"#
+            )
+        };
+        let words =
+            words("One page\nページ\n\nparts of it: a.rs\nそのパーツ: a.rs\n\noptional\n任意");
         let english = "One page → a.rs\n├─ One page : a/b.rs\n├─ optional  : a.rs\n└── a/   ← parts of it: a.rs\n    a.css  optional\n";
         let japanese = "ページ    → a.rs\n├─ ページ    : a/b.rs\n├─ 任意      : a.rs\n└── a/   ← そのパーツ: a.rs\n    a.css  任意\n";
-        assert_eq!(words.fill(&html(english)).unwrap().to_html(), html(japanese));
+        assert_eq!(
+            words.fill(&html(english)).unwrap().to_html(),
+            html(japanese)
+        );
     }
 
     #[test]
     fn a_file_that_is_not_pairs_stops() {
-        assert!(Words::read("One\n\nTwo\n2").err().unwrap().ends_with("\nOne"));
+        assert!(Words::read("One\n\nTwo\n2")
+            .err()
+            .unwrap()
+            .ends_with("\nOne"));
         assert!(Words::read("One\n1\nTwo\n2").is_err());
         assert!(Words::read("One\n1").is_err());
-        assert_eq!(Words::read("A\n1\n\nB\n1\n\nC\n1\n\nOne\n1\n\nOne\n一").err().unwrap(), "twice: One");
+        assert_eq!(
+            Words::read("A\n1\n\nB\n1\n\nC\n1\n\nOne\n1\n\nOne\n一")
+                .err()
+                .unwrap(),
+            "twice: One"
+        );
     }
 }

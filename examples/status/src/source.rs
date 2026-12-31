@@ -8,7 +8,15 @@ pub const SUMMARY_URL: &str = "https://www.cloudflarestatus.com/api/v2/summary.j
 
 /// The services the demo shows, in this order: the ones a Hermet site runs on. (The page lists about 480 components,
 /// most of them single data centers.)
-pub const SERVICES: [&str; 7] = ["Workers", "Workers KV", "D1", "R2", "Workers Assets", "CDN/Cache", "CDN Cache Purge"];
+pub const SERVICES: [&str; 7] = [
+    "Workers",
+    "Workers KV",
+    "D1",
+    "R2",
+    "Workers Assets",
+    "CDN/Cache",
+    "CDN Cache Purge",
+];
 
 /// How many snapshots are kept: run number n goes in slot n % KEPT, so run KEPT + 1 overwrites the first
 pub const KEPT: u32 = 10;
@@ -90,15 +98,33 @@ pub struct Notice {
 pub fn snapshot(summary: Summary) -> Snapshot {
     let services = SERVICES
         .iter()
-        .map(|&name| (name, summary.components.iter().find(|c| c.name == name).map_or_else(|| "not_listed".to_string(), |c| c.status.clone())))
+        .map(|&name| {
+            (
+                name,
+                summary
+                    .components
+                    .iter()
+                    .find(|c| c.name == name)
+                    .map_or_else(|| "not_listed".to_string(), |c| c.status.clone()),
+            )
+        })
         .collect();
     let incidents = summary
         .incidents
         .into_iter()
         .filter_map(|i| {
-            let touched: Vec<String> = i.components.iter().filter(|c| SERVICES.contains(&c.name.as_str())).map(|c| c.name.clone()).collect();
+            let touched: Vec<String> = i
+                .components
+                .iter()
+                .filter(|c| SERVICES.contains(&c.name.as_str()))
+                .map(|c| c.name.clone())
+                .collect();
             (!touched.is_empty()).then(|| Notice {
-                latest: i.incident_updates.first().map(|u| u.body.clone()).unwrap_or_default(),
+                latest: i
+                    .incident_updates
+                    .first()
+                    .map(|u| u.body.clone())
+                    .unwrap_or_default(),
                 link: i.shortlink.filter(|l| l.starts_with("https://")),
                 name: i.name,
                 status: i.status,
@@ -107,7 +133,13 @@ pub fn snapshot(summary: Summary) -> Snapshot {
             })
         })
         .collect();
-    Snapshot { source_updated_at: summary.page.updated_at, indicator: summary.status.indicator, description: summary.status.description, services, incidents }
+    Snapshot {
+        source_updated_at: summary.page.updated_at,
+        indicator: summary.status.indicator,
+        description: summary.status.description,
+        services,
+        incidents,
+    }
 }
 
 /// The slot of run number `run` (1, 2, …): runs KEPT apart share a slot, so the newest overwrites the oldest
@@ -148,7 +180,12 @@ pub fn group(rows: Vec<JoinedRow>) -> Vec<Shown> {
     let mut out: Vec<Shown> = Vec::new();
     for r in rows {
         if out.last().map(|s| s.run) != Some(r.run) {
-            out.push(Shown { run: r.run, taken_at: r.taken_at, description: r.description, services: Vec::new() });
+            out.push(Shown {
+                run: r.run,
+                taken_at: r.taken_at,
+                description: r.description,
+                services: Vec::new(),
+            });
         }
         if let (Some(name), Some(status), Some(last)) = (r.name, r.status, out.last_mut()) {
             last.services.push((name, status));
@@ -186,8 +223,15 @@ mod tests {
         assert_eq!(s.source_updated_at, "2026-11-27T18:39:14.895Z");
         let names: Vec<&str> = s.services.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, SERVICES);
-        assert_eq!(s.services[0], ("Workers", "degraded_performance".to_string()));
-        assert!(s.services[1..].iter().all(|(_, st)| st == "operational"), "{:?}", s.services);
+        assert_eq!(
+            s.services[0],
+            ("Workers", "degraded_performance".to_string())
+        );
+        assert!(
+            s.services[1..].iter().all(|(_, st)| st == "operational"),
+            "{:?}",
+            s.services
+        );
     }
 
     #[test]
@@ -195,10 +239,20 @@ mod tests {
         let s = snapshot(saved());
         assert_eq!(s.incidents.len(), 1);
         let i = &s.incidents[0];
-        assert_eq!(i.name, "Changes to Cloudflare Workers are not producing Event Subscription events");
+        assert_eq!(
+            i.name,
+            "Changes to Cloudflare Workers are not producing Event Subscription events"
+        );
         assert_eq!(i.services, ["Workers"], "Queues is not a shown service");
-        assert_eq!(i.latest, "The issue has been identified and a fix is being implemented.");
-        assert!(i.link.as_deref().unwrap_or_default().starts_with("https://"));
+        assert_eq!(
+            i.latest,
+            "The issue has been identified and a fix is being implemented."
+        );
+        assert!(i
+            .link
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("https://"));
         // An incident on services the demo does not show is left out
         let mut other = saved();
         other.incidents[0].components.retain(|c| c.name == "Queues");
@@ -231,8 +285,17 @@ mod tests {
             row(2, "t2", Some("D1"), Some("operational")),
             row(3, "t3", None, None),
         ]);
-        assert_eq!(shown.iter().map(|s| (s.run, s.taken_at.as_str(), s.services.len())).collect::<Vec<_>>(), [(11, "t11", 2), (2, "t2", 2), (3, "t3", 0)]);
-        assert_eq!(shown[0].services[0], ("Workers".to_string(), "major_outage".to_string()));
+        assert_eq!(
+            shown
+                .iter()
+                .map(|s| (s.run, s.taken_at.as_str(), s.services.len()))
+                .collect::<Vec<_>>(),
+            [(11, "t11", 2), (2, "t2", 2), (3, "t3", 0)]
+        );
+        assert_eq!(
+            shown[0].services[0],
+            ("Workers".to_string(), "major_outage".to_string())
+        );
         assert_eq!(shown[0].description, "d11");
         assert!(group(Vec::new()).is_empty());
     }
@@ -243,6 +306,10 @@ mod tests {
         assert_eq!(slots, [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2]);
         assert_eq!(slot(1), slot(1 + KEPT));
         let distinct: std::collections::BTreeSet<u32> = (1..=100).map(slot).collect();
-        assert_eq!(distinct.len() as u32, KEPT, "never more than {KEPT} snapshots");
+        assert_eq!(
+            distinct.len() as u32,
+            KEPT,
+            "never more than {KEPT} snapshots"
+        );
     }
 }

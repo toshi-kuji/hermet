@@ -42,7 +42,9 @@ pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
             *n += 1;
             continue;
         }
-        let Some(p) = catalog::find(&shared, &id).await? else { continue };
+        let Some(p) = catalog::find(&shared, &id).await? else {
+            continue;
+        };
         match lines.iter_mut().find(|(q, _)| q.id == p.id) {
             Some((_, n)) => *n += 1,
             None => lines.push((p, 1)),
@@ -61,5 +63,10 @@ pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
         qty: n,
         subtotal: catalog::yen(p.price * n as u32),
     }));
-    Ok(Markup::of(&Table { rows, count, total: catalog::yen(total), total_raw: total }))
+    Ok(Markup::of(&Table {
+        rows,
+        count,
+        total: catalog::yen(total),
+        total_raw: total,
+    }))
 }

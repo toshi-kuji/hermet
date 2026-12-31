@@ -24,7 +24,12 @@ fn list_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         if path.is_dir() {
             list_files(base, &path, out);
         } else {
-            out.push(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"));
+            out.push(
+                path.strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
         }
     }
 }
@@ -32,15 +37,26 @@ fn list_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
 #[test]
 fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
-        eprintln!("skipped: set HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        eprintln!(
+            "skipped: set HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)"
+        );
         return;
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let base = std::env::temp_dir().join(format!("hermet-public-files-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
-    let out = Command::new(HERMET).args(["new", "kinds", "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(HERMET)
+        .args(["new", "kinds", "--hermet-path"])
+        .arg(&repo)
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let site = base.join("kinds");
     // The versions this repository is tested with, so nothing is resolved anew
     fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
@@ -51,10 +67,29 @@ fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
     };
     // A page rendered on request, a Client Island and a font. The mode default puts the Client Island JS in one file,
     // with a feature; the mode plain, and a build without the feature, leave it in a file of its own
-    change("src/manifest.rs", ".layout(layout(\"kinds\")).prerender()", ".layout(layout(\"kinds\")).until_deploy()");
+    // (the comments of the manifest name `.prerender()` too, before the page)
+    let manifest = fs::read_to_string(site.join("src/manifest.rs")).unwrap();
+    let (before, page) = manifest
+        .split_once("Page::at(\"/\", home::load)")
+        .expect("the home page");
+    assert_eq!(page.matches(".prerender()").count(), 1, "{manifest}");
+    let page = page.replace(".prerender()", ".until_deploy()");
+    fs::write(
+        site.join("src/manifest.rs"),
+        format!("{before}Page::at(\"/\", home::load){page}"),
+    )
+    .unwrap();
     change("Cargo.toml", "[build-dependencies]", "[features]\nisland-bundle = [\"hermet-build/experimental-island-bundle\"]\n\n[build-dependencies]");
-    change("cloudflare.rs", "Site::new(default)\n", "Site::new(default).mode(\"plain\", plain)\n");
-    change("cloudflare.rs", "Build::prerender())", "Build::worker_build().release().features([\"island-bundle\"]))");
+    change(
+        "cloudflare.rs",
+        "Site::new(default)\n",
+        "Site::new(default).mode(\"plain\", plain)\n",
+    );
+    change(
+        "cloudflare.rs",
+        "Build::prerender())",
+        "Build::worker_build().release().features([\"island-bundle\"]))",
+    );
     let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
     fs::write(site.join("cloudflare.rs"), config + "\nfn plain(_: &Ctx) -> Result<Config, ConfigError> {\n    Ok(Config::new().build(Build::worker_build().release()).worker(Worker::new(\"kinds-plain\").compatibility_date(\"2026-11-13\")))\n}\n").unwrap();
     fs::write(site.join("src/components/note.html"), "<x-note></x-note>\n<script type=\"module\">\ncustomElements.define(\"x-note\", class extends HTMLElement {});\n</script>\n").unwrap();
@@ -66,17 +101,37 @@ fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
     // Runs a program in the site: its exit code and what it printed. `font` is the value of HERMET_FONT_CSS
     let start = |program: &str, args: &str, font: Option<&str>| {
         let mut command = Command::new(program);
-        command.args(args.split(' ')).current_dir(&site).env("CARGO_TARGET_DIR", repo.join("target")).env_remove("HERMET_MODE").env_remove("HERMET_FONT_CSS");
+        command
+            .args(args.split(' '))
+            .current_dir(&site)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .env_remove("HERMET_MODE")
+            .env_remove("HERMET_FONT_CSS");
         // Whether the site was compiled is read from what Cargo prints, so the caller's settings must not hide or color it
-        command.env("CARGO_TERM_COLOR", "never").env_remove("CARGO_TERM_QUIET");
+        command
+            .env("CARGO_TERM_COLOR", "never")
+            .env_remove("CARGO_TERM_QUIET");
         if let Some(font) = font {
             command.env("HERMET_FONT_CSS", font);
         }
         let started = std::time::Instant::now();
         let out = command.output().unwrap();
-        let output = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        let (name, font) = (if program == HERMET { "hermet" } else { program }, font.map(|f| format!("HERMET_FONT_CSS={f} ")).unwrap_or_default());
-        println!("{font}{name} {args}: {} s, {}", started.elapsed().as_secs(), if output.contains(COMPILING) { "the site compiled" } else { "the site not compiled" });
+        let output = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        let (name, font) = (
+            if program == HERMET { "hermet" } else { program },
+            font.map(|f| format!("HERMET_FONT_CSS={f} "))
+                .unwrap_or_default(),
+        );
+        println!(
+            "{font}{name} {args}: {} s, {}",
+            started.elapsed().as_secs(),
+            if output.contains(COMPILING) {
+                "the site compiled"
+            } else {
+                "the site not compiled"
+            }
+        );
         (out.status.code(), output)
     };
     // Runs a command that must succeed; whether it compiled the site
@@ -95,7 +150,12 @@ fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
         files.sort();
         files
     };
-    let kinds = |files: &[String]| files.iter().map(|f| f.split('.').next().unwrap().to_string()).collect::<Vec<_>>();
+    let kinds = |files: &[String]| {
+        files
+            .iter()
+            .map(|f| f.split('.').next().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
     // After `hermet build`: the kinds of files expected, each named by the Worker, and a build record
     let built_with = |font: Option<&str>, args: &str, expected: &[&str]| {
         let compiled = run_with(HERMET, args, font);
@@ -103,7 +163,10 @@ fn the_public_files_are_those_of_the_worker_after_builds_of_other_kinds() {
         assert_eq!(kinds(&files), expected, "{args}");
         let wasm = fs::read(site.join("build/index_bg.wasm")).unwrap();
         for file in &files {
-            assert!(wasm.windows(file.len()).any(|w| w == file.as_bytes()), "{args}: the Worker does not name {file}");
+            assert!(
+                wasm.windows(file.len()).any(|w| w == file.as_bytes()),
+                "{args}: the Worker does not name {file}"
+            );
         }
         assert!(site.join(".hermet/build-record.json").is_file(), "{args}");
         compiled

@@ -33,6 +33,11 @@ pub async fn load(ctx: context::Page) -> Result<Option<TagView>> {
     if !valid_tag(tag) {
         return Ok(None);
     }
-    let Some(listing) = tag_listing::listing(ctx.shared(), tag, View::DEFAULT).await? else { return Ok(None) };
-    Ok(Some(TagView { tag: tag.to_string(), listing: Markup::of(&listing) }))
+    let Some(listing) = tag_listing::listing(ctx.shared(), tag, View::DEFAULT).await? else {
+        return Ok(None);
+    };
+    Ok(Some(TagView {
+        tag: tag.to_string(),
+        listing: Markup::of(&listing),
+    }))
 }

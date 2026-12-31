@@ -23,11 +23,17 @@ pub async fn take_snapshot(ctx: context::Cron) -> Result<()> {
     headers.set("user-agent", "hermet-status-demo (weekly)")?;
     let mut init = RequestInit::new();
     init.with_method(Method::Get).with_headers(headers);
-    let mut res = Fetch::Request(Request::new_with_init(SUMMARY_URL, &init)?).send().await?;
+    let mut res = Fetch::Request(Request::new_with_init(SUMMARY_URL, &init)?)
+        .send()
+        .await?;
     if res.status_code() != 200 {
-        return Err(Error::RustError(format!("status summary: HTTP {}", res.status_code())));
+        return Err(Error::RustError(format!(
+            "status summary: HTTP {}",
+            res.status_code()
+        )));
     }
-    let summary: Summary = serde_json::from_str(&res.text().await?).map_err(|e| Error::RustError(format!("status summary: {e}")))?;
+    let summary: Summary = serde_json::from_str(&res.text().await?)
+        .map_err(|e| Error::RustError(format!("status summary: {e}")))?;
     let snap = snapshot(summary);
 
     let db = ctx.shared_d1(STATUS_DB)?;
@@ -40,7 +46,9 @@ pub async fn take_snapshot(ctx: context::Cron) -> Result<()> {
         ))
         .bind(&[snap.source_updated_at.as_str().into(), snap.indicator.as_str().into(), snap.description.as_str().into()])?];
     let latest = "(SELECT slot FROM snapshots ORDER BY run DESC LIMIT 1)";
-    batch.push(db.prepare(format!("DELETE FROM snapshot_services WHERE slot = {latest}")));
+    batch.push(db.prepare(format!(
+        "DELETE FROM snapshot_services WHERE slot = {latest}"
+    )));
     for (position, (name, status)) in snap.services.iter().enumerate() {
         batch.push(
             db.prepare(format!("INSERT INTO snapshot_services (slot, position, name, status) VALUES ({latest}, ?1, ?2, ?3)"))
@@ -48,10 +56,21 @@ pub async fn take_snapshot(ctx: context::Cron) -> Result<()> {
         );
     }
     // The purge queue row (kind tag, value status), the form external tools use too (App::purge_queue)
-    batch.push(db.prepare(format!("INSERT INTO {PURGE_QUEUE_TABLE} (kind, value) VALUES ('tag', ?1)")).bind(&[STATUS_TAG.into()])?);
+    batch.push(
+        db.prepare(format!(
+            "INSERT INTO {PURGE_QUEUE_TABLE} (kind, value) VALUES ('tag', ?1)"
+        ))
+        .bind(&[STATUS_TAG.into()])?,
+    );
     db.batch(batch).await?;
 
-    let text = serde_json::to_string(&snap.incidents).map_err(|e| Error::RustError(e.to_string()))?;
+    let text =
+        serde_json::to_string(&snap.incidents).map_err(|e| Error::RustError(e.to_string()))?;
     let kv_err = |e: worker::kv::KvError| Error::RustError(e.to_string());
-    ctx.shared_kv(NOTICES)?.put("incidents", text).map_err(kv_err)?.execute().await.map_err(kv_err)
+    ctx.shared_kv(NOTICES)?
+        .put("incidents", text)
+        .map_err(kv_err)?
+        .execute()
+        .await
+        .map_err(kv_err)
 }

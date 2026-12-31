@@ -34,7 +34,8 @@ pub fn write_executable(path: &Path, content: &str) {
 }
 
 pub fn setup_site(tag: &str) -> (TempDir, PathBuf, PathBuf, std::ffi::OsString) {
-    let root = TempDir(std::env::temp_dir().join(format!("hermet-dev-mc-{tag}-{}", std::process::id())));
+    let root =
+        TempDir(std::env::temp_dir().join(format!("hermet-dev-mc-{tag}-{}", std::process::id())));
     let _ = fs::remove_dir_all(&root.0);
     let site = root.0.join("site");
     let tools = root.0.join("tools");
@@ -42,7 +43,12 @@ pub fn setup_site(tag: &str) -> (TempDir, PathBuf, PathBuf, std::ffi::OsString) 
     fs::create_dir_all(&tools).unwrap();
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dep = |name: &str| format!("{name} = {{ path = {:?} }}", crates.join(name).to_string_lossy());
+    let dep = |name: &str| {
+        format!(
+            "{name} = {{ path = {:?} }}",
+            crates.join(name).to_string_lossy()
+        )
+    };
     fs::write(
         site.join("Cargo.toml"),
         format!(
@@ -206,7 +212,9 @@ adm.serve_forever()
     );
 
     let mut paths = vec![tools.clone()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     let path_env = std::env::join_paths(paths).unwrap();
     (root, site, fake_workerd, path_env)
 }
@@ -215,12 +223,20 @@ pub fn wait_for_log(log_file: &Path, child: &mut Child, needle: &str, timeout: D
     wait_for_log_count(log_file, child, needle, 1, timeout)
 }
 
-pub fn wait_for_log_count(log_file: &Path, child: &mut Child, needle: &str, count: usize, timeout: Duration) -> String {
+pub fn wait_for_log_count(
+    log_file: &Path,
+    child: &mut Child,
+    needle: &str,
+    count: usize,
+    timeout: Duration,
+) -> String {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
             let text = fs::read_to_string(log_file).unwrap_or_default();
-            panic!("hermet dev exited early ({status}) while waiting for {count}x {needle:?}:\n{text}");
+            panic!(
+                "hermet dev exited early ({status}) while waiting for {count}x {needle:?}:\n{text}"
+            );
         }
         let text = fs::read_to_string(log_file).unwrap_or_default();
         if text.matches(needle).count() >= count {

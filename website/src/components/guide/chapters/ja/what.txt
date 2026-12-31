@@ -29,7 +29,7 @@ The page function for the shared HTML does not receive the user's session (login
 共有HTMLを描画するページの関数は、ユーザーのセッション（ログイン状態）やCookie（ブラウザが送ってくる値）を受け取りません。ユーザーごとのデータは、セッションを受け取れるServer Islandに渡します。このように分けておくと、ユーザーごとのHTMLが共有キャッシュに入りにくくなります。サイトが共有すると決めたデータも、同じページを見られるすべての人にとって同じものでなければなりません。
 
 The name Hermet comes from this design: **hermetic**, because what is made for one person is sealed off from the shared cache, and **hermit crab**, because one shell that everyone shares holds what is personal inside it.
-Hermetという名前は、この設計から来ています。一人のために作ったものを共有キャッシュから隔てて密閉するので**hermetic**（密閉された）、みんなで共有する1つの殻の中に個人のものが入るので**hermit crab**（ヤドカリ）です。
+Hermetという名前は、この設計から来ています。一人のために作ったものを共有キャッシュから隔てて密閉するので**{en:hermetic}**（密閉された）、みんなで共有する1つの殻の中に個人のものが入るので**{en:hermit crab}**（ヤドカリ）です。
 
 The four roles
 4つの役割

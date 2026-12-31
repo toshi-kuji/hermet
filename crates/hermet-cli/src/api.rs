@@ -28,11 +28,17 @@ pub(crate) enum Body<'a> {
     None,
     Json(&'a str),
     /// multipart: `metadata` (JSON) and the modules (name, file, type)
-    Form { metadata: &'a str, modules: &'a [(String, &'a [u8], &'static str)] },
+    Form {
+        metadata: &'a str,
+        modules: &'a [(String, &'a [u8], &'static str)],
+    },
     /// A batch of public files (multipart): per part (hash, content as base64, type). The part name and file name are the hash
     Assets(&'a [(String, String, String)]),
     /// Raw bytes and their type
-    Bytes { bytes: Vec<u8>, content_type: &'a str },
+    Bytes {
+        bytes: Vec<u8>,
+        content_type: &'a str,
+    },
 }
 
 /// API response.
@@ -44,7 +50,8 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn ok(&self) -> bool {
-        (200..300).contains(&self.status) && self.json.as_ref().and_then(|j| j.get("success")) == Some(&Json::Bool(true))
+        (200..300).contains(&self.status)
+            && self.json.as_ref().and_then(|j| j.get("success")) == Some(&Json::Bool(true))
     }
 
     pub(crate) fn result(&self) -> Option<&Json> {
@@ -53,23 +60,45 @@ impl Reply {
 
     /// The error codes.
     pub(crate) fn codes(&self) -> Vec<i64> {
-        let errors = self.json.as_ref().and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
-        errors.iter().filter_map(|e| e.get("code").and_then(Json::number).map(|n| n as i64)).collect()
+        let errors = self
+            .json
+            .as_ref()
+            .and_then(|j| j.get("errors"))
+            .map(Json::list)
+            .unwrap_or_default();
+        errors
+            .iter()
+            .filter_map(|e| e.get("code").and_then(Json::number).map(|n| n as i64))
+            .collect()
     }
 
     /// Description of the failure (for humans).
     pub(crate) fn describe(&self) -> String {
-        let errors = self.json.as_ref().and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
+        let errors = self
+            .json
+            .as_ref()
+            .and_then(|j| j.get("errors"))
+            .map(Json::list)
+            .unwrap_or_default();
         let messages: Vec<String> = errors
             .iter()
-            .map(|e| match (e.get("code").and_then(Json::number), e.get("message").and_then(Json::str)) {
-                (Some(code), Some(m)) => format!("{m} ({})", code as i64),
-                (_, Some(m)) => m.to_string(),
-                _ => "(no message)".to_string(),
+            .map(|e| {
+                match (
+                    e.get("code").and_then(Json::number),
+                    e.get("message").and_then(Json::str),
+                ) {
+                    (Some(code), Some(m)) => format!("{m} ({})", code as i64),
+                    (_, Some(m)) => m.to_string(),
+                    _ => "(no message)".to_string(),
+                }
             })
             .collect();
         if messages.is_empty() {
-            format!("HTTP {}: {}", self.status, self.raw.chars().take(200).collect::<String>())
+            format!(
+                "HTTP {}: {}",
+                self.status,
+                self.raw.chars().take(200).collect::<String>()
+            )
         } else {
             format!("HTTP {}: {}", self.status, messages.join(", "))
         }
@@ -103,7 +132,10 @@ impl Reply {
 
 /// Value of an environment variable (trimmed; empty counts as unset).
 fn env_value(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// Whether the string is usable as an account ID (alphanumeric only; it goes into the API path, so nothing else is allowed).
@@ -147,15 +179,25 @@ pub(crate) enum Authentication {
 }
 
 impl Authentication {
-    pub(crate) fn prepare(site: &std::path::Path, input: Option<TokenInput>) -> Result<Self, String> {
+    pub(crate) fn prepare(
+        site: &std::path::Path,
+        input: Option<TokenInput>,
+    ) -> Result<Self, String> {
         let token = match input {
             Some(mut input) => {
                 input.check(site)?;
-                return Ok(Self::Deferred { input, base: Self::base()? });
+                return Ok(Self::Deferred {
+                    input,
+                    base: Self::base()?,
+                });
             }
-            None => env_value("CLOUDFLARE_API_TOKEN").ok_or("the CLOUDFLARE_API_TOKEN environment variable is not set")?,
+            None => env_value("CLOUDFLARE_API_TOKEN")
+                .ok_or("the CLOUDFLARE_API_TOKEN environment variable is not set")?,
         };
-        Ok(Self::Environment(Credentials { token, base: Self::base()? }))
+        Ok(Self::Environment(Credentials {
+            token,
+            base: Self::base()?,
+        }))
     }
 
     fn base() -> Result<String, String> {
@@ -174,10 +216,15 @@ impl Authentication {
             Self::Deferred { input, base } => {
                 // The configuration checks already validated any explicit account. When the environment
                 // selects it, reject a malformed ID before prompting or launching the helper.
-                if config_account.is_none() && env_value("CLOUDFLARE_ACCOUNT_ID").is_some_and(|id| !account_id_ok(&id)) {
+                if config_account.is_none()
+                    && env_value("CLOUDFLARE_ACCOUNT_ID").is_some_and(|id| !account_id_ok(&id))
+                {
                     return Err("invalid account ID from the CLOUDFLARE_ACCOUNT_ID environment variable (alphanumeric characters only)".into());
                 }
-                Ok(Credentials { token: input.read()?, base })
+                Ok(Credentials {
+                    token: input.read()?,
+                    base,
+                })
             }
         }
     }
@@ -191,7 +238,11 @@ impl Credentials {
     /// With two or more, zero, or a list that cannot be read to the end, it stops without choosing.
     ///
     /// `in_config` is how that first source is named in messages ([`IN_CLOUDFLARE_RS`]).
-    pub(crate) fn account(self, config: Option<&str>, in_config: &str) -> Result<(Api, AccountSource), String> {
+    pub(crate) fn account(
+        self,
+        config: Option<&str>,
+        in_config: &str,
+    ) -> Result<(Api, AccountSource), String> {
         let mut client = None;
         let (account, source) = if let Some(id) = config {
             (id.to_string(), AccountSource::Config)
@@ -204,13 +255,24 @@ impl Credentials {
             (id, AccountSource::OnlyVisible)
         };
         if !account_id_ok(&account) {
-            return Err(format!("invalid account ID from {} (alphanumeric characters only)", source.label(in_config)));
+            return Err(format!(
+                "invalid account ID from {} (alphanumeric characters only)",
+                source.label(in_config)
+            ));
         }
         let client = match client {
             Some(c) => c,
             None => build_client(&self.base)?,
         };
-        Ok((Api { token: self.token, account, base: self.base, client }, source))
+        Ok((
+            Api {
+                token: self.token,
+                account,
+                base: self.base,
+                client,
+            },
+            source,
+        ))
     }
 
     /// The ID of the account visible to the token, if there is only one.
@@ -219,7 +281,12 @@ impl Credentials {
         let (accounts_res, memberships_res) = std::thread::scope(|s| {
             let memberships = s.spawn(|| self.list(client, "/memberships", &["account", "id"]));
             let accounts = self.list(client, "/accounts", &["id"]);
-            (accounts, memberships.join().expect("memberships lookup thread panicked"))
+            (
+                accounts,
+                memberships
+                    .join()
+                    .expect("memberships lookup thread panicked"),
+            )
         });
         let accounts = accounts_res.map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
         let usable: Vec<String> = match memberships_res {
@@ -249,9 +316,21 @@ impl Credentials {
         const PAGES: u32 = 20;
         let mut out = Vec::new();
         for page in 1..=PAGES {
-            let reply = send(client, &self.base, &self.token, "GET", &format!("{path}?page={page}&per_page=50"), &[], Body::None).map_err(ListError::Network)?;
+            let reply = send(
+                client,
+                &self.base,
+                &self.token,
+                "GET",
+                &format!("{path}?page={page}&per_page=50"),
+                &[],
+                Body::None,
+            )
+            .map_err(ListError::Network)?;
             if !reply.ok() {
-                return Err(ListError::Api { codes: reply.codes(), text: reply.describe() });
+                return Err(ListError::Api {
+                    codes: reply.codes(),
+                    text: reply.describe(),
+                });
             }
             for item in reply.result().map(Json::list).unwrap_or_default() {
                 let mut v = Some(item);
@@ -299,77 +378,167 @@ impl ListError {
 
 impl Api {
     /// `path` is what follows `/accounts/{account}` (`/workers/scripts/…`).
-    pub(crate) fn call(&self, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
+    pub(crate) fn call(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[&str],
+        body: Body,
+    ) -> Result<Reply, String> {
         self.call_as(&self.token, method, path, headers, body)
     }
 
     /// A read outside the account: `path` is what follows the API base (`/zones?name=…`).
     pub(crate) fn call_root(&self, path: &str) -> Result<Reply, String> {
-        send(&self.client, &self.base, &self.token, "GET", path, &[], Body::None)
+        send(
+            &self.client,
+            &self.base,
+            &self.token,
+            "GET",
+            path,
+            &[],
+            Body::None,
+        )
     }
 
     /// A write outside the account, on a zone: `path` is what follows the API base (`/zones/<id>/…`).
     pub(crate) fn call_zone(&self, method: &str, path: &str, body: Body) -> Result<Reply, String> {
-        send(&self.client, &self.base, &self.token, method, path, &[], body)
+        send(
+            &self.client,
+            &self.base,
+            &self.token,
+            method,
+            path,
+            &[],
+            body,
+        )
     }
 
     /// Same as [`Api::call`], but authenticates with `bearer` (instead of the account token). Public file uploads are
     /// sent with the JWT received when the upload session starts (same as Wrangler).
-    pub(crate) fn call_as(&self, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
-        send(&self.client, &self.base, bearer, method, &format!("/accounts/{}{path}", self.account), headers, body)
+    pub(crate) fn call_as(
+        &self,
+        bearer: &str,
+        method: &str,
+        path: &str,
+        headers: &[&str],
+        body: Body,
+    ) -> Result<Reply, String> {
+        send(
+            &self.client,
+            &self.base,
+            bearer,
+            method,
+            &format!("/accounts/{}{path}", self.account),
+            headers,
+            body,
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(base: String, account: &str, token: &str) -> Self {
         let client = build_client(&base).expect("build test HTTP client");
-        Self { token: token.to_string(), account: account.to_string(), base, client }
+        Self {
+            token: token.to_string(),
+            account: account.to_string(),
+            base,
+            client,
+        }
     }
 }
 
 /// Builds a reusable HTTP client for Cloudflare API requests.
 fn build_client(base: &str) -> Result<Client, String> {
-    let mut builder = Client::builder().timeout(Duration::from_secs(300)).user_agent("hermet-cli");
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("hermet-cli");
     if base != BASE {
         // Never send requests to the local mock API through the proxy
         builder = builder.no_proxy();
     }
-    builder.build().map_err(|e| format!("failed to set up the HTTP client: {}", chain(&e)))
+    builder
+        .build()
+        .map_err(|e| format!("failed to set up the HTTP client: {}", chain(&e)))
 }
 
 /// Sends one request. `path` is what follows the API base (`/client/v4`).
-fn send(client: &Client, base: &str, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
-    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| format!("unknown method: {method}"))?;
-    let mut request = client.request(method, format!("{base}{path}")).bearer_auth(bearer);
+fn send(
+    client: &Client,
+    base: &str,
+    bearer: &str,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+    body: Body,
+) -> Result<Reply, String> {
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| format!("unknown method: {method}"))?;
+    let mut request = client
+        .request(method, format!("{base}{path}"))
+        .bearer_auth(bearer);
     for h in headers {
-        let (name, value) = h.split_once(':').ok_or_else(|| format!("malformed header: {h}"))?;
+        let (name, value) = h
+            .split_once(':')
+            .ok_or_else(|| format!("malformed header: {h}"))?;
         request = request.header(name.trim(), value.trim());
     }
     request = match body {
         Body::None => request,
-        Body::Json(json) => request.header("Content-Type", "application/json").body(json.to_string()),
+        Body::Json(json) => request
+            .header("Content-Type", "application/json")
+            .body(json.to_string()),
         Body::Form { metadata, modules } => {
-            let part = |p: multipart::Part, mime: &str| p.mime_str(mime).map_err(|e| format!("invalid content type ({mime}): {e}"));
-            let mut form = multipart::Form::new().part("metadata", part(multipart::Part::text(metadata.to_string()), "application/json")?);
+            let part = |p: multipart::Part, mime: &str| {
+                p.mime_str(mime)
+                    .map_err(|e| format!("invalid content type ({mime}): {e}"))
+            };
+            let mut form = multipart::Form::new().part(
+                "metadata",
+                part(
+                    multipart::Part::text(metadata.to_string()),
+                    "application/json",
+                )?,
+            );
             // The contents are the caller's, read once (the bytes that were checked are the bytes sent); nothing is read here
             for (name, bytes, mime) in modules {
-                form = form.part(name.clone(), part(multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()), mime)?);
+                form = form.part(
+                    name.clone(),
+                    part(
+                        multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()),
+                        mime,
+                    )?,
+                );
             }
             request.multipart(form)
         }
         Body::Assets(parts) => {
             let mut form = multipart::Form::new();
             for (hash, base64, kind) in parts {
-                let part = multipart::Part::text(base64.clone()).file_name(hash.clone()).mime_str(kind).map_err(|e| format!("invalid content type ({kind}): {e}"))?;
+                let part = multipart::Part::text(base64.clone())
+                    .file_name(hash.clone())
+                    .mime_str(kind)
+                    .map_err(|e| format!("invalid content type ({kind}): {e}"))?;
                 form = form.part(hash.clone(), part);
             }
             request.multipart(form)
         }
-        Body::Bytes { bytes, content_type } => request.header("Content-Type", content_type).body(bytes),
+        Body::Bytes {
+            bytes,
+            content_type,
+        } => request.header("Content-Type", content_type).body(bytes),
     };
-    let response = request.send().map_err(|e| format!("request failed: {}", chain(&e)))?;
+    let response = request
+        .send()
+        .map_err(|e| format!("request failed: {}", chain(&e)))?;
     let status = response.status().as_u16();
-    let raw = response.text().map_err(|e| format!("cannot read the response: {}", chain(&e)))?;
-    Ok(Reply { status, json: Json::parse(&raw), raw })
+    let raw = response
+        .text()
+        .map_err(|e| format!("cannot read the response: {}", chain(&e)))?;
+    Ok(Reply {
+        status,
+        json: Json::parse(&raw),
+        raw,
+    })
 }
 
 /// Flattens an error and its causes into one line ("error sending request" alone does not tell proxy from certificate problems).
@@ -399,20 +568,47 @@ mod tests {
 
     #[test]
     fn a_failure_that_carried_a_secret_is_described_by_its_status_and_codes_only() {
-        let reply = |status: u16, raw: &str| Reply { status, json: Json::parse(raw), raw: raw.to_string() };
-        let api = |message: &str| format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"{message}\"}},{{\"code\":7003,\"message\":\"second\"}}],\"result\":null}}");
+        let reply = |status: u16, raw: &str| Reply {
+            status,
+            json: Json::parse(raw),
+            raw: raw.to_string(),
+        };
+        let api = |message: &str| {
+            format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"{message}\"}},{{\"code\":7003,\"message\":\"second\"}}],\"result\":null}}")
+        };
         let codes = "HTTP 400, error codes 10053, 7003";
         // The same value in an answer three ways: with a backslash before each quote, as `\u` escapes for every
         // character, and a mix. `describe()` reads all three as the same message and would print the value
-        let escaped: String = "p4ss \"word\"".encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
-        for message in ["not accepted: p4ss \\\"word\\\"".to_string(), format!("not accepted: {escaped}"), "not accepted: p4ss \\u0022word\\u0022".to_string()] {
+        let escaped: String = "p4ss \"word\""
+            .encode_utf16()
+            .map(|u| format!("\\u{u:04x}"))
+            .collect();
+        for message in [
+            "not accepted: p4ss \\\"word\\\"".to_string(),
+            format!("not accepted: {escaped}"),
+            "not accepted: p4ss \\u0022word\\u0022".to_string(),
+        ] {
             let echoed = reply(400, &api(&message));
-            assert_eq!(echoed.describe(), "HTTP 400: not accepted: p4ss \"word\" (10053), second (7003)", "the case this guards: {message}");
+            assert_eq!(
+                echoed.describe(),
+                "HTTP 400: not accepted: p4ss \"word\" (10053), second (7003)",
+                "the case this guards: {message}"
+            );
             assert_eq!(echoed.describe_codes(), codes, "{message}");
         }
         // An answer without the value reads the same: the text is not shown whether or not it holds the value
-        assert_eq!(reply(400, &api("the name is not accepted")).describe_codes(), codes);
-        assert_eq!(reply(400, "{\"success\":false,\"errors\":[{\"code\":10021,\"message\":\"m\"}]}").describe_codes(), "HTTP 400, error code 10021");
+        assert_eq!(
+            reply(400, &api("the name is not accepted")).describe_codes(),
+            codes
+        );
+        assert_eq!(
+            reply(
+                400,
+                "{\"success\":false,\"errors\":[{\"code\":10021,\"message\":\"m\"}]}"
+            )
+            .describe_codes(),
+            "HTTP 400, error code 10021"
+        );
         // An answer that is not the API's JSON: the status only, none of the body
         for raw in ["bad gateway: p4ss \"word\"", "bad gateway", ""] {
             assert_eq!(reply(502, raw).describe_codes(), "HTTP 502", "{raw}");
@@ -432,7 +628,12 @@ mod tests {
     fn start_keep_alive_server(
         expected: usize,
         respond: impl Fn(&str) -> String + Send + 'static,
-    ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<(String, Option<String>)>>>, thread::JoinHandle<()>) {
+    ) -> (
+        String,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<(String, Option<String>)>>>,
+        thread::JoinHandle<()>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind local keep-alive listener");
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -449,7 +650,9 @@ mod tests {
 
                 while served < expected {
                     let mut request_line = String::new();
-                    let n = reader.read_line(&mut request_line).expect("read request line");
+                    let n = reader
+                        .read_line(&mut request_line)
+                        .expect("read request line");
                     if n == 0 {
                         // Peer closed the connection.
                         break;
@@ -486,23 +689,37 @@ mod tests {
                         resp_body.len(),
                         resp_body
                     );
-                    stream.write_all(response.as_bytes()).expect("write response");
+                    stream
+                        .write_all(response.as_bytes())
+                        .expect("write response");
                     stream.flush().expect("flush response");
                     served += 1;
                 }
             }
         });
 
-        (format!("http://127.0.0.1:{port}"), accepted, recorded, handle)
+        (
+            format!("http://127.0.0.1:{port}"),
+            accepted,
+            recorded,
+            handle,
+        )
     }
 
     #[test]
     fn sequential_api_calls_reuse_one_tcp_connection() {
         const BATCH: usize = 20;
-        let (base, accepted, recorded, server) = start_keep_alive_server(BATCH, |_| r#"{"success":true,"result":{"ok":true}}"#.to_string());
+        let (base, accepted, recorded, server) = start_keep_alive_server(BATCH, |_| {
+            r#"{"success":true,"result":{"ok":true}}"#.to_string()
+        });
 
-        let creds = Credentials { token: "acct-token".to_string(), base };
-        let (api, source) = creds.account(Some("acc123"), IN_CLOUDFLARE_RS).expect("account");
+        let creds = Credentials {
+            token: "acct-token".to_string(),
+            base,
+        };
+        let (api, source) = creds
+            .account(Some("acc123"), IN_CLOUDFLARE_RS)
+            .expect("account");
         assert_eq!(source, AccountSource::Config);
 
         let start = Instant::now();
@@ -510,7 +727,13 @@ mod tests {
             let reply = if i % 2 == 0 {
                 api.call("GET", &format!("/workers/scripts/s{i}"), &[], Body::None)
             } else {
-                api.call_as("upload-jwt", "POST", &format!("/workers/assets/upload/{i}"), &[], Body::Json(r#"{"a":1}"#))
+                api.call_as(
+                    "upload-jwt",
+                    "POST",
+                    &format!("/workers/assets/upload/{i}"),
+                    &[],
+                    Body::Json(r#"{"a":1}"#),
+                )
             }
             .expect("api call succeeds");
             assert!(reply.ok());
@@ -545,7 +768,8 @@ mod tests {
         where
             F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
         {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind local parallel keep-alive listener");
+            let listener =
+                TcpListener::bind("127.0.0.1:0").expect("bind local parallel keep-alive listener");
             let addr = listener.local_addr().unwrap();
             let base = format!("http://127.0.0.1:{}", addr.port());
             let accepted = Arc::new(AtomicUsize::new(0));
@@ -622,7 +846,14 @@ mod tests {
                 }
             });
 
-            Self { base, addr, accepted, recorded, stop, accept_thread: Some(accept_thread) }
+            Self {
+                base,
+                addr,
+                accepted,
+                recorded,
+                stop,
+                accept_thread: Some(accept_thread),
+            }
         }
 
         fn shutdown(mut self) -> (usize, Vec<(String, Option<String>)>) {
@@ -659,18 +890,35 @@ mod tests {
             }
         });
 
-        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let creds = Credentials {
+            token: "acct-token".to_string(),
+            base: server.base.clone(),
+        };
         let (api, source) = if env_value("CLOUDFLARE_ACCOUNT_ID").is_none() {
-            creds.account(None, IN_CLOUDFLARE_RS).expect("account lookup")
+            creds
+                .account(None, IN_CLOUDFLARE_RS)
+                .expect("account lookup")
         } else {
             let client = build_client(&creds.base).expect("build client");
-            let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("only visible account");
-            (Api { token: creds.token, account, base: creds.base, client }, AccountSource::OnlyVisible)
+            let account = creds
+                .only_visible_account(&client, IN_CLOUDFLARE_RS)
+                .expect("only visible account");
+            (
+                Api {
+                    token: creds.token,
+                    account,
+                    base: creds.base,
+                    client,
+                },
+                AccountSource::OnlyVisible,
+            )
         };
         assert_eq!(source, AccountSource::OnlyVisible);
         assert_eq!(api.account, "acc999");
 
-        let reply = api.call("GET", "/workers/scripts", &[], Body::None).expect("api call succeeds");
+        let reply = api
+            .call("GET", "/workers/scripts", &[], Body::None)
+            .expect("api call succeeds");
         assert!(reply.ok());
 
         drop(api);
@@ -678,9 +926,24 @@ mod tests {
 
         assert_eq!(log.len(), 3);
         let discovery = &log[..2];
-        assert!(discovery.iter().any(|(req, _)| req.starts_with("GET /accounts?")), "{log:?}");
-        assert!(discovery.iter().any(|(req, _)| req.starts_with("GET /memberships?")), "{log:?}");
-        assert!(log[2].0.starts_with("GET /accounts/acc999/workers/scripts "), "{log:?}");
+        assert!(
+            discovery
+                .iter()
+                .any(|(req, _)| req.starts_with("GET /accounts?")),
+            "{log:?}"
+        );
+        assert!(
+            discovery
+                .iter()
+                .any(|(req, _)| req.starts_with("GET /memberships?")),
+            "{log:?}"
+        );
+        assert!(
+            log[2]
+                .0
+                .starts_with("GET /accounts/acc999/workers/scripts "),
+            "{log:?}"
+        );
         assert!(conns >= 1 && conns <= 2, "expected subsequent Api::call to reuse a pooled connection from account lookup (<= 2 total), got {conns}");
     }
 
@@ -700,14 +963,23 @@ mod tests {
             })
         });
 
-        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let creds = Credentials {
+            token: "acct-token".to_string(),
+            base: server.base.clone(),
+        };
         let client = build_client(&creds.base).expect("build client");
-        let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("only visible account");
+        let account = creds
+            .only_visible_account(&client, IN_CLOUDFLARE_RS)
+            .expect("only visible account");
         drop(client);
         let _ = server.shutdown();
 
         assert_eq!(account, "acc999");
-        assert_eq!(overlap.peak(), 2, "expected /accounts and /memberships to be in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            2,
+            "expected /accounts and /memberships to be in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
@@ -723,12 +995,21 @@ mod tests {
                 (500, r#"{"success":false,"errors":[{"code":10013,"message":"memberships down"}],"result":null}"#.to_string())
             }
         });
-        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let creds = Credentials {
+            token: "acct-token".to_string(),
+            base: server.base.clone(),
+        };
         let client = build_client(&creds.base).expect("build client");
-        let err = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).unwrap_err();
+        let err = creds
+            .only_visible_account(&client, IN_CLOUDFLARE_RS)
+            .unwrap_err();
         drop(client);
         let _ = server.shutdown();
-        assert!(err.contains("the list of accounts visible to the token could not be read") && err.contains("accounts down"), "{err}");
+        assert!(
+            err.contains("the list of accounts visible to the token could not be read")
+                && err.contains("accounts down"),
+            "{err}"
+        );
 
         // /memberships fails with 9106 while /accounts succeeds: fallback to /accounts alone still works.
         let server = ParallelKeepAliveServer::start(|req| {
@@ -739,9 +1020,14 @@ mod tests {
                 (403, r#"{"success":false,"errors":[{"code":9106,"message":"forbidden"}],"result":null}"#.to_string())
             }
         });
-        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let creds = Credentials {
+            token: "acct-token".to_string(),
+            base: server.base.clone(),
+        };
         let client = build_client(&creds.base).expect("build client");
-        let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("9106 fallback succeeds");
+        let account = creds
+            .only_visible_account(&client, IN_CLOUDFLARE_RS)
+            .expect("9106 fallback succeeds");
         drop(client);
         let _ = server.shutdown();
         assert_eq!(account, "solo");

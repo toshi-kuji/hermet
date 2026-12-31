@@ -11,7 +11,10 @@ pub fn app() -> App {
         .page(Page::at("/", hermet::html!("pages/home.html")).until_deploy())
         .page(Page::at("/rooms/{room}", pages::room::load).until_deploy())
         // The form's handler sends a message to a room. Hermet checks the Origin before calling it
-        .form(Form::at("/bell", rooms::ring).limit(Limit::brake(crate::bindings::BELL_BRAKE).per_client()))
+        .form(
+            Form::at("/bell", rooms::ring)
+                .limit(Limit::brake(crate::bindings::BELL_BRAKE).per_client()),
+        )
         // The route. The Gate answers the handshake: it checks that it comes from a page of this site, calls
         // `rooms::choose`, and passes the connection to the room's object, where the callbacks run
         .websocket(

@@ -21,11 +21,18 @@ pub const REVIEW_PAGES: u32 = ALL_DRAFTS_MAX.div_ceil(REVIEW_SIZE);
 
 /// Both the Island and the decision forms read only a bounded page number.
 pub fn review_page(value: Option<&str>) -> u32 {
-    value.and_then(|s| s.parse().ok()).filter(|p| (1..=REVIEW_PAGES).contains(p)).unwrap_or(1)
+    value
+        .and_then(|s| s.parse().ok())
+        .filter(|p| (1..=REVIEW_PAGES).contains(p))
+        .unwrap_or(1)
 }
 
 pub fn review_url(page: u32) -> hermet::LocalUrl {
-    let path = if page == 1 { "/review".to_string() } else { format!("/review?page={page}") };
+    let path = if page == 1 {
+        "/review".to_string()
+    } else {
+        format!("/review?page={page}")
+    };
     hermet::LocalUrl::new(&path).expect("a same-site path")
 }
 
@@ -59,14 +66,23 @@ pub struct Draft {
 impl PostInput {
     /// The draft of an input whose tags passed `tags_refused`
     pub fn draft(self) -> Draft {
-        Draft { tags: tags::canonical(&self.tags), title: self.title, summary: self.summary, body: self.body }
+        Draft {
+            tags: tags::canonical(&self.tags),
+            title: self.title,
+            summary: self.summary,
+            body: self.body,
+        }
     }
 }
 
 /// What is wrong with the tags as typed, if anything: each piece between commas must be a tag (it is not repaired),
 /// and there are at most `TAGS_MAX`. Tags are optional.
 pub fn tags_refused(typed: &str) -> Option<String> {
-    let pieces: Vec<&str> = typed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    let pieces: Vec<&str> = typed
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
     if pieces.iter().any(|t| !tags::valid_tag(t)) {
         Some("A tag is lowercase letters, digits and hyphens, with commas between tags (for example: cache, get-api).".to_string())
     } else if pieces.len() > TAGS_MAX {
@@ -78,7 +94,8 @@ pub fn tags_refused(typed: &str) -> Option<String> {
 
 /// The reasons of the declared rules in this site's words (Hermet's wording is kept for the rest)
 pub fn wording(_field: &str, reason: &hermet::Reason) -> Option<String> {
-    matches!(reason, hermet::Reason::Missing).then(|| "Write something here: spaces alone do not count.".to_string())
+    matches!(reason, hermet::Reason::Missing)
+        .then(|| "Write something here: spaces alone do not count.".to_string())
 }
 
 /// What the author is told when a limit on the number of drafts stopped the save: `own` is how many unpublished posts
@@ -129,45 +146,95 @@ mod tests {
 
     #[test]
     fn review_pages_cover_the_queue_and_keep_the_return_path_local() {
-        for v in [None, Some("0"), Some("-1"), Some("4294967296"), Some("26"), Some("/other")] {
+        for v in [
+            None,
+            Some("0"),
+            Some("-1"),
+            Some("4294967296"),
+            Some("26"),
+            Some("/other"),
+        ] {
             assert_eq!(review_url(review_page(v)).as_str(), "/review");
         }
-        assert_eq!(review_url(review_page(Some("25"))).as_str(), "/review?page=25");
+        assert_eq!(
+            review_url(review_page(Some("25"))).as_str(),
+            "/review?page=25"
+        );
         assert!(REVIEW_PAGES * REVIEW_SIZE >= ALL_DRAFTS_MAX);
     }
 
     #[test]
     fn a_slug_is_the_title_in_ascii_words_and_the_id() {
         assert_eq!(slug("Notes on Caching", 35), "notes-on-caching-z");
-        assert_eq!(slug("  Why \"same origin\" matters -- for GET APIs!", 36), "why-same-origin-matters-for-get-apis-10");
+        assert_eq!(
+            slug("  Why \"same origin\" matters -- for GET APIs!", 36),
+            "why-same-origin-matters-for-get-apis-10"
+        );
         // Nothing ASCII in the title
         assert_eq!(slug("キャッシュのメモ", 0), "post-0");
         // Two posts with the same title differ by their IDs
         assert_ne!(slug("Same", 1_000_001), slug("Same", 1_000_002));
         // The words are cut, and never end with a "-" before the ID
         let long = slug(&"word ".repeat(40), 7);
-        assert!(long.len() <= SLUG_WORDS_MAX + 2 && !long.contains("--") && long.ends_with("-7"), "{long}");
+        assert!(
+            long.len() <= SLUG_WORDS_MAX + 2 && !long.contains("--") && long.ends_with("-7"),
+            "{long}"
+        );
         // The largest ID a draft can have (53 bits)
         assert_eq!(slug("x", (1u64 << 53) - 1), "x-2gosa7pa2gv");
         // Only characters a URL path takes as they are
-        assert!(slug("A/b?c#d%e é", 9).bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        assert!(slug("A/b?c#d%e é", 9)
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
     }
 
     fn encode(v: &str) -> String {
-        v.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+        v.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
     }
 
-    fn read(title: &str, summary: &str, body: &str, tags: &str) -> Result<PostInput, hermet::FormState> {
-        let sent = format!("title={}&summary={}&body={}&tags={}", encode(title), encode(summary), encode(body), encode(tags));
-        hermet::FormData::parse(&sent).unwrap().read::<PostInput>().unwrap().map_err(|state| state.worded(wording))
+    fn read(
+        title: &str,
+        summary: &str,
+        body: &str,
+        tags: &str,
+    ) -> Result<PostInput, hermet::FormState> {
+        let sent = format!(
+            "title={}&summary={}&body={}&tags={}",
+            encode(title),
+            encode(summary),
+            encode(body),
+            encode(tags)
+        );
+        hermet::FormData::parse(&sent)
+            .unwrap()
+            .read::<PostInput>()
+            .unwrap()
+            .map_err(|state| state.worded(wording))
     }
 
     #[test]
     fn a_valid_input_becomes_a_draft_with_canonical_tags() {
-        let input = read("Caching pages", "How pages are cached.", "First paragraph.\n\nSecond.", "cache, purge").unwrap();
+        let input = read(
+            "Caching pages",
+            "How pages are cached.",
+            "First paragraph.\n\nSecond.",
+            "cache, purge",
+        )
+        .unwrap();
         assert_eq!(tags_refused(&input.tags), None);
         let d = input.draft();
-        assert_eq!((d.title.as_str(), d.tags.as_str()), ("Caching pages", "cache,purge"));
+        assert_eq!(
+            (d.title.as_str(), d.tags.as_str()),
+            ("Caching pages", "cache,purge")
+        );
         // Tags are optional
         assert_eq!(read("t", "s", "b", "").unwrap().draft().tags, "");
     }
@@ -176,19 +243,48 @@ mod tests {
     fn a_title_of_spaces_is_blank_and_the_rest_is_untouched() {
         // The HTML's required lets "   " through; the body arrives with \r\n
         let state = read("   ", "Summary", "line one\r\nline two", "").unwrap_err();
-        assert_eq!((state.message("title"), state.message("summary"), state.message("body")), (Some("Write something here: spaces alone do not count."), None, None));
+        assert_eq!(
+            (
+                state.message("title"),
+                state.message("summary"),
+                state.message("body")
+            ),
+            (
+                Some("Write something here: spaces alone do not count."),
+                None,
+                None
+            )
+        );
         assert_eq!(state.error_id("title"), "post-title-error");
-        assert_eq!(read("t", "s", "line one\r\nline two", "").unwrap().body, "line one\nline two");
+        assert_eq!(
+            read("t", "s", "line one\r\nline two", "").unwrap().body,
+            "line one\nline two"
+        );
     }
 
     #[test]
     fn limits_are_counted_in_characters_japanese_included() {
         let at = |n: usize| "あ".repeat(n);
         assert!(read(&at(TITLE_MAX), &at(SUMMARY_MAX), &at(BODY_MAX), "").is_ok());
-        let state = read(&at(TITLE_MAX + 1), &at(SUMMARY_MAX + 1), &at(BODY_MAX + 1), "").unwrap_err();
-        assert_eq!(state.message("title"), Some("Too long: at most 120 characters."));
-        assert_eq!(state.message("summary"), Some("Too long: at most 300 characters."));
-        assert_eq!(state.message("body"), Some("Too long: at most 5000 characters."));
+        let state = read(
+            &at(TITLE_MAX + 1),
+            &at(SUMMARY_MAX + 1),
+            &at(BODY_MAX + 1),
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(
+            state.message("title"),
+            Some("Too long: at most 120 characters.")
+        );
+        assert_eq!(
+            state.message("summary"),
+            Some("Too long: at most 300 characters.")
+        );
+        assert_eq!(
+            state.message("body"),
+            Some("Too long: at most 5000 characters.")
+        );
         // \r\n counts as one character, as the textarea's own maxlength counts it
         assert!(read("t", "s", &format!("{}\r\ny", "x".repeat(BODY_MAX - 1)), "").is_err());
         assert!(read("t", "s", &format!("{}\r\ny", "x".repeat(BODY_MAX - 2)), "").is_ok());
@@ -198,18 +294,37 @@ mod tests {
     fn the_rules_hold_the_limits_and_the_forms_maxlength() {
         let rules = include_str!("post.rs");
         let html = include_str!("components/post_form.html");
-        for (field, max) in [("title", TITLE_MAX), ("summary", SUMMARY_MAX), ("body", BODY_MAX)] {
-            assert!(rules.contains(&format!("#[field(required, max = {max})]\n    pub {field}")), "{field}: the rule");
-            assert!(html.contains(&format!("name=\"{field}\"")) && html.contains(&format!("maxlength=\"{max}\"")), "{field}: the maxlength");
+        for (field, max) in [
+            ("title", TITLE_MAX),
+            ("summary", SUMMARY_MAX),
+            ("body", BODY_MAX),
+        ] {
+            assert!(
+                rules.contains(&format!("#[field(required, max = {max})]\n    pub {field}")),
+                "{field}: the rule"
+            );
+            assert!(
+                html.contains(&format!("name=\"{field}\""))
+                    && html.contains(&format!("maxlength=\"{max}\"")),
+                "{field}: the maxlength"
+            );
         }
     }
 
     #[test]
     fn tags_are_checked_not_repaired() {
-        assert!(tags_refused("cache, Get API").unwrap().starts_with("A tag is lowercase"));
-        assert_eq!(tags_refused("a,b,c,d,e,f").as_deref(), Some("Too many tags: at most 5."));
+        assert!(tags_refused("cache, Get API")
+            .unwrap()
+            .starts_with("A tag is lowercase"));
+        assert_eq!(
+            tags_refused("a,b,c,d,e,f").as_deref(),
+            Some("Too many tags: at most 5.")
+        );
         assert_eq!(tags_refused("a,b,c,d,e"), None);
-        assert_eq!(read("t", "s", "b", "cache,,cache, ").unwrap().draft().tags, "cache");
+        assert_eq!(
+            read("t", "s", "b", "cache,,cache, ").unwrap().draft().tags,
+            "cache"
+        );
     }
 
     #[test]

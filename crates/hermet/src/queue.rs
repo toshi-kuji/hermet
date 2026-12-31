@@ -87,7 +87,10 @@ pub struct QueueSender<T> {
 
 impl<T> QueueSender<T> {
     pub(crate) fn new(queue: worker::Queue) -> Self {
-        QueueSender { queue, message: PhantomData }
+        QueueSender {
+            queue,
+            message: PhantomData,
+        }
     }
 
     /// Sends one message as JSON: a `T`, a `&T`, or either in a `worker::MessageBuilder` (a delay before the first
@@ -100,7 +103,10 @@ impl<T> QueueSender<T> {
 
     /// Sends several messages at once: whatever can be iterated over with items that [`QueueSender::send`] takes, or a
     /// batch made with `worker::BatchMessageBuilder` (a delay for all of them).
-    pub async fn send_batch<M: MessageOf<T>>(&self, messages: impl Into<BatchSendMessage<M>>) -> Result<()> {
+    pub async fn send_batch<M: MessageOf<T>>(
+        &self,
+        messages: impl Into<BatchSendMessage<M>>,
+    ) -> Result<()> {
         self.queue.send_batch(messages).await
     }
 

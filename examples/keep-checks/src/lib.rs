@@ -43,11 +43,15 @@ pub mod components {
     hermet::template!(LayoutB, "components/layout_b.html", islands { "note-b": note_b });
 
     pub fn layout_a<V: hermet::Template>(main: PageMain<V>) -> LayoutA {
-        LayoutA { main: main.into_markup() }
+        LayoutA {
+            main: main.into_markup(),
+        }
     }
 
     pub fn layout_b<V: hermet::Template>(main: PageMain<V>) -> LayoutB {
-        LayoutB { main: main.into_markup() }
+        LayoutB {
+            main: main.into_markup(),
+        }
     }
 
     pub struct Note {
@@ -71,7 +75,9 @@ pub mod components {
     /// The Island in the page: which build runs it (KEEP_CHECK_BUILD). It is Rust, so a deploy that changes it leaves
     /// the page's shared HTML in the cache.
     pub async fn who(_ctx: context::ServerIsland) -> Result<Who> {
-        Ok(Who { build: option_env!("KEEP_CHECK_BUILD").unwrap_or("") })
+        Ok(Who {
+            build: option_env!("KEEP_CHECK_BUILD").unwrap_or(""),
+        })
     }
 }
 
@@ -83,7 +89,10 @@ pub mod pages {
     hermet::template!(StampView, "pages/stamp.html");
 
     fn stamp(kind: &'static str) -> hermet::Result<StampView> {
-        Ok(StampView { kind, made: worker::Date::now().as_millis().to_string() })
+        Ok(StampView {
+            kind,
+            made: worker::Date::now().as_millis().to_string(),
+        })
     }
 
     pub struct FramedView {
@@ -92,7 +101,9 @@ pub mod pages {
     hermet::template!(FramedView, "pages/framed.html", islands { "who": crate::components::who });
 
     pub async fn framed() -> hermet::Result<FramedView> {
-        Ok(FramedView { made: worker::Date::now().as_millis().to_string() })
+        Ok(FramedView {
+            made: worker::Date::now().as_millis().to_string(),
+        })
     }
 
     pub async fn kept() -> hermet::Result<StampView> {
@@ -108,11 +119,17 @@ pub mod pages {
     }
 
     pub async fn text(_ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::Text>> {
-        Ok(Some(hermet::Text::plain(format!("text {}\n", worker::Date::now().as_millis()))))
+        Ok(Some(hermet::Text::plain(format!(
+            "text {}\n",
+            worker::Date::now().as_millis()
+        ))))
     }
 
     pub async fn file(_ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::File>> {
-        Ok(Some(hermet::File::bytes(hermet::FileKind::Csv, format!("made,{}\n", worker::Date::now().as_millis()).into_bytes())))
+        Ok(Some(hermet::File::bytes(
+            hermet::FileKind::Csv,
+            format!("made,{}\n", worker::Date::now().as_millis()).into_bytes(),
+        )))
     }
 
     /// A load that finds nothing (`none`), or fails (anything else). The line in the log is how a test counts the calls.
@@ -121,7 +138,9 @@ pub mod pages {
         if how == "none" {
             return Ok(None);
         }
-        Err(worker::Error::RustError("this load fails, for the test".into()))
+        Err(worker::Error::RustError(
+            "this load fails, for the test".into(),
+        ))
     }
 
     pub async fn answer_page(ctx: hermet::context::Page) -> hermet::Result<Option<StampView>> {
@@ -132,11 +151,15 @@ pub mod pages {
         answer("islands", ctx.params().require("how")?)
     }
 
-    pub async fn answer_text(ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::Text>> {
+    pub async fn answer_text(
+        ctx: hermet::context::SharedApiGet,
+    ) -> hermet::Result<Option<hermet::Text>> {
         answer("text", ctx.params().require("how")?)
     }
 
-    pub async fn answer_file(ctx: hermet::context::SharedApiGet) -> hermet::Result<Option<hermet::File>> {
+    pub async fn answer_file(
+        ctx: hermet::context::SharedApiGet,
+    ) -> hermet::Result<Option<hermet::File>> {
         answer("file", ctx.params().require("how")?)
     }
 }
@@ -151,7 +174,10 @@ mod gate {
 
     /// Only the test runner can purge the deployed page. Refuse requests even before the secret is set.
     pub async fn purge(ctx: context::ApiPost, body: ApiBody) -> Result<Json<String>, Reject> {
-        let key = ctx.bindings().secret("KEEP_CHECK_PURGE").map_err(|_| Reject::Forbidden)?;
+        let key = ctx
+            .bindings()
+            .secret("KEEP_CHECK_PURGE")
+            .map_err(|_| Reject::Forbidden)?;
         if key.is_empty() || body.json::<String>()? != key {
             return Err(Reject::Forbidden);
         }
@@ -168,7 +194,10 @@ mod manifest {
 
     /// A whole number given at build time, or `default`.
     fn number(text: Option<&str>, default: u32) -> u32 {
-        text.map_or(default, |t| t.parse().unwrap_or_else(|_| panic!("not a whole number: {t:?}")))
+        text.map_or(default, |t| {
+            t.parse()
+                .unwrap_or_else(|_| panic!("not a whole number: {t:?}"))
+        })
     }
 
     pub fn app() -> App {
@@ -182,14 +211,22 @@ mod manifest {
             Some(other) => panic!("KEEP_CHECK_LAYOUT is a or b, not {other:?}"),
         };
         App::new(hermet::generated!())
-            .page(Page::at("/kept", pages::kept).cache(Cache::Ttl(ttl)).keep_across_deploys(version))
+            .page(
+                Page::at("/kept", pages::kept)
+                    .cache(Cache::Ttl(ttl))
+                    .keep_across_deploys(version),
+            )
             .page(framed.keep_across_deploys(1))
             .page(Page::at("/timed", pages::timed).cache(Cache::Ttl(3600)))
             .page(Page::at("/fixed", pages::fixed).until_deploy())
             .api(Api::get(shared("/stamp.txt"), pages::text).cache(Cache::Ttl(3600)))
             .api(Api::get(shared("/stamp.csv"), pages::file).cache(Cache::Ttl(3600)))
             .page(Page::at("/answer/page/{how}", pages::answer_page).cache(Cache::None))
-            .page(Page::at("/answer/islands/{how}", pages::answer_islands).layout(components::layout_a).cache(Cache::None))
+            .page(
+                Page::at("/answer/islands/{how}", pages::answer_islands)
+                    .layout(components::layout_a)
+                    .cache(Cache::None),
+            )
             .api(Api::get(shared("/answer/text/{how}"), pages::answer_text).cache(Cache::None))
             .api(Api::get(shared("/answer/file/{how}"), pages::answer_file).cache(Cache::None))
             .api(Api::get("/build", gate::build))

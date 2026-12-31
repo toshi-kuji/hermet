@@ -12,8 +12,12 @@ pub fn app() -> App {
                 .body_limit(BodyLimit::kib(256)),
         )
         .program_api(
-            ProgramApi::at("/api/status", Callers::bearer("STATUS_TOKEN").or("STATUS_TOKEN_OLD"), status::status)
-                .limit(Limit::brake(BRAKE).per_client()),
+            ProgramApi::at(
+                "/api/status",
+                Callers::bearer("STATUS_TOKEN").or("STATUS_TOKEN_OLD"),
+                status::status,
+            )
+            .limit(Limit::brake(BRAKE).per_client()),
         )
         .program_api(
             ProgramApi::at("/mcp", Callers::anyone(), mcp::answer)

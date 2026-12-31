@@ -19,13 +19,27 @@ mod manifest {
         let app = App::new(hermet::generated!());
         match option_env!("NOTE_REFUSAL") {
             // A whole document whose template wires a Server Island
-            Some("island") => app.page(Page::at("/checks/island", pages::note::island_page()).prerender()),
+            Some("island") => {
+                app.page(Page::at("/checks/island", pages::note::island_page()).prerender())
+            }
             // A page only some members may open
             // A fragment in a layout, with .layout after Page::at: only the layout has a Server Island
-            Some("layout_island") => app.page(Page::at("/checks/layout-island", pages::note::load_part).layout(components::layout).prerender()),
-            Some("only_for") => app.page(Page::at("/checks/only-for", pages::note::load).prerender().only_for([READER])),
+            Some("layout_island") => app.page(
+                Page::at("/checks/layout-island", pages::note::load_part)
+                    .layout(components::layout)
+                    .prerender(),
+            ),
+            Some("only_for") => app.page(
+                Page::at("/checks/only-for", pages::note::load)
+                    .prerender()
+                    .only_for([READER]),
+            ),
             // Rendered on request, in a layout, with a load marked #[hermet::build_time]
-            Some("build_time") => app.page(Page::at("/checks/build-time", pages::note::load_built).layout(components::layout).until_deploy()),
+            Some("build_time") => app.page(
+                Page::at("/checks/build-time", pages::note::load_built)
+                    .layout(components::layout)
+                    .until_deploy(),
+            ),
             _ => app,
         }
     }

@@ -19,7 +19,9 @@ impl PageView for PostNewView {
 impl PostNewView {
     /// The page around the form as `state` has it: empty, or with an input that was not saved
     pub fn of(state: &hermet::FormState) -> PostNewView {
-        PostNewView { form: Markup::of(&PostForm::of(state)) }
+        PostNewView {
+            form: Markup::of(&PostForm::of(state)),
+        }
     }
 }
 
@@ -28,5 +30,7 @@ pub fn page() -> BundledPageBody {
 }
 
 pub async fn load(_ctx: context::BundledPage) -> Result<Option<PostNewView>> {
-    Ok(Some(PostNewView::of(&<crate::post::PostInput as hermet::FormInput>::blank())))
+    Ok(Some(PostNewView::of(
+        &<crate::post::PostInput as hermet::FormInput>::blank(),
+    )))
 }

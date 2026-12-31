@@ -84,7 +84,9 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     if mds.is_empty() {
         return Err(format!("no Markdown in {}", content.display()));
     }
-    let urls: Vec<String> = std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))).collect();
+    let urls: Vec<String> = std::iter::once("/".to_string())
+        .chain(mds.iter().map(|m| url_of(m)))
+        .collect();
 
     let converted = with_fhl_work(out, |work| convert(content, work))?;
 
@@ -94,29 +96,59 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     // Links first, for every page: the ids of all the pages are known before any link to one is rewritten
     let mut linked = Vec::new();
     for md in &mds {
-        let (body, n) = rewrite_links(&converted[md].1, md, &mds).map_err(|why| format!("{}: {why}", url_of(md)))?;
+        let (body, n) = rewrite_links(&converted[md].1, md, &mds)
+            .map_err(|why| format!("{}: {why}", url_of(md)))?;
         unlinked += n;
         linked.push(body);
     }
-    let ids: BTreeMap<String, BTreeSet<String>> = mds.iter().zip(&linked).map(|(md, body)| (url_of(md), hermet::collect_content_ids(body))).collect();
+    let ids: BTreeMap<String, BTreeSet<String>> = mds
+        .iter()
+        .zip(&linked)
+        .map(|(md, body)| (url_of(md), hermet::collect_content_ids(body)))
+        .collect();
     let mut pages = Vec::new();
     for (md, body) in mds.iter().zip(&linked) {
         // The ids and the links to them (Hermet's), then what only fhl writes (this program's)
         let anchored = hermet::rewrite_content_anchors(body, &url_of(md), &ids)?;
-        pages.push((url_of(md), unescape(&converted[md].0), for_allowlist(&anchored)));
+        pages.push((
+            url_of(md),
+            unescape(&converted[md].0),
+            for_allowlist(&anchored),
+        ));
     }
     // Index page (/): each page's title and link
-    let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
+    let list: String = mds
+        .iter()
+        .map(|md| {
+            format!(
+                "<li><a href=\"{}\">{}</a></li>",
+                url_of(md),
+                converted[md].0
+            )
+        })
+        .collect();
     let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages: those under part3-handlers are copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
-    pages.push(("/".to_string(), "workers-rs guide (Hermet sample)".to_string(), index));
+    pages.push((
+        "/".to_string(),
+        "workers-rs guide (Hermet sample)".to_string(),
+        index,
+    ));
     // Every body is checked before the first page is written, so one build names every page that does not pass
     for (url, title, body) in checked(pages)? {
-        let frame = GuideFrame { title, body, build: "hermet-guide" };
+        let frame = GuideFrame {
+            title,
+            body,
+            build: "hermet-guide",
+        };
         hermet::write_prerendered(out, hermet::generated!(), &url, &frame)?;
         built.insert(url.clone(), pwa_head(out, &url)?);
     }
     // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
-    hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
+    hermet::write_sitemap(
+        out,
+        hermet::generated!(),
+        &urls.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
 
     let version = write_sw(out, &built)?;
     fix_headers(out, &built)?;
@@ -126,7 +158,9 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
 /// Check the body of every page (url, title, body) against the allowlist of trusted HTML (`hermet::built_html`), all of
 /// them before any is given up: the error names each page that does not pass, with what the check refused first in
 /// it, and how many of the pages they are. Stopping at the first page would show one page a build.
-fn checked(pages: Vec<(String, String, String)>) -> Result<Vec<(String, String, hermet::TrustedHtml)>, String> {
+fn checked(
+    pages: Vec<(String, String, String)>,
+) -> Result<Vec<(String, String, hermet::TrustedHtml)>, String> {
     let total = pages.len();
     let mut passed = Vec::new();
     let mut refused = Vec::new();
@@ -139,7 +173,11 @@ fn checked(pages: Vec<(String, String, String)>) -> Result<Vec<(String, String, 
     if refused.is_empty() {
         return Ok(passed);
     }
-    Err(format!("{} of {total} pages do not pass the trusted HTML check:\n{}", refused.len(), refused.join("\n")))
+    Err(format!(
+        "{} of {total} pages do not pass the trusted HTML check:\n{}",
+        refused.len(),
+        refused.join("\n")
+    ))
 }
 
 /// The Markdown files under `content` (relative paths with `/` separators, sorted)
@@ -150,7 +188,12 @@ fn list_md(content: &Path) -> Result<Vec<String>, String> {
             if path.is_dir() {
                 walk(base, &path, out)?;
             } else if path.extension().is_some_and(|x| x == "md") {
-                out.push(path.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/"));
+                out.push(
+                    path.strip_prefix(base)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
             }
         }
         Ok(())
@@ -163,7 +206,10 @@ fn list_md(content: &Path) -> Result<Vec<String>, String> {
 
 /// Static generation gives us the public folder inside this build's staging directory.
 /// Keep intermediate files beside it and remove only the directory we created.
-fn with_fhl_work<T>(out: &Path, convert: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+fn with_fhl_work<T>(
+    out: &Path,
+    convert: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
     let staging = out.parent().ok_or("the output directory has no parent")?;
     // When invoked directly, the parent may not exist yet.
     fs::create_dir_all(staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
@@ -182,7 +228,16 @@ fn convert(content: &Path, tmp: &Path) -> Result<BTreeMap<String, (String, Strin
     let fhl = std::env::var("FHL").unwrap_or_else(|_| "fhl".into());
     let html_dir = tmp.join("fhl");
     let status = Command::new(&fhl)
-        .args(["--static-site", "--html-lang", "en", "--raw-html", "unsafe", "--force", "-q", "-o"])
+        .args([
+            "--static-site",
+            "--html-lang",
+            "en",
+            "--raw-html",
+            "unsafe",
+            "--force",
+            "-q",
+            "-o",
+        ])
         .arg(format!("{}/", html_dir.display()))
         .arg(content)
         .status()
@@ -193,9 +248,18 @@ fn convert(content: &Path, tmp: &Path) -> Result<BTreeMap<String, (String, Strin
     let mut out = BTreeMap::new();
     for md in list_md(content)? {
         let file = html_dir.join(format!("{}.html", md.trim_end_matches(".md")));
-        let page = fs::read_to_string(&file).map_err(|e| format!("cannot read the converted output of {md}: {e}"))?;
-        let title = between(&page, "<title>", "</title>").ok_or_else(|| format!("{md}: the fhl page has no <title>"))?.to_string();
-        let body = body_of(&page).ok_or_else(|| format!("{md}: the fhl page is not in the expected shape (no <link> to highlight.css)"))?.to_string();
+        let page = fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read the converted output of {md}: {e}"))?;
+        let title = between(&page, "<title>", "</title>")
+            .ok_or_else(|| format!("{md}: the fhl page has no <title>"))?
+            .to_string();
+        let body = body_of(&page)
+            .ok_or_else(|| {
+                format!(
+                    "{md}: the fhl page is not in the expected shape (no <link> to highlight.css)"
+                )
+            })?
+            .to_string();
         out.insert(md, (title, body));
     }
     Ok(out)
@@ -241,14 +305,21 @@ fn rewrite_links(body: &str, md: &str, mds: &[String]) -> Result<(String, usize)
             continue;
         }
         let raw = href.replace("&amp;", "&");
-        let (target, hash) = raw.find('#').map_or((raw.as_str(), ""), |h| (&raw[..h], &raw[h..]));
+        let (target, hash) = raw
+            .find('#')
+            .map_or((raw.as_str(), ""), |h| (&raw[..h], &raw[h..]));
         let target = target.split('?').next().unwrap_or("");
-        let file = resolve(md, &percent_decode(target)).ok_or_else(|| format!("cannot resolve relative link {href}"))?;
+        let file = resolve(md, &percent_decode(target))
+            .ok_or_else(|| format!("cannot resolve relative link {href}"))?;
         // fhl rewrites links to converted Markdown as .html (the .html in the same place). Treat both as the original .md
         let file = match file.strip_suffix(".html") {
             Some(stem) => format!("{stem}.md"),
             None if file.ends_with(".md") => file,
-            None => return Err(format!("relative link to something other than Markdown: {href}")),
+            None => {
+                return Err(format!(
+                    "relative link to something other than Markdown: {href}"
+                ))
+            }
         };
         if mds.contains(&file) {
             out.push_str(&rest[..start]);
@@ -269,9 +340,14 @@ fn rewrite_links(body: &str, md: &str, mds: &[String]) -> Result<(String, usize)
 }
 
 fn has_scheme(href: &str) -> bool {
-    let Some(colon) = href.find(':') else { return false };
+    let Some(colon) = href.find(':') else {
+        return false;
+    };
     let scheme = &href[..colon];
-    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
 }
 
 /// Resolve `rel` against the folder of `from` (a Markdown path relative to content). None if it leaves content
@@ -295,7 +371,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
             out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).expect("two hex digits"));
             i += 3;
         } else {
@@ -335,7 +415,9 @@ fn for_allowlist(body: &str) -> String {
         out.push_str(&rest[..open]);
         let mut tag = rest[open..close].to_string();
         if let Some(at) = tag.find(" data-lang=\"") {
-            let end = tag[at + 12..].find('"').map_or(tag.len(), |e| at + 12 + e + 1);
+            let end = tag[at + 12..]
+                .find('"')
+                .map_or(tag.len(), |e| at + 12 + e + 1);
             tag.replace_range(at..end, "");
         }
         if tag.ends_with('>') && !tag.contains(" tabindex=") {
@@ -345,30 +427,47 @@ fn for_allowlist(body: &str) -> String {
         rest = &rest[close..];
     }
     out.push_str(rest);
-    FOOTNOTE_REFERENCES.iter().fold(out, |html, (reference, written)| html.replace(reference, written))
+    FOOTNOTE_REFERENCES
+        .iter()
+        .fold(out, |html, (reference, written)| {
+            html.replace(reference, written)
+        })
 }
 
 /// The numeric character references fhl 0.8.0 writes in a footnote (before and inside the link back to the text), and
 /// what the body holds instead. The allowlist of trusted HTML takes a short list of character references, and these
 /// are not in it: a no-break space has a name that is, and the arrow is written as the characters themselves (the
 /// arrow, and the selector that keeps it text and not an emoji).
-const FOOTNOTE_REFERENCES: &[(&str, &str)] = &[("&#160;", "&nbsp;"), ("&#x21a9;&#xfe0e;", "\u{21a9}\u{fe0e}")];
+const FOOTNOTE_REFERENCES: &[(&str, &str)] = &[
+    ("&#160;", "&nbsp;"),
+    ("&#x21a9;&#xfe0e;", "\u{21a9}\u{fe0e}"),
+];
 
 /// The text of a title fhl wrote as HTML (the template escapes the value it is given)
 fn unescape(html: &str) -> String {
-    html.replace("&lt;", "<").replace("&gt;", ">").replace("&#34;", "\"").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    html.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#34;", "\"")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 /// Add the icon and manifest links and the Service Worker registration to the head of a page Hermet has written.
 /// Returns the finished HTML
 fn pwa_head(out: &Path, url: &str) -> Result<String, String> {
     let file = out.join(&url[1..]).join("index.html");
-    let frame = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let frame =
+        fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let n = frame.matches("</head>").count();
     if n != 1 {
         return Err(format!("{url}: the page has {n} of </head> (expected 1)"));
     }
-    let html = frame.replacen("</head>", &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"), 1);
+    let html = frame.replacen(
+        "</head>",
+        &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"),
+        1,
+    );
     fs::write(&file, &html).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     Ok(html)
 }
@@ -380,13 +479,22 @@ fn write_sw(out: &Path, built: &BTreeMap<String, String>) -> Result<String, Stri
         seed.push_str(&format!("\n{url}\n{html}"));
     }
     let version = hex(&sha256(seed.as_bytes()))[..16].to_string();
-    let pages = format!("[{}]", built.keys().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(","));
+    let pages = format!(
+        "[{}]",
+        built
+            .keys()
+            .map(|u| format!("\"{u}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     for mark in ["__HERMET_GUIDE_SW_VERSION__", "__HERMET_GUIDE_SW_PAGES__"] {
         if SW_SOURCE.matches(mark).count() != 1 {
             return Err(format!("pwa/sw.js does not have exactly one {mark}"));
         }
     }
-    let sw = SW_SOURCE.replacen("__HERMET_GUIDE_SW_VERSION__", &version, 1).replacen("__HERMET_GUIDE_SW_PAGES__", &pages, 1);
+    let sw = SW_SOURCE
+        .replacen("__HERMET_GUIDE_SW_VERSION__", &version, 1)
+        .replacen("__HERMET_GUIDE_SW_PAGES__", &pages, 1);
     fs::write(out.join("sw.js"), sw).map_err(|e| format!("cannot write sw.js: {e}"))?;
     Ok(version)
 }
@@ -406,19 +514,27 @@ fn fix_headers(out: &Path, built: &BTreeMap<String, String>) -> Result<(), Strin
             rule = line.trim();
         }
         let trimmed = line.trim_start();
-        let is_csp = trimmed.len() > 24 && trimmed[..24].eq_ignore_ascii_case("content-security-policy:");
+        let is_csp =
+            trimmed.len() > 24 && trimmed[..24].eq_ignore_ascii_case("content-security-policy:");
         if is_csp && built.contains_key(rule) {
             changed += 1;
             let indent = &line[..line.len() - trimmed.len()];
             let value = trimmed[24..].trim_start();
             let gap = &trimmed[24..trimmed.len() - value.len()];
-            lines.push(format!("{indent}{}{gap}{}", &trimmed[..24], page_csp(value, &script_hash)));
+            lines.push(format!(
+                "{indent}{}{gap}{}",
+                &trimmed[..24],
+                page_csp(value, &script_hash)
+            ));
         } else {
             lines.push(line.to_string());
         }
     }
     if changed != built.len() {
-        return Err(format!("fixed the _headers CSP for {changed} pages (expected {})", built.len()));
+        return Err(format!(
+            "fixed the _headers CSP for {changed} pages (expected {})",
+            built.len()
+        ));
     }
     let mut joined = lines.join("\n");
     if !joined.is_empty() && !joined.ends_with('\n') {
@@ -454,7 +570,10 @@ fn page_csp(csp: &str, script_hash: &str) -> String {
         })
         .collect();
     for directive in ["worker-src"] {
-        if !parts.iter().any(|d| d.split_whitespace().next() == Some(directive)) {
+        if !parts
+            .iter()
+            .any(|d| d.split_whitespace().next() == Some(directive))
+        {
             parts.push(format!("{directive} 'self'"));
         }
     }
@@ -479,7 +598,8 @@ mod tests {
         fs::create_dir(&work).unwrap();
         let kept = work.join("keep");
         fs::write(&kept, "existing").unwrap();
-        let result: Result<(), String> = with_fhl_work(&out, |_| panic!("must not reuse an existing directory"));
+        let result: Result<(), String> =
+            with_fhl_work(&out, |_| panic!("must not reuse an existing directory"));
         assert!(result.unwrap_err().contains("fhl-work"));
         assert_eq!(fs::read_to_string(&kept).unwrap(), "existing");
         fs::remove_file(kept).unwrap();
@@ -531,7 +651,14 @@ mod tests {
             "<pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
         );
         let other = "<h2 id=\"x\">X</h2><h2 id=\"節\">節</h2>";
-        let ids: BTreeMap<String, BTreeSet<String>> = [("/guide/p/a/".to_string(), hermet::collect_content_ids(body)), ("/guide/p/b/".to_string(), hermet::collect_content_ids(other))].into();
+        let ids: BTreeMap<String, BTreeSet<String>> = [
+            ("/guide/p/a/".to_string(), hermet::collect_content_ids(body)),
+            (
+                "/guide/p/b/".to_string(),
+                hermet::collect_content_ids(other),
+            ),
+        ]
+        .into();
         assert_eq!(ids["/guide/p/b/"], ["x", "節"].map(String::from).into());
         let fitted = fit(body, "/guide/p/a/", &ids);
         // The prefix goes on the ids, and on the links to them alone: a heading of this page and of another page of the
@@ -563,7 +690,8 @@ mod tests {
             "<div class=\"footnotes\" role=\"doc-endnotes\">\n<hr>\n<ol>\n<li id=\"fn:1\">\n",
             "<p>Note.&#160;<a href=\"#fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">&#x21a9;&#xfe0e;</a></p>\n</li>\n</ol>\n</div>\n"
         );
-        let ids: BTreeMap<String, BTreeSet<String>> = [("/n/".to_string(), hermet::collect_content_ids(notes))].into();
+        let ids: BTreeMap<String, BTreeSet<String>> =
+            [("/n/".to_string(), hermet::collect_content_ids(notes))].into();
         let fitted_notes = fit(notes, "/n/", &ids);
         assert_eq!(
             fitted_notes,
@@ -582,20 +710,42 @@ mod tests {
         // What is outside the list stays refused: built_html changes nothing
         let why = hermet::built_html("<p onclick=\"x\">a</p>").unwrap_err();
         assert!(why.contains("onclick"), "{why}");
-        assert_eq!(unescape("A &amp; B &lt;T&gt; &#34;q&#34;"), "A & B <T> \"q\"");
+        assert_eq!(
+            unescape("A &amp; B &lt;T&gt; &#34;q&#34;"),
+            "A & B <T> \"q\""
+        );
     }
 
     #[test]
     fn every_page_that_does_not_pass_is_named_at_once() {
         let page = |url: &str, body: &str| (url.to_string(), "T".to_string(), body.to_string());
         let ok = checked(vec![page("/a/", "<p>a</p>"), page("/b/", "<p>b</p>")]).unwrap();
-        assert_eq!(ok.iter().map(|(url, _, body)| (url.as_str(), body.as_str())).collect::<Vec<_>>(), [("/a/", "<p>a</p>"), ("/b/", "<p>b</p>")]);
+        assert_eq!(
+            ok.iter()
+                .map(|(url, _, body)| (url.as_str(), body.as_str()))
+                .collect::<Vec<_>>(),
+            [("/a/", "<p>a</p>"), ("/b/", "<p>b</p>")]
+        );
         // Two of three do not pass: both are named, each with what was refused first in it
-        let why = checked(vec![page("/a/", "<h2 id=\"x\">a</h2>"), page("/b/", "<p>b</p>"), page("/c/", "<p><input></p>")]).unwrap_err();
+        let why = checked(vec![
+            page("/a/", "<h2 id=\"x\">a</h2>"),
+            page("/b/", "<p>b</p>"),
+            page("/c/", "<p><input></p>"),
+        ])
+        .unwrap_err();
         let lines: Vec<&str> = why.lines().collect();
         assert_eq!(lines[0], "2 of 3 pages do not pass the trusted HTML check:");
-        assert!(lines.len() == 3 && lines[1].starts_with("  /a/: built_html: ") && lines[1].contains("id must start with c-"), "{why}");
-        assert!(lines[2].starts_with("  /c/: built_html: ") && lines[2].contains("<input> is not allowed"), "{why}");
+        assert!(
+            lines.len() == 3
+                && lines[1].starts_with("  /a/: built_html: ")
+                && lines[1].contains("id must start with c-"),
+            "{why}"
+        );
+        assert!(
+            lines[2].starts_with("  /c/: built_html: ")
+                && lines[2].contains("<input> is not allowed"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -608,7 +758,8 @@ mod tests {
 
     #[test]
     fn body_starts_after_the_highlight_css_line() {
-        let page = "<title>T</title>\n<link rel=\"stylesheet\" href=\"../highlight.css\">\n<h1>T</h1>\n";
+        let page =
+            "<title>T</title>\n<link rel=\"stylesheet\" href=\"../highlight.css\">\n<h1>T</h1>\n";
         assert_eq!(body_of(page), Some("<h1>T</h1>\n"));
         assert_eq!(between(page, "<title>", "</title>"), Some("T"));
     }

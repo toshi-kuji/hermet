@@ -54,10 +54,19 @@ impl CachePolicy {
 /// The names are sorted, so the order they are wired in does not matter, and joined with `,` (a `,` or a `%` in a name
 /// is written `%2C`, `%25`, so that two lists never give the same text). A page without Server Islands has the four
 /// first parts only.
-pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32, placeholders: &[&str]) -> String {
+pub fn kept_key(
+    html_key: &str,
+    page_version: u32,
+    ttl: u32,
+    not_found_ttl: u32,
+    placeholders: &[&str],
+) -> String {
     let mut key = format!("{html_key}.{page_version}.{ttl}.{not_found_ttl}");
     if !placeholders.is_empty() {
-        let mut names: Vec<String> = placeholders.iter().map(|name| name.replace('%', "%25").replace(',', "%2C")).collect();
+        let mut names: Vec<String> = placeholders
+            .iter()
+            .map(|name| name.replace('%', "%25").replace(',', "%2C"))
+            .collect();
         names.sort();
         key.push('.');
         key.push_str(&names.join(","));
@@ -76,7 +85,11 @@ pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32,
 ///
 /// The Shared Renderer works out the same value for what it is about to return and refuses to return it under any other
 /// ([`shared_renderer_props_match`]), so nothing is cached under props this function did not make.
-pub fn shared_renderer_props(version: &str, member: Option<&str>, kept: Option<&str>) -> serde_json::Value {
+pub fn shared_renderer_props(
+    version: &str,
+    member: Option<&str>,
+    kept: Option<&str>,
+) -> serde_json::Value {
     match (kept, member) {
         (Some(kept), _) => serde_json::json!({ "kept": kept }),
         (None, Some(member)) => serde_json::json!({ "version": version, "member": member }),
@@ -85,7 +98,12 @@ pub fn shared_renderer_props(version: &str, member: Option<&str>, kept: Option<&
 }
 
 /// Whether the props a Shared Renderer call arrived with are the ones the Gate makes for this response ([`shared_renderer_props`]).
-pub fn shared_renderer_props_match(received: Option<&serde_json::Value>, version: &str, member: Option<&str>, kept: Option<&str>) -> bool {
+pub fn shared_renderer_props_match(
+    received: Option<&serde_json::Value>,
+    version: &str,
+    member: Option<&str>,
+    kept: Option<&str>,
+) -> bool {
     received == Some(&shared_renderer_props(version, member, kept))
 }
 
@@ -94,15 +112,25 @@ pub fn shared_renderer_props_match(received: Option<&serde_json::Value>, version
 /// A kept page is public: a page with `only_for` or `cloudflare_access` is not. It also needs a length of time to be kept for, which is what
 /// the choice does not change. A page with Server Islands can be kept: the cache holds its shared HTML only, and the
 /// Islands run at each request in the build that answers ([`kept_key`] has their names).
-pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: bool, access: bool, prerender: bool) -> Option<String> {
+pub fn keep_across_deploys_refusal(
+    pattern: &str,
+    cache: CachePolicy,
+    only_for: bool,
+    access: bool,
+    prerender: bool,
+) -> Option<String> {
     let mut why = Vec::new();
     if prerender {
         why.push("it is generated at build time (Static Assets serves it, and nothing of it is in the cache)".to_string());
     } else {
         match cache {
             CachePolicy::Chosen(Cache::Ttl(_)) => {}
-            CachePolicy::UntilDeploy => why.push("it is cached with .until_deploy(), which ends at the deploy".to_string()),
-            CachePolicy::Chosen(Cache::None) => why.push("it is cached with Cache::None, so nothing of it is kept".to_string()),
+            CachePolicy::UntilDeploy => {
+                why.push("it is cached with .until_deploy(), which ends at the deploy".to_string())
+            }
+            CachePolicy::Chosen(Cache::None) => {
+                why.push("it is cached with Cache::None, so nothing of it is kept".to_string())
+            }
         }
     }
     if only_for {
@@ -198,7 +226,11 @@ impl Purge {
 /// Whether a value can be written in Cache-Tag (Cloudflare's rules: printable ASCII, no spaces, up to 1024 characters).
 /// Hermet also refuses the separator `,`, and `"` and `\`, which cause trouble when written into JSON.
 pub fn valid_tag(tag: &str) -> bool {
-    !tag.is_empty() && tag.len() <= 1024 && tag.bytes().all(|c| (0x21..=0x7e).contains(&c) && !matches!(c, b',' | b'"' | b'\\'))
+    !tag.is_empty()
+        && tag.len() <= 1024
+        && tag
+            .bytes()
+            .all(|c| (0x21..=0x7e).contains(&c) && !matches!(c, b',' | b'"' | b'\\'))
 }
 
 /// The first 128 bits of SHA-256 (32 hex characters).
@@ -214,7 +246,10 @@ fn short_hash(s: &str) -> String {
 /// also become `h:<hash>` so they do not mix with the site's tags.
 pub fn tag_key(tag: &str) -> String {
     // Cloudflare compares Cache-Tag values without regard to ASCII case.
-    let reserved = ["h:", "path:", "hermet-"].iter().any(|prefix| tag.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)));
+    let reserved = ["h:", "path:", "hermet-"].iter().any(|prefix| {
+        tag.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    });
     if valid_tag(tag) && tag.len() <= 128 && !reserved {
         tag.to_string()
     } else {
@@ -247,7 +282,13 @@ pub fn path_tag(path: &str) -> String {
             b'|' => "%7C",
             b'[' => "%5B",
             b']' => "%5D",
-            b'%' if !path.as_bytes().get(i + 1..i + 3).is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) => "%25",
+            b'%' if !path
+                .as_bytes()
+                .get(i + 1..i + 3)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) =>
+            {
+                "%25"
+            }
             _ => continue,
         };
         escaped.push_str(&path[start..i]);
@@ -289,7 +330,10 @@ pub fn page_path(path: &str) -> String {
 fn as_requested(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
-        if c.is_ascii() && !c.is_ascii_control() && !matches!(c, ' ' | '"' | '<' | '>' | '^' | '`' | '{' | '}') {
+        if c.is_ascii()
+            && !c.is_ascii_control()
+            && !matches!(c, ' ' | '"' | '<' | '>' | '^' | '`' | '{' | '}')
+        {
             out.push(c);
         } else {
             let mut buf = [0u8; 4];
@@ -335,7 +379,12 @@ pub fn purge_body(items: &[Purge]) -> Option<String> {
     if tags.is_empty() && prefixes.is_empty() {
         return None;
     }
-    let quote = |v: &[String]| v.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
+    let quote = |v: &[String]| {
+        v.iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let mut parts = Vec::new();
     if !tags.is_empty() {
         parts.push(format!("\"tags\":[{}]", quote(&tags)));
@@ -409,7 +458,10 @@ pub struct PurgeBatch {
 
 impl Default for PurgeBatch {
     fn default() -> Self {
-        PurgeBatch { count: 0, bytes: PURGE_BODY_OVERHEAD }
+        PurgeBatch {
+            count: 0,
+            bytes: PURGE_BODY_OVERHEAD,
+        }
     }
 }
 
@@ -417,8 +469,12 @@ impl PurgeBatch {
     /// Whether `item` fits in this batch. If it does, counts it and returns `true`. The first one always fits (`valid` already refuses a target that exceeds the limit on its own).
     /// An invalid target is not counted and returns `true` (`purge_body` refuses it when sending).
     pub fn try_add(&mut self, item: &Purge) -> bool {
-        let Some(len) = purge_entry_len(item) else { return true };
-        if self.count > 0 && (self.count + 1 > PURGE_ITEMS_PER_CALL || self.bytes + len > PURGE_BODY_MAX) {
+        let Some(len) = purge_entry_len(item) else {
+            return true;
+        };
+        if self.count > 0
+            && (self.count + 1 > PURGE_ITEMS_PER_CALL || self.bytes + len > PURGE_BODY_MAX)
+        {
             return false;
         }
         self.count += 1;
@@ -445,7 +501,11 @@ pub struct QueueTake {
 /// Each row's key is made once and looked up in a set: comparing each row with the ones before made the keys of both
 /// again for each pair, up to 4,950 pairs for 100 rows, each hashing a normalized path.
 pub fn take_from_queue(rows: impl IntoIterator<Item = Option<Purge>>) -> QueueTake {
-    let mut take = QueueTake { items: Vec::new(), taken: 0, unreadable: Vec::new() };
+    let mut take = QueueTake {
+        items: Vec::new(),
+        taken: 0,
+        unreadable: Vec::new(),
+    };
     let mut batch = PurgeBatch::default();
     let mut seen = std::collections::HashSet::new();
     for row in rows {
@@ -490,8 +550,14 @@ pub fn purge_batches(items: &[Purge]) -> Vec<std::ops::Range<usize>> {
 /// The form confirmed in production (2026-11-16): `{"success":false,"errors":[{"code":1134,"message":"Unable to purge, rate limit reached. …"}]}`.
 /// Identified by code 1134, and as a fallback also by the text "rate limit".
 pub fn purge_rate_limited(response: &str) -> bool {
-    let compact: String = response.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-    compact.contains("\"success\":false") && (compact.contains("\"code\":1134") || response.to_ascii_lowercase().contains("rate limit"))
+    let compact: String = response
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    compact.contains("\"success\":false")
+        && (compact.contains("\"code\":1134")
+            || response.to_ascii_lowercase().contains("rate limit"))
 }
 
 #[cfg(test)]
@@ -501,11 +567,23 @@ mod tests {
     /// redirects to (308 when it differs from the request's path), so a character the parser leaves must be left here.
     #[test]
     fn a_requests_path_is_already_in_the_form_of_a_purge() {
-        let every_ascii: String = (0x20u8..0x7f).filter(|c| !matches!(c, b'/' | b'?' | b'#' | b'%' | b'\\')).map(|c| c as char).collect();
-        for raw in [format!("/a{every_ascii}z"), "/tags/憲法".to_string(), "/a b/c\u{7f}d".to_string(), "/é/ü".to_string()] {
+        let every_ascii: String = (0x20u8..0x7f)
+            .filter(|c| !matches!(c, b'/' | b'?' | b'#' | b'%' | b'\\'))
+            .map(|c| c as char)
+            .collect();
+        for raw in [
+            format!("/a{every_ascii}z"),
+            "/tags/憲法".to_string(),
+            "/a b/c\u{7f}d".to_string(),
+            "/é/ü".to_string(),
+        ] {
             let parsed = url::Url::parse(&format!("https://x{raw}")).unwrap();
             assert_eq!(as_requested(parsed.path()), parsed.path(), "{raw:?}");
-            assert_eq!(as_requested(&raw), parsed.path(), "what a site writes becomes what a request has: {raw:?}");
+            assert_eq!(
+                as_requested(&raw),
+                parsed.path(),
+                "what a site writes becomes what a request has: {raw:?}"
+            );
         }
     }
 
@@ -515,49 +593,103 @@ mod tests {
     fn a_purge_names_the_page_as_its_request_did() {
         // What the browser sends for /tags/憲法, and what a handler writes after reading the route value
         let requested = "/tags/%E6%86%B2%E6%B3%95";
-        for written in ["/tags/憲法", "/tags/%e6%86%b2%e6%b3%95", "/tags/憲法/", "/tags/憲法?x=1", "/tags/%E6%86%B2法"] {
+        for written in [
+            "/tags/憲法",
+            "/tags/%e6%86%b2%e6%b3%95",
+            "/tags/憲法/",
+            "/tags/憲法?x=1",
+            "/tags/%E6%86%B2法",
+        ] {
             assert_eq!(page_path(written), requested, "{written}");
             assert_eq!(path_tag(written), path_tag(requested), "{written}");
         }
-        assert_eq!(page_path("/a b/\"c\"<d>`{e}^"), "/a%20b/%22c%22%3Cd%3E%60%7Be%7D%5E");
+        assert_eq!(
+            page_path("/a b/\"c\"<d>`{e}^"),
+            "/a%20b/%22c%22%3Cd%3E%60%7Be%7D%5E"
+        );
         // Plain paths are as they were
-        for same in ["/", "/products/1", "/a-b_c.d~e/f", "/c++", "/x,y;z=1:@", "/a%2Fb"] {
+        for same in [
+            "/",
+            "/products/1",
+            "/a-b_c.d~e/f",
+            "/c++",
+            "/x,y;z=1:@",
+            "/a%2Fb",
+        ] {
             assert_eq!(page_path(same), same);
         }
         // A prefix with such a character is refused, as before: it fails where it is written, and does not miss in silence
         assert_eq!(normalized_prefix("/tags/憲"), None);
-        assert_eq!(normalized_prefix("/products/").as_deref(), Some("/products/"));
+        assert_eq!(
+            normalized_prefix("/products/").as_deref(),
+            Some("/products/")
+        );
     }
-
 
     #[test]
     /// Each target is sent once, by what it names (Issue #302, part 5): before the split into calls, so a URL named twice
     /// is not sent twice even when the two would be in different calls
     fn a_target_named_twice_is_sent_once() {
         let page = |path: &str| Purge::Page(crate::Url::local(path).unwrap());
-        let items = [page("/ja/articles/1"), page("/articles/1"), page("/ja/articles/1/"), page("/ja/articles/1#top"), Purge::Tag("news".into()), Purge::Tag("news".into()), Purge::Prefix("/docs".into()), Purge::Prefix("/%64ocs".into()), page("/articles/1")];
-        assert_eq!(distinct_purges(&items), [page("/ja/articles/1"), page("/articles/1"), Purge::Tag("news".into()), Purge::Prefix("/docs".into())]);
+        let items = [
+            page("/ja/articles/1"),
+            page("/articles/1"),
+            page("/ja/articles/1/"),
+            page("/ja/articles/1#top"),
+            Purge::Tag("news".into()),
+            Purge::Tag("news".into()),
+            Purge::Prefix("/docs".into()),
+            Purge::Prefix("/%64ocs".into()),
+            page("/articles/1"),
+        ];
+        assert_eq!(
+            distinct_purges(&items),
+            [
+                page("/ja/articles/1"),
+                page("/articles/1"),
+                Purge::Tag("news".into()),
+                Purge::Prefix("/docs".into())
+            ]
+        );
         // A page written with its characters and with their %xx is one tag
-        assert_eq!(distinct_purges(&[page("/tags/憲法"), page("/tags/%E6%86%B2%E6%B3%95")]).len(), 1);
+        assert_eq!(
+            distinct_purges(&[page("/tags/憲法"), page("/tags/%E6%86%B2%E6%B3%95")]).len(),
+            1
+        );
         // A tag a site declares is never the tag of a page (path: is reserved): both are sent
         let tag = Purge::Tag(path_tag("/a"));
-        assert_eq!(distinct_purges(&[page("/a"), tag.clone()]), [page("/a"), tag]);
+        assert_eq!(
+            distinct_purges(&[page("/a"), tag.clone()]),
+            [page("/a"), tag]
+        );
         // 150 targets, each twice, the second time after the first 100: one call of 100 and one of 50, not three calls
-        let many: Vec<Purge> = (0..150).chain(0..150).map(|n| page(&format!("/p/{n}"))).collect();
+        let many: Vec<Purge> = (0..150)
+            .chain(0..150)
+            .map(|n| page(&format!("/p/{n}")))
+            .collect();
         let distinct = distinct_purges(&many);
         assert_eq!(distinct.len(), 150);
         assert_eq!(purge_batches(&distinct), vec![0..100, 100..150]);
         // A target that cannot be requested stays, so the request is still refused as a whole
         let bad = Purge::Tag(String::new());
-        assert_eq!(distinct_purges(&[bad.clone(), bad.clone(), page("/a")]), [bad.clone(), bad.clone(), page("/a")]);
-        assert!(purge_key(&page("/a")) == purge_key(&page("/a/")) && purge_key(&page("/a")) != purge_key(&page("/b")) && purge_key(&bad).is_none());
+        assert_eq!(
+            distinct_purges(&[bad.clone(), bad.clone(), page("/a")]),
+            [bad.clone(), bad.clone(), page("/a")]
+        );
+        assert!(
+            purge_key(&page("/a")) == purge_key(&page("/a/"))
+                && purge_key(&page("/a")) != purge_key(&page("/b"))
+                && purge_key(&bad).is_none()
+        );
     }
 
     #[test]
     fn the_queue_takes_a_row_naming_the_same_pages_and_stops_at_the_first_that_does_not_fit() {
         let page = |p: &str| Purge::Page(crate::Url::local(p).unwrap());
         // Prefixes of 1,024 bytes, as many as fit in one purge after /a; the next one does not fit
-        let long: Vec<Purge> = (0..100).map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020)))).collect();
+        let long: Vec<Purge> = (0..100)
+            .map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020))))
+            .collect();
         let fit = purge_batches(&[vec![page("/a")], long.clone()].concat())[0].end - 1;
         assert!(fit < 99, "the body, not the count, stops the purge: {fit}");
         let mut rows = vec![Some(page("/a")), Some(page("/a/")), None];
@@ -567,22 +699,43 @@ mod tests {
         rows.push(Some(long[fit].clone()));
         rows.push(Some(page("/a")));
         let take = take_from_queue(rows);
-        assert_eq!(take.items, [vec![page("/a")], long[..fit].to_vec()].concat());
+        assert_eq!(
+            take.items,
+            [vec![page("/a")], long[..fit].to_vec()].concat()
+        );
         // /a, /a/, the unreadable row, the prefixes that fit and /a#top; the prefix that does not fit and the row after stay
         assert_eq!(take.taken, 3 + fit + 1);
         assert_eq!(take.unreadable, [2]);
         assert!(purge_body(&take.items).unwrap().len() <= PURGE_BODY_MAX);
         // Nothing to take; and the same long prefix twice: sent once, both rows taken
-        assert_eq!(take_from_queue(Vec::new()), QueueTake { items: Vec::new(), taken: 0, unreadable: Vec::new() });
-        assert_eq!(take_from_queue([Some(long[0].clone()), Some(long[0].clone())]).taken, 2);
+        assert_eq!(
+            take_from_queue(Vec::new()),
+            QueueTake {
+                items: Vec::new(),
+                taken: 0,
+                unreadable: Vec::new()
+            }
+        );
+        assert_eq!(
+            take_from_queue([Some(long[0].clone()), Some(long[0].clone())]).taken,
+            2
+        );
     }
 
     #[test]
     fn purge_batches_fit_count_and_body() {
         // 100 prefixes of 1,024 bytes: one batch by count, but the body exceeds 100 KiB. Split by the body limit
-        let long: Vec<Purge> = (0..100).map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020)))).collect();
-        assert!(long.iter().all(|p| p.valid()), "a 1,024-byte prefix can be requested");
-        assert!(purge_body(&long).unwrap().len() > crate::BODY_LIMIT, "together they exceed the Shared Renderer's limit");
+        let long: Vec<Purge> = (0..100)
+            .map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020))))
+            .collect();
+        assert!(
+            long.iter().all(|p| p.valid()),
+            "a 1,024-byte prefix can be requested"
+        );
+        assert!(
+            purge_body(&long).unwrap().len() > crate::BODY_LIMIT,
+            "together they exceed the Shared Renderer's limit"
+        );
         let batches = purge_batches(&long);
         assert!(batches.len() >= 2, "{batches:?}");
         let mut next = 0;
@@ -590,7 +743,11 @@ mod tests {
             assert_eq!(r.start, next);
             next = r.end;
             let body = purge_body(&long[r.clone()]).unwrap();
-            assert!(body.len() <= PURGE_BODY_MAX && body.len() <= crate::BODY_LIMIT, "{}", body.len());
+            assert!(
+                body.len() <= PURGE_BODY_MAX && body.len() <= crate::BODY_LIMIT,
+                "{}",
+                body.len()
+            );
             assert!(r.len() <= PURGE_ITEMS_PER_CALL);
         }
         assert_eq!(next, long.len());
@@ -599,7 +756,6 @@ mod tests {
         assert_eq!(purge_batches(&tags), vec![0..100, 100..200, 200..250]);
         assert_eq!(purge_batches(&[]), Vec::<std::ops::Range<usize>>::new());
     }
-
 
     #[test]
     fn page_tags_cover_equivalent_spellings_in_responses_and_purges() {
@@ -611,12 +767,28 @@ mod tests {
             ("/tags/a]", "/tags/a%5D"),
             ("/tags/100%", "/tags/100%25"),
         ] {
-            let value = |path: &str| route.matches(path).unwrap().get("name").unwrap().to_string();
+            let value = |path: &str| {
+                route
+                    .matches(path)
+                    .unwrap()
+                    .get("name")
+                    .unwrap()
+                    .to_string()
+            };
             assert_eq!(value(literal), value(encoded));
             let tag = path_tag(encoded);
-            assert_eq!(cache_tag_header(literal, &[]), cache_tag_header(encoded, &[]));
-            assert_eq!(purge_body(&[page(literal)]), Some(format!(r#"{{"tags":["{tag}"]}}"#)));
-            assert_eq!(distinct_purges(&[page(literal), page(encoded)]), [page(literal)]);
+            assert_eq!(
+                cache_tag_header(literal, &[]),
+                cache_tag_header(encoded, &[])
+            );
+            assert_eq!(
+                purge_body(&[page(literal)]),
+                Some(format!(r#"{{"tags":["{tag}"]}}"#))
+            );
+            assert_eq!(
+                distinct_purges(&[page(literal), page(encoded)]),
+                [page(literal)]
+            );
             assert_eq!(path_tag(&format!("{literal}/?from=home#top")), tag);
             assert_ne!(path_tag(&format!("/ja{literal}")), tag);
         }
@@ -648,14 +820,24 @@ mod tests {
         assert!(crate::Pattern::parse("/a|b").matches("/a%7Cb").is_none());
         assert_eq!(page_path("/a%7cb/"), "/a%7Cb");
         for path in ["/", "/tags/c++", "/tags/a%7Cb", "/tags/100%25", "/ja/記事"] {
-            assert_eq!(path_tag(path), format!("path:{}", short_hash(&page_path(path))));
+            assert_eq!(
+                path_tag(path),
+                format!("path:{}", short_hash(&page_path(path)))
+            );
         }
     }
 
     #[test]
     fn page_path_matches_gate() {
         let base = path_tag("/products/1");
-        for same in ["/products/1/", "/products/1//", "/products/1#details", "/products/1?x=1", "/products/%31", "/products/1/?a=1#b"] {
+        for same in [
+            "/products/1/",
+            "/products/1//",
+            "/products/1#details",
+            "/products/1?x=1",
+            "/products/%31",
+            "/products/1/?a=1#b",
+        ] {
             assert_eq!(path_tag(same), base, "{same}");
         }
         // A value written with %xx or as it is: one page, one tag (Purge::Page of either reaches both requests)
@@ -665,7 +847,10 @@ mod tests {
         assert_eq!(page_path("/?a=1"), "/");
         assert_ne!(path_tag("/products/2"), base);
         // The Page in purge_body is requested with the same tag
-        let body = purge_body(&[Purge::Page(crate::Url::local("/products/1/#details").unwrap())]).unwrap();
+        let body = purge_body(&[Purge::Page(
+            crate::Url::local("/products/1/#details").unwrap(),
+        )])
+        .unwrap();
         assert!(body.contains(&base), "{body}");
     }
 
@@ -683,21 +868,45 @@ mod tests {
             assert!(purge_body(&[p.clone()]).is_some(), "{p:?}");
         }
         // An invalid prefix becomes neither a row nor a purge (same check). A row left in the queue drops only that row
-        for bad in ["/a b", "/a,b", "products", "", "/products/?a=1", "/products/#x", "//evil/"] {
+        for bad in [
+            "/a b",
+            "/a,b",
+            "products",
+            "",
+            "/products/?a=1",
+            "/products/#x",
+            "//evil/",
+        ] {
             let p = Purge::Prefix(bad.into());
-            assert!(!p.valid() && p.to_row().is_none() && purge_body(&[p]).is_none(), "{bad}");
+            assert!(
+                !p.valid() && p.to_row().is_none() && purge_body(&[p]).is_none(),
+                "{bad}"
+            );
             assert!(Purge::from_row("prefix", bad).is_none(), "{bad}");
         }
         assert!(Purge::from_row("prefix", &format!("/{}", "a".repeat(2000))).is_none());
         assert!(Purge::from_row("tag", "").is_none());
         // An empty tag and an https Page become neither a purge nor a row (the result does not depend on whether the limit refused it)
-        for p in [Purge::Tag(String::new()), Purge::Page(crate::Url::https("https://shop.example/products/1").unwrap()), Purge::Page(crate::Url::fragment("details").unwrap())] {
-            assert!(!p.valid() && p.to_row().is_none() && purge_body(&[p.clone()]).is_none(), "{p:?}");
-            assert!(purge_body(&[Purge::Tag("ok".into()), p.clone()]).is_none(), "{p:?}");
+        for p in [
+            Purge::Tag(String::new()),
+            Purge::Page(crate::Url::https("https://shop.example/products/1").unwrap()),
+            Purge::Page(crate::Url::fragment("details").unwrap()),
+        ] {
+            assert!(
+                !p.valid() && p.to_row().is_none() && purge_body(&[p.clone()]).is_none(),
+                "{p:?}"
+            );
+            assert!(
+                purge_body(&[Purge::Tag("ok".into()), p.clone()]).is_none(),
+                "{p:?}"
+            );
         }
         assert!(Purge::from_row("page", "https://shop.example/products/1").is_none());
         // A prefix is stored in normalized form
-        assert_eq!(Purge::Prefix("/law/%e3%81%82/".into()).to_row(), Some(("prefix", "/law/%E3%81%82/".to_string())));
+        assert_eq!(
+            Purge::Prefix("/law/%e3%81%82/".into()).to_row(),
+            Some(("prefix", "/law/%E3%81%82/".to_string()))
+        );
         assert!(Purge::from_row("unknown", "/x").is_none());
         assert!(PURGE_QUEUE_SCHEMA.contains("'everything'"));
     }
@@ -708,9 +917,20 @@ mod tests {
     #[test]
     fn tag_matching_keeps_the_first_spelling_and_preserves_path_case() {
         let tag = |s: &str| Purge::Tag(s.into());
-        let items = [tag("News"), tag("NEWS"), Purge::Prefix("/A".into()), Purge::Prefix("/a".into())];
-        assert_eq!(distinct_purges(&items), [items[0].clone(), items[2].clone(), items[3].clone()]);
-        assert_eq!(cache_tag_header("/", &["News".into(), "NEWS".into()]), cache_tag_header("/", &["News".into()]));
+        let items = [
+            tag("News"),
+            tag("NEWS"),
+            Purge::Prefix("/A".into()),
+            Purge::Prefix("/a".into()),
+        ];
+        assert_eq!(
+            distinct_purges(&items),
+            [items[0].clone(), items[2].clone(), items[3].clone()]
+        );
+        assert_eq!(
+            cache_tag_header("/", &["News".into(), "NEWS".into()]),
+            cache_tag_header("/", &["News".into()])
+        );
         assert!(tag_key("あ").starts_with("h:"));
     }
 
@@ -719,16 +939,34 @@ mod tests {
         let p1 = path_tag("/products/1");
         assert!(p1.starts_with("path:") && p1.len() == 5 + 32 && valid_tag(&p1));
         // Unwritable tags are not dropped; they are added as h:<hash>
-        let header = cache_tag_header("/products/1", &["product-1".into(), "bad tag".into(), "x,y".into(), "product-1".into()]);
+        let header = cache_tag_header(
+            "/products/1",
+            &[
+                "product-1".into(),
+                "bad tag".into(),
+                "x,y".into(),
+                "product-1".into(),
+            ],
+        );
         let parts: Vec<&str> = header.split(',').collect();
         assert_eq!(parts.len(), 5, "{header}");
-        assert_eq!(&parts[..3], &["hermet-shared-renderer", p1.as_str(), "product-1"]);
+        assert_eq!(
+            &parts[..3],
+            &["hermet-shared-renderer", p1.as_str(), "product-1"]
+        );
         assert!(parts[3].starts_with("h:") && parts[4].starts_with("h:") && parts[3] != parts[4]);
         // Adding and purging produce the same form
         let body = purge_body(&[Purge::Tag("x,y".into())]).unwrap();
         assert_eq!(body, format!(r#"{{"tags":["{}"]}}"#, parts[4]));
         // Tags that could mix with Hermet's forms are hashed
-        for t in ["hermet-shared-renderer", "path:abc", "h:abc", "HERmet-test", "Path:abc", "H:abc"] {
+        for t in [
+            "hermet-shared-renderer",
+            "path:abc",
+            "h:abc",
+            "HERmet-test",
+            "Path:abc",
+            "H:abc",
+        ] {
             assert!(tag_key(t).starts_with("h:") && tag_key(t) != t, "{t}");
         }
         assert_eq!(tag_key(&"a".repeat(128)), "a".repeat(128));
@@ -736,9 +974,22 @@ mod tests {
         // A path containing , and differences in % case both become one tag
         assert!(valid_tag(&path_tag("/products/red,blue")));
         assert_eq!(path_tag("/a/%e3%81%82"), path_tag("/a/%E3%81%82"));
-        let body = purge_body(&[Purge::Page(Url::local("/products/1?x=1").unwrap()), Purge::Tag("catalog".into()), Purge::Prefix("/products/".into())]);
-        assert_eq!(body.unwrap(), format!(r#"{{"tags":["{p1}","catalog"],"pathPrefixes":["/products/"]}}"#));
-        assert!(valid_tag("path:/a/b") && !valid_tag("") && !valid_tag("a b") && !valid_tag("あ") && !valid_tag("a\"b"));
+        let body = purge_body(&[
+            Purge::Page(Url::local("/products/1?x=1").unwrap()),
+            Purge::Tag("catalog".into()),
+            Purge::Prefix("/products/".into()),
+        ]);
+        assert_eq!(
+            body.unwrap(),
+            format!(r#"{{"tags":["{p1}","catalog"],"pathPrefixes":["/products/"]}}"#)
+        );
+        assert!(
+            valid_tag("path:/a/b")
+                && !valid_tag("")
+                && !valid_tag("a b")
+                && !valid_tag("あ")
+                && !valid_tag("a\"b")
+        );
         assert!(purge_body(&[]).is_none());
         assert!(purge_body(&[Purge::Prefix("products".into())]).is_none());
         assert!(purge_body(&[Purge::Prefix("https://x/".into())]).is_none());
@@ -748,9 +999,13 @@ mod tests {
     fn rate_limit_response() {
         let limited = r#"{"success":false,"errors":[{"code":1134,"message":"Unable to purge, rate limit reached. Please wait and consider throttling your request speed"}]}"#;
         assert!(purge_rate_limited(limited));
-        assert!(purge_rate_limited(r#"{ "success": false, "errors": [ { "code": 1134 } ] }"#));
+        assert!(purge_rate_limited(
+            r#"{ "success": false, "errors": [ { "code": 1134 } ] }"#
+        ));
         assert!(!purge_rate_limited(r#"{"success":true,"errors":[]}"#));
-        assert!(!purge_rate_limited(r#"{"success":false,"errors":[{"code":1001,"message":"Invalid tag"}]}"#));
+        assert!(!purge_rate_limited(
+            r#"{"success":false,"errors":[{"code":1001,"message":"Invalid tag"}]}"#
+        ));
     }
 
     #[test]
@@ -758,15 +1013,33 @@ mod tests {
         let page = Purge::Page(Url::local("/products/a,b").unwrap());
         assert_eq!(page.to_row(), Some(("page", "/products/a,b".to_string())));
         assert_eq!(Purge::from_row("page", "/products/a,b"), Some(page));
-        assert_eq!(Purge::from_row("tag", "law-minpo"), Some(Purge::Tag("law-minpo".into())));
-        assert_eq!(Purge::from_row("prefix", "/law/"), Some(Purge::Prefix("/law/".into())));
-        for (k, v) in [("page", "products/1"), ("page", "//evil"), ("tag", ""), ("prefix", "law"), ("x", "y")] {
+        assert_eq!(
+            Purge::from_row("tag", "law-minpo"),
+            Some(Purge::Tag("law-minpo".into()))
+        );
+        assert_eq!(
+            Purge::from_row("prefix", "/law/"),
+            Some(Purge::Prefix("/law/".into()))
+        );
+        for (k, v) in [
+            ("page", "products/1"),
+            ("page", "//evil"),
+            ("tag", ""),
+            ("prefix", "law"),
+            ("x", "y"),
+        ] {
             assert_eq!(Purge::from_row(k, v), None, "{k} {v}");
         }
         // The purge-everything target becomes a queue row too (before, it did not become a row and was silently lost when queued)
-        assert_eq!(Purge::Everything.to_row(), Some(("everything", String::new())));
+        assert_eq!(
+            Purge::Everything.to_row(),
+            Some(("everything", String::new()))
+        );
         assert_eq!(Purge::from_row("everything", ""), Some(Purge::Everything));
-        assert_eq!(purge_body(&[Purge::Tag("a".into()), Purge::Everything]).unwrap(), r#"{"purgeEverything":true}"#);
+        assert_eq!(
+            purge_body(&[Purge::Tag("a".into()), Purge::Everything]).unwrap(),
+            r#"{"purgeEverything":true}"#
+        );
         assert!(PURGE_QUEUE_SCHEMA.contains(PURGE_QUEUE_TABLE));
     }
 
@@ -775,25 +1048,66 @@ mod tests {
     #[test]
     fn shared_renderer_props_name_the_version_or_what_a_kept_page_was_made_of() {
         use serde_json::json;
-        assert_eq!(shared_renderer_props("v1", None, None), json!({ "version": "v1" }));
-        assert_eq!(shared_renderer_props("v1", Some("member"), None), json!({ "version": "v1", "member": "member" }));
+        assert_eq!(
+            shared_renderer_props("v1", None, None),
+            json!({ "version": "v1" })
+        );
+        assert_eq!(
+            shared_renderer_props("v1", Some("member"), None),
+            json!({ "version": "v1", "member": "member" })
+        );
         // A kept page: the same props under every version
         let kept = kept_key("0123abcd", 3, 3600, 60, &[]);
         assert_eq!(kept, "0123abcd.3.3600.60");
-        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), json!({ "kept": "0123abcd.3.3600.60" }));
-        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), shared_renderer_props("v2", None, Some(&kept)));
+        assert_eq!(
+            shared_renderer_props("v1", None, Some(&kept)),
+            json!({ "kept": "0123abcd.3.3600.60" })
+        );
+        assert_eq!(
+            shared_renderer_props("v1", None, Some(&kept)),
+            shared_renderer_props("v2", None, Some(&kept))
+        );
         // Each part of the key gives another entry: the site's files, policy and templates, the page's version, and the two lengths of time
-        for other in [kept_key("0123abce", 3, 3600, 60, &[]), kept_key("0123abcd", 4, 3600, 60, &[]), kept_key("0123abcd", 3, 300, 60, &[]), kept_key("0123abcd", 3, 3600, 61, &[])] {
+        for other in [
+            kept_key("0123abce", 3, 3600, 60, &[]),
+            kept_key("0123abcd", 4, 3600, 60, &[]),
+            kept_key("0123abcd", 3, 300, 60, &[]),
+            kept_key("0123abcd", 3, 3600, 61, &[]),
+        ] {
             assert_ne!(other, kept);
         }
         // Everything else has the version, so two versions never share it
-        assert_ne!(shared_renderer_props("v1", None, None), shared_renderer_props("v2", None, None));
-        assert_ne!(shared_renderer_props("v1", Some("member"), None), shared_renderer_props("v2", Some("member"), None));
-        assert_ne!(shared_renderer_props("v1", Some("member"), None), shared_renderer_props("v1", Some("staff"), None));
+        assert_ne!(
+            shared_renderer_props("v1", None, None),
+            shared_renderer_props("v2", None, None)
+        );
+        assert_ne!(
+            shared_renderer_props("v1", Some("member"), None),
+            shared_renderer_props("v2", Some("member"), None)
+        );
+        assert_ne!(
+            shared_renderer_props("v1", Some("member"), None),
+            shared_renderer_props("v1", Some("staff"), None)
+        );
         // The Shared Renderer returns a response only under the props the Gate makes for it
-        assert!(shared_renderer_props_match(Some(&json!({ "version": "v1" })), "v1", None, None));
-        assert!(shared_renderer_props_match(Some(&json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
-        assert!(shared_renderer_props_match(Some(&json!({ "member": "member", "version": "v1" })), "v1", Some("member"), None));
+        assert!(shared_renderer_props_match(
+            Some(&json!({ "version": "v1" })),
+            "v1",
+            None,
+            None
+        ));
+        assert!(shared_renderer_props_match(
+            Some(&json!({ "kept": "0123abcd.3.3600.60" })),
+            "v1",
+            None,
+            Some(&kept)
+        ));
+        assert!(shared_renderer_props_match(
+            Some(&json!({ "member": "member", "version": "v1" })),
+            "v1",
+            Some("member"),
+            None
+        ));
         for (received, member, kept) in [
             // No props (a call that named nothing would be shared by every version)
             (None, None, None),
@@ -802,13 +1116,32 @@ mod tests {
             // Another version's, or the wrong kind for the response
             (Some(json!({ "version": "v0" })), None, None),
             (Some(json!({ "version": "v1" })), Some("member"), None),
-            (Some(json!({ "version": "v1", "member": "staff" })), Some("member"), None),
-            (Some(json!({ "version": "v1" })), None, Some("0123abcd.3.3600.60")),
-            (Some(json!({ "kept": "0123abcd.3.300.60" })), None, Some("0123abcd.3.3600.60")),
+            (
+                Some(json!({ "version": "v1", "member": "staff" })),
+                Some("member"),
+                None,
+            ),
+            (
+                Some(json!({ "version": "v1" })),
+                None,
+                Some("0123abcd.3.3600.60"),
+            ),
+            (
+                Some(json!({ "kept": "0123abcd.3.300.60" })),
+                None,
+                Some("0123abcd.3.3600.60"),
+            ),
             (Some(json!({ "kept": "0123abcd.3.3600.60" })), None, None),
-            (Some(json!({ "version": "v1", "kept": "0123abcd.3.3600.60" })), None, Some("0123abcd.3.3600.60")),
+            (
+                Some(json!({ "version": "v1", "kept": "0123abcd.3.3600.60" })),
+                None,
+                Some("0123abcd.3.3600.60"),
+            ),
         ] {
-            assert!(!shared_renderer_props_match(received.as_ref(), "v1", member, kept), "{received:?} {member:?} {kept:?}");
+            assert!(
+                !shared_renderer_props_match(received.as_ref(), "v1", member, kept),
+                "{received:?} {member:?} {kept:?}"
+            );
         }
     }
 
@@ -817,11 +1150,19 @@ mod tests {
     #[test]
     fn a_kept_page_is_cached_under_the_names_of_its_server_island_placeholders() {
         let key = |names: &[&str]| kept_key("0123abcd", 3, 3600, 60, names);
-        assert_eq!(key(&["header", "favorite"]), "0123abcd.3.3600.60.favorite,header");
+        assert_eq!(
+            key(&["header", "favorite"]),
+            "0123abcd.3.3600.60.favorite,header"
+        );
         // The order the Islands are wired in is not part of it
         assert_eq!(key(&["favorite", "header"]), key(&["header", "favorite"]));
         // Another set of names is another entry: one more, one fewer, one renamed, none
-        for other in [key(&["favorite", "header", "cart"]), key(&["favorite"]), key(&["favorite", "cart"]), key(&[])] {
+        for other in [
+            key(&["favorite", "header", "cart"]),
+            key(&["favorite"]),
+            key(&["favorite", "cart"]),
+            key(&[]),
+        ] {
             assert_ne!(other, key(&["favorite", "header"]));
         }
         // Two lists never give the same text, whatever the names hold
@@ -830,32 +1171,59 @@ mod tests {
         assert_ne!(key(&["a%2Cb"]), key(&["a,b"]));
         // The props carry it, so the Gate and the Shared Renderer name the same entry
         let kept = key(&["favorite"]);
-        assert_eq!(shared_renderer_props("v1", None, Some(&kept)), serde_json::json!({ "kept": "0123abcd.3.3600.60.favorite" }));
-        assert!(!shared_renderer_props_match(Some(&serde_json::json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
+        assert_eq!(
+            shared_renderer_props("v1", None, Some(&kept)),
+            serde_json::json!({ "kept": "0123abcd.3.3600.60.favorite" })
+        );
+        assert!(!shared_renderer_props_match(
+            Some(&serde_json::json!({ "kept": "0123abcd.3.3600.60" })),
+            "v1",
+            None,
+            Some(&kept)
+        ));
     }
 
     #[test]
     fn keep_across_deploys_is_for_a_public_page_with_a_ttl() {
         let ttl = CachePolicy::Chosen(Cache::Ttl(3600));
-        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, false, false, false), None);
+        assert_eq!(
+            keep_across_deploys_refusal("/articles/{id}", ttl, false, false, false),
+            None
+        );
         let access = keep_across_deploys_refusal("/a", ttl, false, true, false).expect("refused");
         assert!(access.contains("it has cloudflare_access"), "{access}");
-        let said = |cache, only_for, prerender| keep_across_deploys_refusal("/a", cache, only_for, false, prerender).expect("refused");
+        let said = |cache, only_for, prerender| {
+            keep_across_deploys_refusal("/a", cache, only_for, false, prerender).expect("refused")
+        };
         assert!(said(ttl, true, false).contains("page /a cannot be kept across deploys: it has only_for (access is restricted). .keep_across_deploys(version) is for a public page that is cached with .cache(Cache::Ttl(seconds))"));
-        assert!(said(CachePolicy::UntilDeploy, false, false).contains(".until_deploy(), which ends at the deploy"));
-        assert!(said(CachePolicy::Chosen(Cache::None), false, false).contains("Cache::None, so nothing of it is kept"));
+        assert!(said(CachePolicy::UntilDeploy, false, false)
+            .contains(".until_deploy(), which ends at the deploy"));
+        assert!(said(CachePolicy::Chosen(Cache::None), false, false)
+            .contains("Cache::None, so nothing of it is kept"));
         // A generated page says so, and not which cache it has (it has none)
         let generated = said(CachePolicy::Chosen(Cache::None), false, true);
-        assert!(generated.contains("generated at build time") && !generated.contains("Cache::None"), "{generated}");
+        assert!(
+            generated.contains("generated at build time") && !generated.contains("Cache::None"),
+            "{generated}"
+        );
         // Every reason is named
         let all = said(CachePolicy::UntilDeploy, true, false);
-        assert!(all.contains("until_deploy") && all.contains("only_for"), "{all}");
+        assert!(
+            all.contains("until_deploy") && all.contains("only_for"),
+            "{all}"
+        );
     }
 
     #[test]
     fn cache_control_per_choice() {
-        assert_eq!(CachePolicy::UntilDeploy.cache_control(), "public, max-age=31536000");
-        assert_eq!(CachePolicy::Chosen(Cache::Ttl(300)).cache_control(), "public, max-age=300");
+        assert_eq!(
+            CachePolicy::UntilDeploy.cache_control(),
+            "public, max-age=31536000"
+        );
+        assert_eq!(
+            CachePolicy::Chosen(Cache::Ttl(300)).cache_control(),
+            "public, max-age=300"
+        );
         assert_eq!(CachePolicy::Chosen(Cache::None).cache_control(), "no-cache");
     }
 }

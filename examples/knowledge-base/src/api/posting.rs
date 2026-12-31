@@ -21,7 +21,10 @@ use crate::{
 
 /// The posting page again, with the input and why it was not saved
 fn refused(state: hermet::FormState) -> Reject {
-    Reject::Invalid(InvalidPage::in_layout(crate::pages::post_new::PostNewView::of(&state), crate::components::layout))
+    Reject::Invalid(InvalidPage::in_layout(
+        crate::pages::post_new::PostNewView::of(&state),
+        crate::components::layout,
+    ))
 }
 
 fn to(path: &str) -> Redirect {
@@ -47,7 +50,9 @@ pub async fn save(ctx: context::Form, form: FormData) -> Result<Redirect, Reject
     if let Some(reason) = post::tags_refused(form.get("tags").unwrap_or_default()) {
         state.refuse("tags", reason);
     }
-    let Some(draft) = input.filter(|_| !state.is_refused()).map(PostInput::draft) else { return Err(refused(state)) };
+    let Some(draft) = input.filter(|_| !state.is_refused()).map(PostInput::draft) else {
+        return Err(refused(state));
+    };
     // The ID is made here so the statements after the insert can ask "did that row go in?" by it
     let id = draft_id()?;
     let db = ctx.bindings().d1(DB)?;
@@ -67,7 +72,11 @@ pub async fn save(ctx: context::Form, form: FormData) -> Result<Redirect, Reject
                 .bind(&[author.into(), JsValue::from(id)])?,
         ])
         .await?;
-    let outcome: Saved = results.last().and_then(|r| r.results::<Saved>().ok()).and_then(|mut rows| rows.pop()).ok_or_else(|| worker::Error::RustError("no result for the save".into()))?;
+    let outcome: Saved = results
+        .last()
+        .and_then(|r| r.results::<Saved>().ok())
+        .and_then(|mut rows| rows.pop())
+        .ok_or_else(|| worker::Error::RustError("no result for the save".into()))?;
     if outcome.saved == 1 {
         return Ok(to("/posts/saved"));
     }
@@ -80,11 +89,23 @@ pub async fn save(ctx: context::Form, form: FormData) -> Result<Redirect, Reject
 fn draft_id() -> Result<f64, Reject> {
     use worker::js_sys::{Function, Object, Reflect, Uint8Array};
     use worker::wasm_bindgen::JsCast;
-    let fail = || Reject::Internal(worker::Error::RustError("crypto.getRandomValues is not available".into()));
+    let fail = || {
+        Reject::Internal(worker::Error::RustError(
+            "crypto.getRandomValues is not available".into(),
+        ))
+    };
     let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into()).map_err(|_| fail())?;
-    let get = Reflect::get(&crypto, &"getRandomValues".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()).ok_or_else(fail)?;
+    let get = Reflect::get(&crypto, &"getRandomValues".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .ok_or_else(fail)?;
     let bytes = Uint8Array::new_with_length(8);
-    get.call1(&crypto.unchecked_into::<Object>(), &bytes).map_err(|_| fail())?;
-    let n = bytes.to_vec().iter().fold(0u64, |n, b| (n << 8) | u64::from(*b)) & ((1u64 << 53) - 1);
+    get.call1(&crypto.unchecked_into::<Object>(), &bytes)
+        .map_err(|_| fail())?;
+    let n = bytes
+        .to_vec()
+        .iter()
+        .fold(0u64, |n, b| (n << 8) | u64::from(*b))
+        & ((1u64 << 53) - 1);
     Ok(n.max(1_000_000) as f64)
 }

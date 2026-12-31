@@ -131,7 +131,7 @@ src/pages/home/sold_out.html (a new file)
 src/pages/home/sold_out.html（新しいファイル）
 
 The page shows "3 in stock." Change `count` to `0`, and it shows the notice.
-ページに「3 in stock.」と表示されます。`count`を`0`に変えると、お知らせが表示されます。
+ページに「{en:3 in stock.}」と表示されます。`count`を`0`に変えると、お知らせが表示されます。
 
 Both sides give `Markup`. So the page's template has one field, `{stock}`, whichever component is shown.
 どちらの側も`Markup`になります。そのため、どちらのコンポーネントを表示する場合でも、ページのテンプレートのフィールドは`{stock}`の1つです。

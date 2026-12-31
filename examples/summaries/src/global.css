@@ -43,6 +43,9 @@ h2 { margin: 24px 0 8px; font: 400 24px/32px var(--md-font); letter-spacing: 0; 
 label { display: block; margin: 0 0 4px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; }
 textarea { display: block; width: 100%; min-height: 144px; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--md-on-surface-variant); border-radius: 4px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; resize: vertical; }
 textarea:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -1px; }
+textarea[aria-invalid="true"] { border-color: var(--md-error); }
+textarea[aria-invalid="true"]:focus-visible { outline-color: var(--md-error); }
+.field-error { margin: -10px 0 16px; color: var(--md-error); font-size: 14px; line-height: 20px; }
 
 /* Filled button */
 .actions { margin: 0; }

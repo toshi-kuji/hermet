@@ -23,7 +23,10 @@ pub async fn render(ctx: context::ServerIsland) -> Result<RecommendView> {
     let (heading, mut kinds): (&str, Vec<u32>) = if cart.is_empty() {
         ("Products of the same kind", vec![kind(&current)])
     } else {
-        ("Recommended for you", cart.iter().map(|id| kind(id)).collect())
+        (
+            "Recommended for you",
+            cart.iter().map(|id| kind(id)).collect(),
+        )
     };
     kinds.sort_unstable();
     kinds.dedup();

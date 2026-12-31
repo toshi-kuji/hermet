@@ -7,12 +7,23 @@ pub const PARITY_KV: Kv = Kv::binding("PARITY_KV");
 pub const PARITY_BUCKET: R2 = R2::binding("PARITY_BUCKET");
 
 /// What every mode's Worker has: the compatibility settings, the same vars, and the three storage bindings pointing at that mode's storage.
-fn parity_worker(name: &str, d1: bindings::D1Binding, kv: bindings::KvBinding, bucket: &str) -> Worker {
+fn parity_worker(
+    name: &str,
+    d1: bindings::D1Binding,
+    kv: bindings::KvBinding,
+    bucket: &str,
+) -> Worker {
     Worker::new(name)
         .compatibility_date("2026-11-13")
         .compatibility_flags(["global_fetch_strictly_public"])
         .env("GREETING", bindings::text("こんにちは"))
-        .env("LIMITS", bindings::json(Json::obj([("max", Json::Int(3)), ("names", Json::arr(["a", "b"]))])))
+        .env(
+            "LIMITS",
+            bindings::json(Json::obj([
+                ("max", Json::Int(3)),
+                ("names", Json::arr(["a", "b"])),
+            ])),
+        )
         .env(PARITY_DB, d1)
         .env(PARITY_KV, kv)
         .env(PARITY_BUCKET, bindings::r2().name(bucket))
@@ -22,7 +33,10 @@ fn parity_worker(name: &str, d1: bindings::D1Binding, kv: bindings::KvBinding, b
 /// The modes. The list of names and the function each one calls come from this one registration:
 /// a mode that is not registered here is refused before any function is called, and choosing a mode calls only its function.
 pub fn site() -> Site {
-    Site::new(default).mode("wr", wr).mode("hm", hm).mode("dev", dev)
+    Site::new(default)
+        .mode("wr", wr)
+        .mode("hm", hm)
+        .mode("dev", dev)
 }
 
 /// The top level of today's wrangler.toml has no storage; in the prototype `default` is the Wrangler side
@@ -39,7 +53,9 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 fn wr(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(parity_worker(
         "hermet-parity-wr",
-        bindings::d1().id("93998848-48ab-4efe-9365-dcfd2ad49793").name("hermet-parity-wr"),
+        bindings::d1()
+            .id("93998848-48ab-4efe-9365-dcfd2ad49793")
+            .name("hermet-parity-wr"),
         bindings::kv().id("3635a964c8ab4f58af6471026698516c"),
         "hermet-parity-wr",
     )))
@@ -49,7 +65,9 @@ fn wr(_: &Ctx) -> Result<Config, ConfigError> {
 fn hm(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(parity_worker(
         "hermet-parity-hm",
-        bindings::d1().id("49411d16-cb33-42cf-8289-9de1e9d744d8").name("hermet-parity-hm"),
+        bindings::d1()
+            .id("49411d16-cb33-42cf-8289-9de1e9d744d8")
+            .name("hermet-parity-hm"),
         bindings::kv().id("33315c4f10f44560aecf925f7b8e911c"),
         "hermet-parity-hm",
     )))

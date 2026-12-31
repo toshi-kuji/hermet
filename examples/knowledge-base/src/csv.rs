@@ -21,7 +21,13 @@ pub fn file(rows: &[Row]) -> String {
     let mut out = String::from(HEADER);
     out.push_str("\r\n");
     for r in rows {
-        let fields = [r.id.to_string(), field(r.title), field(r.status), field(r.url.unwrap_or("")), field(r.updated_at)];
+        let fields = [
+            r.id.to_string(),
+            field(r.title),
+            field(r.status),
+            field(r.url.unwrap_or("")),
+            field(r.updated_at),
+        ];
         out.push_str(&fields.join(","));
         out.push_str("\r\n");
     }
@@ -30,7 +36,11 @@ pub fn file(rows: &[Row]) -> String {
 
 /// One field: guarded against formulas, then quoted if needed
 pub fn field(value: &str) -> String {
-    let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{value}") } else { value.to_string() };
+    let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
     if guarded.contains([',', '"', '\r', '\n']) {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
@@ -61,14 +71,29 @@ mod tests {
         assert_eq!(field("+1"), "'+1");
         assert_eq!(field("-2"), "'-2");
         assert_eq!(field("@SUM(A1)"), "'@SUM(A1)");
-        assert_eq!(field("=HYPERLINK(\"x\",\"y\")"), "\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\"");
+        assert_eq!(
+            field("=HYPERLINK(\"x\",\"y\")"),
+            "\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\""
+        );
     }
 
     #[test]
     fn the_file_has_a_header_and_crlf_lines() {
         let rows = [
-            Row { id: 1, title: "Caching pages", status: "published", url: Some("/articles/caching-pages"), updated_at: "2026-11-20" },
-            Row { id: 2, title: "Draft, unfinished", status: "draft", url: None, updated_at: "2026-11-21" },
+            Row {
+                id: 1,
+                title: "Caching pages",
+                status: "published",
+                url: Some("/articles/caching-pages"),
+                updated_at: "2026-11-20",
+            },
+            Row {
+                id: 2,
+                title: "Draft, unfinished",
+                status: "draft",
+                url: None,
+                updated_at: "2026-11-21",
+            },
         ];
         assert_eq!(
             file(&rows),

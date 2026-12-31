@@ -16,8 +16,13 @@ pub fn site() -> Site {
 
 /// What every mode's Worker shares.
 fn worker(name: impl Into<String>) -> Worker {
-    Worker::new(name).compatibility_date("2026-11-13").preview_urls(false)
-        .env(POST_BRAKE, bindings::rate_limit().namespace("1005").simple(30, 60))
+    Worker::new(name)
+        .compatibility_date("2026-11-13")
+        .preview_urls(false)
+        .env(
+            POST_BRAKE,
+            bindings::rate_limit().namespace("1005").simple(30, 60),
+        )
 }
 
 pub const LOGIN_BRAKE: RateLimit = RateLimit::binding("LOGIN_BRAKE");
@@ -25,16 +30,30 @@ pub const SEARCH_BRAKE: RateLimit = RateLimit::binding("SEARCH_BRAKE");
 
 fn with_limits(worker: Worker) -> Worker {
     worker
-        .env(LOGIN_BRAKE, bindings::rate_limit().namespace("1009").simple(30, 60))
-        .env(SEARCH_BRAKE, bindings::rate_limit().namespace("1010").simple(60, 60))
+        .env(
+            LOGIN_BRAKE,
+            bindings::rate_limit().namespace("1009").simple(30, 60),
+        )
+        .env(
+            SEARCH_BRAKE,
+            bindings::rate_limit().namespace("1010").simple(60, 60),
+        )
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
         with_limits(worker("hermet-knowledge-base"))
             // The database was made when the sample had two; it kept its name
-            .env(DB, bindings::d1().id("8f7a26c4-6a7c-4452-808e-2bad161be76c").name("hermet-kb-articles"))
-            .env(SESSIONS, bindings::kv().id("81003d5b091c4d9d80fdc018310b58c0"))
+            .env(
+                DB,
+                bindings::d1()
+                    .id("8f7a26c4-6a7c-4452-808e-2bad161be76c")
+                    .name("hermet-kb-articles"),
+            )
+            .env(
+                SESSIONS,
+                bindings::kv().id("81003d5b091c4d9d80fdc018310b58c0"),
+            )
             // Every minute: the purge queue (purges an approval could not do at once)
             .triggers([triggers::scheduled("* * * * *")]),
     ))
@@ -43,9 +62,11 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 /// For checks only (`hermet build --mode local-checks`): built with the local-checks feature, which adds the check route
 /// that always answers 500. The IDs are names for a local simulation, not real storage: this mode is not deployed.
 fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().build(Build::worker_build().release().features(["local-checks"])).worker(
-        with_limits(worker("hermet-knowledge-base-local-checks"))
-            .env(DB, bindings::d1().id("local-checks-db").name("hermet-kb"))
-            .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
-    ))
+    Ok(Config::new()
+        .build(Build::worker_build().release().features(["local-checks"]))
+        .worker(
+            with_limits(worker("hermet-knowledge-base-local-checks"))
+                .env(DB, bindings::d1().id("local-checks-db").name("hermet-kb"))
+                .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
+        ))
 }

@@ -47,14 +47,20 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use hermet_build::{credentials, diag::json_string, prerender, target, target::Build, Diagnostic, Severity};
+use hermet_build::{
+    credentials, diag::json_string, prerender, target, target::Build, Diagnostic, Severity,
+};
 
 /// `fs::canonicalize` in the form other programs take. On Windows it returns a verbatim path (`\\?\C:\…`), which
 /// Cargo does not print for a manifest (so the two never compare equal), which a path dependency in Cargo.toml and
 /// workerd's configuration should not be given either. The prefix is dropped where the plain form says the same
 /// (a drive path, or a share: `\\?\UNC\server\share` is `\\server\share`). Elsewhere this is `fs::canonicalize`.
 pub(crate) fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    std::fs::canonicalize(path).map(|found| plain_path(&found.to_string_lossy()).map(std::path::PathBuf::from).unwrap_or(found))
+    std::fs::canonicalize(path).map(|found| {
+        plain_path(&found.to_string_lossy())
+            .map(std::path::PathBuf::from)
+            .unwrap_or(found)
+    })
 }
 
 /// The plain form of a Windows verbatim path, if it has one (see [`canonical`]).
@@ -65,7 +71,8 @@ fn plain_path(path: &str) -> Option<String> {
     }
     // A drive letter and a colon: C:\…
     let bytes = rest.as_bytes();
-    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':').then(|| rest.to_string())
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        .then(|| rest.to_string())
 }
 
 fn main() -> ExitCode {
@@ -114,7 +121,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "check" => check(rest),
         "build" => deploy::build(rest),
         // The check of the public folder that static generation runs, on its own (also the hermet-check-public command)
-        "check-public" => Ok(hermet_build::prerender::check_public(rest, "hermet check-public")),
+        "check-public" => Ok(hermet_build::prerender::check_public(
+            rest,
+            "hermet check-public",
+        )),
         "deploy" => deploy::deploy(rest),
         "secret" => deploy::secret(rest),
         "session-key" => deploy::session_key(rest),
@@ -143,7 +153,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 /// whatever its version, and a build uses a worker-build on `PATH` with the expected version number, also one whose origin
 /// cannot be verified (with the warning `tool.worker_build_unverified`).
 fn version_text() -> String {
-    format!("hermet {}\nworkerd {}\nworker-build {} (workers-rs)", env!("CARGO_PKG_VERSION"), workerd::VERSION, &hermet_build::WORKER_BUILD_REV[..7])
+    format!(
+        "hermet {}\nworkerd {}\nworker-build {} (workers-rs)",
+        env!("CARGO_PKG_VERSION"),
+        workerd::VERSION,
+        &hermet_build::WORKER_BUILD_REV[..7]
+    )
 }
 
 /// Reads arguments of the form `--name value`. A missing value or an unknown flag is an error.
@@ -169,7 +184,8 @@ impl<'a> Args<'a> {
 }
 
 fn check(args: &[String]) -> Result<ExitCode, String> {
-    let (mut env, mut deploy, mut json, mut full, mut dir) = (None, false, false, false, PathBuf::from("."));
+    let (mut env, mut deploy, mut json, mut full, mut dir) =
+        (None, false, false, false, PathBuf::from("."));
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
         match arg {
@@ -189,7 +205,10 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     if !dir.join("Cargo.toml").is_file() {
-        return Err(format!("no Cargo.toml in {}. Run this in the site folder or pass --dir", dir.display()));
+        return Err(format!(
+            "no Cargo.toml in {}. Run this in the site folder or pass --dir",
+            dir.display()
+        ));
     }
 
     // --mode selects a deploy target, so on its own it also enables the hermet deploy checks
@@ -204,10 +223,17 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
         (files, false)
     };
     // --full on a Rust without the Worker's target: said here, in place of cargo's errors
-    let no_target = if full && evaluated { wasm_target::missing(&dir, false) } else { None };
+    let no_target = if full && evaluated {
+        wasm_target::missing(&dir, false)
+    } else {
+        None
+    };
     let builds = full && no_target.is_none();
     found.extend(no_target);
-    let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
+    let errors = found
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
     let warnings = found.len() - errors;
 
     // --full: the site's code is built too (cargo build, Issue #386), for what only the compiler finds (a field a template
@@ -222,7 +248,12 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             println!("Problems so far: {errors}. Building the site's code as well (cargo build)");
         }
         // A site configured in Rust evaluates its mode in build.rs too: it must be the mode checked here
-        cargo_ok = Some(cargo_build(&dir, json, env.as_deref().unwrap_or("default"), errors > 0)?);
+        cargo_ok = Some(cargo_build(
+            &dir,
+            json,
+            env.as_deref().unwrap_or("default"),
+            errors > 0,
+        )?);
     }
     let ok = errors == 0 && cargo_ok != Some(false);
 
@@ -232,7 +263,10 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             Some(v) => v.to_string(),
             None => "null".to_string(),
         };
-        let env = env.as_deref().map(json_string).unwrap_or_else(|| "null".to_string());
+        let env = env
+            .as_deref()
+            .map(json_string)
+            .unwrap_or_else(|| "null".to_string());
         // `cargo_check` keeps its name, for what reads it: it is the result of the build of the site's code (Issue #386)
         println!("{{\"ok\":{ok},\"deploy\":{deploy},\"env\":{env},\"errors\":{errors},\"warnings\":{warnings},\"cargo_check\":{cargo},\"diagnostics\":[{}]}}", list.join(","));
     } else {
@@ -240,7 +274,14 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
         if cargo_ok.is_none() || errors == 0 {
             print_text(&found);
         }
-        let target = if deploy { format!(" (including the hermet deploy checks for mode {})", env.as_deref().unwrap_or("default")) } else { String::new() };
+        let target = if deploy {
+            format!(
+                " (including the hermet deploy checks for mode {})",
+                env.as_deref().unwrap_or("default")
+            )
+        } else {
+            String::new()
+        };
         match (errors, cargo_ok) {
             (0, Some(false)) => println!("No problems in the configuration or templates, but cargo build failed{target}"),
             (0, _) => println!("No problems{target}. Warnings: {warnings}"),
@@ -251,7 +292,11 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             _ => println!("Problems: {errors}, warnings: {warnings}{target}"),
         }
     }
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 /// The stable code of a problem the config runner printed (`config.*`, from hermet-config).
@@ -289,7 +334,13 @@ fn config_code(code: &str) -> &'static str {
 /// Returns the diagnostics and the resolved environment of the checked mode, if it could be evaluated.
 ///
 /// `hermet_version`: also warn when the site builds with another version of Hermet than this command ([`site_version`]).
-pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_build_tools: bool, hermet_version: bool) -> (Vec<Diagnostic>, Option<target::Resolved>) {
+pub(crate) fn gather_rust(
+    dir: &Path,
+    mode: Option<&str>,
+    deploy: bool,
+    with_build_tools: bool,
+    hermet_version: bool,
+) -> (Vec<Diagnostic>, Option<target::Resolved>) {
     use config_runner::{Ask, CONFIG_RS};
     let mut found = Vec::new();
     // The mode the site-wide checks (and, with `deploy`, the deploy checks) run on
@@ -297,7 +348,14 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
     // The results (`ok` records) printed for the checked mode. Exactly one is an answer: the site's own code runs in the
     // runner and can print too, so none, two, or one for a mode that was not asked for is never read as the configuration
     let mut answers: Vec<String> = Vec::new();
-    let (site_crates, evaluated) = config_runner::evaluate(dir, if let Some(m) = mode { Ask::Mode(m) } else { Ask::All });
+    let (site_crates, evaluated) = config_runner::evaluate(
+        dir,
+        if let Some(m) = mode {
+            Ask::Mode(m)
+        } else {
+            Ask::All
+        },
+    );
     // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's
     // checks. Taken from what Cargo resolved just now, so also when the configuration below could not be evaluated
     if let (true, Some(site_crates)) = (hermet_version, &site_crates) {
@@ -309,11 +367,26 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
             // One JSON record per line (hermet_config::run_cli). What a record is about is in its fields
             for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
                 let Some(record) = hermet_build::json::Json::parse(line) else {
-                    found.push(Diagnostic::new("config.error", CONFIG_RS, format!("cannot read what the evaluation of {CONFIG_RS} printed: {line}")));
+                    found.push(Diagnostic::new(
+                        "config.error",
+                        CONFIG_RS,
+                        format!("cannot read what the evaluation of {CONFIG_RS} printed: {line}"),
+                    ));
                     continue;
                 };
-                let text = |key: &str| record.get(key).and_then(|v| v.str()).unwrap_or_default().to_string();
-                let (result, record_mode, code, message) = (text("result"), record.get("mode").and_then(|m| m.str()).map(str::to_string), text("code"), text("message"));
+                let text = |key: &str| {
+                    record
+                        .get(key)
+                        .and_then(|v| v.str())
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let (result, record_mode, code, message) = (
+                    text("result"),
+                    record.get("mode").and_then(|m| m.str()).map(str::to_string),
+                    text("code"),
+                    text("message"),
+                );
                 // A problem about one mode is reported under that mode (default is the site itself); one about the registration
                 // or about several modes together is not under any
                 let about = |d: Diagnostic| match &record_mode {
@@ -352,7 +425,13 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
             // With `deploy` the target must have been checked. Whatever the reason it was not (even an evaluation that
             // printed nothing and reported success), the command must not succeed
             if deploy && !found.iter().any(|d| d.severity == Severity::Error) {
-                found.push(Diagnostic::new("config.unevaluated", CONFIG_RS, format!("the evaluation of {CONFIG_RS} printed no result for mode {target_mode}")));
+                found.push(Diagnostic::new(
+                    "config.unevaluated",
+                    CONFIG_RS,
+                    format!(
+                        "the evaluation of {CONFIG_RS} printed no result for mode {target_mode}"
+                    ),
+                ));
             }
             None
         }
@@ -373,7 +452,10 @@ pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_bui
         found.extend(target::diagnose_resolved(me));
         // Only `hermet check` goes by the site's text. The other commands ask the built Worker, or its record
         if with_build_tools {
-            if let Some(problem) = routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts).filter(|_| routes::sessions_in_source(dir)) {
+            if let Some(problem) =
+                routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts)
+                    .filter(|_| routes::sessions_in_source(dir))
+            {
                 let message = format!("{}. (Found by the text Sessions::kv( in src/. hermet build goes by the built Worker)", problem.message);
                 found.push(Diagnostic { message, ..problem });
             }
@@ -393,7 +475,11 @@ pub(crate) fn print_text(found: &[Diagnostic]) {
 fn diagnostic_text(d: &Diagnostic) -> String {
     use hermet_syntax::display_text;
 
-    let label = if d.severity == Severity::Error { "error" } else { "warning" };
+    let label = if d.severity == Severity::Error {
+        "error"
+    } else {
+        "warning"
+    };
     let mut text = format!("{label} [{}] {}", d.code, d.text());
     if let Some(key) = &d.key {
         text.push_str(&format!("\n  config key: {}", display_text(key)));
@@ -405,7 +491,12 @@ fn diagnostic_text(d: &Diagnostic) -> String {
         if d.code == "rust.renderer_entrypoint" {
             text.push_str(&display_text(fix));
         } else {
-            text.push_str(&fix.split('\n').map(display_text).collect::<Vec<_>>().join("\n       "));
+            text.push_str(
+                &fix.split('\n')
+                    .map(display_text)
+                    .collect::<Vec<_>>()
+                    .join("\n       "),
+            );
         }
     }
     text
@@ -427,7 +518,11 @@ pub(crate) fn build_program_of(dir: &Path, me: &target::Resolved) -> Option<Stri
 ///
 /// A build command that says plain `worker-build` runs the one on PATH when that passes the checks, and otherwise hermet's
 /// own ([`worker_build`]), which a command that builds (`install`) installs on first use.
-pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: bool) -> (Vec<Diagnostic>, Option<std::path::PathBuf>) {
+pub(crate) fn worker_build_tool_of(
+    dir: &Path,
+    me: &target::Resolved,
+    install: bool,
+) -> (Vec<Diagnostic>, Option<std::path::PathBuf>) {
     match build_program_of(dir, me) {
         Some(program) => worker_build::verified(&program, dir, install),
         None => (Vec::new(), None),
@@ -444,12 +539,16 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
 /// `with_problems`: the checks before it found problems in the site. The build script is told to stop for none of them
 /// ([`hermet_build::CHECK_ONLY_ENV`]): they are listed already, and the site's code is compiled all the same.
 fn cargo_build(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Result<bool, String> {
-    hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
+    hermet_build::rebuild_if_public_is_stale(dir)
+        .map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
     let mut command = cargo_build_command(dir, json, mode);
     if with_problems {
         command.env(hermet_build::CHECK_ONLY_ENV, "1");
     }
-    command.status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("build the site's code (cargo build)", &e))
+    command
+        .status()
+        .map(|s| s.success())
+        .map_err(|e| hermet_build::cargo_start_problem("build the site's code (cargo build)", &e))
 }
 
 /// The `cargo build` command (it was `cargo check` before Issue #386). The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.
@@ -460,7 +559,11 @@ fn cargo_build(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Resul
 fn cargo_build_command(dir: &Path, json: bool, mode: &str) -> Command {
     let mut command = credentials::command("cargo");
     // The folders of public files that are there, as for a build (the build script runs again when one was created or removed)
-    command.args(["build", "--target", "wasm32-unknown-unknown"]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
+    command
+        .args(["build", "--target", "wasm32-unknown-unknown"])
+        .current_dir(dir)
+        .env(hermet_build::MODE_ENV, mode)
+        .env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
     if json {
         // Keep stdout JSON only
         command.stdout(std::process::Stdio::null());
@@ -474,9 +577,15 @@ mod tests {
 
     #[test]
     fn diagnostic_text_preserves_layout_and_displays_source_edits_on_one_line() {
-        let d = Diagnostic::new("x.y", "Cargo.toml", "bad").key("a\nb").fix("first\nsecond\u{9b}");
-        assert_eq!(diagnostic_text(&d), "error [x.y] Cargo.toml: bad\n  config key: a\\nb\n  fix: first\n       second\\u009b");
-        let edit = Diagnostic::new("rust.renderer_entrypoint", "src/lib.rs", "old").fix("fn /*\n*/ renderer");
+        let d = Diagnostic::new("x.y", "Cargo.toml", "bad")
+            .key("a\nb")
+            .fix("first\nsecond\u{9b}");
+        assert_eq!(
+            diagnostic_text(&d),
+            "error [x.y] Cargo.toml: bad\n  config key: a\\nb\n  fix: first\n       second\\u009b"
+        );
+        let edit = Diagnostic::new("rust.renderer_entrypoint", "src/lib.rs", "old")
+            .fix("fn /*\n*/ renderer");
         assert!(diagnostic_text(&edit).ends_with(r"  fix: fn /*\n*/ renderer"));
     }
 
@@ -484,15 +593,28 @@ mod tests {
     /// kept, the site's package was not found in cargo metadata and no command could read the configuration)
     #[test]
     fn a_verbatim_path_in_its_plain_form() {
-        assert_eq!(plain_path(r"\\?\C:\Users\me\site\Cargo.toml").as_deref(), Some(r"C:\Users\me\site\Cargo.toml"));
-        assert_eq!(plain_path(r"\\?\UNC\server\share\site").as_deref(), Some(r"\\server\share\site"));
+        assert_eq!(
+            plain_path(r"\\?\C:\Users\me\site\Cargo.toml").as_deref(),
+            Some(r"C:\Users\me\site\Cargo.toml")
+        );
+        assert_eq!(
+            plain_path(r"\\?\UNC\server\share\site").as_deref(),
+            Some(r"\\server\share\site")
+        );
         // Not a verbatim path, or one with no plain form: left as it is
         assert_eq!(plain_path(r"C:\Users\me"), None);
         assert_eq!(plain_path("/home/me/site"), None);
-        assert_eq!(plain_path(r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\x"), None);
+        assert_eq!(
+            plain_path(r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\x"),
+            None
+        );
     }
 
-    const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_HERMET_TEST_TOKEN", "CF_API_TOKEN"];
+    const CREDENTIALS_SET: [&str; 3] = [
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_HERMET_TEST_TOKEN",
+        "CF_API_TOKEN",
+    ];
     const CREDENTIALS_CHILD: &str = "HERMET_TEST_CHECK_COMMANDS_CHILD";
 
     /// Neither the cargo build of `check --full` nor the worker-build version check passes Cloudflare credentials.
@@ -502,7 +624,10 @@ mod tests {
     fn check_commands_drop_cloudflare_credentials() {
         if std::env::var_os(CREDENTIALS_CHILD).is_some() {
             for k in CREDENTIALS_SET {
-                assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
+                assert!(
+                    std::env::var_os(k).is_some(),
+                    "precondition: this process has {k}"
+                );
             }
             for (what, c) in [("cargo build", cargo_build_command(Path::new("."), false, "default")), ("worker-build --version (built the same way as hermet_build::verify_worker_build)", credentials::command("worker-build"))] {
                 let names: Vec<String> = c.get_envs().map(|(k, _)| k.to_string_lossy().to_string()).collect();
@@ -513,13 +638,25 @@ mod tests {
             return;
         }
         let mut c = Command::new(std::env::current_exe().unwrap());
-        c.args(["--exact", "tests::check_commands_drop_cloudflare_credentials", "--test-threads=1"]).env(CREDENTIALS_CHILD, "1");
+        c.args([
+            "--exact",
+            "tests::check_commands_drop_cloudflare_credentials",
+            "--test-threads=1",
+        ])
+        .env(CREDENTIALS_CHILD, "1");
         for k in CREDENTIALS_SET {
             c.env(k, "hermet-test-dummy");
         }
         let out = c.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "the check in a separate process failed: {text}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("1 passed"), "expected exactly this one test to run in the separate process: {text}");
+        assert!(
+            out.status.success(),
+            "the check in a separate process failed: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("1 passed"),
+            "expected exactly this one test to run in the separate process: {text}"
+        );
     }
 }

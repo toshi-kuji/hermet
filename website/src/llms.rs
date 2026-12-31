@@ -20,8 +20,13 @@ pub struct Section {
 pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
     let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
     for section in sections {
-        let body = markdown(&section.html, &section.path).map_err(|why| format!("{}: {why}", section.path))?;
-        out.push_str(&format!("\n## {}\n\nSource: <{ORIGIN}{}>\n\n{body}\n", text(section.title), section.path));
+        let body = markdown(&section.html, &section.path)
+            .map_err(|why| format!("{}: {why}", section.path))?;
+        out.push_str(&format!(
+            "\n## {}\n\nSource: <{ORIGIN}{}>\n\n{body}\n",
+            text(section.title),
+            section.path
+        ));
     }
     Ok(out)
 }
@@ -63,7 +68,12 @@ pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, 
             if entry.summary.contains('\n') {
                 return Err(format!("{}: the summary is more than one line", entry.path));
             }
-            out.push_str(&format!("- [{}]({ORIGIN}{}): {}\n", text(entry.name), entry.path, entry.summary));
+            out.push_str(&format!(
+                "- [{}]({ORIGIN}{}): {}\n",
+                text(entry.name),
+                entry.path,
+                entry.summary
+            ));
         }
         out.push('\n');
     }
@@ -75,10 +85,18 @@ pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, 
 /// they are. A link anywhere else, or an entry whose URL holds whitespace, stops the build.
 fn entries_only(manuscript: &str) -> Result<(), String> {
     for line in manuscript.lines() {
-        let entry = line.strip_prefix("- [").and_then(|rest| rest.split_once("](")).and_then(|(_, rest)| rest.split_once("): "));
+        let entry = line
+            .strip_prefix("- [")
+            .and_then(|rest| rest.split_once("]("))
+            .and_then(|(_, rest)| rest.split_once("): "));
         match entry {
             Some((url, _)) if !url.contains(char::is_whitespace) => {}
-            _ if line.contains("](") => return Err(format!("src/llms_index.md: a link that is not an entry of a list: {}", line.trim_end())),
+            _ if line.contains("](") => {
+                return Err(format!(
+                    "src/llms_index.md: a link that is not an entry of a list: {}",
+                    line.trim_end()
+                ))
+            }
             _ => {}
         }
     }
@@ -95,7 +113,14 @@ pub fn markdown(html: &str, path: &str) -> Result<String, String> {
 pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, String> {
     let mut headings = Vec::new();
     for node in parse(html)? {
-        let Node::Element { tag, attrs, children } = node else { continue };
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+        } = node
+        else {
+            continue;
+        };
         let level = match tag.as_str() {
             "h2" => "2",
             "h3" => "3",
@@ -103,7 +128,11 @@ pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, Strin
         };
         let mut title = String::new();
         plain(&children, &mut title)?;
-        headings.push((level, attr(&attrs, "id").unwrap_or_default().to_owned(), title));
+        headings.push((
+            level,
+            attr(&attrs, "id").unwrap_or_default().to_owned(),
+            title,
+        ));
     }
     Ok(headings)
 }
@@ -111,7 +140,11 @@ pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, Strin
 /// A chapter's HTML, read. The Japanese version of a chapter is made from it too (`components::guide::translation`).
 pub enum Node {
     Text(String),
-    Element { tag: String, attrs: Vec<(String, String)>, children: Vec<Node> },
+    Element {
+        tag: String,
+        attrs: Vec<(String, String)>,
+        children: Vec<Node>,
+    },
 }
 
 /// The tags of the chapters, each with the attributes it may carry. An attribute's value is not restricted here; the
@@ -129,12 +162,15 @@ const TAGS: [(&str, &[&str]); 20] = [
     ("tr", &[]),
     ("th", &["scope"]),
     ("td", &["data-label"]),
-    ("div", &["class", "id", "data-kind", "role", "tabindex", "aria-label"]),
+    (
+        "div",
+        &["class", "id", "data-kind", "role", "tabindex", "aria-label"],
+    ),
     ("x-code", &["class", "data-file"]),
     ("pre", &["class", "data-lang"]),
     ("code", &["class"]),
-    ("span", &["class"]),
-    ("a", &["href"]),
+    ("span", &["class", "lang"]),
+    ("a", &["href", "lang", "hreflang"]),
     ("strong", &[]),
     ("b", &[]),
 ];
@@ -155,7 +191,14 @@ pub fn parse(html: &str) -> Result<Vec<Node>, String> {
             if name != tag || open.is_empty() {
                 return Err(format!("</{tag}> closes <{name}>"));
             }
-            open.last_mut().expect("checked above").2.push(Node::Element { tag: name, attrs, children });
+            open.last_mut()
+                .expect("checked above")
+                .2
+                .push(Node::Element {
+                    tag: name,
+                    attrs,
+                    children,
+                });
             rest = &after[end + 1..];
         } else if let Some(after) = rest.strip_prefix('<') {
             let end = after.find('>').ok_or("a tag is not closed")?;
@@ -164,7 +207,10 @@ pub fn parse(html: &str) -> Result<Vec<Node>, String> {
             rest = &after[end + 1..];
         } else {
             let end = rest.find('<').unwrap_or(rest.len());
-            open.last_mut().expect("the top level is always there").2.push(Node::Text(decode(&rest[..end])?));
+            open.last_mut()
+                .expect("the top level is always there")
+                .2
+                .push(Node::Text(decode(&rest[..end])?));
             rest = &rest[end..];
         }
     }
@@ -177,9 +223,13 @@ pub fn parse(html: &str) -> Result<Vec<Node>, String> {
 
 /// `p`, `td data-label="Meaning"`, `x-code class="doc-code" data-file`: the name and the attributes.
 fn start_tag(inside: &str) -> Result<(String, Vec<(String, String)>), String> {
-    let (tag, mut rest) = inside.split_once(char::is_whitespace).unwrap_or((inside, ""));
+    let (tag, mut rest) = inside
+        .split_once(char::is_whitespace)
+        .unwrap_or((inside, ""));
     let Some((_, allowed)) = TAGS.iter().find(|(name, _)| *name == tag) else {
-        return Err(format!("<{tag}> is not a tag the conversion to Markdown knows (src/llms.rs)"));
+        return Err(format!(
+            "<{tag}> is not a tag the conversion to Markdown knows (src/llms.rs)"
+        ));
     };
     let mut attrs = Vec::new();
     loop {
@@ -187,20 +237,30 @@ fn start_tag(inside: &str) -> Result<(String, Vec<(String, String)>), String> {
         if rest.is_empty() {
             break;
         }
-        let end = rest.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or(rest.len());
         let name = &rest[..end];
         rest = &rest[end..];
         let value = match rest.strip_prefix("=\"") {
             Some(after) => {
-                let close = after.find('"').ok_or_else(|| format!("<{tag}>: the value of {name} is not closed"))?;
+                let close = after
+                    .find('"')
+                    .ok_or_else(|| format!("<{tag}>: the value of {name} is not closed"))?;
                 rest = &after[close + 1..];
                 decode(&after[..close])?
             }
-            None if rest.starts_with('=') => return Err(format!("<{tag}>: the value of {name} is not in double quotes")),
+            None if rest.starts_with('=') => {
+                return Err(format!(
+                    "<{tag}>: the value of {name} is not in double quotes"
+                ))
+            }
             None => String::new(),
         };
         if !allowed.contains(&name) {
-            return Err(format!("<{tag} {name}> is not an attribute the conversion to Markdown knows (src/llms.rs)"));
+            return Err(format!(
+                "<{tag} {name}> is not an attribute the conversion to Markdown knows (src/llms.rs)"
+            ));
         }
         attrs.push((name.to_string(), value));
     }
@@ -214,7 +274,9 @@ fn decode(text: &str) -> Result<String, String> {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let after = &rest[at..];
-        let end = after.find(';').ok_or("a & that starts no character reference")?;
+        let end = after
+            .find(';')
+            .ok_or("a & that starts no character reference")?;
         out.push(match &after[..=end] {
             "&lt;" => '<',
             "&gt;" => '>',
@@ -232,7 +294,10 @@ fn decode(text: &str) -> Result<String, String> {
 }
 
 pub fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    attrs
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, value)| value.as_str())
 }
 
 /// The blocks of a container (the chapter, a note, a list item), each as its Markdown without the blank lines around it.
@@ -241,7 +306,12 @@ fn blocks(nodes: &[Node], path: &str) -> Result<Vec<String>, String> {
     // Text and inline elements directly in the container, up to the next block: one paragraph
     let mut run: Vec<&Node> = Vec::new();
     for node in nodes {
-        let Node::Element { tag, attrs, children } = node else {
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+        } = node
+        else {
             run.push(node);
             continue;
         };
@@ -288,7 +358,16 @@ fn flush(run: &mut Vec<&Node>, out: &mut Vec<String>, path: &str) -> Result<(), 
 
 /// A note (`<div class="doc-note">`) as a block quote.
 fn quote(body: &str) -> String {
-    body.lines().map(|line| if line.is_empty() { ">".to_string() } else { format!("> {line}") }).collect::<Vec<_>>().join("\n")
+    body.lines()
+        .map(|line| {
+            if line.is_empty() {
+                ">".to_string()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A paragraph whose first characters would start another kind of block in Markdown (`1. `, `- `, `# `, `> `) keeps
@@ -311,10 +390,24 @@ fn list(items: &[Node], ordered: bool, path: &str) -> Result<String, String> {
         match item {
             Node::Text(text) if text.trim().is_empty() => {}
             Node::Element { tag, children, .. } if tag == "li" => {
-                let marker = if ordered { format!("{}. ", out.len() + 1) } else { "- ".to_string() };
+                let marker = if ordered {
+                    format!("{}. ", out.len() + 1)
+                } else {
+                    "- ".to_string()
+                };
                 let indent = " ".repeat(marker.len());
                 let body = blocks(children, path)?.join("\n\n");
-                let lines: Vec<String> = body.lines().enumerate().map(|(n, line)| if n == 0 || line.is_empty() { line.to_string() } else { format!("{indent}{line}") }).collect();
+                let lines: Vec<String> = body
+                    .lines()
+                    .enumerate()
+                    .map(|(n, line)| {
+                        if n == 0 || line.is_empty() {
+                            line.to_string()
+                        } else {
+                            format!("{indent}{line}")
+                        }
+                    })
+                    .collect();
                 out.push(format!("{marker}{}", lines.join("\n")));
             }
             _ => return Err("a list holds something that is not <li>".to_string()),
@@ -327,10 +420,16 @@ fn list(items: &[Node], ordered: bool, path: &str) -> Result<String, String> {
 fn table(nodes: &[Node], path: &str) -> Result<String, String> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     collect_rows(nodes, path, &mut rows)?;
-    let Some(head) = rows.first() else { return Err("a table has no row".to_string()) };
+    let Some(head) = rows.first() else {
+        return Err("a table has no row".to_string());
+    };
     let width = head.len();
     if let Some(row) = rows.iter().find(|row| row.len() != width) {
-        return Err(format!("a table row has {} cells and the header has {width}: {}", row.len(), row.join(" / ")));
+        return Err(format!(
+            "a table row has {} cells and the header has {width}: {}",
+            row.len(),
+            row.join(" / ")
+        ));
     }
     let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
     let mut out = vec![line(head), line(&vec!["---".to_string(); width])];
@@ -342,15 +441,23 @@ fn collect_rows(nodes: &[Node], path: &str, rows: &mut Vec<Vec<String>>) -> Resu
     for node in nodes {
         match node {
             Node::Text(text) if text.trim().is_empty() => {}
-            Node::Element { tag, children, .. } if tag == "thead" || tag == "tbody" => collect_rows(children, path, rows)?,
+            Node::Element { tag, children, .. } if tag == "thead" || tag == "tbody" => {
+                collect_rows(children, path, rows)?
+            }
             Node::Element { tag, children, .. } if tag == "tr" => {
                 let mut cells = Vec::new();
                 for cell in children {
                     match cell {
                         Node::Text(text) if text.trim().is_empty() => {}
                         // A | inside a cell would end the cell, also inside a code span
-                        Node::Element { tag, children, .. } if tag == "th" || tag == "td" => cells.push(inline(children, path)?.replace('|', "\\|")),
-                        _ => return Err("a table row holds something that is not <th> or <td>".to_string()),
+                        Node::Element { tag, children, .. } if tag == "th" || tag == "td" => {
+                            cells.push(inline(children, path)?.replace('|', "\\|"))
+                        }
+                        _ => {
+                            return Err(
+                                "a table row holds something that is not <th> or <td>".to_string()
+                            )
+                        }
                     }
                 }
                 rows.push(cells);
@@ -370,7 +477,9 @@ fn fence(attrs: &[(String, String)], children: &[Node]) -> Result<String, String
     let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest.max(2) + 1);
     // "text" is the highlighter's name for a sample in no language: the fence names none then
-    let lang = attr(attrs, "data-lang").filter(|lang| *lang != "text").unwrap_or("");
+    let lang = attr(attrs, "data-lang")
+        .filter(|lang| *lang != "text")
+        .unwrap_or("");
     Ok(format!("{ticks}{lang}\n{code}\n{ticks}"))
 }
 
@@ -379,7 +488,9 @@ fn plain(nodes: &[Node], out: &mut String) -> Result<(), String> {
     for node in nodes {
         match node {
             Node::Text(text) => out.push_str(text),
-            Node::Element { tag, children, .. } if tag == "code" || tag == "span" => plain(children, out)?,
+            Node::Element { tag, children, .. } if tag == "code" || tag == "span" => {
+                plain(children, out)?
+            }
             Node::Element { tag, .. } => return Err(format!("<{tag}> inside code")),
         }
     }
@@ -398,7 +509,11 @@ fn inline(nodes: &[Node], path: &str) -> Result<String, String> {
 fn inline_node(node: &Node, path: &str, out: &mut String) -> Result<(), String> {
     match node {
         Node::Text(value) => out.push_str(&text(value)),
-        Node::Element { tag, attrs, children } => match tag.as_str() {
+        Node::Element {
+            tag,
+            attrs,
+            children,
+        } => match tag.as_str() {
             "code" => {
                 let mut code = String::new();
                 plain(children, &mut code)?;
@@ -432,7 +547,11 @@ fn code_span(code: &str) -> String {
     let code = collapse(code);
     let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest + 1);
-    let pad = if code.starts_with('`') || code.ends_with('`') { " " } else { "" };
+    let pad = if code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
     format!("{ticks}{pad}{code}{pad}{ticks}")
 }
 
@@ -463,20 +582,39 @@ mod tests {
 
     #[test]
     fn paragraphs_headings_and_inline_markup() {
-        assert_eq!(md(r#"<p id="security">A paragraph with a bookmark.</p>"#), "A paragraph with a bookmark.");
+        assert_eq!(
+            md(r#"<p id="security">A paragraph with a bookmark.</p>"#),
+            "A paragraph with a bookmark."
+        );
         assert_eq!(md("<!-- note -->\n<p>Run <code>hermet check</code>, then\n  <strong>read</strong> it.</p><h2 id=\"a\">1. Build</h2><h3>More</h3>"), "Run `hermet check`, then **read** it.\n\n### 1. Build\n\n#### More");
         // Markdown's own characters in text stay text; in code they are written as they are
-        assert_eq!(md("<p>a*b_c [d] &lt;e&gt; <code>&lt;x-a&gt; *b*</code></p>"), "a\\*b\\_c \\[d\\] \\<e> `<x-a> *b*`");
-        assert_eq!(md("<p><code>a `b` c</code> and <code>`</code></p>"), "``a `b` c`` and `` ` ``");
+        assert_eq!(
+            md("<p>a*b_c [d] &lt;e&gt; <code>&lt;x-a&gt; *b*</code></p>"),
+            "a\\*b\\_c \\[d\\] \\<e> `<x-a> *b*`"
+        );
+        assert_eq!(
+            md("<p><code>a `b` c</code> and <code>`</code></p>"),
+            "``a `b` c`` and `` ` ``"
+        );
         // A paragraph that would start a list or a heading
-        assert_eq!(md("<p>1. first</p><p># not a heading</p>"), "1\\. first\n\n\\# not a heading");
+        assert_eq!(
+            md("<p>1. first</p><p># not a heading</p>"),
+            "1\\. first\n\n\\# not a heading"
+        );
     }
 
     #[test]
     fn links_are_written_in_full() {
         assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/a?b=1&amp;c=2\">there</a>.</p>"), "[Deploying](https://hermet.build/guide/deploy#api-token), [rules](https://hermet.build/guide/x#rules), [there](https://example.com/a?b=1&c=2).");
-        for href in ["https://example.com/&lt;path&gt;", "https://example.com/a(b)", "https://example.com/a b"] {
-            assert!(markdown(&format!("<p><a href=\"{href}\">a</a></p>"), "/guide/x").is_err(), "{href}");
+        for href in [
+            "https://example.com/&lt;path&gt;",
+            "https://example.com/a(b)",
+            "https://example.com/a b",
+        ] {
+            assert!(
+                markdown(&format!("<p><a href=\"{href}\">a</a></p>"), "/guide/x").is_err(),
+                "{href}"
+            );
         }
         assert!(markdown("<p><a href=\"javascript:x\">a</a></p>", "/guide/x").is_err());
     }
@@ -484,10 +622,16 @@ mod tests {
     #[test]
     fn code_samples_lose_the_highlighting_and_keep_the_text() {
         let html = "<x-code class=\"doc-code\" data-file><span class=\"doc-file\">src/a.rs</span><pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"k\">let</span> <span class=\"n\">a</span> = <span class=\"s\">&#34;&lt;b&gt; &amp; &#123;c}&#34;</span>;\n\n    <span class=\"c1\">// *kept*\n</span></code></pre></x-code>";
-        assert_eq!(md(html), "src/a.rs:\n\n```rust\nlet a = \"<b> & {c}\";\n\n    // *kept*\n```");
+        assert_eq!(
+            md(html),
+            "src/a.rs:\n\n```rust\nlet a = \"<b> & {c}\";\n\n    // *kept*\n```"
+        );
         // No language, and a sample that holds a fence itself
         assert_eq!(md("<pre>a\n```\nb</pre>"), "````\na\n```\nb\n````");
-        assert_eq!(md("<pre class=\"highlight\" data-lang=\"text\"><code>plain</code></pre>"), "```\nplain\n```");
+        assert_eq!(
+            md("<pre class=\"highlight\" data-lang=\"text\"><code>plain</code></pre>"),
+            "```\nplain\n```"
+        );
     }
 
     #[test]
@@ -499,7 +643,16 @@ mod tests {
 
     #[test]
     fn what_the_conversion_does_not_know_stops_it() {
-        for html in ["<p>a<br>b</p>", "<section>a</section>", "<p class=\"x\">a</p>", "<p>a &nbsp; b</p>", "<p>a</li>", "<p>a", "<div class=\"other\">a</div>", "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>"] {
+        for html in [
+            "<p>a<br>b</p>",
+            "<section>a</section>",
+            "<p class=\"x\">a</p>",
+            "<p>a &nbsp; b</p>",
+            "<p>a</li>",
+            "<p>a",
+            "<div class=\"other\">a</div>",
+            "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>",
+        ] {
             assert!(markdown(html, "/guide/x").is_err(), "{html}");
         }
     }
@@ -507,24 +660,58 @@ mod tests {
     #[test]
     fn the_index_and_the_full_file_share_the_manuscript() {
         let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- [R](https://example.com/r): r\n";
-        let groups = [("First [group]", vec![Entry { name: "A", path: "/guide/a".to_string(), summary: "What `a` is." }]), ("Second", vec![Entry { name: "B", path: "/guide/b".to_string(), summary: "B." }])];
+        let groups = [
+            (
+                "First [group]",
+                vec![Entry {
+                    name: "A",
+                    path: "/guide/a".to_string(),
+                    summary: "What `a` is.",
+                }],
+            ),
+            (
+                "Second",
+                vec![Entry {
+                    name: "B",
+                    path: "/guide/b".to_string(),
+                    summary: "B.",
+                }],
+            ),
+        ];
         assert_eq!(
             index(manuscript, &groups).unwrap(),
             "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- [A](https://hermet.build/guide/a): What `a` is.\n\n## Second\n\n- [B](https://hermet.build/guide/b): B.\n\n## Reference\n\n- [R](https://example.com/r): r\n"
         );
         // A link in the manuscript that is not an entry stops the build
-        assert!(index("# Site\n\nSee [x](https://example.com/x).\n\n<!-- chapters -->\n", &groups).is_err());
+        assert!(index(
+            "# Site\n\nSee [x](https://example.com/x).\n\n<!-- chapters -->\n",
+            &groups
+        )
+        .is_err());
         // The place of the chapters: once, on a line of its own
         for broken in ["# Site\n", "<!-- chapters -->\na\n<!-- chapters -->\n"] {
-            assert!(index(broken, &groups).is_err() && intro(broken).is_err(), "{broken}");
+            assert!(
+                index(broken, &groups).is_err() && intro(broken).is_err(),
+                "{broken}"
+            );
         }
         let intro = intro(manuscript).unwrap();
-        let sections = [Section { title: "First [one]", path: "/guide/a".to_string(), html: "<p>Text.</p>".to_string() }];
+        let sections = [Section {
+            title: "First [one]",
+            path: "/guide/a".to_string(),
+            html: "<p>Text.</p>".to_string(),
+        }];
         assert_eq!(
             full(intro, &sections).unwrap(),
             "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: <https://hermet.build/guide/a>\n\nText.\n"
         );
-        let broken = [Section { title: "B", path: "/guide/b".to_string(), html: "<br>".to_string() }];
-        assert!(full(intro, &broken).unwrap_err().starts_with("/guide/b: <br>"));
+        let broken = [Section {
+            title: "B",
+            path: "/guide/b".to_string(),
+            html: "<br>".to_string(),
+        }];
+        assert!(full(intro, &broken)
+            .unwrap_err()
+            .starts_with("/guide/b: <br>"));
     }
 }

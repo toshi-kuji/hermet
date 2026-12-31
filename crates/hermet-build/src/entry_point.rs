@@ -34,11 +34,24 @@ impl Edit {
 /// not code, and an `entrypoint = "Renderer"` outside such an attribute is the site's own.
 pub fn edits(source: &str) -> Vec<Edit> {
     let tokens = tokens(source);
-    let is = |at: usize, text: &str| tokens.get(at).is_some_and(|span| &source[span.clone()] == text);
-    let word = |at: usize| tokens.get(at).is_some_and(|span| source[span.clone()].starts_with(is_name));
+    let is = |at: usize, text: &str| {
+        tokens
+            .get(at)
+            .is_some_and(|span| &source[span.clone()] == text)
+    };
+    let word = |at: usize| {
+        tokens
+            .get(at)
+            .is_some_and(|span| source[span.clone()].starts_with(is_name))
+    };
     let edit = |first: usize, last: usize, to: &'static str| {
         let span = tokens[first].start..tokens[last].end;
-        Edit { line: source[..span.start].matches('\n').count() + 1, from: source[span.clone()].to_string(), span, to }
+        Edit {
+            line: source[..span.start].matches('\n').count() + 1,
+            from: source[span.clone()].to_string(),
+            span,
+            to,
+        }
     };
     // The token after the bracket that closes the one at `open`
     let after = |open: usize| {
@@ -60,9 +73,16 @@ pub fn edits(source: &str) -> Vec<Edit> {
     for start in (0..tokens.len()).filter(|at| is(*at, "#") && is(at + 1, "[")) {
         let end = after(start + 1);
         // event(…) anywhere in the attribute: as worker::event, or in a cfg_attr
-        let Some(event) = (start + 2..end).find(|at| is(*at, "event") && is(at + 1, "(")) else { continue };
+        let Some(event) = (start + 2..end).find(|at| is(*at, "event") && is(at + 1, "(")) else {
+            continue;
+        };
         let arguments = event + 2..after(event + 1).saturating_sub(1);
-        let Some(name) = arguments.clone().find(|at| is(*at, "entrypoint") && is(at + 1, "=") && is(at + 2, "\"Renderer\"")) else { continue };
+        let Some(name) = arguments
+            .clone()
+            .find(|at| is(*at, "entrypoint") && is(at + 1, "=") && is(at + 2, "\"Renderer\""))
+        else {
+            continue;
+        };
         if !arguments.clone().any(|at| is(at, "fetch")) {
             continue;
         }
@@ -84,7 +104,9 @@ pub fn edits(source: &str) -> Vec<Edit> {
         return edits;
     }
     // hermet::renderer, wherever the file names it; the `hermet` of another path (crate::hermet) is the site's own module
-    for at in (0..tokens.len()).filter(|at| is(*at, "hermet") && is(at + 1, ":") && is(at + 2, ":") && is(at + 3, "renderer")) {
+    for at in (0..tokens.len()).filter(|at| {
+        is(*at, "hermet") && is(at + 1, ":") && is(at + 2, ":") && is(at + 3, "renderer")
+    }) {
         let in_a_path = at >= 3 && is(at - 1, ":") && is(at - 2, ":") && word(at - 3);
         if !in_a_path {
             edits.push(edit(at, at + 3, "hermet::shared_renderer"));
@@ -125,7 +147,15 @@ fn tokens(source: &str) -> Vec<Range<usize>> {
             let (mut depth, mut inside) = (1usize, at + 2);
             while depth > 0 && inside < source.len() {
                 let text = &source.as_bytes()[inside..];
-                let step = if text.starts_with(b"/*") { depth += 1; 2 } else if text.starts_with(b"*/") { depth -= 1; 2 } else { 1 };
+                let step = if text.starts_with(b"/*") {
+                    depth += 1;
+                    2
+                } else if text.starts_with(b"*/") {
+                    depth -= 1;
+                    2
+                } else {
+                    1
+                };
                 inside += step;
             }
             at = inside;
@@ -133,11 +163,15 @@ fn tokens(source: &str) -> Vec<Range<usize>> {
         } else if is_name(c) {
             let name = at + rest.find(|c| !is_name(c)).unwrap_or(rest.len());
             let hashes = source[name..].bytes().take_while(|b| *b == b'#').count();
-            if matches!(&source[at..name], "r" | "br" | "cr") && source[name + hashes..].starts_with('"') {
+            if matches!(&source[at..name], "r" | "br" | "cr")
+                && source[name + hashes..].starts_with('"')
+            {
                 // A raw string ends at a quote with as many # as it began with
                 let text = name + hashes + 1;
                 let close = format!("\"{}", "#".repeat(hashes));
-                source[text..].find(&close).map_or(source.len(), |found| text + found + close.len())
+                source[text..]
+                    .find(&close)
+                    .map_or(source.len(), |found| text + found + close.len())
             } else {
                 name
             }
@@ -170,7 +204,8 @@ pub fn old_files(root: &Path) -> Result<Vec<(PathBuf, String, Vec<Edit>)>, Strin
     files.sort();
     let mut old = Vec::new();
     for file in files {
-        let text = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let text = fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let found = edits(&text);
         if !found.is_empty() {
             old.push((file, text, found));
@@ -183,11 +218,19 @@ pub fn old_files(root: &Path) -> Result<Vec<(PathBuf, String, Vec<Edit>)>, Strin
 pub(crate) fn problem(file: String, source: &str) -> Option<crate::diag::Diagnostic> {
     let edits = edits(source);
     let line = edits.first()?.line;
-    let list = edits.iter().map(|e| format!("line {}: {}", e.line, e.text())).collect::<Vec<_>>().join("; ");
+    let list = edits
+        .iter()
+        .map(|e| format!("line {}: {}", e.line, e.text()))
+        .collect::<Vec<_>>()
+        .join("; ");
     let message = format!(
         "the entry point of the Shared Renderer is named SharedRenderer, and this file still has its old name, Renderer. Change {list}. (hermet update makes these edits in a file that is as hermet new wrote it)"
     );
-    Some(crate::diag::Diagnostic::new("rust.renderer_entrypoint", file, message).line(line).fix(list))
+    Some(
+        crate::diag::Diagnostic::new("rust.renderer_entrypoint", file, message)
+            .line(line)
+            .fix(list),
+    )
 }
 
 #[cfg(test)]
@@ -215,14 +258,23 @@ mod tests {
         }
         // Written another way: over lines, with a path, in a cfg_attr, under another attribute, with a comment in it
         let other = "#[cfg_attr(target_arch = \"wasm32\", worker::event(\n    fetch, // the cache is in front of it\n    entrypoint=\"Renderer\"\n))]\n#[allow(unused)]\npub(crate) async fn renderer<'a>(req: Request) {\n    ::hermet::renderer(app(), req)\n}\n";
-        assert_eq!(shown(other).iter().map(|(line, _)| *line).collect::<Vec<_>>(), [3, 6, 7]);
+        assert_eq!(
+            shown(other)
+                .iter()
+                .map(|(line, _)| *line)
+                .collect::<Vec<_>>(),
+            [3, 6, 7]
+        );
     }
 
     #[test]
     fn only_the_function_under_the_attribute_is_renamed() {
         // The site's own name for it, and a function of the old name somewhere else: neither is the entry point's to rename
         let own = "fn renderer() {}\n#[event(fetch, entrypoint = \"Renderer\")]\nasync fn html(req: Request) {\n    hermet::renderer(app(), req)\n}\nfn renderer() {}\n";
-        assert_eq!(shown(own).iter().map(|(line, _)| *line).collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(
+            shown(own).iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+            [2, 4]
+        );
         // Text that looks like the call is left alone, and so is a module of the site's own
         let near = format!("{OLD}// hermet::renderer(\nconst TEXT: &str = \"hermet::renderer(\";\nfn f() {{ crate::hermet::renderer() }}\n");
         assert_eq!(shown(&near), shown(OLD));
@@ -260,8 +312,15 @@ mod tests {
     fn the_problem_names_the_file_the_line_and_every_edit() {
         let problem = problem("src/lib.rs".to_string(), OLD).unwrap();
         let text = problem.text();
-        assert!(text.starts_with("src/lib.rs:3: ") && problem.code == "rust.renderer_entrypoint", "{text}");
-        for edit in ["line 3: \"Renderer\" -> \"SharedRenderer\"", "line 4: fn renderer -> fn shared_renderer", "line 5: hermet::renderer -> hermet::shared_renderer"] {
+        assert!(
+            text.starts_with("src/lib.rs:3: ") && problem.code == "rust.renderer_entrypoint",
+            "{text}"
+        );
+        for edit in [
+            "line 3: \"Renderer\" -> \"SharedRenderer\"",
+            "line 4: fn renderer -> fn shared_renderer",
+            "line 5: hermet::renderer -> hermet::shared_renderer",
+        ] {
             assert!(text.contains(edit), "{text}");
         }
     }

@@ -15,9 +15,13 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        Worker::new("hermet-upload").compatibility_date("2026-11-13")
+        Worker::new("hermet-upload")
+            .compatibility_date("2026-11-13")
             .env(PHOTOS, bindings::r2().name("hermet-upload-photos"))
             .env(DB, bindings::d1().id("upload-local").name("hermet-upload"))
-            .env(BRAKE, bindings::rate_limit().namespace("1610").simple(10, 60)),
+            .env(
+                BRAKE,
+                bindings::rate_limit().namespace("1610").simple(10, 60),
+            ),
     ))
 }

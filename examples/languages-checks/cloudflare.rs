@@ -19,15 +19,25 @@ pub fn site() -> Site {
 /// The KV, the queue, the database and the sender exist only locally, and the login key is written here because it
 /// protects nothing. The public origin is for the canonical URLs and the `hreflang` links; nothing is served there
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().public_origin("https://languages-checks.example").worker(
-        Worker::new("hermet-languages-checks")
-            .compatibility_date("2026-11-13")
-            .env(NOTES, bindings::kv().id("languages-checks-notes"))
-            .env(MAIL, bindings::send_email().allowed_sender_addresses(["login@example.com"]))
-            .env(DB, bindings::d1().id("languages-checks-db").name("hermet-languages-checks"))
-            .env(SESSIONS, bindings::kv().id("languages-checks-sessions"))
-            .env("LOGIN_FROM", bindings::text("login@example.com"))
-            .env("LOGIN_KEY", bindings::text("local only: not a secret"))
-            .triggers([triggers::queue(TRANSLATED).name("hermet-languages-checks-translated")]),
-    ))
+    Ok(Config::new()
+        .public_origin("https://languages-checks.example")
+        .worker(
+            Worker::new("hermet-languages-checks")
+                .compatibility_date("2026-11-13")
+                .env(NOTES, bindings::kv().id("languages-checks-notes"))
+                .env(
+                    MAIL,
+                    bindings::send_email().allowed_sender_addresses(["login@example.com"]),
+                )
+                .env(
+                    DB,
+                    bindings::d1()
+                        .id("languages-checks-db")
+                        .name("hermet-languages-checks"),
+                )
+                .env(SESSIONS, bindings::kv().id("languages-checks-sessions"))
+                .env("LOGIN_FROM", bindings::text("login@example.com"))
+                .env("LOGIN_KEY", bindings::text("local only: not a secret"))
+                .triggers([triggers::queue(TRANSLATED).name("hermet-languages-checks-translated")]),
+        ))
 }

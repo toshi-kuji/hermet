@@ -24,7 +24,10 @@ pub(crate) struct Problem {
 }
 
 fn problem<T>(msg: impl Into<String>, at: Span) -> Result<T, Problem> {
-    Err(Problem { msg: msg.into(), at })
+    Err(Problem {
+        msg: msg.into(),
+        at,
+    })
 }
 
 const SHAPE: &str = "#[derive(hermet::Locale)] is for an enum with one variant per language and nothing in the variants: enum Lang { #[locale(default)] En, Ja }";
@@ -51,7 +54,11 @@ pub(crate) struct Tag {
 /// (`i-klingon`), which name no language.
 pub(crate) fn parse_tag(input: &str) -> Result<Tag, String> {
     const FORM: &str = "a language tag is a language (en, ja, fil), then optionally a script (Hant), a region (BR, 419) and variants, separated by -: en, pt-BR, zh-Hant, sr-Latn-RS";
-    if input.is_empty() || !input.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if input.is_empty()
+        || !input
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return Err(format!("\"{input}\" is not a language tag: {FORM}"));
     }
     let subtags: Vec<&str> = input.split('-').collect();
@@ -74,7 +81,10 @@ pub(crate) fn parse_tag(input: &str) -> Result<Tag, String> {
     i += 1;
     // Extended languages: up to three of three letters, after a language of two or three
     let mut extlangs = 0;
-    while first.len() <= 3 && extlangs < 3 && subtags.get(i).is_some_and(|s| s.len() == 3 && alpha(s)) {
+    while first.len() <= 3
+        && extlangs < 3
+        && subtags.get(i).is_some_and(|s| s.len() == 3 && alpha(s))
+    {
         out.push(subtags[i].to_ascii_lowercase());
         i += 1;
         extlangs += 1;
@@ -87,14 +97,19 @@ pub(crate) fn parse_tag(input: &str) -> Result<Tag, String> {
         i += 1;
     }
     let mut region = None;
-    if let Some(s) = subtags.get(i).filter(|s| (s.len() == 2 && alpha(s)) || (s.len() == 3 && digit(s))) {
+    if let Some(s) = subtags
+        .get(i)
+        .filter(|s| (s.len() == 2 && alpha(s)) || (s.len() == 3 && digit(s)))
+    {
         let upper = s.to_ascii_uppercase();
         out.push(upper.clone());
         region = Some(upper);
         i += 1;
     }
     let mut variants: Vec<String> = Vec::new();
-    while let Some(s) = subtags.get(i).filter(|s| (5..=8).contains(&s.len()) || (s.len() == 4 && s.as_bytes()[0].is_ascii_digit())) {
+    while let Some(s) = subtags.get(i).filter(|s| {
+        (5..=8).contains(&s.len()) || (s.len() == 4 && s.as_bytes()[0].is_ascii_digit())
+    }) {
         let lower = s.to_ascii_lowercase();
         if variants.contains(&lower) {
             return Err(format!("\"{input}\" has the variant {lower} twice"));
@@ -107,10 +122,15 @@ pub(crate) fn parse_tag(input: &str) -> Result<Tag, String> {
     while let Some(s) = subtags.get(i).filter(|s| s.len() == 1) {
         let singleton = s.to_ascii_lowercase();
         let c = singleton.as_bytes()[0] as char;
-        let parts = subtags[i + 1..].iter().take_while(|p| p.len() > 1 || c == 'x').count();
+        let parts = subtags[i + 1..]
+            .iter()
+            .take_while(|p| p.len() > 1 || c == 'x')
+            .count();
         if c == 'x' {
             if parts == 0 {
-                return Err(format!("\"{input}\" ends with x: a private use part has at least one subtag after x-"));
+                return Err(format!(
+                    "\"{input}\" ends with x: a private use part has at least one subtag after x-"
+                ));
             }
         } else {
             if singletons.contains(&c) {
@@ -122,65 +142,110 @@ pub(crate) fn parse_tag(input: &str) -> Result<Tag, String> {
             }
         }
         out.push(singleton);
-        out.extend(subtags[i + 1..i + 1 + parts].iter().map(|p| p.to_ascii_lowercase()));
+        out.extend(
+            subtags[i + 1..i + 1 + parts]
+                .iter()
+                .map(|p| p.to_ascii_lowercase()),
+        );
         i += 1 + parts;
         if c == 'x' {
             break;
         }
     }
     if let Some(rest) = subtags.get(i) {
-        return Err(format!("\"{input}\" is not a language tag: \"{rest}\" is out of its place ({FORM})"));
+        return Err(format!(
+            "\"{input}\" is not a language tag: \"{rest}\" is out of its place ({FORM})"
+        ));
     }
-    Ok(Tag { text: out.join("-"), language, script, region })
+    Ok(Tag {
+        text: out.join("-"),
+        language,
+        script,
+        region,
+    })
 }
 
 /// Whether a tag is written right to left, by the data of CLDR, and why (for the tests). See the module's comment for
 /// the order.
 pub(crate) fn right_to_left(tag: &Tag) -> (bool, &'static str) {
     if let Some(script) = &tag.script {
-        return (RTL_SCRIPTS.binary_search(&script.as_str()).is_ok(), "script");
+        return (
+            RTL_SCRIPTS.binary_search(&script.as_str()).is_ok(),
+            "script",
+        );
     }
     if let Some(region) = &tag.region {
-        if let Ok(i) = REGIONS.binary_search_by(|(l, r, _)| (*l, *r).cmp(&(tag.language.as_str(), region.as_str()))) {
+        if let Ok(i) = REGIONS
+            .binary_search_by(|(l, r, _)| (*l, *r).cmp(&(tag.language.as_str(), region.as_str())))
+        {
             return (REGIONS[i].2, "language and region");
         }
     }
-    (RTL_LANGUAGES.binary_search(&tag.language.as_str()).is_ok(), "language")
+    (
+        RTL_LANGUAGES.binary_search(&tag.language.as_str()).is_ok(),
+        "language",
+    )
 }
 
 /// The text of a plain string literal (no escapes)
 fn string(token: Option<&TokenTree>, what: &str, at: Span) -> Result<String, Problem> {
-    let Some(TokenTree::Literal(lit)) = token else { return problem(format!("{what} is a string, as in \"pt-BR\""), token.map_or(at, |t| t.span())) };
+    let Some(TokenTree::Literal(lit)) = token else {
+        return problem(
+            format!("{what} is a string, as in \"pt-BR\""),
+            token.map_or(at, |t| t.span()),
+        );
+    };
     let s = lit.to_string();
     if !(s.starts_with('"') && s.ends_with('"') && s.len() > 2) || s.contains('\\') {
-        return problem(format!("{what} is a plain string that is not empty, as in \"pt-BR\" (no escapes)"), lit.span());
+        return problem(
+            format!("{what} is a plain string that is not empty, as in \"pt-BR\" (no escapes)"),
+            lit.span(),
+        );
     }
     Ok(s[1..s.len() - 1].to_string())
 }
 
 /// The `#[locale( … )]` groups before an item, as `(name, value)` settings; other attributes (doc comments, `#[allow]`)
 /// are passed over
-fn settings(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>) -> Result<Vec<(String, Option<String>, Span)>, Problem> {
+fn settings(
+    tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>,
+) -> Result<Vec<(String, Option<String>, Span)>, Problem> {
     let mut found = Vec::new();
     while matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '#') {
         tokens.next();
-        let Some(TokenTree::Group(attribute)) = tokens.next() else { continue };
+        let Some(TokenTree::Group(attribute)) = tokens.next() else {
+            continue;
+        };
         let mut inner = attribute.stream().into_iter();
         let args: Group = match (inner.next(), inner.next()) {
-            (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args))) if name.to_string() == "locale" && args.delimiter() == Delimiter::Parenthesis => args,
+            (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)))
+                if name.to_string() == "locale" && args.delimiter() == Delimiter::Parenthesis =>
+            {
+                args
+            }
             (Some(TokenTree::Ident(name)), rest) if name.to_string() == "locale" => {
-                return problem("#[locale( … )] takes its settings in parentheses: #[locale(tag = \"pt-BR\")]", rest.map_or(name.span(), |t| t.span()));
+                return problem(
+                    "#[locale( … )] takes its settings in parentheses: #[locale(tag = \"pt-BR\")]",
+                    rest.map_or(name.span(), |t| t.span()),
+                );
             }
             _ => continue,
         };
         let mut tokens = args.stream().into_iter().peekable();
         while let Some(token) = tokens.next() {
-            let TokenTree::Ident(key) = &token else { return problem("a setting is expected here: default, tag = \"…\", dir = \"ltr\" or \"rtl\" (on a language), prefix = \"all\" (on the enum)", token.span()) };
+            let TokenTree::Ident(key) = &token else {
+                return problem("a setting is expected here: default, tag = \"…\", dir = \"ltr\" or \"rtl\" (on a language), prefix = \"all\" (on the enum)", token.span());
+            };
             let name = key.to_string();
-            let value = if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=') {
+            let value = if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+            {
                 tokens.next();
                 let value = tokens.next();
-                Some(string(value.as_ref(), &format!("the value of {name}"), key.span())?)
+                Some(string(
+                    value.as_ref(),
+                    &format!("the value of {name}"),
+                    key.span(),
+                )?)
             } else {
                 None
             };
@@ -188,7 +253,12 @@ fn settings(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>
             match tokens.next() {
                 None => break,
                 Some(TokenTree::Punct(p)) if p.as_char() == ',' => {}
-                Some(other) => return problem("settings are separated by commas: #[locale(tag = \"ku\", dir = \"rtl\")]", other.span()),
+                Some(other) => {
+                    return problem(
+                        "settings are separated by commas: #[locale(tag = \"ku\", dir = \"rtl\")]",
+                        other.span(),
+                    )
+                }
             }
         }
     }
@@ -199,7 +269,8 @@ fn settings(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>
 fn visibility(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>) {
     if matches!(tokens.peek(), Some(TokenTree::Ident(i)) if i.to_string() == "pub") {
         tokens.next();
-        if matches!(tokens.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
+        if matches!(tokens.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        {
             tokens.next();
         }
     }
@@ -228,10 +299,17 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
         Some(TokenTree::Ident(kw)) if kw.to_string() == "enum" => {}
         other => return problem(SHAPE, other.map_or(Span::call_site(), |t| t.span())),
     }
-    let Some(TokenTree::Ident(ty)) = tokens.next() else { return problem(SHAPE, Span::call_site()) };
+    let Some(TokenTree::Ident(ty)) = tokens.next() else {
+        return problem(SHAPE, Span::call_site());
+    };
     let body = match tokens.next() {
         Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => g,
-        Some(TokenTree::Punct(p)) if p.as_char() == '<' => return problem("the languages of a site take no type parameter and no lifetime", p.span()),
+        Some(TokenTree::Punct(p)) if p.as_char() == '<' => {
+            return problem(
+                "the languages of a site take no type parameter and no lifetime",
+                p.span(),
+            )
+        }
         other => return problem(SHAPE, other.map_or(ty.span(), |t| t.span())),
     };
 
@@ -240,13 +318,25 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
     let mut tokens = body.stream().into_iter().peekable();
     while tokens.peek().is_some() {
         let found = settings(&mut tokens)?;
-        let Some(TokenTree::Ident(variant)) = tokens.next() else { return problem(SHAPE, body.span()) };
+        let Some(TokenTree::Ident(variant)) = tokens.next() else {
+            return problem(SHAPE, body.span());
+        };
         let name = variant.to_string();
         match tokens.next() {
             None => {}
             Some(TokenTree::Punct(p)) if p.as_char() == ',' => {}
-            Some(TokenTree::Group(g)) => return problem(format!("{name} holds a value: a language is a variant with nothing in it"), g.span()),
-            Some(TokenTree::Punct(p)) if p.as_char() == '=' => return problem(format!("{name} has a number: a language is a variant without one"), p.span()),
+            Some(TokenTree::Group(g)) => {
+                return problem(
+                    format!("{name} holds a value: a language is a variant with nothing in it"),
+                    g.span(),
+                )
+            }
+            Some(TokenTree::Punct(p)) if p.as_char() == '=' => {
+                return problem(
+                    format!("{name} has a number: a language is a variant without one"),
+                    p.span(),
+                )
+            }
             Some(other) => return problem(SHAPE, other.span()),
         }
         let (mut tag, mut dir, mut is_default) = (None, None, false);
@@ -276,36 +366,70 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
             },
             None => {
                 let lower = name.to_ascii_lowercase();
-                if !(matches!(lower.len(), 2 | 3) && lower.bytes().all(|b| b.is_ascii_lowercase())) {
+                if !(matches!(lower.len(), 2 | 3) && lower.bytes().all(|b| b.is_ascii_lowercase()))
+                {
                     return problem(
                         format!("the language tag of {name} is not its name: write it, as in #[locale(tag = \"pt-BR\")] (a name gives the tag only when it is a language of 2 or 3 letters: En is en, Fil is fil)"),
                         variant.span(),
                     );
                 }
-                parse_tag(&lower).map_err(|msg| Problem { msg, at: variant.span() })?
+                parse_tag(&lower).map_err(|msg| Problem {
+                    msg,
+                    at: variant.span(),
+                })?
             }
         };
-        if let Some(other) = languages.iter().find(|l| l.tag.eq_ignore_ascii_case(&parsed.text)) {
-            return problem(format!("{name} and {} have the same tag ({}): two languages cannot answer one URL", other.variant, parsed.text), variant.span());
+        if let Some(other) = languages
+            .iter()
+            .find(|l| l.tag.eq_ignore_ascii_case(&parsed.text))
+        {
+            return problem(
+                format!(
+                    "{name} and {} have the same tag ({}): two languages cannot answer one URL",
+                    other.variant, parsed.text
+                ),
+                variant.span(),
+            );
         }
         let rtl = dir.unwrap_or_else(|| right_to_left(&parsed).0);
         if is_default {
             if let Some((first, _)) = &default {
-                return problem(format!("{first} and {name} are both the default: a site has one default language"), variant.span());
+                return problem(
+                    format!(
+                        "{first} and {name} are both the default: a site has one default language"
+                    ),
+                    variant.span(),
+                );
             }
             default = Some((name.clone(), variant.span()));
         }
-        languages.push(Language { variant: name, tag: parsed.text, rtl });
+        languages.push(Language {
+            variant: name,
+            tag: parsed.text,
+            rtl,
+        });
     }
     if languages.is_empty() {
-        return problem("a site's languages have at least one: enum Lang { #[locale(default)] En }", body.span());
+        return problem(
+            "a site's languages have at least one: enum Lang { #[locale(default)] En }",
+            body.span(),
+        );
     }
     let Some((default, _)) = default else {
         return problem("one language is the default: write #[locale(default)] on it (its URLs have no prefix unless the enum says #[locale(prefix = \"all\")])", ty.span());
     };
 
-    let all = languages.iter().map(|l| format!("Self::{}", l.variant)).collect::<Vec<_>>().join(", ");
-    let arms = |f: &dyn Fn(&Language) -> String| languages.iter().map(|l| format!("Self::{} => {},", l.variant, f(l))).collect::<String>();
+    let all = languages
+        .iter()
+        .map(|l| format!("Self::{}", l.variant))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let arms = |f: &dyn Fn(&Language) -> String| {
+        languages
+            .iter()
+            .map(|l| format!("Self::{} => {},", l.variant, f(l)))
+            .collect::<String>()
+    };
     let tags = arms(&|l| format!("{:?}", l.tag));
     let prefixes = arms(&|l| {
         if l.variant == default && !prefix_all {
@@ -315,7 +439,13 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
             format!("{{ const P: ::hermet::Prefix = ::hermet::Prefix::new({:?}); ::core::option::Option::Some(P) }}", l.tag.to_ascii_lowercase())
         }
     });
-    let dirs = arms(&|l| if l.rtl { "::hermet::Dir::Rtl".to_string() } else { "::hermet::Dir::Ltr".to_string() });
+    let dirs = arms(&|l| {
+        if l.rtl {
+            "::hermet::Dir::Rtl".to_string()
+        } else {
+            "::hermet::Dir::Ltr".to_string()
+        }
+    });
     Ok(format!(
         "impl ::hermet::Locale for {ty} {{\n\
          const ALL: &'static [Self] = &[{all}];\n\
@@ -393,7 +523,9 @@ mod tests {
     fn the_tables_are_sorted() {
         assert!(RTL_SCRIPTS.windows(2).all(|w| w[0] < w[1]));
         assert!(RTL_LANGUAGES.windows(2).all(|w| w[0] < w[1]));
-        assert!(REGIONS.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)));
+        assert!(REGIONS
+            .windows(2)
+            .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)));
         assert_eq!(crate::cldr_direction::CLDR_VERSION, "49");
     }
 
@@ -413,15 +545,46 @@ mod tests {
             ("en-x-Private", "en-x-private"),
             ("fil", "fil"),
         ] {
-            assert_eq!(parse_tag(input).map(|t| t.text), Ok(canonical.to_string()), "{input}");
+            assert_eq!(
+                parse_tag(input).map(|t| t.text),
+                Ok(canonical.to_string()),
+                "{input}"
+            );
         }
         let tag = parse_tag("sr-latn-rs").unwrap();
-        assert_eq!((tag.language.as_str(), tag.script.as_deref(), tag.region.as_deref()), ("sr", Some("Latn"), Some("RS")));
+        assert_eq!(
+            (
+                tag.language.as_str(),
+                tag.script.as_deref(),
+                tag.region.as_deref()
+            ),
+            ("sr", Some("Latn"), Some("RS"))
+        );
     }
 
     #[test]
     fn a_tag_of_a_wrong_form_is_refused() {
-        for input in ["", "e", "abcd", "en_US", "en-", "-en", "en--US", "en-US-US", "en-Latn-Latn", "en-a", "en-u-a-b", "en-x", "x-private", "i-klingon", "en-US-u-ca-u-nu", "de-1901-1901", "1en", "ja jp", "en-123456789"] {
+        for input in [
+            "",
+            "e",
+            "abcd",
+            "en_US",
+            "en-",
+            "-en",
+            "en--US",
+            "en-US-US",
+            "en-Latn-Latn",
+            "en-a",
+            "en-u-a-b",
+            "en-x",
+            "x-private",
+            "i-klingon",
+            "en-US-u-ca-u-nu",
+            "de-1901-1901",
+            "1en",
+            "ja jp",
+            "en-123456789",
+        ] {
             assert!(parse_tag(input).is_err(), "{input:?} was accepted");
         }
     }

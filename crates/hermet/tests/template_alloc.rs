@@ -39,7 +39,11 @@ fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
     COUNTING.store(true, Ordering::SeqCst);
     let result = f();
     COUNTING.store(false, Ordering::SeqCst);
-    (result, ALLOCS.load(Ordering::SeqCst), REALLOCS.load(Ordering::SeqCst))
+    (
+        result,
+        ALLOCS.load(Ordering::SeqCst),
+        REALLOCS.load(Ordering::SeqCst),
+    )
 }
 
 struct Row {
@@ -68,7 +72,10 @@ fn assert_int_zero_alloc<T: TextValue + AttrValue + std::fmt::Display>(value: T)
     assert_eq!(text_out, expected);
     assert_eq!(attr_out, expected);
     assert_eq!(allocs, 0, "formatting {expected} allocated {allocs} times");
-    assert_eq!(reallocs, 0, "formatting {expected} reallocated {reallocs} times");
+    assert_eq!(
+        reallocs, 0,
+        "formatting {expected} reallocated {reallocs} times"
+    );
 }
 
 // Single test entry point so no concurrent test threads perturb the global allocator counters.
@@ -103,7 +110,12 @@ fn template_rendering_allocations() {
     assert_eq!(empty.to_html(), "");
 
     // 3. Rendering a 100-row template uses preallocated buffers and stays well under 10 allocations.
-    let rows: Vec<Row> = (0..100u32).map(|i| Row { label: "item & <row>", count: i }).collect();
+    let rows: Vec<Row> = (0..100u32)
+        .map(|i| Row {
+            label: "item & <row>",
+            count: i,
+        })
+        .collect();
     let kind = "featured".to_string();
     let title = "Inventory <2026>".to_string();
     let link = Url::local("/items?page=1&sort=asc").unwrap();
@@ -119,7 +131,10 @@ fn template_rendering_allocations() {
         card.to_html()
     });
 
-    assert!(allocs < 10, "expected < 10 allocations for 100-row render, got {allocs} (reallocs={reallocs})");
+    assert!(
+        allocs < 10,
+        "expected < 10 allocations for 100-row render, got {allocs} (reallocs={reallocs})"
+    );
     assert!(html.contains("<li>item &amp; &lt;row&gt;: 0</li>"));
     assert!(html.contains("<li>item &amp; &lt;row&gt;: 99</li>"));
     assert!(html.contains(r#"data-id="42""#));

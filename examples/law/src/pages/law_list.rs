@@ -1,7 +1,10 @@
 //! The list of statutes. The same HTML for everyone (Shared Renderer cache).
 use hermet::{context, Markup, PageBody, Result, Url};
 
-use crate::{components::{framed, LinkRow, PageView}, laws};
+use crate::{
+    components::{framed, LinkRow, PageView},
+    laws,
+};
 
 pub struct LawListView {
     rows: Markup,
@@ -24,5 +27,7 @@ pub async fn load(ctx: context::Page) -> Result<Option<LawListView>> {
         note: format!("{} · {} articles", l.law_num, l.article_count),
         label: l.title,
     });
-    Ok(Some(LawListView { rows: Markup::each(rows) }))
+    Ok(Some(LawListView {
+        rows: Markup::each(rows),
+    }))
 }

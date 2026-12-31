@@ -24,6 +24,11 @@ Before you design a feature or change a public API, read "How it works" in the
 README and the guide's philosophy chapter
 (`website/src/components/guide/chapters/philosophy.html`).
 
+Then compare the work required of site developers with Hermet and with
+workers-rs alone for the same task and guarantees. Consider code, files to
+edit, repeated declarations, and new concepts to learn. What work could Hermet
+take on instead?
+
 ## Pull requests
 
 - Changes reach `main` through a pull request. Do not merge one, whoever opened
@@ -32,8 +37,8 @@ README and the guide's philosophy chapter
   worth adding, say so first.
 - A pull request that adds or fixes a feature also updates the README and the
   website's guide (`website/src/components/guide/chapters/`).
-- Do not run `cargo fmt` on existing files. The code is not formatted with
-  rustfmt, so it rewrites unrelated lines.
+- Run `cargo fmt` before you commit Rust code, in each workspace you changed:
+  the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
 

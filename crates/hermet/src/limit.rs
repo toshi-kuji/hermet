@@ -94,7 +94,8 @@ pub const LIMITS_TABLE_SQL: &str = "CREATE TABLE hermet_limits (
 /// Takes one place in the window's row, in one statement. A row comes back when the call is within the limit. At the
 /// limit the `WHERE` leaves the row as it is: nothing comes back and nothing is written, so calls past the limit do
 /// not become writes. ?1 the window's length in seconds, ?2 the window's number, ?3 the key's hash, ?4 the limit.
-pub const LIMITS_TAKE_SQL: &str = "INSERT INTO hermet_limits (period, window, key, count) VALUES (?1, ?2, ?3, 1) \
+pub const LIMITS_TAKE_SQL: &str =
+    "INSERT INTO hermet_limits (period, window, key, count) VALUES (?1, ?2, ?3, 1) \
 ON CONFLICT (period, window, key) DO UPDATE SET count = count + 1 WHERE count < ?4 RETURNING count";
 
 /// Removes the rows of windows that are over, for one window length. ?1 the length in seconds, ?2 the oldest window
@@ -116,7 +117,11 @@ impl ExactWindow {
     /// The window `now` (Unix seconds) is in.
     pub fn at(now: u64, per: Per) -> ExactWindow {
         let period = per.seconds();
-        ExactWindow { period, window: now / period, seconds_left: (period - now % period) as u32 }
+        ExactWindow {
+            period,
+            window: now / period,
+            seconds_left: (period - now % period) as u32,
+        }
     }
 
     /// The oldest window whose rows are kept: the one before this window. A request that read the clock just before
@@ -170,13 +175,19 @@ impl Exact {
     /// people can share one IP, and a sender can change it: a number that must hold whatever the sender does is
     /// counted per route.
     pub fn per_client(self) -> Limit {
-        Limit { counted: Counted::Exact(self), kept_for: LimitFor::Client }
+        Limit {
+            counted: Counted::Exact(self),
+            kept_for: LimitFor::Client,
+        }
     }
 
     /// One count for the route, whoever sends. It holds what the route feeds (the owner's inbox) to the number; one
     /// sender who uses it up stops everyone until the window ends.
     pub fn per_route(self) -> Limit {
-        Limit { counted: Counted::Exact(self), kept_for: LimitFor::Route }
+        Limit {
+            counted: Counted::Exact(self),
+            kept_for: LimitFor::Route,
+        }
     }
 }
 
@@ -210,7 +221,11 @@ impl Limit {
     /// window. If D1 fails, the request is refused with 503: letting it pass would do what the limit is there to stop.
     /// A `limit` of 0 refuses every call.
     pub fn exact(db: impl Into<D1>, limit: u32, per: Per) -> Exact {
-        Exact { db: db.into(), limit, per }
+        Exact {
+            db: db.into(),
+            limit,
+            per,
+        }
     }
 
     /// What counts.
@@ -229,13 +244,19 @@ impl Brake {
     /// Cloudflare sets; no other header is read). Many people can share one IP, so this suits a loose brake and not a
     /// small number. Requests that carry no IP (`hermet dev`) share one count.
     pub fn per_client(self) -> Limit {
-        Limit { counted: Counted::Brake(self.0), kept_for: LimitFor::Client }
+        Limit {
+            counted: Counted::Brake(self.0),
+            kept_for: LimitFor::Client,
+        }
     }
 
     /// One count for the route, whoever sends. It protects what the route feeds; one sender who uses it up stops
     /// everyone until the period ends.
     pub fn per_route(self) -> Limit {
-        Limit { counted: Counted::Brake(self.0), kept_for: LimitFor::Route }
+        Limit {
+            counted: Counted::Brake(self.0),
+            kept_for: LimitFor::Route,
+        }
     }
 }
 
@@ -247,7 +268,13 @@ pub fn combined_limits(limits: &[Limit]) -> Vec<Limit> {
     for limit in limits {
         if let Counted::Exact(new) = limit.counted {
             let same = out.iter_mut().find_map(|l| match &mut l.counted {
-                Counted::Exact(e) if l.kept_for == limit.kept_for && e.db == new.db && e.per.seconds() == new.per.seconds() => Some(e),
+                Counted::Exact(e)
+                    if l.kept_for == limit.kept_for
+                        && e.db == new.db
+                        && e.per.seconds() == new.per.seconds() =>
+                {
+                    Some(e)
+                }
                 _ => None,
             });
             if let Some(first) = same {
@@ -263,7 +290,13 @@ pub fn combined_limits(limits: &[Limit]) -> Vec<Limit> {
 /// The key a declared limit counts under: the method and the route first, so that two routes that use one binding do not
 /// share a count, then what the count is kept for. `user` is the logged-in user's ID and `ip` the
 /// connecting IP; a client with neither is counted under one key.
-pub fn limit_key(method: &str, route: &str, kept_for: LimitFor, user: Option<&str>, ip: Option<&str>) -> String {
+pub fn limit_key(
+    method: &str,
+    route: &str,
+    kept_for: LimitFor,
+    user: Option<&str>,
+    ip: Option<&str>,
+) -> String {
     match (kept_for, user, ip) {
         (LimitFor::Route, _, _) => format!("{method} {route} route"),
         (LimitFor::Client, Some(user), _) => format!("{method} {route} user:{user}"),
@@ -279,20 +312,68 @@ mod tests {
     #[test]
     fn the_key_carries_the_route_and_what_it_is_kept_for() {
         const BRAKE: RateLimit = RateLimit::binding("BRAKE");
-        let (client, route) = (Limit::brake(BRAKE).per_client(), Limit::brake("OTHER").per_route());
-        assert_eq!((client.counted(), client.kept_for()), (Counted::Brake(BRAKE), LimitFor::Client));
-        assert_eq!((route.counted(), route.kept_for()), (Counted::Brake(RateLimit::binding("OTHER")), LimitFor::Route));
+        let (client, route) = (
+            Limit::brake(BRAKE).per_client(),
+            Limit::brake("OTHER").per_route(),
+        );
+        assert_eq!(
+            (client.counted(), client.kept_for()),
+            (Counted::Brake(BRAKE), LimitFor::Client)
+        );
+        assert_eq!(
+            (route.counted(), route.kept_for()),
+            (Counted::Brake(RateLimit::binding("OTHER")), LimitFor::Route)
+        );
 
-        assert_eq!(limit_key("POST", "/contact", LimitFor::Route, Some("u1"), Some("203.0.113.7")), "POST /contact route");
+        assert_eq!(
+            limit_key(
+                "POST",
+                "/contact",
+                LimitFor::Route,
+                Some("u1"),
+                Some("203.0.113.7")
+            ),
+            "POST /contact route"
+        );
         // A logged-in user is counted as the user, whatever the IP
-        assert_eq!(limit_key("POST", "/contact", LimitFor::Client, Some("u1"), Some("203.0.113.7")), "POST /contact user:u1");
-        assert_eq!(limit_key("POST", "/contact", LimitFor::Client, None, Some("203.0.113.7")), "POST /contact ip:203.0.113.7");
-        assert_eq!(limit_key("POST", "/contact", LimitFor::Client, None, None), "POST /contact client:unknown");
+        assert_eq!(
+            limit_key(
+                "POST",
+                "/contact",
+                LimitFor::Client,
+                Some("u1"),
+                Some("203.0.113.7")
+            ),
+            "POST /contact user:u1"
+        );
+        assert_eq!(
+            limit_key(
+                "POST",
+                "/contact",
+                LimitFor::Client,
+                None,
+                Some("203.0.113.7")
+            ),
+            "POST /contact ip:203.0.113.7"
+        );
+        assert_eq!(
+            limit_key("POST", "/contact", LimitFor::Client, None, None),
+            "POST /contact client:unknown"
+        );
         // Two routes, or two methods at one path, never share a key
-        assert_ne!(limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7")), limit_key("POST", "/b", LimitFor::Client, None, Some("203.0.113.7")));
-        assert_ne!(limit_key("GET", "/a", LimitFor::Route, None, None), limit_key("POST", "/a", LimitFor::Route, None, None));
+        assert_ne!(
+            limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7")),
+            limit_key("POST", "/b", LimitFor::Client, None, Some("203.0.113.7"))
+        );
+        assert_ne!(
+            limit_key("GET", "/a", LimitFor::Route, None, None),
+            limit_key("POST", "/a", LimitFor::Route, None, None)
+        );
         // A user whose ID looks like an IP is not counted with that IP
-        assert_ne!(limit_key("POST", "/a", LimitFor::Client, Some("203.0.113.7"), None), limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7")));
+        assert_ne!(
+            limit_key("POST", "/a", LimitFor::Client, Some("203.0.113.7"), None),
+            limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7"))
+        );
     }
 
     // Two exact limits of a route that share a row were each counted: with 3 and 9 an hour, the third request was
@@ -313,8 +394,17 @@ mod tests {
         const DB: D1 = D1::binding("DB");
         const BRAKE: RateLimit = RateLimit::binding("BRAKE");
         let brake = Limit::brake(BRAKE).per_client();
-        let limits = [brake, Limit::exact(DB, 9, Per::Hour).per_route(), brake, Limit::exact(DB, 3, Per::Seconds(3600)).per_route(), Limit::exact(DB, 9, Per::Hour).per_route()];
-        assert_eq!(combined_limits(&limits), [brake, Limit::exact(DB, 3, Per::Hour).per_route(), brake]);
+        let limits = [
+            brake,
+            Limit::exact(DB, 9, Per::Hour).per_route(),
+            brake,
+            Limit::exact(DB, 3, Per::Seconds(3600)).per_route(),
+            Limit::exact(DB, 9, Per::Hour).per_route(),
+        ];
+        assert_eq!(
+            combined_limits(&limits),
+            [brake, Limit::exact(DB, 3, Per::Hour).per_route(), brake]
+        );
         // Not the same row: another window length, another database, per client and per route
         let apart = [
             Limit::exact(DB, 3, Per::Hour).per_route(),
@@ -324,7 +414,10 @@ mod tests {
         ];
         assert_eq!(combined_limits(&apart), apart);
         // With the statement of the count: three requests pass the combined check of 3, and each is counted once
-        let combined = combined_limits(&[Limit::exact(DB, 3, Per::Hour).per_route(), Limit::exact(DB, 9, Per::Hour).per_route()]);
+        let combined = combined_limits(&[
+            Limit::exact(DB, 3, Per::Hour).per_route(),
+            Limit::exact(DB, 9, Per::Hour).per_route(),
+        ]);
         let mut count = 0;
         let passed = (0..4).filter(|_| combined.iter().all(|l| matches!(l.counted(), Counted::Exact(e) if { let ok = count < e.limit(); count += ok as u32; ok }))).count();
         assert_eq!((passed, count), (3, 3));
@@ -334,31 +427,73 @@ mod tests {
     fn an_exact_limit_names_its_database_its_number_and_its_window() {
         const DB: D1 = D1::binding("DB");
         let exact = Limit::exact(DB, 10, Per::Hour);
-        assert_eq!((exact.db().name(), exact.limit(), exact.per().seconds()), ("DB", 10, 3600));
-        assert_eq!((exact.per_route().counted(), exact.per_route().kept_for()), (Counted::Exact(exact), LimitFor::Route));
-        assert_eq!(Limit::exact("OTHER", 1, Per::Day).per_client().kept_for(), LimitFor::Client);
-        assert_eq!((Per::Minute.seconds(), Per::Day.seconds(), Per::Seconds(90).seconds(), Per::Seconds(0).seconds()), (60, 86400, 90, 1));
+        assert_eq!(
+            (exact.db().name(), exact.limit(), exact.per().seconds()),
+            ("DB", 10, 3600)
+        );
+        assert_eq!(
+            (exact.per_route().counted(), exact.per_route().kept_for()),
+            (Counted::Exact(exact), LimitFor::Route)
+        );
+        assert_eq!(
+            Limit::exact("OTHER", 1, Per::Day).per_client().kept_for(),
+            LimitFor::Client
+        );
+        assert_eq!(
+            (
+                Per::Minute.seconds(),
+                Per::Day.seconds(),
+                Per::Seconds(90).seconds(),
+                Per::Seconds(0).seconds()
+            ),
+            (60, 86400, 90, 1)
+        );
     }
 
     #[test]
     fn the_window_of_a_moment_and_the_seconds_left_in_it() {
         let at = |now| ExactWindow::at(now, Per::Hour);
         assert_eq!((at(0).window, at(3599).window, at(3600).window), (0, 0, 1));
-        assert_eq!((at(0).seconds_left, at(1).seconds_left, at(3599).seconds_left, at(3600).seconds_left), (3600, 3599, 1, 3600));
+        assert_eq!(
+            (
+                at(0).seconds_left,
+                at(1).seconds_left,
+                at(3599).seconds_left,
+                at(3600).seconds_left
+            ),
+            (3600, 3599, 1, 3600)
+        );
         assert_eq!(at(7300).period, 3600);
         // A request that read the clock in the last second of a window still finds that window's row afterwards
         assert_eq!((at(2 * 3600).oldest_kept(), at(0).oldest_kept()), (1, 0));
-        assert_eq!(ExactWindow::at(125, Per::Minute), ExactWindow { period: 60, window: 2, seconds_left: 55 });
+        assert_eq!(
+            ExactWindow::at(125, Per::Minute),
+            ExactWindow {
+                period: 60,
+                window: 2,
+                seconds_left: 55
+            }
+        );
     }
 
     #[test]
     fn the_statements_and_the_table_agree() {
-        assert!(LIMITS_TABLE_SQL.contains("PRIMARY KEY (period, window, key)") && LIMITS_TAKE_SQL.contains("ON CONFLICT (period, window, key)"));
+        assert!(
+            LIMITS_TABLE_SQL.contains("PRIMARY KEY (period, window, key)")
+                && LIMITS_TAKE_SQL.contains("ON CONFLICT (period, window, key)")
+        );
         assert!(LIMITS_TAKE_SQL.contains("WHERE count < ?4 RETURNING count"));
         assert!(LIMITS_SWEEP_SQL.contains("period = ?1 AND window < ?2"));
         // The key is stored as its hash: 64 hex digits, the same for the same key, and the key is not in it
         let hash = limit_key_hash("POST /contact ip:203.0.113.7");
-        assert_eq!((hash.len(), hash == limit_key_hash("POST /contact ip:203.0.113.7"), hash.contains("ip:")), (64, true, false));
+        assert_eq!(
+            (
+                hash.len(),
+                hash == limit_key_hash("POST /contact ip:203.0.113.7"),
+                hash.contains("ip:")
+            ),
+            (64, true, false)
+        );
         assert_ne!(hash, limit_key_hash("POST /contact ip:203.0.113.8"));
     }
 }

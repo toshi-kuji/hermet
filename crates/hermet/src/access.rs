@@ -50,7 +50,10 @@ pub struct Session {
 impl Session {
     /// A setting value.
     pub fn value(&self, key: &str) -> Option<&str> {
-        self.values.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.values
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -81,7 +84,12 @@ pub fn decide(only_for: Option<&[Member]>, member: Option<Member>) -> Access {
 /// another path than the one written here, and the Gate compares the two (a login page with `only_for` is refused by
 /// that comparison; with `/account/../login` it was not, and the guest was redirected without end. 2026-11-30).
 pub fn login_path_ok(path: &str) -> bool {
-    let dot_segment = path.split('/').any(|seg| matches!(seg.to_ascii_lowercase().replace("%2e", ".").as_str(), "." | ".."));
+    let dot_segment = path.split('/').any(|seg| {
+        matches!(
+            seg.to_ascii_lowercase().replace("%2e", ".").as_str(),
+            "." | ".."
+        )
+    });
     crate::LocalUrl::new(path).is_some() && !path.contains(['?', '#']) && !dot_segment
 }
 
@@ -105,12 +113,17 @@ pub fn login_location(login: &Url, next: &str) -> String {
 /// - none of the listed member types is in `Sessions::members`: no session can have one of them
 ///
 /// `session_members`: the list given to `Sessions::members`, or `None` without `App::sessions`.
-pub fn only_for_mistake(only_for: Option<&[Member]>, session_members: Option<&[Member]>) -> Option<&'static str> {
+pub fn only_for_mistake(
+    only_for: Option<&[Member]>,
+    session_members: Option<&[Member]>,
+) -> Option<&'static str> {
     let list = only_for?;
     if list.is_empty() {
         return Some("its list of member types is empty");
     }
-    let Some(known) = session_members else { return Some("the manifest has no App::sessions") };
+    let Some(known) = session_members else {
+        return Some("the manifest has no App::sessions");
+    };
     if !list.iter().any(|m| known.contains(m)) {
         return Some("none of its member types is in Sessions::members");
     }
@@ -125,7 +138,12 @@ pub fn only_for_mistake(only_for: Option<&[Member]>, session_members: Option<&[M
 /// - it is the form's own address and no page answers there (`page_at_form` is false). The page a form shows again
 ///   for refused input is the answer to the POST, so the browser shows it at the form's address, and the next
 ///   submission from it carries that address: it names a place that answers 405 to a GET, not a page.
-pub fn form_sent_from<'a>(referer: Option<&'a str>, self_origin: &str, form_path: &str, page_at_form: bool) -> Option<&'a str> {
+pub fn form_sent_from<'a>(
+    referer: Option<&'a str>,
+    self_origin: &str,
+    form_path: &str,
+    page_at_form: bool,
+) -> Option<&'a str> {
     referer
         .and_then(|r| r.strip_prefix(self_origin))
         .map(|rest| rest.split('#').next().unwrap_or(""))
@@ -137,7 +155,9 @@ pub fn form_sent_from<'a>(referer: Option<&'a str>, self_origin: &str, form_path
 /// was sent from, or `/`. The Gate also leaves out a Referer that is the form's own address with no page there
 /// ([`form_sent_from`]).
 pub fn form_login_next(referer: Option<&str>, self_origin: &str) -> String {
-    form_sent_from(referer, self_origin, "", true).unwrap_or("/").to_string()
+    form_sent_from(referer, self_origin, "", true)
+        .unwrap_or("/")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -146,14 +166,30 @@ mod tests {
 
     #[test]
     fn an_only_for_that_lets_no_one_in_is_a_mistake() {
-        assert_eq!(only_for_mistake(None, None), None, "no only_for: nothing to check, with or without sessions");
+        assert_eq!(
+            only_for_mistake(None, None),
+            None,
+            "no only_for: nothing to check, with or without sessions"
+        );
         assert_eq!(only_for_mistake(None, Some(&[A])), None);
         assert_eq!(only_for_mistake(Some(&[A]), Some(&[A, B])), None);
-        assert_eq!(only_for_mistake(Some(&[A, B]), Some(&[B])), None, "one known member type is enough");
-        assert!(only_for_mistake(Some(&[A]), None).unwrap().contains("App::sessions"));
-        assert!(only_for_mistake(Some(&[A]), Some(&[B])).unwrap().contains("Sessions::members"));
-        assert!(only_for_mistake(Some(&[A]), Some(&[])).unwrap().contains("Sessions::members"));
-        assert!(only_for_mistake(Some(&[]), Some(&[A])).unwrap().contains("empty"));
+        assert_eq!(
+            only_for_mistake(Some(&[A, B]), Some(&[B])),
+            None,
+            "one known member type is enough"
+        );
+        assert!(only_for_mistake(Some(&[A]), None)
+            .unwrap()
+            .contains("App::sessions"));
+        assert!(only_for_mistake(Some(&[A]), Some(&[B]))
+            .unwrap()
+            .contains("Sessions::members"));
+        assert!(only_for_mistake(Some(&[A]), Some(&[]))
+            .unwrap()
+            .contains("Sessions::members"));
+        assert!(only_for_mistake(Some(&[]), Some(&[A]))
+            .unwrap()
+            .contains("empty"));
         // Both wrong: the empty list is named (it is wrong whatever else is declared)
         assert!(only_for_mistake(Some(&[]), None).unwrap().contains("empty"));
     }
@@ -161,19 +197,43 @@ mod tests {
     #[test]
     fn a_guest_goes_back_to_the_page_the_form_was_on() {
         let origin = "https://site.example";
-        assert_eq!(form_login_next(Some("https://site.example/review?x=1"), origin), "/review?x=1");
-        assert_eq!(form_login_next(Some("https://site.example/posts/new#top"), origin), "/posts/new");
+        assert_eq!(
+            form_login_next(Some("https://site.example/review?x=1"), origin),
+            "/review?x=1"
+        );
+        assert_eq!(
+            form_login_next(Some("https://site.example/posts/new#top"), origin),
+            "/posts/new"
+        );
         assert_eq!(form_login_next(Some("https://site.example/"), origin), "/");
         // No Referer, another site, a look-alike host, or a path that would leave the site: the top page
         assert_eq!(form_login_next(None, origin), "/");
-        assert_eq!(form_login_next(Some("https://other.example/review"), origin), "/");
-        assert_eq!(form_login_next(Some("https://site.example.evil.test/review"), origin), "/");
-        assert_eq!(form_login_next(Some("https://site.example//evil.test"), origin), "/");
+        assert_eq!(
+            form_login_next(Some("https://other.example/review"), origin),
+            "/"
+        );
+        assert_eq!(
+            form_login_next(Some("https://site.example.evil.test/review"), origin),
+            "/"
+        );
+        assert_eq!(
+            form_login_next(Some("https://site.example//evil.test"), origin),
+            "/"
+        );
         assert_eq!(form_login_next(Some("https://site.example"), origin), "/");
         // What LocalUrl refuses (a backslash, a space, a control character) is not passed on
-        assert_eq!(form_login_next(Some("https://site.example/\\evil.test"), origin), "/");
-        assert_eq!(form_login_next(Some("https://site.example/a b"), origin), "/");
-        assert_eq!(form_login_next(Some("https://site.example/a\tb"), origin), "/");
+        assert_eq!(
+            form_login_next(Some("https://site.example/\\evil.test"), origin),
+            "/"
+        );
+        assert_eq!(
+            form_login_next(Some("https://site.example/a b"), origin),
+            "/"
+        );
+        assert_eq!(
+            form_login_next(Some("https://site.example/a\tb"), origin),
+            "/"
+        );
     }
 
     const A: Member = Member::new("a");
@@ -204,7 +264,22 @@ mod tests {
         for ok in ["/login", "/", "/members/login"] {
             assert!(login_path_ok(ok), "{ok}");
         }
-        for bad in ["/login?x=1", "/login#a", "login", "//evil.example", "/\\evil", "https://evil.example/login", "/ログイン", "/a b", "", "/account/../login", "/./login", "/login/..", "/a/%2e%2e/login", "/a/%2E/login"] {
+        for bad in [
+            "/login?x=1",
+            "/login#a",
+            "login",
+            "//evil.example",
+            "/\\evil",
+            "https://evil.example/login",
+            "/ログイン",
+            "/a b",
+            "",
+            "/account/../login",
+            "/./login",
+            "/login/..",
+            "/a/%2e%2e/login",
+            "/a/%2E/login",
+        ] {
             assert!(!login_path_ok(bad), "{bad:?}");
         }
     }
@@ -213,6 +288,9 @@ mod tests {
     fn login_location_encodes_next() {
         let login = Url::local("/login").unwrap();
         assert_eq!(login_location(&login, "/members"), "/login?next=/members");
-        assert_eq!(login_location(&login, "/b-only/1?x=1&y=あ"), "/login?next=/b-only/1%3Fx%3D1%26y%3D%E3%81%82");
+        assert_eq!(
+            login_location(&login, "/b-only/1?x=1&y=あ"),
+            "/login?next=/b-only/1%3Fx%3D1%26y%3D%E3%81%82"
+        );
     }
 }

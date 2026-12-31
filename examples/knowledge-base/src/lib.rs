@@ -44,7 +44,10 @@ mod pages;
 mod worker_entry {
     use worker::*;
 
-    use crate::{bindings::{LOGIN_BRAKE, POST_BRAKE}, manifest};
+    use crate::{
+        bindings::{LOGIN_BRAKE, POST_BRAKE},
+        manifest,
+    };
 
     /// Gate: cache disabled. Runs on every request handled by the Worker, calls the Shared Renderer, streams
     /// the Server Island, answers the API.
@@ -58,14 +61,21 @@ mod worker_entry {
             _ => None,
         };
         if let Some(brake) = brake {
-            let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "unknown".into());
+            let ip = req
+                .headers()
+                .get("cf-connecting-ip")?
+                .unwrap_or_else(|| "unknown".into());
             let limiter = env.rate_limiter(brake)?;
             match limiter.limit(ip).await {
                 Ok(answer) if !answer.success => {
                     let response = Response::error("Too Many Requests", 429)?;
-                    response.headers().set("content-type", "text/plain; charset=utf-8")?;
+                    response
+                        .headers()
+                        .set("content-type", "text/plain; charset=utf-8")?;
                     response.headers().set("cache-control", "no-store")?;
-                    response.headers().set("x-content-type-options", "nosniff")?;
+                    response
+                        .headers()
+                        .set("x-content-type-options", "nosniff")?;
                     return Ok(response);
                 }
                 Ok(_) => {}

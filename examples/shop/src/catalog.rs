@@ -29,7 +29,14 @@ pub struct Product {
 
 impl From<Row> for Product {
     fn from(r: Row) -> Self {
-        Product { id: r.id, name: r.name, description: r.description, price: r.price, in_stock: r.in_stock != 0, new: r.is_new != 0 }
+        Product {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            price: r.price,
+            in_stock: r.in_stock != 0,
+            new: r.is_new != 0,
+        }
     }
 }
 
@@ -37,31 +44,58 @@ const COLUMNS: &str = "id, name, description, price, in_stock, is_new";
 
 /// All products, in display order.
 pub async fn all(shared: &Shared) -> Result<Vec<Product>> {
-    let rows: Vec<Row> = shared.all(DB, &format!("SELECT {COLUMNS} FROM products ORDER BY sort"), &[]).await?;
+    let rows: Vec<Row> = shared
+        .all(
+            DB,
+            &format!("SELECT {COLUMNS} FROM products ORDER BY sort"),
+            &[],
+        )
+        .await?;
     Ok(rows.into_iter().map(Product::from).collect())
 }
 
 /// One product, or `None` if it does not exist.
 pub async fn find(shared: &Shared, id: &str) -> Result<Option<Product>> {
-    let row: Option<Row> = shared.first(DB, &format!("SELECT {COLUMNS} FROM products WHERE id = ?"), &[id.into()]).await?;
+    let row: Option<Row> = shared
+        .first(
+            DB,
+            &format!("SELECT {COLUMNS} FROM products WHERE id = ?"),
+            &[id.into()],
+        )
+        .await?;
     Ok(row.map(Product::from))
 }
 
 /// One product and its details (trusted HTML). Hermet checks the details against the allowlist when reading them (plan 10.3, D29).
-pub async fn find_with_details(shared: &Shared, id: &str) -> Result<Option<(Product, hermet::TrustedHtml)>> {
-    let row: Option<(Row, hermet::TrustedHtml)> =
-        shared.first_html(DB, &format!("SELECT {COLUMNS}, details_html FROM products WHERE id = ?"), &[id.into()], "details_html").await?;
+pub async fn find_with_details(
+    shared: &Shared,
+    id: &str,
+) -> Result<Option<(Product, hermet::TrustedHtml)>> {
+    let row: Option<(Row, hermet::TrustedHtml)> = shared
+        .first_html(
+            DB,
+            &format!("SELECT {COLUMNS}, details_html FROM products WHERE id = ?"),
+            &[id.into()],
+            "details_html",
+        )
+        .await?;
     Ok(row.map(|(r, html)| (Product::from(r), html)))
 }
 
 /// Up to `limit` in-stock products whose kind (the last digit of the id) is in `kinds`, excluding `except`.
-pub async fn by_kinds(shared: &Shared, kinds: &[u32], except: &str, limit: u32) -> Result<Vec<Product>> {
+pub async fn by_kinds(
+    shared: &Shared,
+    kinds: &[u32],
+    except: &str,
+    limit: u32,
+) -> Result<Vec<Product>> {
     if kinds.is_empty() {
         return Ok(Vec::new());
     }
     let marks = vec!["?"; kinds.len()].join(", ");
     let sql = format!("SELECT {COLUMNS} FROM products WHERE CAST(id AS INTEGER) % 10 IN ({marks}) AND id != ? AND in_stock = 1 ORDER BY sort LIMIT {limit}");
-    let mut params: Vec<worker::wasm_bindgen::JsValue> = kinds.iter().map(|k| (*k).into()).collect();
+    let mut params: Vec<worker::wasm_bindgen::JsValue> =
+        kinds.iter().map(|k| (*k).into()).collect();
     params.push(except.into());
     let rows: Vec<Row> = shared.all(DB, &sql, &params).await?;
     Ok(rows.into_iter().map(Product::from).collect())
@@ -73,8 +107,15 @@ pub async fn by_ids(shared: &Shared, ids: &[String]) -> Result<Vec<Product>> {
         return Ok(Vec::new());
     }
     let marks = vec!["?"; ids.len()].join(", ");
-    let params: Vec<worker::wasm_bindgen::JsValue> = ids.iter().map(|id| id.as_str().into()).collect();
-    let rows: Vec<Row> = shared.all(DB, &format!("SELECT {COLUMNS} FROM products WHERE id IN ({marks})"), &params).await?;
+    let params: Vec<worker::wasm_bindgen::JsValue> =
+        ids.iter().map(|id| id.as_str().into()).collect();
+    let rows: Vec<Row> = shared
+        .all(
+            DB,
+            &format!("SELECT {COLUMNS} FROM products WHERE id IN ({marks})"),
+            &params,
+        )
+        .await?;
     Ok(rows.into_iter().map(Product::from).collect())
 }
 

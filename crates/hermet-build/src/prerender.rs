@@ -35,7 +35,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hermet_syntax::prerender::{check_page, header_blocks, headers_problems, parse_headers, served_url};
+use hermet_syntax::prerender::{
+    check_page, header_blocks, headers_problems, parse_headers, served_url,
+};
 
 use crate::Diagnostic;
 
@@ -78,7 +80,11 @@ pub struct Failure {
 
 impl Failure {
     fn new(step: Step, message: impl Into<String>) -> Failure {
-        Failure { step, url: None, message: message.into() }
+        Failure {
+            step,
+            url: None,
+            message: message.into(),
+        }
     }
 }
 
@@ -109,7 +115,11 @@ pub(crate) fn config_from(manifest: &crate::SiteManifest) -> Result<Config, Stri
     let table = match manifest.setting("prerender")? {
         None => &empty,
         Some(toml::Value::Table(t)) => t,
-        Some(other) => return Err(format!("[package.metadata.hermet.prerender] in Cargo.toml must be a table: {other}")),
+        Some(other) => {
+            return Err(format!(
+                "[package.metadata.hermet.prerender] in Cargo.toml must be a table: {other}"
+            ))
+        }
     };
     let list = |key: &str| -> Result<Option<Vec<String>>, String> {
         match table.get(key) {
@@ -133,13 +143,19 @@ pub(crate) fn config_from(manifest: &crate::SiteManifest) -> Result<Config, Stri
         Some(toml::Value::String(name)) if !name.is_empty() && !name.starts_with('-') && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') => Some(name.clone()),
         Some(_) => return Err("[package.metadata.hermet.prerender] native must be the name of the render package (for example native = \"my-site-render\")".to_string()),
     };
-    Ok(Config { build: list("build")?.unwrap_or_else(|| vec!["worker-build".into(), "--release".into()]), assemble: list("assemble")?, native })
+    Ok(Config {
+        build: list("build")?.unwrap_or_else(|| vec!["worker-build".into(), "--release".into()]),
+        assemble: list("assemble")?,
+        native,
+    })
 }
 
 /// Whether the site names its own build command (`[package.metadata.hermet.prerender] build`). `hermet dev` starts that
 /// one as it is; a site that names none is built for development there ([`generate_development`]).
 pub fn names_build(root: &Path) -> Result<bool, String> {
-    Ok(matches!(crate::SiteManifest::load(root).setting("prerender")?, Some(toml::Value::Table(t)) if t.contains_key("build")))
+    Ok(
+        matches!(crate::SiteManifest::load(root).setting("prerender")?, Some(toml::Value::Table(t)) if t.contains_key("build")),
+    )
 }
 
 /// What a site that chose static generation (`Build::prerender()`) and named no render package is told: where to write
@@ -163,14 +179,24 @@ pub fn native_missing() -> String {
 ///
 /// `worker_build`: the executable the caller already checked with [`crate::verify_worker_build`], started in place of the
 /// first word of the build command when that is worker-build (so what was checked is what runs; used by `hermet deploy`).
-pub fn generate_resolved(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
+pub fn generate_resolved(
+    root: &Path,
+    opts: &Options,
+    worker_build: Option<&Path>,
+    resolved: &crate::target::Resolved,
+) -> Result<Outcome, Vec<Failure>> {
     generate_inner(root, opts, worker_build, resolved, false)
 }
 
 /// [`generate_resolved`] for `hermet dev`: a site that names no build command is built with `worker-build --dev`, which
 /// leaves out the optimization (Issue #565). Everything else is the same. The Worker it makes is not one to deploy: the
 /// caller's build record says so.
-pub fn generate_development(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
+pub fn generate_development(
+    root: &Path,
+    opts: &Options,
+    worker_build: Option<&Path>,
+    resolved: &crate::target::Resolved,
+) -> Result<Outcome, Vec<Failure>> {
     generate_inner(root, opts, worker_build, resolved, true)
 }
 
@@ -179,12 +205,19 @@ fn mode_of(resolved: &crate::target::Resolved) -> &str {
     resolved.env.as_deref().unwrap_or("default")
 }
 
-fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, resolved: &crate::target::Resolved, development: bool) -> Result<Outcome, Vec<Failure>> {
+fn generate_inner(
+    root: &Path,
+    opts: &Options,
+    worker_build: Option<&Path>,
+    resolved: &crate::target::Resolved,
+    development: bool,
+) -> Result<Outcome, Vec<Failure>> {
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // Make the site path absolute first. Child processes (build, render, assemble) are started with the site as their working directory
     // and are also given paths such as the temporary directory, so a relative path would point to a doubled location from the child
     // (2026-11-22, fixed in review. Passing a path relative to the caller's working directory failed at the render step)
-    let root = &std::path::absolute(root).map_err(|e| at(Step::Config)(format!("cannot make {} absolute: {e}", root.display())))?;
+    let root = &std::path::absolute(root)
+        .map_err(|e| at(Step::Config)(format!("cannot make {} absolute: {e}", root.display())))?;
     let mut cfg = config(root).map_err(at(Step::Config))?;
     if development && !names_build(root).map_err(at(Step::Config))? {
         cfg.build = vec!["worker-build".into(), "--dev".into()];
@@ -200,7 +233,10 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     let wrangler = resolved.table.to_string();
     let problems = assets_problems(&wrangler);
     if !problems.is_empty() {
-        return Err(problems.into_iter().map(|p| Failure::new(Step::Config, p)).collect());
+        return Err(problems
+            .into_iter()
+            .map(|p| Failure::new(Step::Config, p))
+            .collect());
     }
     // The header rules, canonical URLs and sitemap of generated pages are written with each page's `.prerender()` or `.prerender_each(…)` URL, which is where Static Assets serves
     // the page only under the default html_handling; under another value the page would go out without its headers, so static generation refuses it
@@ -218,14 +254,30 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
             None => {
                 // Check the version and install source, and stop on a problem (not found, wrong version, installed from crates.io). Warnings are only printed
                 let tool = crate::verify_worker_build(&build[0], root);
-                let (errors, warnings): (Vec<_>, Vec<_>) = tool.problems.into_iter().partition(|d| d.severity == crate::Severity::Error);
+                let (errors, warnings): (Vec<_>, Vec<_>) = tool
+                    .problems
+                    .into_iter()
+                    .partition(|d| d.severity == crate::Severity::Error);
                 for w in warnings {
                     (opts.progress)(&format!("warning: {}", w.text()));
                 }
                 if !errors.is_empty() {
-                    return Err(errors.into_iter().map(|d| Failure::new(Step::Build, format!("{}. Install with: {}", d.text(), crate::WORKER_BUILD_INSTALL))).collect());
+                    return Err(errors
+                        .into_iter()
+                        .map(|d| {
+                            Failure::new(
+                                Step::Build,
+                                format!(
+                                    "{}. Install with: {}",
+                                    d.text(),
+                                    crate::WORKER_BUILD_INSTALL
+                                ),
+                            )
+                        })
+                        .collect());
                 }
-                tool.bin.expect("an executable exists when there are no problems")
+                tool.bin
+                    .expect("an executable exists when there are no problems")
             }
         };
         build[0] = bin.to_string_lossy().into_owned();
@@ -239,7 +291,9 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     let lock = lock_and_recover(&hermet, &public, opts).map_err(at(Step::Clean))?;
     keep_previous(&hermet, &public).map_err(at(Step::Clean))?;
     let fold = !crate::assets_answer_unknown_paths(&wrangler);
-    match steps(root, &cfg, &native, &build, &hermet, &public, &staging, &lock.file, fold, opts, resolved) {
+    match steps(
+        root, &cfg, &native, &build, &hermet, &public, &staging, &lock.file, fold, opts, resolved,
+    ) {
         Ok(outcome) => {
             discard_previous(&hermet);
             Ok(outcome)
@@ -265,7 +319,11 @@ const DEFAULT_HTML_HANDLING: &str = "auto-trailing-slash";
 /// without its headers (2026-12-04, seen with Wrangler 4.162.0; the same under `force-trailing-slash` for a page at `/a`, and under
 /// `none` the page is served only at `/a/index.html`). The default already gives both forms: `/a/` or `/a`, as the path is written.
 fn html_handling_problem(resolved: &crate::target::Resolved) -> Option<String> {
-    let handling = resolved.table.get("assets")?.get("html_handling")?.as_str()?;
+    let handling = resolved
+        .table
+        .get("assets")?
+        .get("html_handling")?
+        .as_str()?;
     (handling != DEFAULT_HTML_HANDLING).then(|| {
         format!(
             "html_handling is \"{handling}\" (Assets::html_handling in cloudflare.rs), and the site uses static generation. A generated page's header rules \
@@ -278,18 +336,36 @@ fn html_handling_problem(resolved: &crate::target::Resolved) -> Option<String> {
 
 /// The generation steps ([`generate_inner`] calls this after copying the state before the run).
 #[allow(clippy::too_many_arguments)]
-fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Path, public: &Path, staging: &Path, lock: &fs::File, fold: bool, opts: &Options, resolved: &crate::target::Resolved) -> Result<Outcome, Vec<Failure>> {
+fn steps(
+    root: &Path,
+    cfg: &Config,
+    package: &str,
+    build: &[String],
+    hermet: &Path,
+    public: &Path,
+    staging: &Path,
+    lock: &fs::File,
+    fold: bool,
+    opts: &Options,
+    resolved: &crate::target::Resolved,
+) -> Result<Outcome, Vec<Failure>> {
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // A site configured in Rust: every child that can build the site (the build, the native rendering, the assembly) is
     // started with the mode, always, so its build script does not fall back to default or to the caller's environment
     // and with the folders of public files that are there, so that a static/ or public/ created or removed since the last
     // build has the build scripts run again (the Worker's and the native renderer's: crate::FOLDERS_ENV)
     let folders = crate::public_folders(root);
-    let mut mode: Vec<(&str, &std::ffi::OsStr)> = vec![(crate::MODE_ENV, std::ffi::OsStr::new(mode_of(resolved))), (crate::FOLDERS_ENV, std::ffi::OsStr::new(&folders))];
+    let mut mode: Vec<(&str, &std::ffi::OsStr)> = vec![
+        (crate::MODE_ENV, std::ffi::OsStr::new(mode_of(resolved))),
+        (crate::FOLDERS_ENV, std::ffi::OsStr::new(&folders)),
+    ];
     // The mode's public origin, for the render program: a render package of its own reads no configuration when it is
     // built, and this is how it knows the address to write canonical URLs and sitemap.xml with. Always set (empty when
     // the mode declares none), so a value left in the caller's environment is never taken for the mode's
-    mode.push((PUBLIC_ORIGIN_ENV, std::ffi::OsStr::new(resolved.public_origin.as_deref().unwrap_or(""))));
+    mode.push((
+        PUBLIC_ORIGIN_ENV,
+        std::ffi::OsStr::new(resolved.public_origin.as_deref().unwrap_or("")),
+    ));
     // Remove the HTML and header rules generated by the previous prerender (hermet-build does not clear .hermet/public when cargo skips the build script)
     let removed = remove_previous(hermet, public).map_err(at(Step::Clean))?;
     if removed.0 + removed.1 > 0 {
@@ -297,21 +373,34 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     }
 
     // 1. Build the site. If a build of another profile wrote the public directory with other folders than the site has now, the build script runs again
-    crate::rebuild_if_public_is_stale(root).map_err(|e| at(Step::Build)(format!("cannot write {}: {e}", crate::REBUILD_STAMP)))?;
+    crate::rebuild_if_public_is_stale(root)
+        .map_err(|e| at(Step::Build)(format!("cannot write {}: {e}", crate::REBUILD_STAMP)))?;
     (opts.progress)(&format!("1. {}", cfg.build.join(" ")));
     // The build command's own error (worker-build's, by default) comes without its stack backtrace (crate::tool_backtrace_off);
     // the render program below is the site's code and is not given it
-    let build_env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v)))).collect();
+    let build_env: Vec<(&str, &std::ffi::OsStr)> = mode
+        .iter()
+        .copied()
+        .chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v))))
+        .collect();
     command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
     // With no files to serve, hermet-build does not create .hermet/public
-    fs::create_dir_all(public).map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", public.display())))?;
+    fs::create_dir_all(public)
+        .map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", public.display())))?;
     let _ = fs::remove_dir_all(staging);
     let out = staging.join("public");
-    fs::create_dir_all(&out).map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", out.display())))?;
+    fs::create_dir_all(&out)
+        .map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", out.display())))?;
 
     // 2-3. Native rendering (the site's program writes the HTML and _headers rules to the temporary directory)
-    (opts.progress)(&format!("2-3. rendering natively (cargo run --locked -p {package})"));
-    let argv = ["cargo", "run", "--locked", "-p", package, "--"].map(String::from).into_iter().chain([out.to_string_lossy().to_string()]).collect::<Vec<_>>();
+    (opts.progress)(&format!(
+        "2-3. rendering natively (cargo run --locked -p {package})"
+    ));
+    let argv = ["cargo", "run", "--locked", "-p", package, "--"]
+        .map(String::from)
+        .into_iter()
+        .chain([out.to_string_lossy().to_string()])
+        .collect::<Vec<_>>();
     // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
     // to these files: the unused ones are taken out after the assembly, below
     let scripts_list = staging.join("page-scripts");
@@ -332,8 +421,16 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 
     // 4. Assemble the site
     if let Some(assemble) = &cfg.assemble {
-        (opts.progress)(&format!("4. {} (HERMET_PRERENDER_OUT={})", assemble.join(" "), out.display()));
-        let env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain([("HERMET_PRERENDER_OUT", out.as_os_str())]).collect();
+        (opts.progress)(&format!(
+            "4. {} (HERMET_PRERENDER_OUT={})",
+            assemble.join(" "),
+            out.display()
+        ));
+        let env: Vec<(&str, &std::ffi::OsStr)> = mode
+            .iter()
+            .copied()
+            .chain([("HERMET_PRERENDER_OUT", out.as_os_str())])
+            .collect();
         command(root, assemble, &env, Some(lock)).map_err(at(Step::Assemble))?;
     }
 
@@ -342,7 +439,8 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // built with a hermet that does not write one, and took them out itself
     let scripts_text = fs::read_to_string(&scripts_list).ok();
     let styles_text = fs::read_to_string(&styles_list).ok();
-    drop_unused_scripts_and_styles(&out, scripts_text.as_deref(), styles_text.as_deref()).map_err(at(Step::Assemble))?;
+    drop_unused_scripts_and_styles(&out, scripts_text.as_deref(), styles_text.as_deref())
+        .map_err(at(Step::Assemble))?;
 
     // The JS a render package wrote with its pages (Issue #125) is served as the JS the site's build writes
     assets_rule(&out, public).map_err(at(Step::Assemble))?;
@@ -350,12 +448,14 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // The site's Service Worker (Config::service_worker; Issue #39), from the finished pages: /sw.js with the list of what
     // it stores, the registration in every page, and the headers both need. Before the checks, which then see it all
     if let Some(declared) = &resolved.service_worker {
-        let applied = crate::service_worker::apply(&out, public, declared).map_err(at(Step::Assemble))?;
+        let applied =
+            crate::service_worker::apply(&out, public, declared).map_err(at(Step::Assemble))?;
         (opts.progress)(&applied.line());
     }
 
     // 5-6. Check the finished HTML as it will be served, and publish
-    let (report, one_version) = reflect_inner(&out, public, fold, resolved.public_origin.is_some()).map_err(|problems| unfolded_by_setting(problems, fold))?;
+    let (report, one_version) = reflect_inner(&out, public, fold, resolved.public_origin.is_some())
+        .map_err(|problems| unfolded_by_setting(problems, fold))?;
     // The stored pages had to share one version for their rules to be folded (Issue #280): said, because a browser then
     // fetches every stored page again when one changes
     if let Some(line) = &one_version {
@@ -365,8 +465,13 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     write_manifest(hermet, &report).map_err(at(Step::Reflect))?;
     // The record goes into the Worker only when the render program wrote one: a site without it keeps the Worker as the
     // site's build made it
-    if let Some(paths) = place_langs_record(root, resolved, &langs_record).map_err(at(Step::Reflect))? {
-        (opts.progress)(&format!("the languages of {paths} generated path(s) are in the Worker ({})", hermet_syntax::langs_record::DATA_MODULE));
+    if let Some(paths) =
+        place_langs_record(root, resolved, &langs_record).map_err(at(Step::Reflect))?
+    {
+        (opts.progress)(&format!(
+            "the languages of {paths} generated path(s) are in the Worker ({})",
+            hermet_syntax::langs_record::DATA_MODULE
+        ));
     }
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
     let _ = fs::remove_dir_all(staging);
@@ -381,12 +486,21 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 /// A file of those names that Hermet did not write (a record begins with `HMLR` and can be read in its form, the module
 /// begins with [`JS_MARK`](hermet_syntax::langs_record::JS_MARK)) is the site's: it is never taken out or replaced. Without a record
 /// it stays as the site's build wrote it, and so does the main module's import of it; with one, it stops the build.
-fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &Path) -> Result<Option<usize>, String> {
+fn place_langs_record(
+    root: &Path,
+    resolved: &crate::target::Resolved,
+    record: &Path,
+) -> Result<Option<usize>, String> {
     use hermet_syntax::langs_record::{DATA_MODULE, IMPORT_LINE, JS_MARK, JS_MODULE, MAGIC};
-    let Some(main) = resolved.table.get("main").and_then(|v| v.as_str()) else { return Ok(None) };
+    let Some(main) = resolved.table.get("main").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
     let main = root.join(main);
-    let dir = main.parent().ok_or_else(|| format!("{} has no folder", main.display()))?;
-    let js = fs::read_to_string(&main).map_err(|e| format!("cannot read {}: {e}", main.display()))?;
+    let dir = main
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", main.display()))?;
+    let js =
+        fs::read_to_string(&main).map_err(|e| format!("cannot read {}: {e}", main.display()))?;
     // Each name: absent (None), Hermet's (Some(true)) or the site's (Some(false))
     let whose = |name: &str, hermets: &dyn Fn(&[u8]) -> bool| -> Result<Option<bool>, String> {
         let path = dir.join(name);
@@ -397,20 +511,37 @@ fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &
         }
     };
     // A record: its first bytes, and the whole of it in the form (four bytes alone can be a file of the site's)
-    let data = whose(DATA_MODULE, &|bytes| bytes.starts_with(MAGIC) && hermet_syntax::langs_record::read(bytes).is_ok())?;
+    let data = whose(DATA_MODULE, &|bytes| {
+        bytes.starts_with(MAGIC) && hermet_syntax::langs_record::read(bytes).is_ok()
+    })?;
     let reader = whose(JS_MODULE, &|bytes| bytes.starts_with(JS_MARK.as_bytes()))?;
     let bytes = match fs::read(record) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("cannot read the record of languages the render program wrote: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "cannot read the record of languages the render program wrote: {e}"
+            ))
+        }
     };
     // A record that cannot be read stops the build before anything is changed
     let paths = match &bytes {
-        Some(bytes) => Some(hermet_syntax::langs_record::read(bytes).map_err(|why| format!("the render program wrote a record of languages that cannot be read: {why}"))?.len()),
+        Some(bytes) => Some(
+            hermet_syntax::langs_record::read(bytes)
+                .map_err(|why| {
+                    format!(
+                        "the render program wrote a record of languages that cannot be read: {why}"
+                    )
+                })?
+                .len(),
+        ),
         None => None,
     };
     if paths.is_some() {
-        if let Some(name) = [(DATA_MODULE, data), (JS_MODULE, reader)].into_iter().find_map(|(name, whose)| (whose == Some(false)).then_some(name)) {
+        if let Some(name) = [(DATA_MODULE, data), (JS_MODULE, reader)]
+            .into_iter()
+            .find_map(|(name, whose)| (whose == Some(false)).then_some(name))
+        {
             return Err(format!(
                 "{} is in the Worker's folder, and Hermet did not write it: static generation puts the record of languages there under this name (#302). Rename the file in the site's build",
                 dir.join(name).display()
@@ -419,7 +550,8 @@ fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &
     }
     for (name, whose) in [(DATA_MODULE, data), (JS_MODULE, reader)] {
         if whose == Some(true) {
-            fs::remove_file(dir.join(name)).map_err(|e| format!("cannot remove {}: {e}", dir.join(name).display()))?;
+            fs::remove_file(dir.join(name))
+                .map_err(|e| format!("cannot remove {}: {e}", dir.join(name).display()))?;
         }
     }
     // The import is Hermet's unless the module it names is the site's
@@ -433,9 +565,12 @@ fn place_langs_record(root: &Path, resolved: &crate::target::Resolved, record: &
         }
         return Ok(None);
     };
-    fs::write(dir.join(DATA_MODULE), &bytes).map_err(|e| format!("cannot write {}: {e}", dir.join(DATA_MODULE).display()))?;
-    fs::write(dir.join(JS_MODULE), include_str!("langs.js")).map_err(|e| format!("cannot write {}: {e}", dir.join(JS_MODULE).display()))?;
-    fs::write(&main, format!("{IMPORT_LINE}{plain}")).map_err(|e| format!("cannot write {}: {e}", main.display()))?;
+    fs::write(dir.join(DATA_MODULE), &bytes)
+        .map_err(|e| format!("cannot write {}: {e}", dir.join(DATA_MODULE).display()))?;
+    fs::write(dir.join(JS_MODULE), include_str!("langs.js"))
+        .map_err(|e| format!("cannot write {}: {e}", dir.join(JS_MODULE).display()))?;
+    fs::write(&main, format!("{IMPORT_LINE}{plain}"))
+        .map_err(|e| format!("cannot write {}: {e}", main.display()))?;
     Ok(Some(paths))
 }
 
@@ -452,22 +587,49 @@ fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
     if !out.join("assets").is_dir() || walk(out, &out.join("assets"), &mut files).is_err() {
         return Ok(());
     }
-    let named = files.iter().any(|rel| fs::read(out.join(rel)).is_ok_and(|bytes| crate::service_worker::names_its_contents(rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes)))));
+    let named = files.iter().any(|rel| {
+        fs::read(out.join(rel)).is_ok_and(|bytes| {
+            crate::service_worker::names_its_contents(
+                rel,
+                &hermet_syntax::hex(&hermet_syntax::sha256(&bytes)),
+            )
+        })
+    });
     let staged = fs::read_to_string(out.join("_headers")).unwrap_or_default();
-    let has_rule = |text: &str| parse_headers(text).iter().any(|(url, _)| url == "/assets/*");
-    if !named || has_rule(&staged) || has_rule(&fs::read_to_string(public.join("_headers")).unwrap_or_default()) {
+    let has_rule = |text: &str| {
+        parse_headers(text)
+            .iter()
+            .any(|(url, _)| url == "/assets/*")
+    };
+    if !named
+        || has_rule(&staged)
+        || has_rule(&fs::read_to_string(public.join("_headers")).unwrap_or_default())
+    {
         return Ok(());
     }
-    let sep = if staged.is_empty() || staged.ends_with('\n') { "" } else { "\n" };
-    fs::write(out.join("_headers"), format!("{staged}{sep}{ASSETS_RULE}")).map_err(|e| format!("cannot write _headers: {e}"))
+    let sep = if staged.is_empty() || staged.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    fs::write(out.join("_headers"), format!("{staged}{sep}{ASSETS_RULE}"))
+        .map_err(|e| format!("cannot write _headers: {e}"))
 }
 
 /// Takes out of every HTML file under `out` unused scripts ([`hermet_syntax::ScriptsList`]) and unused scoped
 /// stylesheets ([`hermet_syntax::StylesList`]) in a single directory walk and read/write pass. A file that is not
 /// UTF-8 is left for the checks to report; unchanged files are not rewritten.
-fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles_list: Option<&str>) -> Result<(), String> {
-    let scripts = scripts_list.filter(|s| !s.is_empty()).map(hermet_syntax::ScriptsList::read);
-    let styles = styles_list.filter(|s| !s.is_empty()).map(hermet_syntax::StylesList::read);
+fn drop_unused_scripts_and_styles(
+    out: &Path,
+    scripts_list: Option<&str>,
+    styles_list: Option<&str>,
+) -> Result<(), String> {
+    let scripts = scripts_list
+        .filter(|s| !s.is_empty())
+        .map(hermet_syntax::ScriptsList::read);
+    let styles = styles_list
+        .filter(|s| !s.is_empty())
+        .map(hermet_syntax::StylesList::read);
     if scripts.is_none() && styles.is_none() {
         return Ok(());
     }
@@ -478,10 +640,16 @@ fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles
     }
     for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
         let file = out.join(rel);
-        let Ok(html) = fs::read_to_string(&file) else { continue };
-        let after_scripts = scripts.as_ref().and_then(|listed| listed.drop_unused(rel, &html));
+        let Ok(html) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let after_scripts = scripts
+            .as_ref()
+            .and_then(|listed| listed.drop_unused(rel, &html));
         let current = after_scripts.as_deref().unwrap_or(&html);
-        let after_styles = styles.as_ref().and_then(|listed| listed.drop_unused(current));
+        let after_styles = styles
+            .as_ref()
+            .and_then(|listed| listed.drop_unused(current));
         if let Some(page) = after_styles.or(after_scripts) {
             fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
@@ -536,14 +704,24 @@ fn lock_and_recover(hermet: &Path, public: &Path, opts: &Options) -> Result<Site
 
 /// Run a Worker build without static generation. A prerender adds pages and rules after
 /// Cargo finishes, so a cached build alone cannot bring the shared public directory up to date.
-pub fn run_worker_build(root: &Path, mut command: Command, opts: &Options) -> Result<std::process::ExitStatus, String> {
+pub fn run_worker_build(
+    root: &Path,
+    mut command: Command,
+    opts: &Options,
+) -> Result<std::process::ExitStatus, String> {
     let hermet = root.join(".hermet");
     let public = root.join(crate::PUBLIC_DIR);
     let lock = lock_and_recover(&hermet, &public, opts)?;
     remove_previous(&hermet, &public)?;
-    crate::rebuild_if_public_is_stale(root).map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
+    crate::rebuild_if_public_is_stale(root)
+        .map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
     inherit_lock(&mut command, &lock.file);
-    command.status().map_err(|e| format!("cannot start {}: {e}", command.get_program().to_string_lossy()))
+    command.status().map_err(|e| {
+        format!(
+            "cannot start {}: {e}",
+            command.get_program().to_string_lossy()
+        )
+    })
 }
 
 /// Takes the site's build lock (`.hermet/prerender.lock`, an OS file lock). If someone else holds it, waits up to `wait` for it to be
@@ -558,7 +736,12 @@ fn lock_site(hermet: &Path, opts: &Options, wait: Duration) -> Result<fs::File, 
     let path = hermet.join("prerender.lock");
     let e = |e: std::io::Error| format!("cannot take the lock at {}: {e}", path.display());
     fs::create_dir_all(hermet).map_err(e)?;
-    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(e)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(e)?;
     let deadline = Instant::now() + wait;
     let mut told = false;
     loop {
@@ -595,7 +778,13 @@ fn inherit_lock(c: &mut Command, lock: &fs::File) {
     let fd = lock.as_raw_fd();
     // SAFETY: called after fork. fcntl is async-signal-safe and changes only the child's FD table
     unsafe {
-        c.pre_exec(move || if fcntl(fd, F_SETFD, 0) == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        c.pre_exec(move || {
+            if fcntl(fd, F_SETFD, 0) == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
     }
 }
 
@@ -610,7 +799,12 @@ fn keep_previous(hermet: &Path, public: &Path) -> Result<(), String> {
     let tmp = hermet.join("previous.tmp");
     let _ = fs::remove_dir_all(&tmp);
     let _ = fs::remove_dir_all(hermet.join("previous.discard"));
-    let e = |e: std::io::Error| format!("cannot copy .hermet/public to {} before starting: {e}", dir.display());
+    let e = |e: std::io::Error| {
+        format!(
+            "cannot copy .hermet/public to {} before starting: {e}",
+            dir.display()
+        )
+    };
     let copied = (|| {
         fs::create_dir_all(&tmp)?;
         // Whatever is at `.hermet/public` is copied or refused: only "nothing there" is passed over. A link (to a folder,
@@ -651,8 +845,12 @@ fn restore_previous(hermet: &Path, public: &Path) -> Result<(), String> {
         copy_dir(&dir.join("public"), public).map_err(e)?;
     }
     match dir.join(MANIFEST).is_file() {
-        true => fs::copy(dir.join(MANIFEST), hermet.join(MANIFEST)).map(|_| ()).map_err(e)?,
-        false if hermet.join(MANIFEST).exists() => fs::remove_file(hermet.join(MANIFEST)).map_err(e)?,
+        true => fs::copy(dir.join(MANIFEST), hermet.join(MANIFEST))
+            .map(|_| ())
+            .map_err(e)?,
+        false if hermet.join(MANIFEST).exists() => {
+            fs::remove_file(hermet.join(MANIFEST)).map_err(e)?
+        }
         false => {}
     }
     let _ = fs::remove_dir_all(&failed);
@@ -698,8 +896,13 @@ const UNFOLDED_BY_SETTING: &str = "No page rules were folded: assets.not_found_h
 /// Adds [`UNFOLDED_BY_SETTING`] to `problems` when they say `_headers` has more rules than it may and folding was off (`fold` is false):
 /// the count alone would not say which setting to look at, even where every page rule is the same.
 fn unfolded_by_setting(mut problems: Vec<Failure>, fold: bool) -> Vec<Failure> {
-    let limit = format!("(the limit is {})", hermet_syntax::prerender::HEADERS_MAX_RULES);
-    if let Some(i) = problems.iter().position(|f| !fold && f.message.starts_with("_headers has ") && f.message.ends_with(&limit)) {
+    let limit = format!(
+        "(the limit is {})",
+        hermet_syntax::prerender::HEADERS_MAX_RULES
+    );
+    if let Some(i) = problems.iter().position(|f| {
+        !fold && f.message.starts_with("_headers has ") && f.message.ends_with(&limit)
+    }) {
         problems.insert(i + 1, Failure::new(Step::Check, UNFOLDED_BY_SETTING));
     }
     problems
@@ -714,7 +917,12 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
 
 /// [`reflect_with`], told whether the site declares its public origin (`origin`): then a `sitemap.xml` in `out` is the one written from the generated pages,
 /// and the message for a second `sitemap.xml` says so. Without it, the file came from the site's own render program or `assemble` step.
-fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<(Report, Option<String>), Vec<Failure>> {
+fn reflect_inner(
+    out: &Path,
+    public: &Path,
+    fold: bool,
+    origin: bool,
+) -> Result<(Report, Option<String>), Vec<Failure>> {
     let mut files = Vec::new();
     walk(out, out, &mut files).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     let mut staged_headers = fs::read_to_string(out.join("_headers")).unwrap_or_default();
@@ -724,13 +932,22 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     let mut public_files = Vec::new();
     let mut public_dirs = Vec::new();
     if public.is_dir() {
-        walk_entries(public, public, &mut public_files, Some(&mut public_dirs)).map_err(|e| vec![Failure::new(Step::Check, e)])?;
+        walk_entries(public, public, &mut public_files, Some(&mut public_dirs))
+            .map_err(|e| vec![Failure::new(Step::Check, e)])?;
     }
     let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
-    let mut svgs: Vec<&String> = files.iter().chain(public_files.iter()).filter(|r| is_svg(r)).collect();
+    let mut svgs: Vec<&String> = files
+        .iter()
+        .chain(public_files.iter())
+        .filter(|r| is_svg(r))
+        .collect();
     svgs.sort();
     svgs.dedup();
-    let has_svg_rule = |text: &str| parse_headers(text).iter().any(|(u, _)| u == hermet_syntax::prerender::SVG_RULE_URL);
+    let has_svg_rule = |text: &str| {
+        parse_headers(text)
+            .iter()
+            .any(|(u, _)| u == hermet_syntax::prerender::SVG_RULE_URL)
+    };
     if !svgs.is_empty() && !has_svg_rule(&current_headers) && !has_svg_rule(&staged_headers) {
         if !staged_headers.is_empty() && !staged_headers.ends_with('\n') {
             staged_headers.push('\n');
@@ -739,10 +956,18 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     }
     // XML files get the XML rule the same way (the same rule as for XML in public/)
     let is_xml = |rel: &String| rel.to_ascii_lowercase().ends_with(".xml");
-    let mut xmls: Vec<&String> = files.iter().chain(public_files.iter()).filter(|r| is_xml(r)).collect();
+    let mut xmls: Vec<&String> = files
+        .iter()
+        .chain(public_files.iter())
+        .filter(|r| is_xml(r))
+        .collect();
     xmls.sort();
     xmls.dedup();
-    let has_xml_rule = |text: &str| parse_headers(text).iter().any(|(u, _)| u == hermet_syntax::prerender::XML_RULE_URL);
+    let has_xml_rule = |text: &str| {
+        parse_headers(text)
+            .iter()
+            .any(|(u, _)| u == hermet_syntax::prerender::XML_RULE_URL)
+    };
     if !xmls.is_empty() && !has_xml_rule(&current_headers) && !has_xml_rule(&staged_headers) {
         if !staged_headers.is_empty() && !staged_headers.ends_with('\n') {
             staged_headers.push('\n');
@@ -751,24 +976,55 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     }
     // Only when the rules exceed the limit (100, Cloudflare's _headers limit; Wrangler ignores rules after the 100th), merge page rules with the same headers
     // in the same parent folder and then, if necessary, across sibling folders. With 100 or fewer, do not merge, so the served responses do not change at all
-    let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
+    let join = |a: &str, b: &str| {
+        if a.is_empty() || a.ends_with('\n') {
+            format!("{a}{b}")
+        } else {
+            format!("{a}\n{b}")
+        }
+    };
     let mut unfolded: Vec<String> = Vec::new();
     let mut one_version: Option<String> = None;
     // /sw.js as it is published when the stored pages share one version: written with the publication, below, not into `out`
     let mut one_version_script: Option<String> = None;
-    let over = |staged: &str| parse_headers(&join(&current_headers, staged)).len() > hermet_syntax::prerender::HEADERS_MAX_RULES;
+    let over = |staged: &str| {
+        parse_headers(&join(&current_headers, staged)).len()
+            > hermet_syntax::prerender::HEADERS_MAX_RULES
+    };
     if fold && over(&staged_headers) {
-        let all: Vec<String> = files.iter().chain(public_files.iter()).filter(|r| *r != "_headers" && *r != "_redirects").cloned().collect();
-        let redirects = join(&fs::read_to_string(public.join("_redirects")).unwrap_or_default(), &fs::read_to_string(out.join("_redirects")).unwrap_or_default());
-        let (folded, why) = hermet_syntax::prerender::fold_page_rules_for_build(&current_headers, &staged_headers, &all, &redirects);
+        let all: Vec<String> = files
+            .iter()
+            .chain(public_files.iter())
+            .filter(|r| *r != "_headers" && *r != "_redirects")
+            .cloned()
+            .collect();
+        let redirects = join(
+            &fs::read_to_string(public.join("_redirects")).unwrap_or_default(),
+            &fs::read_to_string(out.join("_redirects")).unwrap_or_default(),
+        );
+        let (folded, why) = hermet_syntax::prerender::fold_page_rules_for_build(
+            &current_headers,
+            &staged_headers,
+            &all,
+            &redirects,
+        );
         // Still too many, on a site with a Service Worker: each stored page's rule carries that page's own version, so no
         // two of them are folded. The stored pages get one version between them, and the rules are folded again from
         // there (Issue #280). Only here: under the limit, and where folding the other pages' rules is enough, each
         // stored page keeps its own version, and a browser fetches only the pages that changed
-        let shared = if over(&folded) { crate::service_worker::share_one_version(out, &staged_headers) } else { None };
+        let shared = if over(&folded) {
+            crate::service_worker::share_one_version(out, &staged_headers)
+        } else {
+            None
+        };
         match shared {
             Some(shared) => {
-                (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_for_build(&current_headers, &shared.headers, &all, &redirects);
+                (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_for_build(
+                    &current_headers,
+                    &shared.headers,
+                    &all,
+                    &redirects,
+                );
                 one_version = Some(shared.line());
                 one_version_script = Some(shared.script);
             }
@@ -780,7 +1036,10 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         combined.push('\n');
     }
     combined.push_str(&staged_headers);
-    let mut problems: Vec<Failure> = headers_problems(&combined).into_iter().map(|m| Failure::new(Step::Check, m)).collect();
+    let mut problems: Vec<Failure> = headers_problems(&combined)
+        .into_iter()
+        .map(|m| Failure::new(Step::Check, m))
+        .collect();
     // Still more rules than _headers may have: the count alone does not say which page to change, so say what kept the page rules apart
     if parse_headers(&combined).len() > hermet_syntax::prerender::HEADERS_MAX_RULES {
         problems.extend(unfolded.into_iter().map(|m| Failure::new(Step::Check, m)));
@@ -792,7 +1051,11 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     let public_exists = |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
     let exists = |rel: &str| indexed_file_exists(rel, &out_set, Some(&public_file_set));
     // Whether static generation wrote sitemap.xml as a sitemap index: then sitemap-1.xml, … in `out` are the files it names
-    let index = || origin && fs::read_to_string(out.join("sitemap.xml")).is_ok_and(|xml| xml.starts_with(hermet_syntax::SITEMAP_INDEX_START));
+    let index = || {
+        origin
+            && fs::read_to_string(out.join("sitemap.xml"))
+                .is_ok_and(|xml| xml.starts_with(hermet_syntax::SITEMAP_INDEX_START))
+    };
     for rel in &files {
         if origin && rel == "sitemap.xml" && public_exists(rel) {
             // Two sources for one list: the site's own file (public/sitemap.xml) and the one written from the manifest
@@ -815,34 +1078,59 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     // An output under a path that is a file already in public (public/robots.txt and a page at /robots.txt/ or /robots.txt/sub): it could not be
     // written, and the reason would be an error of the file system that names neither of them
     for rel in files.iter().filter(|r| *r != "_headers") {
-        if let Some(file) = rel.rmatch_indices('/').map(|(i, _)| &rel[..i]).find(|a| public_file_set.contains(a)) {
+        if let Some(file) = rel
+            .rmatch_indices('/')
+            .map(|(i, _)| &rel[..i])
+            .find(|a| public_file_set.contains(a))
+        {
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public. Remove one of them") });
         }
     }
     let validator = hermet_syntax::prerender::HeaderValidator::new(&combined);
     for rel in xmls {
         if let Some(why) = validator.xml_problem(&format!("/{rel}")) {
-            problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
+            problems.push(Failure {
+                step: Step::Check,
+                url: Some(format!("/{rel}")),
+                message: why,
+            });
         }
     }
     // Whether each SVG served after publishing gets the required restrictions from the combined _headers (that the site has not lifted them with its own rules)
     for rel in svgs {
         if let Some(why) = validator.svg_problem(&format!("/{rel}")) {
-            problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
+            problems.push(Failure {
+                step: Step::Check,
+                url: Some(format!("/{rel}")),
+                message: why,
+            });
         }
     }
     let pages = check_pages(out, &files, &validator, &exists);
     // A page that failed the check is returned with its URL
-    problems.extend(pages.problems.iter().map(|d| Failure { step: Step::Check, url: served_url(&d.file), message: d.message.clone() }));
+    problems.extend(pages.problems.iter().map(|d| Failure {
+        step: Step::Check,
+        url: served_url(&d.file),
+        message: d.message.clone(),
+    }));
     // Any pre-existing HTML files already in `.hermet/public` are also checked against the combined `_headers` before publishing,
     // while keeping `Report.html` and `Report.bytes` limited to the newly generated pages in `out`.
     let public_pages = check_pages(public, &public_files, &validator, &exists);
-    problems.extend(public_pages.problems.iter().map(|d| Failure { step: Step::Check, url: served_url(&d.file), message: d.message.clone() }));
+    problems.extend(public_pages.problems.iter().map(|d| Failure {
+        step: Step::Check,
+        url: served_url(&d.file),
+        message: d.message.clone(),
+    }));
     if !problems.is_empty() {
         return Err(problems);
     }
     let (html, bytes) = (pages.html, pages.bytes);
-    let fail = |e: std::io::Error| vec![Failure::new(Step::Reflect, format!("cannot apply the output: {e}"))];
+    let fail = |e: std::io::Error| {
+        vec![Failure::new(
+            Step::Reflect,
+            format!("cannot apply the output: {e}"),
+        )]
+    };
     let next = public.with_extension("next");
     let old = public.with_extension("old");
     let _ = fs::remove_dir_all(&next);
@@ -854,7 +1142,10 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         }
         let to = next.join(rel);
         fs::create_dir_all(to.parent().unwrap()).map_err(fail)?;
-        match one_version_script.as_deref().filter(|_| rel == crate::service_worker::SCRIPT_FILE) {
+        match one_version_script
+            .as_deref()
+            .filter(|_| rel == crate::service_worker::SCRIPT_FILE)
+        {
             // The checks passed: /sw.js goes out with the one version, beside the _headers that carries it. `out` keeps
             // the file as service_worker::apply wrote it, so the same output can be published again
             Some(script) => fs::write(&to, script).map_err(fail)?,
@@ -893,20 +1184,53 @@ fn supported_public_file(rel: &str) -> bool {
         return true;
     }
     // Match the uploader's treatment of dotfiles and extension case.
-    let Some(ext) = Path::new(rel).extension().and_then(|e| e.to_str()) else { return false };
+    let Some(ext) = Path::new(rel).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
     if ext == "html" {
         return true;
     }
     let lower = ext.to_ascii_lowercase();
-    hermet_syntax::static_kind(rel).is_some() || matches!(lower.as_str(),
-        "xml" | "txt" | "webmanifest" | "js" | "mjs" | "css" | "json" | "map" | "wasm" |
-        "pdf" | "csv" | "md" | "zip" | "gz" | "bin" | "mp3" | "mp4" | "ogg" | "wav" | "webm" | "vtt")
+    hermet_syntax::static_kind(rel).is_some()
+        || matches!(
+            lower.as_str(),
+            "xml"
+                | "txt"
+                | "webmanifest"
+                | "js"
+                | "mjs"
+                | "css"
+                | "json"
+                | "map"
+                | "wasm"
+                | "pdf"
+                | "csv"
+                | "md"
+                | "zip"
+                | "gz"
+                | "bin"
+                | "mp3"
+                | "mp4"
+                | "ogg"
+                | "wav"
+                | "webm"
+                | "vtt"
+        )
 }
 
 /// Runs `check_page` on the HTML files among `files` (paths relative to `base`) under `base`.
 /// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
-fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerender::HeaderValidator, exists: &dyn Fn(&str) -> bool) -> Pages {
-    let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
+fn check_pages(
+    base: &Path,
+    files: &[String],
+    validator: &hermet_syntax::prerender::HeaderValidator,
+    exists: &dyn Fn(&str) -> bool,
+) -> Pages {
+    let mut pages = Pages {
+        problems: Vec::new(),
+        html: 0,
+        bytes: 0,
+    };
     for rel in files {
         if !supported_public_file(rel) {
             pages.problems.push(Diagnostic::new("public.type", rel.as_str(), format!("{rel} has no supported public file type. Use lowercase .html for pages or remove the file from the public output.")));
@@ -917,7 +1241,8 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
     if urls.is_empty() {
         return pages;
     }
-    let mut rules_by_url: std::collections::HashMap<String, Vec<hermet_syntax::prerender::Rule>> = std::collections::HashMap::with_capacity(urls.len());
+    let mut rules_by_url: std::collections::HashMap<String, Vec<hermet_syntax::prerender::Rule>> =
+        std::collections::HashMap::with_capacity(urls.len());
     for rule in validator.served_rules(&urls) {
         rules_by_url.entry(rule.0.clone()).or_default().push(rule);
     }
@@ -926,7 +1251,11 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
         let text = match fs::read_to_string(base.join(rel)) {
             Ok(t) => t,
             Err(e) => {
-                pages.problems.push(Diagnostic::new("public.unreadable", rel.as_str(), format!("cannot read {rel}: {e}")));
+                pages.problems.push(Diagnostic::new(
+                    "public.unreadable",
+                    rel.as_str(),
+                    format!("cannot read {rel}: {e}"),
+                ));
                 continue;
             }
         };
@@ -934,8 +1263,16 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
         // In that case, print only the message naming the removing rule (not also "no CSP is attached")
         let detached = validator.csp_detach_problem(&url);
         let page_rules = rules_by_url.get(&url).map(Vec::as_slice).unwrap_or(&[]);
-        let found: Vec<String> = check_page(&url, &text, page_rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
-        pages.problems.extend(detached.into_iter().chain(found).map(|m| Diagnostic::new("public.page", rel.as_str(), m)));
+        let found: Vec<String> = check_page(&url, &text, page_rules, exists)
+            .into_iter()
+            .filter(|m| detached.is_none() || !m.contains("no content-security-policy"))
+            .collect();
+        pages.problems.extend(
+            detached
+                .into_iter()
+                .chain(found)
+                .map(|m| Diagnostic::new("public.page", rel.as_str(), m)),
+        );
         pages.html += 1;
         pages.bytes += text.len();
     }
@@ -956,27 +1293,46 @@ fn check_pages(base: &Path, files: &[String], validator: &hermet_syntax::prerend
 pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
     let mut files = Vec::new();
     if let Err(e) = walk(dir, dir, &mut files) {
-        let code = if e.contains("symbolic link") { "public.symlink" } else { "public.unreadable" };
+        let code = if e.contains("symbolic link") {
+            "public.symlink"
+        } else {
+            "public.unreadable"
+        };
         return vec![Diagnostic::new(code, "", e)];
     }
     let headers = match fs::read_to_string(dir.join("_headers")) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return vec![Diagnostic::new("public.unreadable", "_headers", format!("cannot read _headers: {e}"))],
+        Err(e) => {
+            return vec![Diagnostic::new(
+                "public.unreadable",
+                "_headers",
+                format!("cannot read _headers: {e}"),
+            )]
+        }
     };
-    let mut problems: Vec<Diagnostic> = headers_problems(&headers).into_iter().map(|m| Diagnostic::new("public.headers", "_headers", m)).collect();
+    let mut problems: Vec<Diagnostic> = headers_problems(&headers)
+        .into_iter()
+        .map(|m| Diagnostic::new("public.headers", "_headers", m))
+        .collect();
     let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
     let file_set: HashSet<&str> = files.iter().map(String::as_str).collect();
     let exists = |rel: &str| indexed_file_exists(rel, &file_set, None);
     problems.extend(check_pages(dir, &files, &validator, &exists).problems);
     // Whether each SVG gets the required restrictions (the SVG CSP and nosniff) (`public.svg`)
-    for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
+    for rel in files
+        .iter()
+        .filter(|r| r.to_ascii_lowercase().ends_with(".svg"))
+    {
         if let Some(why) = validator.svg_problem(&format!("/{rel}")) {
             problems.push(Diagnostic::new("public.svg", rel.as_str(), why));
         }
     }
     // The same for each XML file (the XML CSP and nosniff) (`public.xml`)
-    for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+    for rel in files
+        .iter()
+        .filter(|r| r.to_ascii_lowercase().ends_with(".xml"))
+    {
         if let Some(why) = validator.xml_problem(&format!("/{rel}")) {
             problems.push(Diagnostic::new("public.xml", rel.as_str(), why));
         }
@@ -1000,16 +1356,31 @@ pub fn diagnose_fragments(dir: &Path) -> Vec<Diagnostic> {
     let mut file_of = std::collections::HashMap::new();
     for rel in &files {
         // A file named .html alone is not the page of its folder, which served_url would give for it
-        let Some(url) = served_url(rel).filter(|_| rel.rsplit('/').next() != Some(".html")) else { continue };
-        let Ok(html) = fs::read_to_string(dir.join(rel)) else { continue };
+        let Some(url) = served_url(rel).filter(|_| rel.rsplit('/').next() != Some(".html")) else {
+            continue;
+        };
+        let Ok(html) = fs::read_to_string(dir.join(rel)) else {
+            continue;
+        };
         pages.insert(url.clone(), page_anchors(&url, &html));
         file_of.insert(url, rel.as_str());
     }
-    let others: HashSet<&str> = files.iter().map(String::as_str).filter(|rel| !rel.ends_with(".html")).collect();
+    let others: HashSet<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|rel| !rel.ends_with(".html"))
+        .collect();
     let redirects = fs::read_to_string(dir.join("_redirects")).unwrap_or_default();
     missing_fragments(&pages, &|rel| others.contains(rel), &redirects)
         .into_iter()
-        .map(|link| Diagnostic::new("public.fragment", file_of[link.pages[0].as_str()], link.message()).warning())
+        .map(|link| {
+            Diagnostic::new(
+                "public.fragment",
+                file_of[link.pages[0].as_str()],
+                link.message(),
+            )
+            .warning()
+        })
         .collect()
 }
 
@@ -1025,25 +1396,44 @@ pub fn check_public(args: &[String], name: &str) -> std::process::ExitCode {
         [] => PathBuf::from(crate::PUBLIC_DIR),
         [d] if !d.starts_with('-') => PathBuf::from(d),
         _ => {
-            eprintln!("usage: {name} [public directory; default {}]", crate::PUBLIC_DIR);
+            eprintln!(
+                "usage: {name} [public directory; default {}]",
+                crate::PUBLIC_DIR
+            );
             return std::process::ExitCode::from(2);
         }
     };
     if !dir.is_dir() {
-        eprintln!("{name}: {} does not exist (run this in the site folder or pass the public directory)", dir.display());
+        eprintln!(
+            "{name}: {} does not exist (run this in the site folder or pass the public directory)",
+            dir.display()
+        );
         return std::process::ExitCode::from(2);
     }
     let problems = diagnose_public(&dir);
     for d in &problems {
-        let at = if d.file.is_empty() { dir.display().to_string() } else { dir.join(&d.file).display().to_string() };
+        let at = if d.file.is_empty() {
+            dir.display().to_string()
+        } else {
+            dir.join(&d.file).display().to_string()
+        };
         println!("error [{}] {at}: {}", d.code, d.message);
     }
     let warnings = diagnose_fragments(&dir);
     for d in &warnings {
-        println!("warning [{}] {}: {}", d.code, dir.join(&d.file).display(), d.message);
+        println!(
+            "warning [{}] {}: {}",
+            d.code,
+            dir.join(&d.file).display(),
+            d.message
+        );
     }
     if problems.is_empty() {
-        let count = if warnings.is_empty() { String::new() } else { format!(". Warnings: {}", warnings.len()) };
+        let count = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(". Warnings: {}", warnings.len())
+        };
         println!("{name}: no problems in {}{count}", dir.display());
         std::process::ExitCode::SUCCESS
     } else {
@@ -1063,7 +1453,8 @@ fn write_manifest(hermet: &Path, report: &Report) -> Result<(), String> {
     for u in &report.rule_urls {
         text.push_str(&format!("rule\t{u}\n"));
     }
-    fs::write(hermet.join(MANIFEST), text).map_err(|e| format!("cannot write {}: {e}", hermet.join(MANIFEST).display()))
+    fs::write(hermet.join(MANIFEST), text)
+        .map_err(|e| format!("cannot write {}: {e}", hermet.join(MANIFEST).display()))
 }
 
 /// Removes the HTML and header rules generated by the previous prerender from `public`, based on the record (anything not in the record, or written by hermet-build, is left alone).
@@ -1073,7 +1464,12 @@ pub fn remove_previous(hermet: &Path, public: &Path) -> Result<(usize, usize), S
     let text = match fs::read_to_string(&manifest) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
-        Err(e) => return Err(format!("cannot read {}: {e}. Check file permissions or run hermet build in a clean checkout", manifest.display())),
+        Err(e) => {
+            return Err(format!(
+            "cannot read {}: {e}. Check file permissions or run hermet build in a clean checkout",
+            manifest.display()
+        ))
+        }
     };
     let mut files = 0;
     let mut urls = Vec::new();
@@ -1081,12 +1477,16 @@ pub fn remove_previous(hermet: &Path, public: &Path) -> Result<(usize, usize), S
         match line.split_once('\t') {
             Some(("file", rel)) => {
                 // The record is written by us, but never remove anything outside the public directory
-                if rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+                if rel
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                {
                     continue;
                 }
                 let path = public.join(rel);
                 if path.is_file() {
-                    fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                    fs::remove_file(&path)
+                        .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
                     files += 1;
                     // Remove folders that became empty, walking up to the public directory
                     let mut dir = path.parent();
@@ -1107,7 +1507,8 @@ pub fn remove_previous(hermet: &Path, public: &Path) -> Result<(usize, usize), S
     if let Ok(current) = fs::read_to_string(&headers) {
         let (kept, n) = remove_rules(&current, &urls);
         if n > 0 {
-            fs::write(&headers, kept).map_err(|e| format!("cannot write {}: {e}", headers.display()))?;
+            fs::write(&headers, kept)
+                .map_err(|e| format!("cannot write {}: {e}", headers.display()))?;
         }
         rules = n;
     }
@@ -1121,7 +1522,10 @@ pub fn remove_rules(text: &str, urls: &[String]) -> (String, usize) {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut drop = vec![false; lines.len()];
     let mut n = 0;
-    for b in header_blocks(text).into_iter().filter(|b| urls.contains(&b.url)) {
+    for b in header_blocks(text)
+        .into_iter()
+        .filter(|b| urls.contains(&b.url))
+    {
         n += 1;
         for i in b.lines {
             if !lines[i].trim_start().starts_with('#') {
@@ -1129,16 +1533,23 @@ pub fn remove_rules(text: &str, urls: &[String]) -> (String, usize) {
             }
         }
     }
-    let out = lines.iter().zip(&drop).filter(|(_, d)| !**d).map(|(l, _)| *l).collect();
+    let out = lines
+        .iter()
+        .zip(&drop)
+        .filter(|(_, d)| !**d)
+        .map(|(l, _)| *l)
+        .collect();
     (out, n)
 }
 
 /// The public directory setting needed to serve generated pages: `assets.directory = ".hermet/public"`, in the settings of
 /// the resolved mode (Hermet adds it when the mode uses static generation).
 pub fn assets_problems(wrangler: &str) -> Vec<String> {
-    crate::texts(crate::per_env(wrangler, |table| match table.get("assets").and_then(|a| a.get("directory")) {
+    crate::texts(crate::per_env(wrangler, |table| {
+        match table.get("assets").and_then(|a| a.get("directory")) {
         None => vec![crate::w("wrangler.assets_missing", "assets.directory", "statically generated pages are served by Static Assets, but the configuration does not serve .hermet/public")],
         Some(_) => crate::check_assets_table(table, true),
+    }
     }))
 }
 
@@ -1168,14 +1579,23 @@ fn normalize_slashes(rel: &str) -> Cow<'_, str> {
 pub(super) fn indexed_file<'a>(rel: &str, files: &HashSet<&'a str>) -> Option<&'a str> {
     let key = normalize_slashes(rel);
     let file = *files.get(key.as_ref())?;
-    if matches!(file, "" | "_headers" | "_redirects") || !Path::new(file).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+    if matches!(file, "" | "_headers" | "_redirects")
+        || !Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
         return None;
     }
     Some(file)
 }
 
-fn indexed_file_exists(rel: &str, primary: &HashSet<&str>, secondary: Option<&HashSet<&str>>) -> bool {
-    indexed_file(rel, primary).is_some() || secondary.is_some_and(|files| indexed_file(rel, files).is_some())
+fn indexed_file_exists(
+    rel: &str,
+    primary: &HashSet<&str>,
+    secondary: Option<&HashSet<&str>>,
+) -> bool {
+    indexed_file(rel, primary).is_some()
+        || secondary.is_some_and(|files| indexed_file(rel, files).is_some())
 }
 
 /// Collects regular files under `dir` as paths relative to `root`. Links and special files inside the directory are errors.
@@ -1184,16 +1604,26 @@ pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(),
 }
 
 /// Recursive directory walk collecting file paths into `files` and optionally subdirectory paths into `dirs`.
-fn walk_entries(root: &Path, dir: &Path, files: &mut Vec<String>, mut dirs: Option<&mut Vec<String>>) -> Result<(), String> {
+fn walk_entries(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<String>,
+    mut dirs: Option<&mut Vec<String>>,
+) -> Result<(), String> {
     let read_error = |e| format!("cannot read {}: {e}", dir.display());
-    let mut entries = fs::read_dir(dir).map_err(read_error)?.collect::<Result<Vec<_>, _>>().map_err(read_error)?;
+    let mut entries = fs::read_dir(dir)
+        .map_err(read_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(read_error)?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         // A name in the index must identify the same file when joined back onto the root.
         let relative = path.strip_prefix(root).unwrap();
-        let name = relative.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", relative.display()))?;
+        let name = relative
+            .to_str()
+            .ok_or_else(|| format!("{} is not a UTF-8 path", relative.display()))?;
         let rel = name.replace(std::path::MAIN_SEPARATOR, "/");
         if meta.file_type().is_symlink() {
             return Err(format!("{rel} is a symbolic link (not allowed)"));
@@ -1221,7 +1651,13 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     let ft = fs::symlink_metadata(from)?.file_type();
     if ft.is_file() {
         // Said as what it is: `not_copied` is for an entry, where a file is what is expected
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is a file where a folder is expected. Remove it and run again", from.display())));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} is a file where a folder is expected. Remove it and run again",
+                from.display()
+            ),
+        ));
     }
     if !ft.is_dir() {
         return Err(not_copied(from, ft));
@@ -1249,8 +1685,15 @@ fn copy_entries(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The error for something [`copy_dir`] does not copy, with what to do about it.
 fn not_copied(path: &Path, ft: fs::FileType) -> std::io::Error {
-    let what = if ft.is_symlink() { "a symbolic link, and links are not followed" } else { "neither a regular file nor a folder" };
-    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is {what}. Remove it and run again", path.display()))
+    let what = if ft.is_symlink() {
+        "a symbolic link, and links are not followed"
+    } else {
+        "neither a regular file nor a folder"
+    };
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{} is {what}. Remove it and run again", path.display()),
+    )
 }
 
 /// `Command` for a child process (Cloudflare credentials removed; the filtering is in [`crate::credentials`]).
@@ -1260,7 +1703,12 @@ fn child(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 /// Runs a site command without a shell (arguments are passed as an array).
 /// With `lock`, the child process inherits the lock FD ([`lock_site`]; only for children that can write files during generation).
-fn command(root: &Path, argv: &[String], env: &[(&str, &std::ffi::OsStr)], lock: Option<&fs::File>) -> Result<(), String> {
+fn command(
+    root: &Path,
+    argv: &[String],
+    env: &[(&str, &std::ffi::OsStr)],
+    lock: Option<&fs::File>,
+) -> Result<(), String> {
     let mut c = child(&argv[0]);
     c.args(&argv[1..]).current_dir(root);
     if let Some(lock) = lock {
@@ -1269,7 +1717,9 @@ fn command(root: &Path, argv: &[String], env: &[(&str, &std::ffi::OsStr)], lock:
     for (k, v) in env {
         c.env(k, v);
     }
-    let status = c.status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+    let status = c
+        .status()
+        .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
     if !status.success() {
         return Err(format!("{} failed ({status})", argv.join(" ")));
     }
@@ -1283,7 +1733,8 @@ mod tests {
     use hermet_syntax::{base64, sha256};
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hermet-prerender-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("hermet-prerender-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -1301,18 +1752,29 @@ mod tests {
         write(&public.join("_headers"), built_headers);
         write(&public.join("assets/x.js"), "x");
         let css = "body{margin:0}";
-        let csp = format!("default-src 'none'; script-src 'none'; style-src 'sha256-{}'", base64(&sha256(css.as_bytes())));
-        let page = |body: &str| format!("<!doctype html><style>{css}</style><script type=\"module\" src=\"/assets/x.js\"></script><main>{body}</main>");
+        let csp = format!(
+            "default-src 'none'; script-src 'none'; style-src 'sha256-{}'",
+            base64(&sha256(css.as_bytes()))
+        );
+        let page = |body: &str| {
+            format!("<!doctype html><style>{css}</style><script type=\"module\" src=\"/assets/x.js\"></script><main>{body}</main>")
+        };
         write(&out.join("guide/a/index.html"), &page("<p>a</p>"));
         write(&out.join("guide/b/index.html"), &page(second_body));
-        let rules: String = ["/guide/a/", "/guide/b/"].iter().map(|u| format_rule(u, &[("content-security-policy".into(), csp.clone())])).collect();
+        let rules: String = ["/guide/a/", "/guide/b/"]
+            .iter()
+            .map(|u| format_rule(u, &[("content-security-policy".into(), csp.clone())]))
+            .collect();
         write(&out.join("_headers"), &rules);
         (out, public, built_headers.to_string())
     }
     fn snapshot(dir: &Path) -> Vec<(String, String)> {
         let mut files = Vec::new();
         walk(dir, dir, &mut files).unwrap();
-        files.into_iter().map(|f| (f.clone(), fs::read_to_string(dir.join(&f)).unwrap())).collect()
+        files
+            .into_iter()
+            .map(|f| (f.clone(), fs::read_to_string(dir.join(&f)).unwrap()))
+            .collect()
     }
 
     #[test]
@@ -1321,9 +1783,17 @@ mod tests {
         let report = reflect(&out, &public).unwrap();
         assert_eq!(report.html, 2);
         assert_eq!(report.rules, 2);
-        assert!(public.join("guide/a/index.html").is_file() && public.join("guide/b/index.html").is_file() && public.join("assets/x.js").is_file());
+        assert!(
+            public.join("guide/a/index.html").is_file()
+                && public.join("guide/b/index.html").is_file()
+                && public.join("assets/x.js").is_file()
+        );
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
-        assert!(headers.starts_with(&built) && headers.contains("/guide/b/\n  content-security-policy:"), "{headers}");
+        assert!(
+            headers.starts_with(&built)
+                && headers.contains("/guide/b/\n  content-security-policy:"),
+            "{headers}"
+        );
         assert!(!public.with_extension("next").exists() && !public.with_extension("old").exists());
     }
 
@@ -1334,23 +1804,57 @@ mod tests {
         let before = snapshot(&public);
         let problems = reflect(&out, &public).unwrap_err();
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].message.starts_with("/guide/b/: the content of <script>"), "{problems:?}");
+        assert!(
+            problems[0]
+                .message
+                .starts_with("/guide/b/: the content of <script>"),
+            "{problems:?}"
+        );
         // The caller receives the failing page's URL and step
-        assert_eq!((problems[0].step, problems[0].url.as_deref()), (Step::Check, Some("/guide/b/")));
-        assert_eq!(snapshot(&public), before, "neither the HTML nor _headers changes");
+        assert_eq!(
+            (problems[0].step, problems[0].url.as_deref()),
+            (Step::Check, Some("/guide/b/"))
+        );
+        assert_eq!(
+            snapshot(&public),
+            before,
+            "neither the HTML nor _headers changes"
+        );
     }
 
     #[test]
     fn other_failures_reflect_nothing() {
         for (name, edit) in [
-            ("missing-csp", Box::new(|out: &Path| write(&out.join("_headers"), "/guide/a/\n  x-content-type-options: nosniff\n")) as Box<dyn Fn(&Path)>),
-            ("missing-file", Box::new(|out: &Path| write(&out.join("guide/b/index.html"), "<img src=\"/static/none.png\">"))),
-            ("collision", Box::new(|out: &Path| write(&out.join("assets/x.js"), "y"))),
-            ("long-line", Box::new(|out: &Path| {
-                let mut h = fs::read_to_string(out.join("_headers")).unwrap();
-                h.push_str(&format_rule("/guide/c/", &[("x".into(), "y".repeat(2000))]));
-                write(&out.join("_headers"), &h);
-            })),
+            (
+                "missing-csp",
+                Box::new(|out: &Path| {
+                    write(
+                        &out.join("_headers"),
+                        "/guide/a/\n  x-content-type-options: nosniff\n",
+                    )
+                }) as Box<dyn Fn(&Path)>,
+            ),
+            (
+                "missing-file",
+                Box::new(|out: &Path| {
+                    write(
+                        &out.join("guide/b/index.html"),
+                        "<img src=\"/static/none.png\">",
+                    )
+                }),
+            ),
+            (
+                "collision",
+                Box::new(|out: &Path| write(&out.join("assets/x.js"), "y")),
+            ),
+            (
+                "long-line",
+                Box::new(|out: &Path| {
+                    let mut h = fs::read_to_string(out.join("_headers")).unwrap();
+                    h.push_str(&format_rule("/guide/c/", &[("x".into(), "y".repeat(2000))]));
+                    write(&out.join("_headers"), &h);
+                }),
+            ),
         ] {
             let (out, public, _) = setup(name, "<p>b</p>");
             edit(&out);
@@ -1363,7 +1867,12 @@ mod tests {
     /// pr-verify-command (2026-11-22): runs the same check as before publishing on a whole folder before deploy
     #[test]
     fn diagnose_public_checks_the_whole_folder() {
-        let codes = |dir: &Path| diagnose_public(dir).into_iter().map(|d| (d.code, d.file)).collect::<Vec<_>>();
+        let codes = |dir: &Path| {
+            diagnose_public(dir)
+                .into_iter()
+                .map(|d| (d.code, d.file))
+                .collect::<Vec<_>>()
+        };
         // A folder that passed publishing has no problems (JS and _headers written by hermet-build, and the generated pages)
         let (out, public, _) = setup("public-ok", "<p>b</p>");
         reflect(&out, &public).unwrap();
@@ -1375,29 +1884,72 @@ mod tests {
 
         // HTML placed without the generator: no CSP rule, a <script> not covered by the CSP, an <img> pointing to a missing file
         write(&public.join("notes.html"), "<p>notes</p>");
-        write(&public.join("guide/c/index.html"), "<script>alert(1)</script>");
-        let h = fs::read_to_string(public.join("_headers")).unwrap() + &format_rule("/guide/c/", &[("content-security-policy".into(), "default-src 'none'".into())]);
+        write(
+            &public.join("guide/c/index.html"),
+            "<script>alert(1)</script>",
+        );
+        let h = fs::read_to_string(public.join("_headers")).unwrap()
+            + &format_rule(
+                "/guide/c/",
+                &[(
+                    "content-security-policy".into(),
+                    "default-src 'none'".into(),
+                )],
+            );
         write(&public.join("_headers"), &h);
-        write(&public.join("guide/a/index.html"), "<img src=\"../../static/none.png\">");
+        write(
+            &public.join("guide/a/index.html"),
+            "<img src=\"../../static/none.png\">",
+        );
         let found = diagnose_public(&public);
         assert_eq!(
-            found.iter().map(|d| (d.code, d.file.as_str())).collect::<Vec<_>>(),
-            [("public.page", "guide/a/index.html"), ("public.page", "guide/c/index.html"), ("public.page", "notes.html")]
+            found
+                .iter()
+                .map(|d| (d.code, d.file.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("public.page", "guide/a/index.html"),
+                ("public.page", "guide/c/index.html"),
+                ("public.page", "notes.html")
+            ]
         );
-        assert!(found[0].message.contains("/static/none.png") && found[1].message.contains("<script>") && found[2].message.contains("content-security-policy"), "{found:?}");
+        assert!(
+            found[0].message.contains("/static/none.png")
+                && found[1].message.contains("<script>")
+                && found[2].message.contains("content-security-policy"),
+            "{found:?}"
+        );
 
         // SVG: stops without a rule, passes with the SVG rule. Stops if a rule removes the CSP
         let v = tmp("public-svg");
-        write(&v.join("favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-        write(&v.join("icons/deep/a.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-        assert_eq!(codes(&v), [("public.svg", "favicon.svg".to_string()), ("public.svg", "icons/deep/a.svg".to_string())]);
+        write(
+            &v.join("favicon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
+        write(
+            &v.join("icons/deep/a.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
+        assert_eq!(
+            codes(&v),
+            [
+                ("public.svg", "favicon.svg".to_string()),
+                ("public.svg", "icons/deep/a.svg".to_string())
+            ]
+        );
         write(&v.join("_headers"), &hermet_syntax::prerender::svg_rule());
         assert_eq!(codes(&v), []);
         // An uppercase extension does not match the rule, so it stops
-        write(&v.join("b.SVG"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        write(
+            &v.join("b.SVG"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
         assert_eq!(codes(&v), [("public.svg", "b.SVG".to_string())]);
         fs::remove_file(v.join("b.SVG")).unwrap();
-        write(&v.join("_headers"), &(hermet_syntax::prerender::svg_rule() + "/favicon.svg\n  ! Content-Security-Policy\n"));
+        write(
+            &v.join("_headers"),
+            &(hermet_syntax::prerender::svg_rule() + "/favicon.svg\n  ! Content-Security-Policy\n"),
+        );
         assert_eq!(codes(&v), [("public.svg", "favicon.svg".to_string())]);
 
         // _headers limits
@@ -1417,23 +1969,45 @@ mod tests {
     /// A link to an id the linked page does not have (Issue #258): a warning on the published folder, and no problem of [`diagnose_public`]
     #[test]
     fn a_link_to_a_missing_id_is_a_warning() {
-        let (out, public, _) = setup("public-fragment", "<h2 id=\"b\">b</h2><a href=\"/guide/a#gone\">a</a>");
+        let (out, public, _) = setup(
+            "public-fragment",
+            "<h2 id=\"b\">b</h2><a href=\"/guide/a#gone\">a</a>",
+        );
         reflect(&out, &public).unwrap();
         // Pages from another step than the generated ones, a file that is only .html, and a redirect
-        write(&public.join("guide/c.html"), "<a href=\"b/#b\">b</a><a href=\"b/#gone\">b</a><a href=\"/old/#gone\">old</a>");
+        write(
+            &public.join("guide/c.html"),
+            "<a href=\"b/#b\">b</a><a href=\"b/#gone\">b</a><a href=\"/old/#gone\">old</a>",
+        );
         write(&public.join("guide/b/.html"), "<p id=\"gone\"></p>");
         write(&public.join("old/index.html"), "");
         write(&public.join("_redirects"), "/old/ /guide/a/ 301\n");
         let found = diagnose_fragments(&public);
-        assert!(found.iter().all(|d| d.code == "public.fragment" && d.severity == crate::Severity::Warning), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|d| d.code == "public.fragment" && d.severity == crate::Severity::Warning),
+            "{found:?}"
+        );
         assert_eq!(
-            found.iter().map(|d| (d.file.as_str(), d.message.split(". ").next().unwrap())).collect::<Vec<_>>(),
+            found
+                .iter()
+                .map(|d| (d.file.as_str(), d.message.split(". ").next().unwrap()))
+                .collect::<Vec<_>>(),
             [
-                ("guide/b/index.html", "the link \"/guide/a#gone\" names an id that /guide/a/ does not have"),
-                ("guide/c.html", "the link \"b/#gone\" names an id that /guide/b/ does not have"),
+                (
+                    "guide/b/index.html",
+                    "the link \"/guide/a#gone\" names an id that /guide/a/ does not have"
+                ),
+                (
+                    "guide/c.html",
+                    "the link \"b/#gone\" names an id that /guide/b/ does not have"
+                ),
             ]
         );
-        assert!(!diagnose_public(&public).iter().any(|d| d.message.contains("gone")));
+        assert!(!diagnose_public(&public)
+            .iter()
+            .any(|d| d.message.contains("gone")));
     }
 
     /// XML placed by the site gets the XML rule when published (only once), and a page at the URL of a file from public/ stops
@@ -1444,68 +2018,143 @@ mod tests {
         let report = reflect(&out, &public).unwrap();
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
         assert_eq!(headers.matches("/*.xml").count(), 1, "{headers}");
-        assert_eq!(hermet_syntax::prerender::xml_problem("/sitemap.xml", &headers), None);
-        assert!(report.rule_urls.iter().any(|u| u == "/*.xml"), "{:?}", report.rule_urls);
+        assert_eq!(
+            hermet_syntax::prerender::xml_problem("/sitemap.xml", &headers),
+            None
+        );
+        assert!(
+            report.rule_urls.iter().any(|u| u == "/*.xml"),
+            "{:?}",
+            report.rule_urls
+        );
         assert_eq!(diagnose_public(&public), Vec::new());
         // Without the rule, the check of the public directory names the file
-        write(&public.join("_headers"), &headers.replace("/*.xml", "/other.xml"));
+        write(
+            &public.join("_headers"),
+            &headers.replace("/*.xml", "/other.xml"),
+        );
         let found = diagnose_public(&public);
-        assert!(found.iter().any(|d| d.code == "public.xml" && d.file == "sitemap.xml"), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|d| d.code == "public.xml" && d.file == "sitemap.xml"),
+            "{found:?}"
+        );
         // Already there (XML in public/): not added again
         let (out, public, _) = setup("xml-fixed", "<p>b</p>");
-        let h = fs::read_to_string(public.join("_headers")).unwrap() + &hermet_syntax::prerender::xml_rule();
+        let h = fs::read_to_string(public.join("_headers")).unwrap()
+            + &hermet_syntax::prerender::xml_rule();
         write(&public.join("_headers"), &h);
         write(&public.join("sitemap.xml"), "<urlset/>");
         reflect(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(public.join("_headers")).unwrap().matches("/*.xml").count(), 1);
+        assert_eq!(
+            fs::read_to_string(public.join("_headers"))
+                .unwrap()
+                .matches("/*.xml")
+                .count(),
+            1
+        );
         // A second sitemap.xml. Without a public origin the one in the output is the site's own (its render program or assemble step wrote it),
         // so the message does not name the public origin; with one, it is the file static generation wrote from the generated pages
         let (out, public, _) = setup("xml-twice", "<p>b</p>");
         write(&out.join("sitemap.xml"), "<urlset/>");
         write(&public.join("sitemap.xml"), "<urlset/>");
         let problems = reflect(&out, &public).unwrap_err();
-        assert!(problems.iter().any(|f| f.message.contains("sitemap.xml already exists in .hermet/public")), "{problems:?}");
-        assert!(!problems.iter().any(|f| f.message.contains("public origin")), "{problems:?}");
+        assert!(
+            problems.iter().any(|f| f
+                .message
+                .contains("sitemap.xml already exists in .hermet/public")),
+            "{problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|f| f.message.contains("public origin")),
+            "{problems:?}"
+        );
         let problems = reflect_inner(&out, &public, false, true).unwrap_err();
-        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap.xml") && f.message.contains("the site declares its public origin")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.url.as_deref() == Some("/sitemap.xml")
+                    && f.message.contains("the site declares its public origin")),
+            "{problems:?}"
+        );
         // A file a sitemap index names (#383), and the site's own file of that name: refused, and the message says where
         // the file in the output comes from when static generation wrote an index. Under the XML rule too
         let (out, public, _) = setup("xml-part", "<p>b</p>");
-        let index = hermet_syntax::sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]);
+        let index = hermet_syntax::sitemap_index_xml(&[
+            "https://example.com/sitemap-1.xml".to_string(),
+            "https://example.com/sitemap-2.xml".to_string(),
+        ]);
         write(&out.join("sitemap.xml"), &index);
         write(&out.join("sitemap-1.xml"), "<urlset/>");
         write(&out.join("sitemap-2.xml"), "<urlset/>");
         let report = reflect_inner(&out, &public, false, true).unwrap().0;
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
         for file in ["/sitemap.xml", "/sitemap-1.xml", "/sitemap-2.xml"] {
-            assert_eq!(hermet_syntax::prerender::xml_problem(file, &headers), None, "{file}");
+            assert_eq!(
+                hermet_syntax::prerender::xml_problem(file, &headers),
+                None,
+                "{file}"
+            );
         }
-        assert!(report.files.iter().any(|f| f == "sitemap-2.xml"), "{:?}", report.files);
+        assert!(
+            report.files.iter().any(|f| f == "sitemap-2.xml"),
+            "{:?}",
+            report.files
+        );
         let (out, public, _) = setup("xml-part-twice", "<p>b</p>");
         write(&out.join("sitemap.xml"), &index);
         write(&out.join("sitemap-1.xml"), "<urlset/>");
         write(&out.join("sitemap-2.xml"), "<urlset/>");
         write(&public.join("sitemap-2.xml"), "<urlset/>");
         let problems = reflect_inner(&out, &public, false, true).unwrap_err();
-        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap-2.xml") && f.message.starts_with("sitemap-2.xml is already in .hermet/public (from public/sitemap-2.xml?)") && f.message.contains("as one of the files it names")), "{problems:?}");
-        assert!(!problems.iter().any(|f| f.message.contains("sitemap-1.xml")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.url.as_deref() == Some("/sitemap-2.xml")
+                    && f.message.starts_with(
+                        "sitemap-2.xml is already in .hermet/public (from public/sitemap-2.xml?)"
+                    )
+                    && f.message.contains("as one of the files it names")),
+            "{problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|f| f.message.contains("sitemap-1.xml")),
+            "{problems:?}"
+        );
         // Without an index (no public origin, or a sitemap.xml that lists URLs), the file is not the index's: refused as any second file
         for (with_origin, sitemap) in [(false, index.as_str()), (true, "<urlset/>")] {
             write(&out.join("sitemap.xml"), sitemap);
             let problems = reflect_inner(&out, &public, false, with_origin).unwrap_err();
             assert!(problems.iter().any(|f| f.message == "sitemap-2.xml already exists in .hermet/public (a file written by hermet-build cannot be overwritten)"), "{problems:?}");
-            assert!(!problems.iter().any(|f| f.message.contains("sitemap index")), "{problems:?}");
+            assert!(
+                !problems.iter().any(|f| f.message.contains("sitemap index")),
+                "{problems:?}"
+            );
         }
         // A generated page at /robots.txt while public/ placed robots.txt: nothing is published
         let (out, public, _) = setup("fixed-page", "<p>b</p>");
         write(&public.join("robots.txt"), "User-agent: *\n");
         fs::copy(out.join("guide/b/index.html"), out.join("robots.txt.html")).unwrap();
         let problems = reflect(&out, &public).unwrap_err();
-        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/robots.txt") && f.message.contains("both this page and the file robots.txt")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.url.as_deref() == Some("/robots.txt")
+                    && f.message.contains("both this page and the file robots.txt")),
+            "{problems:?}"
+        );
         assert!(!public.join("robots.txt.html").exists());
         // The same for outputs under the file's path: a page at /robots.txt/, a deeper page, a file placed by the site
-        for under in ["robots.txt/index.html", "robots.txt/sub.html", "robots.txt/x.txt"] {
-            let (out, public, _) = setup(&format!("fixed-under-{}", under.replace(['/', '.'], "-")), "<p>b</p>");
+        for under in [
+            "robots.txt/index.html",
+            "robots.txt/sub.html",
+            "robots.txt/x.txt",
+        ] {
+            let (out, public, _) = setup(
+                &format!("fixed-under-{}", under.replace(['/', '.'], "-")),
+                "<p>b</p>",
+            );
             write(&public.join("robots.txt"), "User-agent: *\n");
             fs::create_dir_all(out.join("robots.txt")).unwrap();
             fs::copy(out.join("guide/b/index.html"), out.join(under)).unwrap();
@@ -1521,31 +2170,62 @@ mod tests {
     #[test]
     fn reflect_adds_the_svg_rule() {
         let (out, public, _) = setup("svg", "<p>b</p>");
-        write(&out.join("favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        write(
+            &out.join("favicon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
         let report = reflect(&out, &public).unwrap();
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
         assert_eq!(headers.matches("/*.svg").count(), 1, "{headers}");
-        assert_eq!(hermet_syntax::prerender::svg_problem("/favicon.svg", &headers), None);
-        assert!(report.rule_urls.iter().any(|u| u == "/*.svg"), "recorded so the next run can remove it: {:?}", report.rule_urls);
+        assert_eq!(
+            hermet_syntax::prerender::svg_problem("/favicon.svg", &headers),
+            None
+        );
+        assert!(
+            report.rule_urls.iter().any(|u| u == "/*.svg"),
+            "recorded so the next run can remove it: {:?}",
+            report.rule_urls
+        );
         assert_eq!(diagnose_public(&public), Vec::new());
         // Not added if there are no SVGs
         let (out, public, _) = setup("svg-none", "<p>b</p>");
         reflect(&out, &public).unwrap();
-        assert!(!fs::read_to_string(public.join("_headers")).unwrap().contains("/*.svg"));
+        assert!(!fs::read_to_string(public.join("_headers"))
+            .unwrap()
+            .contains("/*.svg"));
         // If the public directory already has the rule (SVGs in static/), it is not added again
         let (out, public, _) = setup("svg-static", "<p>b</p>");
-        let h = fs::read_to_string(public.join("_headers")).unwrap() + &hermet_syntax::prerender::svg_rule();
+        let h = fs::read_to_string(public.join("_headers")).unwrap()
+            + &hermet_syntax::prerender::svg_rule();
         write(&public.join("_headers"), &h);
-        write(&out.join("favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        write(
+            &out.join("favicon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
         reflect(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(public.join("_headers")).unwrap().matches("/*.svg").count(), 1);
+        assert_eq!(
+            fs::read_to_string(public.join("_headers"))
+                .unwrap()
+                .matches("/*.svg")
+                .count(),
+            1
+        );
         // The site's rule removes the CSP: nothing is published
         let (out, public, _) = setup("svg-detached", "<p>b</p>");
-        write(&out.join("favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-        let h = fs::read_to_string(out.join("_headers")).unwrap() + "/favicon.svg\n  ! Content-Security-Policy\n";
+        write(
+            &out.join("favicon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
+        let h = fs::read_to_string(out.join("_headers")).unwrap()
+            + "/favicon.svg\n  ! Content-Security-Policy\n";
         write(&out.join("_headers"), &h);
         let problems = reflect(&out, &public).unwrap_err();
-        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/favicon.svg") && f.message.contains("removes")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.url.as_deref() == Some("/favicon.svg") && f.message.contains("removes")),
+            "{problems:?}"
+        );
         assert!(!public.join("favicon.svg").exists());
     }
 
@@ -1554,24 +2234,42 @@ mod tests {
     fn reflect_checks_svgs_already_in_public() {
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
         // public has static/ SVGs and their rule; a static generation that places no SVG removes the CSP with an unindented line and a rule with a host
-        for detach in ["/static/*\n! Content-Security-Policy\n", "https://example.workers.dev/static/*\n  ! X-Content-Type-Options\n"] {
+        for detach in [
+            "/static/*\n! Content-Security-Policy\n",
+            "https://example.workers.dev/static/*\n  ! X-Content-Type-Options\n",
+        ] {
             let (out, public, _) = setup("svg-existing", "<p>b</p>");
             write(&public.join("static/mark.1f2e3d4c.svg"), svg);
-            let h = fs::read_to_string(public.join("_headers")).unwrap() + &hermet_syntax::prerender::svg_rule();
+            let h = fs::read_to_string(public.join("_headers")).unwrap()
+                + &hermet_syntax::prerender::svg_rule();
             write(&public.join("_headers"), &h);
             let h = fs::read_to_string(out.join("_headers")).unwrap() + detach;
             write(&out.join("_headers"), &h);
             let before = fs::read_to_string(public.join("_headers")).unwrap();
             let problems = reflect(&out, &public).unwrap_err();
-            assert!(problems.iter().any(|f| f.url.as_deref() == Some("/static/mark.1f2e3d4c.svg") && f.message.contains("removes")), "{detach:?} {problems:?}");
-            assert_eq!(fs::read_to_string(public.join("_headers")).unwrap(), before, "nothing changes");
+            assert!(
+                problems
+                    .iter()
+                    .any(|f| f.url.as_deref() == Some("/static/mark.1f2e3d4c.svg")
+                        && f.message.contains("removes")),
+                "{detach:?} {problems:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(public.join("_headers")).unwrap(),
+                before,
+                "nothing changes"
+            );
         }
         // If the SVG in public has no rule (placed by something other than hermet-build), the rule is added and it passes
         let (out, public, _) = setup("svg-existing-norule", "<p>b</p>");
         write(&public.join("img/a.svg"), svg);
         reflect(&out, &public).unwrap();
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
-        assert_eq!(hermet_syntax::prerender::svg_problem("/img/a.svg", &headers), None, "{headers}");
+        assert_eq!(
+            hermet_syntax::prerender::svg_problem("/img/a.svg", &headers),
+            None,
+            "{headers}"
+        );
     }
 
     #[test]
@@ -1580,7 +2278,13 @@ mod tests {
         let (out, public, _) = setup("site", "<p>b</p>");
         write(&out.join("notes.html"), "<!doctype html><p>notes</p>");
         let mut h = fs::read_to_string(out.join("_headers")).unwrap();
-        h.push_str(&format_rule("/notes", &[("content-security-policy".into(), "default-src 'none'".into())]));
+        h.push_str(&format_rule(
+            "/notes",
+            &[(
+                "content-security-policy".into(),
+                "default-src 'none'".into(),
+            )],
+        ));
         write(&out.join("_headers"), &h);
         assert_eq!(reflect(&out, &public).unwrap().html, 3);
         assert!(public.join("notes.html").is_file());
@@ -1592,7 +2296,9 @@ mod tests {
     fn development_replaces_only_the_default_build() {
         let lines = std::cell::RefCell::new(Vec::new());
         let progress = |line: &str| lines.borrow_mut().push(line.to_string());
-        let opts = Options { progress: &progress };
+        let opts = Options {
+            progress: &progress,
+        };
         // Stands for the verified worker-build: says what it was given and stops
         let bin = tmp("development-bin").join("worker-build");
         write(&bin, "#!/bin/sh\nprintf %s \"$*\" > given\nexit 3\n");
@@ -1600,18 +2306,36 @@ mod tests {
         for (build, development, given) in [
             (None, true, "--dev"),
             (None, false, "--release"),
-            (Some(r#"["worker-build", "--release", "--features", "x"]"#), true, "--release --features x"),
+            (
+                Some(r#"["worker-build", "--release", "--features", "x"]"#),
+                true,
+                "--release --features x",
+            ),
         ] {
             let site = previous_site("development", build.unwrap_or(r#"["x"]"#));
             if build.is_none() {
                 let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
-                write(&site.join("Cargo.toml"), &toml.lines().filter(|l| !l.starts_with("build = ")).map(|l| format!("{l}\n")).collect::<String>());
+                write(
+                    &site.join("Cargo.toml"),
+                    &toml
+                        .lines()
+                        .filter(|l| !l.starts_with("build = "))
+                        .map(|l| format!("{l}\n"))
+                        .collect::<String>(),
+                );
             }
             assert_eq!(names_build(&site), Ok(build.is_some()));
-            let run = if development { generate_development } else { generate_resolved };
+            let run = if development {
+                generate_development
+            } else {
+                generate_resolved
+            };
             run(&site, &opts, Some(&bin), &resolved_dev()).unwrap_err();
             assert_eq!(fs::read_to_string(site.join("given")).unwrap(), given);
-            assert!(lines.borrow().contains(&format!("1. worker-build {given}")), "{lines:?}");
+            assert!(
+                lines.borrow().contains(&format!("1. worker-build {given}")),
+                "{lines:?}"
+            );
         }
     }
 
@@ -1619,25 +2343,58 @@ mod tests {
     fn config_defaults_and_errors() {
         let d = tmp("config");
         write(&d.join("Cargo.toml"), "[package]\nname = \"x\"\n");
-        assert_eq!(config(&d).unwrap(), Config { build: vec!["worker-build".into(), "--release".into()], assemble: None, native: None });
-        write(&d.join("Cargo.toml"), "[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\nnative = \"x-render\"\n");
+        assert_eq!(
+            config(&d).unwrap(),
+            Config {
+                build: vec!["worker-build".into(), "--release".into()],
+                assemble: None,
+                native: None
+            }
+        );
+        write(
+            &d.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\nnative = \"x-render\"\n",
+        );
         assert_eq!(config(&d).unwrap().native.as_deref(), Some("x-render"));
         // native can only name a package (it never becomes a command or arguments)
-        for bad in ["native = \"x --release\"", "native = \"-p\"", "native = \"\"", "native = [\"x\"]", "native = \"x;y\"", "native = \"../x\""] {
-            write(&d.join("Cargo.toml"), &format!("[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\n{bad}\n"));
+        for bad in [
+            "native = \"x --release\"",
+            "native = \"-p\"",
+            "native = \"\"",
+            "native = [\"x\"]",
+            "native = \"x;y\"",
+            "native = \"../x\"",
+        ] {
+            write(
+                &d.join("Cargo.toml"),
+                &format!("[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\n{bad}\n"),
+            );
             assert!(config(&d).is_err(), "{bad}");
         }
         write(&d.join("Cargo.toml"), "[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\nassemble = [\"node\", \"tools/a.cjs\"]\n");
-        assert_eq!(config(&d).unwrap().assemble, Some(vec!["node".into(), "tools/a.cjs".into()]));
-        for bad in ["assemble = \"node a.cjs\"", "assemble = []", "build = [1]", "other = [\"x\"]"] {
-            write(&d.join("Cargo.toml"), &format!("[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\n{bad}\n"));
+        assert_eq!(
+            config(&d).unwrap().assemble,
+            Some(vec!["node".into(), "tools/a.cjs".into()])
+        );
+        for bad in [
+            "assemble = \"node a.cjs\"",
+            "assemble = []",
+            "build = [1]",
+            "other = [\"x\"]",
+        ] {
+            write(
+                &d.join("Cargo.toml"),
+                &format!("[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\n{bad}\n"),
+            );
             assert!(config(&d).is_err(), "{bad}");
         }
     }
 
-
-
-    const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN"];
+    const CREDENTIALS_SET: [&str; 3] = [
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CF_API_TOKEN",
+    ];
     const CREDENTIALS_CHILD: &str = "HERMET_TEST_CREDENTIALS_CHILD";
 
     /// Checks which environment variables a site command (`command`) can actually read. As when wrangler's [build] runs it,
@@ -1651,21 +2408,32 @@ mod tests {
         }
         let name = "prerender::tests::site_commands_do_not_see_cloudflare_credentials";
         let mut c = Command::new(std::env::current_exe().unwrap());
-        c.args(["--exact", name, "--test-threads=1"]).env(CREDENTIALS_CHILD, "1");
+        c.args(["--exact", name, "--test-threads=1"])
+            .env(CREDENTIALS_CHILD, "1");
         for k in CREDENTIALS_SET {
             c.env(k, "hermet-test-dummy");
         }
         let out = c.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "the check in the separate process failed: {text}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("1 passed"), "exactly this one test ran in the separate process: {text}");
+        assert!(
+            out.status.success(),
+            "the check in the separate process failed: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("1 passed"),
+            "exactly this one test ran in the separate process: {text}"
+        );
     }
 
     /// The body of the separate process. Calls `command` with the dummy values set, checks inside the child process, and reports the result only through the exit code
     /// (the variable values are never written to a file)
     fn check_site_command_env() {
         for k in CREDENTIALS_SET {
-            assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
+            assert!(
+                std::env::var_os(k).is_some(),
+                "precondition: this process has {k}"
+            );
         }
         let d = tmp("env");
         // 3 if any of the set names is visible; 4 if another environment variable (PATH) or the passed variable (KEEP) is not visible
@@ -1679,8 +2447,6 @@ mod tests {
         assert_eq!(result, Ok(()), "3: a set name was visible to the child. 4: another environment variable or the passed variable was missing");
     }
 
-
-
     /// Bug B: remove only the HTML and header rules generated by the previous prerender. Files and rules written by hermet-build, and files not in the record, stay
     #[test]
     fn removes_only_previous_prerender_outputs() {
@@ -1693,13 +2459,38 @@ mod tests {
         write(&public.join("guide/b/index.html"), "b");
         write(&public.join("notes.html"), "notes (not in the record)");
         let built = "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n";
-        let prerendered = format_rule("/guide/a/", &[("content-security-policy".into(), "default-src 'none'".into())]) + &format_rule("/guide/b/", &[("content-security-policy".into(), "default-src 'none'".into())]);
+        let prerendered = format_rule(
+            "/guide/a/",
+            &[(
+                "content-security-policy".into(),
+                "default-src 'none'".into(),
+            )],
+        ) + &format_rule(
+            "/guide/b/",
+            &[(
+                "content-security-policy".into(),
+                "default-src 'none'".into(),
+            )],
+        );
         write(&public.join("_headers"), &format!("{built}{prerendered}"));
-        let report = Report { html: 2, bytes: 2, rules: 2, files: vec!["guide/a/index.html".into(), "guide/b/index.html".into()], rule_urls: vec!["/guide/a/".into(), "/guide/b/".into()] };
+        let report = Report {
+            html: 2,
+            bytes: 2,
+            rules: 2,
+            files: vec!["guide/a/index.html".into(), "guide/b/index.html".into()],
+            rule_urls: vec!["/guide/a/".into(), "/guide/b/".into()],
+        };
         write_manifest(&hermet, &report).unwrap();
         assert_eq!(remove_previous(&hermet, &public).unwrap(), (2, 2));
-        assert!(!public.join("guide").exists(), "folders that became empty are removed too");
-        assert!(public.join("static/img/dot.0123.png").is_file() && public.join("assets/x.js").is_file() && public.join("notes.html").is_file());
+        assert!(
+            !public.join("guide").exists(),
+            "folders that became empty are removed too"
+        );
+        assert!(
+            public.join("static/img/dot.0123.png").is_file()
+                && public.join("assets/x.js").is_file()
+                && public.join("notes.html").is_file()
+        );
         assert_eq!(fs::read_to_string(public.join("_headers")).unwrap(), built);
         assert!(!hermet.join(MANIFEST).exists());
         // Without a record, do nothing
@@ -1721,7 +2512,16 @@ mod tests {
         if public.is_dir() {
             walk(&public, &public, &mut files).unwrap();
         }
-        (files.into_iter().map(|r| { let b = fs::read(public.join(&r)).unwrap(); (r, b) }).collect(), fs::read(root.join(".hermet").join(MANIFEST)).ok())
+        (
+            files
+                .into_iter()
+                .map(|r| {
+                    let b = fs::read(public.join(&r)).unwrap();
+                    (r, b)
+                })
+                .collect(),
+            fs::read(root.join(".hermet").join(MANIFEST)).ok(),
+        )
     }
 
     /// What the previous static generation left behind (one HTML file and its rule, JS and rule written by hermet-build, the record), and a site whose build fails
@@ -1731,9 +2531,15 @@ mod tests {
         write(&d.join("cloudflare.rs"), "");
         let public = d.join(".hermet/public");
         write(&public.join("assets/x.1f2e.js"), "x");
-        write(&public.join("guide/a/index.html"), "<!doctype html><title>a</title><p>previous page</p>");
+        write(
+            &public.join("guide/a/index.html"),
+            "<!doctype html><title>a</title><p>previous page</p>",
+        );
         write(&public.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/guide/a/\n  Content-Security-Policy: default-src 'none'\n");
-        write(&d.join(".hermet").join(MANIFEST), "file\tguide/a/index.html\nrule\t/guide/a/\n");
+        write(
+            &d.join(".hermet").join(MANIFEST),
+            "file\tguide/a/index.html\nrule\t/guide/a/\n",
+        );
         d
     }
 
@@ -1762,31 +2568,59 @@ mod tests {
         // Without a record: nothing is added
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(None));
         assert_eq!(fs::read_to_string(&main).unwrap(), built);
-        assert!(!site.join("build").join(DATA_MODULE).exists() && !site.join("build").join(JS_MODULE).exists());
+        assert!(
+            !site.join("build").join(DATA_MODULE).exists()
+                && !site.join("build").join(JS_MODULE).exists()
+        );
         // With one: the data module, the module that reads it, and the import before everything else. The default
         // export and the classes stay as the build wrote them
-        let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect()).unwrap();
+        let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect())
+            .unwrap();
         fs::write(&record, &bytes).unwrap();
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(Some(1)));
-        assert_eq!(fs::read_to_string(&main).unwrap(), format!("{IMPORT_LINE}{built}"));
-        assert_eq!(fs::read(site.join("build").join(DATA_MODULE)).unwrap(), bytes);
-        assert_eq!(fs::read_to_string(site.join("build").join(JS_MODULE)).unwrap(), include_str!("langs.js"));
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            format!("{IMPORT_LINE}{built}")
+        );
+        assert_eq!(
+            fs::read(site.join("build").join(DATA_MODULE)).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            fs::read_to_string(site.join("build").join(JS_MODULE)).unwrap(),
+            include_str!("langs.js")
+        );
         // Placed again: one import line
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(Some(1)));
-        assert_eq!(fs::read_to_string(&main).unwrap().matches(IMPORT_LINE).count(), 1);
+        assert_eq!(
+            fs::read_to_string(&main)
+                .unwrap()
+                .matches(IMPORT_LINE)
+                .count(),
+            1
+        );
         // A broken record stops the build, with the reason, and changes nothing
         let mut broken = bytes.clone();
         broken.push(0);
         fs::write(&record, &broken).unwrap();
         let why = place_langs_record(&site, &resolved, &record).unwrap_err();
         assert!(why.starts_with("the render program wrote a record of languages that cannot be read: the record of languages is broken: there are bytes after its last entry"), "{why}");
-        assert_eq!(fs::read_to_string(&main).unwrap(), format!("{IMPORT_LINE}{built}"));
-        assert_eq!(fs::read(site.join("build").join(DATA_MODULE)).unwrap(), bytes);
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            format!("{IMPORT_LINE}{built}")
+        );
+        assert_eq!(
+            fs::read(site.join("build").join(DATA_MODULE)).unwrap(),
+            bytes
+        );
         // A later build without a record takes out what an earlier one put there
         fs::remove_file(&record).unwrap();
         assert_eq!(place_langs_record(&site, &resolved, &record), Ok(None));
         assert_eq!(fs::read_to_string(&main).unwrap(), built);
-        assert!(!site.join("build").join(DATA_MODULE).exists() && !site.join("build").join(JS_MODULE).exists());
+        assert!(
+            !site.join("build").join(DATA_MODULE).exists()
+                && !site.join("build").join(JS_MODULE).exists()
+        );
         let _ = fs::remove_dir_all(&site);
     }
 
@@ -1795,21 +2629,38 @@ mod tests {
     #[test]
     fn files_of_the_names_of_the_record_that_the_site_wrote_are_kept() {
         use hermet_syntax::langs_record::{self, DATA_MODULE, IMPORT_LINE, JS_MARK, JS_MODULE};
-        assert!(include_str!("langs.js").starts_with(JS_MARK), "the module that reads the record begins with its mark");
-        let site = std::env::temp_dir().join(format!("hermet-langs-site-files-{}", std::process::id()));
+        assert!(
+            include_str!("langs.js").starts_with(JS_MARK),
+            "the module that reads the record begins with its mark"
+        );
+        let site =
+            std::env::temp_dir().join(format!("hermet-langs-site-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&site);
         fs::create_dir_all(site.join("build")).unwrap();
         let main = site.join("build/index.js");
         let record = site.join("record");
         let resolved = resolved_dev();
-        let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect()).unwrap();
+        let bytes = langs_record::write(2, &[("/posts/a".to_string(), 0b11)].into_iter().collect())
+            .unwrap();
         // A file of the site's that begins as a record does, and is not one
         let mut like_a_record = bytes.clone();
         like_a_record.push(0);
-        for (name, theirs) in [(JS_MODULE, &b"export const languages = [];\n"[..]), (DATA_MODULE, &b"the site's data\n"[..]), (DATA_MODULE, &b"HMLR, the site's data\n"[..]), (DATA_MODULE, &like_a_record[..])] {
+        for (name, theirs) in [
+            (JS_MODULE, &b"export const languages = [];\n"[..]),
+            (DATA_MODULE, &b"the site's data\n"[..]),
+            (DATA_MODULE, &b"HMLR, the site's data\n"[..]),
+            (DATA_MODULE, &like_a_record[..]),
+        ] {
             // The site's main module imports its module
-            let built = format!("{}export default {{ fetch() {{}} }};\n", if name == JS_MODULE { IMPORT_LINE } else { "" });
-            let other = site.join("build").join(if name == JS_MODULE { DATA_MODULE } else { JS_MODULE });
+            let built = format!(
+                "{}export default {{ fetch() {{}} }};\n",
+                if name == JS_MODULE { IMPORT_LINE } else { "" }
+            );
+            let other = site.join("build").join(if name == JS_MODULE {
+                DATA_MODULE
+            } else {
+                JS_MODULE
+            });
             let _ = fs::remove_file(&other);
             fs::write(&main, &built).unwrap();
             fs::write(site.join("build").join(name), theirs).unwrap();
@@ -1840,11 +2691,16 @@ mod tests {
         let quiet = |_: &str| {};
         let opts = Options { progress: &quiet };
         // The build records the mode it was started with and stops (nothing after the build is needed here)
-        let site = previous_site("resolved-mode", r#"["sh", "-c", "printf %s \"${HERMET_MODE-unset}\" > built-with-mode; exit 3"]"#);
+        let site = previous_site(
+            "resolved-mode",
+            r#"["sh", "-c", "printf %s \"${HERMET_MODE-unset}\" > built-with-mode; exit 3"]"#,
+        );
         let failures = generate_resolved(&site, &opts, None, &resolved_dev()).unwrap_err();
         assert!(matches!(failures[0].step, Step::Build), "{failures:?}");
-        assert_eq!(fs::read_to_string(site.join("built-with-mode")).unwrap(), "dev");
-
+        assert_eq!(
+            fs::read_to_string(site.join("built-with-mode")).unwrap(),
+            "dev"
+        );
     }
 
     /// The build command is started with worker-build's stack backtrace turned off (RUST_LIB_BACKTRACE=0, unless the caller's environment sets
@@ -1853,21 +2709,43 @@ mod tests {
     fn only_the_build_step_is_started_with_the_backtrace_off() {
         let quiet = |_: &str| {};
         let opts = Options { progress: &quiet };
-        let record = |step: &str| format!(r#"["sh", "-c", "printf %s \"${{RUST_LIB_BACKTRACE-unset}}\" > backtrace-{step}"]"#);
+        let record = |step: &str| {
+            format!(
+                r#"["sh", "-c", "printf %s \"${{RUST_LIB_BACKTRACE-unset}}\" > backtrace-{step}"]"#
+            )
+        };
         let site = previous_site("backtrace-env", &record("build"));
         let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
-        write(&site.join("Cargo.toml"), &format!("{toml}assemble = {}\n", record("assemble")));
+        write(
+            &site.join("Cargo.toml"),
+            &format!("{toml}assemble = {}\n", record("assemble")),
+        );
         // The render program: a package without dependencies that records the variable and writes no page
-        write(&site.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n");
+        write(
+            &site.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n",
+        );
         write(&site.join("src/main.rs"), "fn main() {\n    let v = std::env::var(\"RUST_LIB_BACKTRACE\").unwrap_or_else(|_| \"unset\".to_string());\n    std::fs::write(\"backtrace-render\", v).unwrap();\n}\n");
         // What happens after the assembly does not matter here: all three steps have run by then
         let _ = generate_resolved(&site, &opts, None, &resolved_dev());
-        let read = |step: &str| fs::read_to_string(site.join(format!("backtrace-{step}"))).unwrap_or_else(|e| panic!("the {step} step did not run: {e}"));
+        let read = |step: &str| {
+            fs::read_to_string(site.join(format!("backtrace-{step}")))
+                .unwrap_or_else(|e| panic!("the {step} step did not run: {e}"))
+        };
         // A value set by the caller of the tests is left as it is, in every step
         let callers = std::env::var(crate::LIB_BACKTRACE_ENV).ok();
-        assert_eq!(read("build"), callers.clone().unwrap_or_else(|| "0".to_string()));
-        assert_eq!(read("render"), callers.clone().unwrap_or_else(|| "unset".to_string()));
-        assert_eq!(read("assemble"), callers.unwrap_or_else(|| "unset".to_string()));
+        assert_eq!(
+            read("build"),
+            callers.clone().unwrap_or_else(|| "0".to_string())
+        );
+        assert_eq!(
+            read("render"),
+            callers.clone().unwrap_or_else(|| "unset".to_string())
+        );
+        assert_eq!(
+            read("assemble"),
+            callers.unwrap_or_else(|| "unset".to_string())
+        );
     }
 
     /// An html_handling other than the default is refused before anything is built, with or without a public origin: the pages' header
@@ -1877,9 +2755,17 @@ mod tests {
         let quiet = |_: &str| {};
         let opts = Options { progress: &quiet };
         let resolved = |origin: bool, handling: Option<&str>| {
-            let origin = if origin { r#","public_origin":"https://example.com""# } else { "" };
-            let handling = handling.map(|h| format!(r#""html_handling":"{h}""#)).unwrap_or_default();
-            let text = format!(r#"{{"mode":"dev","wrangler":{{"name":"x-dev","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"hermet-prerender"}}}},"assets":{{{handling}}}{origin}}}"#);
+            let origin = if origin {
+                r#","public_origin":"https://example.com""#
+            } else {
+                ""
+            };
+            let handling = handling
+                .map(|h| format!(r#""html_handling":"{h}""#))
+                .unwrap_or_default();
+            let text = format!(
+                r#"{{"mode":"dev","wrangler":{{"name":"x-dev","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"hermet-prerender"}}}},"assets":{{{handling}}}{origin}}}"#
+            );
             crate::target::Resolved::from_config_json(&text, true).unwrap()
         };
         // The build records that it ran and stops
@@ -1888,18 +2774,35 @@ mod tests {
             for origin in [false, true] {
                 let site = previous_site(&format!("handling-{handling}-{origin}"), build);
                 let before = site_state(&site);
-                let failures = generate_resolved(&site, &opts, None, &resolved(origin, Some(handling))).unwrap_err();
+                let failures =
+                    generate_resolved(&site, &opts, None, &resolved(origin, Some(handling)))
+                        .unwrap_err();
                 assert!(matches!(failures[0].step, Step::Config), "{failures:?}");
-                assert!(failures[0].message.contains(&format!("html_handling is \"{handling}\"")) && failures[0].message.contains("Remove html_handling"), "{failures:?}");
+                assert!(
+                    failures[0]
+                        .message
+                        .contains(&format!("html_handling is \"{handling}\""))
+                        && failures[0].message.contains("Remove html_handling"),
+                    "{failures:?}"
+                );
                 assert!(!site.join("built").exists(), "the build is not started");
                 assert_eq!(site_state(&site), before);
             }
         }
         // No html_handling, and the default written out, go on to the build
-        for (name, origin, handling) in [("handling-unset", false, None), ("handling-unset-origin", true, None), ("handling-default", false, Some("auto-trailing-slash")), ("handling-default-origin", true, Some("auto-trailing-slash"))] {
+        for (name, origin, handling) in [
+            ("handling-unset", false, None),
+            ("handling-unset-origin", true, None),
+            ("handling-default", false, Some("auto-trailing-slash")),
+            ("handling-default-origin", true, Some("auto-trailing-slash")),
+        ] {
             let site = previous_site(name, build);
-            let failures = generate_resolved(&site, &opts, None, &resolved(origin, handling)).unwrap_err();
-            assert!(matches!(failures[0].step, Step::Build), "{name}: {failures:?}");
+            let failures =
+                generate_resolved(&site, &opts, None, &resolved(origin, handling)).unwrap_err();
+            assert!(
+                matches!(failures[0].step, Step::Build),
+                "{name}: {failures:?}"
+            );
             assert!(site.join("built").exists(), "{name}");
         }
     }
@@ -1908,17 +2811,30 @@ mod tests {
     fn failed_generation_keeps_the_previous_pages() {
         let quiet = |_: &str| {};
         let opts = Options { progress: &quiet };
-        let site = previous_site("keep-previous", r#"["sh", "-c", "rm -rf .hermet/public && exit 3"]"#);
+        let site = previous_site(
+            "keep-previous",
+            r#"["sh", "-c", "rm -rf .hermet/public && exit 3"]"#,
+        );
         let before = site_state(&site);
         let failures = generate_resolved(&site, &opts, None, &resolved_dev()).unwrap_err();
         assert!(matches!(failures[0].step, Step::Build), "{failures:?}");
-        assert_eq!(site_state(&site), before, "the previous HTML, _headers, and record are the same as before");
-        assert!(!site.join(".hermet/previous").exists(), "no copy is left behind");
+        assert_eq!(
+            site_state(&site),
+            before,
+            "the previous HTML, _headers, and record are the same as before"
+        );
+        assert!(
+            !site.join(".hermet/previous").exists(),
+            "no copy is left behind"
+        );
         // Same when it fails again
         generate_resolved(&site, &opts, None, &resolved_dev()).unwrap_err();
         assert_eq!(site_state(&site), before);
         // If there was no public directory before (first generation), there is none after the failure either
-        let fresh = previous_site("keep-previous-fresh", r#"["sh", "-c", "mkdir -p .hermet/public && echo x > .hermet/public/half.txt && exit 3"]"#);
+        let fresh = previous_site(
+            "keep-previous-fresh",
+            r#"["sh", "-c", "mkdir -p .hermet/public && echo x > .hermet/public/half.txt && exit 3"]"#,
+        );
         fs::remove_dir_all(fresh.join(".hermet")).unwrap();
         generate_resolved(&fresh, &opts, None, &resolved_dev()).unwrap_err();
         assert_eq!(site_state(&fresh), (Vec::new(), None));
@@ -1932,12 +2848,24 @@ mod tests {
         let site = previous_site("keep-interrupted", r#"["sh", "-c", "exit 3"]"#);
         let before = site_state(&site);
         // Create the state of an earlier run that stopped mid-build after taking the copy (public directory half-written, no record)
-        copy_dir(&site.join(".hermet/public"), &site.join(".hermet/previous/public")).unwrap();
-        fs::copy(site.join(".hermet").join(MANIFEST), site.join(".hermet/previous").join(MANIFEST)).unwrap();
+        copy_dir(
+            &site.join(".hermet/public"),
+            &site.join(".hermet/previous/public"),
+        )
+        .unwrap();
+        fs::copy(
+            site.join(".hermet").join(MANIFEST),
+            site.join(".hermet/previous").join(MANIFEST),
+        )
+        .unwrap();
         fs::remove_dir_all(site.join(".hermet/public/guide")).unwrap();
         fs::remove_file(site.join(".hermet").join(MANIFEST)).unwrap();
         generate_resolved(&site, &opts, None, &resolved_dev()).unwrap_err();
-        assert_eq!(site_state(&site), before, "restored to the state of the leftover copy");
+        assert_eq!(
+            site_state(&site),
+            before,
+            "restored to the state of the leftover copy"
+        );
         assert!(!site.join(".hermet/previous").exists());
     }
 
@@ -1946,7 +2874,8 @@ mod tests {
     fn restore_without_a_copy_touches_nothing() {
         let site = previous_site("restore-no-copy", r#"["true"]"#);
         let before = site_state(&site);
-        let err = restore_previous(&site.join(".hermet"), &site.join(".hermet/public")).unwrap_err();
+        let err =
+            restore_previous(&site.join(".hermet"), &site.join(".hermet/public")).unwrap_err();
         assert!(err.contains("were not touched"), "{err}");
         assert_eq!(site_state(&site), before);
     }
@@ -1957,10 +2886,16 @@ mod tests {
         let quiet = |_: &str| {};
         let site = previous_site("restore-stamp", r#"["sh", "-c", "exit 3"]"#);
         let stamp = site.join(crate::REBUILD_STAMP);
-        fs::File::create(&stamp).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        fs::File::create(&stamp)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
         let started = std::time::SystemTime::now();
         generate_resolved(&site, &Options { progress: &quiet }, None, &resolved_dev()).unwrap_err();
-        assert!(fs::metadata(&stamp).unwrap().modified().unwrap() >= started, "set to the restore time");
+        assert!(
+            fs::metadata(&stamp).unwrap().modified().unwrap() >= started,
+            "set to the restore time"
+        );
     }
 
     /// Overlapping generations for the same site run one at a time: the second waits for the first to finish, and even if both fail, the previous HTML, _headers,
@@ -1969,7 +2904,10 @@ mod tests {
     #[test]
     fn overlapping_generations_run_one_at_a_time() {
         // Only the first run waits mid-build (creates started, then 2 seconds). Both clear .hermet/public and then fail
-        let site = previous_site("overlap", r#"["sh", "-c", "if [ ! -f first ]; then touch first started; sleep 2; fi; rm -rf .hermet/public; exit 3"]"#);
+        let site = previous_site(
+            "overlap",
+            r#"["sh", "-c", "if [ ! -f first ]; then touch first started; sleep 2; fi; rm -rf .hermet/public; exit 3"]"#,
+        );
         let before = site_state(&site);
         let waited = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
@@ -1985,11 +2923,19 @@ mod tests {
                     waited.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             };
-            let second = generate_resolved(&site, &Options { progress: &note }, None, &resolved_dev());
+            let second =
+                generate_resolved(&site, &Options { progress: &note }, None, &resolved_dev());
             assert!(second.is_err() && first.join().unwrap().is_err());
         });
-        assert!(waited.load(std::sync::atomic::Ordering::SeqCst), "the second run waited for the first to finish");
-        assert_eq!(site_state(&site), before, "the previous HTML, _headers, and record are the same as before");
+        assert!(
+            waited.load(std::sync::atomic::Ordering::SeqCst),
+            "the second run waited for the first to finish"
+        );
+        assert_eq!(
+            site_state(&site),
+            before,
+            "the previous HTML, _headers, and record are the same as before"
+        );
         assert!(!site.join(".hermet").join(PREVIOUS).exists());
     }
 
@@ -2017,15 +2963,28 @@ mod tests {
         let hermet = site.join(".hermet");
         let held = lock_site(&hermet, &Options { progress: &quiet }, Duration::ZERO).unwrap();
         let started = Instant::now();
-        let err = lock_site(&hermet, &Options { progress: &quiet }, Duration::from_millis(400)).unwrap_err();
-        assert!(started.elapsed() >= Duration::from_millis(400) && err.contains("were not touched"), "{err}");
+        let err = lock_site(
+            &hermet,
+            &Options { progress: &quiet },
+            Duration::from_millis(400),
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() >= Duration::from_millis(400) && err.contains("were not touched"),
+            "{err}"
+        );
         assert_eq!(site_state(&site), before);
         drop(held);
         // Taken again once released. With a wait, not at once: the tests run in parallel, and a test that starts a child process
         // holds a copy of every open file between its fork and its exec, this lock file among them, so for that moment the
         // lock is not free yet (2026-11-30: with no wait this failed once in CI; with child processes started in a loop beside
         // it, 6 of 3,000 tries failed with no wait and none with one). The wait ends as soon as the lock is free
-        lock_site(&hermet, &Options { progress: &quiet }, Duration::from_secs(10)).expect("can be taken once released");
+        lock_site(
+            &hermet,
+            &Options { progress: &quiet },
+            Duration::from_secs(10),
+        )
+        .expect("can be taken once released");
     }
 
     /// The lock FD reaches only the children it is meant for (the parent's FD stays CLOEXEC; other children started do not get it)
@@ -2034,15 +2993,41 @@ mod tests {
     fn only_the_chosen_children_get_the_lock() {
         let quiet = |_: &str| {};
         let site = previous_site("lock-children", r#"["true"]"#);
-        let lock = lock_site(&site.join(".hermet"), &Options { progress: &quiet }, Duration::ZERO).unwrap();
-        let list = |to: &str| vec!["sh".to_string(), "-c".to_string(), format!("for f in /proc/$$/fd/*; do readlink \"$f\" || true; done > {to}")];
+        let lock = lock_site(
+            &site.join(".hermet"),
+            &Options { progress: &quiet },
+            Duration::ZERO,
+        )
+        .unwrap();
+        let list = |to: &str| {
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                format!("for f in /proc/$$/fd/*; do readlink \"$f\" || true; done > {to}"),
+            ]
+        };
         command(&site, &list("with"), &[], Some(&lock)).unwrap();
         command(&site, &list("without"), &[], None).unwrap();
-        let plain = Command::new("sh").args(["-c", "for f in /proc/$$/fd/*; do readlink \"$f\" || true; done > plain"]).current_dir(&site).status().unwrap();
+        let plain = Command::new("sh")
+            .args([
+                "-c",
+                "for f in /proc/$$/fd/*; do readlink \"$f\" || true; done > plain",
+            ])
+            .current_dir(&site)
+            .status()
+            .unwrap();
         assert!(plain.success());
-        let has = |f: &str| fs::read_to_string(site.join(f)).unwrap().lines().any(|l| l.ends_with("/.hermet/prerender.lock"));
+        let has = |f: &str| {
+            fs::read_to_string(site.join(f))
+                .unwrap()
+                .lines()
+                .any(|l| l.ends_with("/.hermet/prerender.lock"))
+        };
         assert!(has("with"), "the intended child gets it");
-        assert!(!has("without") && !has("plain"), "other children do not get it");
+        assert!(
+            !has("without") && !has("plain"),
+            "other children do not get it"
+        );
     }
 
     /// One build of a site with a Service Worker, as static generation does it: the Service Worker is applied to the
@@ -2051,21 +3036,51 @@ mod tests {
     /// Gives the report with the line said when the stored pages share one version, the published `/sw.js` and the
     /// published `_headers`. The two steps are the public ones (`service_worker::apply`, then the publication), with
     /// nothing passed from the first to the second.
-    fn sw_build(name: &str, scope: &str, pages: &[(String, String, String)], image: &str, extra_rules: &str, fold: bool) -> Result<(SwReport, String, String), Vec<Failure>> {
+    fn sw_build(
+        name: &str,
+        scope: &str,
+        pages: &[(String, String, String)],
+        image: &str,
+        extra_rules: &str,
+        fold: bool,
+    ) -> Result<(SwReport, String, String), Vec<Failure>> {
         let d = tmp(name);
         let (out, public) = (d.join("out"), d.join("public"));
-        write(&public.join("_headers"), &format!("/static/*\n  Cache-Control: public, max-age=31536000, immutable\n{extra_rules}"));
+        write(
+            &public.join("_headers"),
+            &format!(
+                "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n{extra_rules}"
+            ),
+        );
         write(&public.join("static/img/a.0123456789abcdef.png"), image);
         let mut rules = String::new();
         for (url, body, csp) in pages {
             write(&out.join(format!("{}index.html", &url[1..])), &format!("<!doctype html><html><head><title>t</title></head><body><img src=\"/static/img/a.0123456789abcdef.png\"><p>{body}</p></body></html>"));
-            rules.push_str(&format_rule(url, &[("content-security-policy".into(), csp.clone()), ("x-content-type-options".into(), "nosniff".into())]));
+            rules.push_str(&format_rule(
+                url,
+                &[
+                    ("content-security-policy".into(), csp.clone()),
+                    ("x-content-type-options".into(), "nosniff".into()),
+                ],
+            ));
         }
         write(&out.join("_headers"), &rules);
-        crate::service_worker::apply(&out, &public, &crate::target::ServiceWorker::Scope(scope.to_string())).unwrap();
+        crate::service_worker::apply(
+            &out,
+            &public,
+            &crate::target::ServiceWorker::Scope(scope.to_string()),
+        )
+        .unwrap();
         let (report, one_version) = reflect_inner(&out, &public, fold, false)?;
-        let report = SwReport { rule_urls: report.rule_urls, one_version };
-        Ok((report, fs::read_to_string(public.join("sw.js")).unwrap(), fs::read_to_string(public.join("_headers")).unwrap()))
+        let report = SwReport {
+            rule_urls: report.rule_urls,
+            one_version,
+        };
+        Ok((
+            report,
+            fs::read_to_string(public.join("sw.js")).unwrap(),
+            fs::read_to_string(public.join("_headers")).unwrap(),
+        ))
     }
     #[derive(Debug)]
     struct SwReport {
@@ -2074,35 +3089,78 @@ mod tests {
     }
     /// What a published `/sw.js` says: its version, and the version of each stored page.
     fn sw_versions(js: &str) -> (String, Vec<(String, String)>) {
-        let value = |start: &str| js.lines().find_map(|l| l.strip_prefix(start)).unwrap_or_else(|| panic!("{start} in {js}"));
-        let version = value("const VERSION = \"").trim_end_matches("\";").to_string();
+        let value = |start: &str| {
+            js.lines()
+                .find_map(|l| l.strip_prefix(start))
+                .unwrap_or_else(|| panic!("{start} in {js}"))
+        };
+        let version = value("const VERSION = \"")
+            .trim_end_matches("\";")
+            .to_string();
         let list = value("const PAGES = new Map([").trim_end_matches("]);");
-        let mut pages: Vec<(String, String)> = list.trim_start_matches('[').trim_end_matches(']').split("],[").map(|pair| pair.split_once(',').unwrap()).map(|(url, v)| (url.trim_matches('"').to_string(), v.trim_matches('"').to_string())).collect();
+        let mut pages: Vec<(String, String)> = list
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split("],[")
+            .map(|pair| pair.split_once(',').unwrap())
+            .map(|(url, v)| {
+                (
+                    url.trim_matches('"').to_string(),
+                    v.trim_matches('"').to_string(),
+                )
+            })
+            .collect();
         pages.sort();
         (version, pages)
     }
     /// The versions the published `_headers` gives: (rule URL, version) for each rule that has the header.
     fn served_versions(headers: &str) -> Vec<(String, String)> {
-        let mut served: Vec<(String, String)> = parse_headers(headers).into_iter().filter_map(|(url, set)| set.into_iter().find(|(k, _)| k == "hermet-sw-version").map(|(_, v)| (url, v))).collect();
+        let mut served: Vec<(String, String)> = parse_headers(headers)
+            .into_iter()
+            .filter_map(|(url, set)| {
+                set.into_iter()
+                    .find(|(k, _)| k == "hermet-sw-version")
+                    .map(|(_, v)| (url, v))
+            })
+            .collect();
         served.sort();
         served
     }
     const SW_CSP: &str = "default-src 'none'; script-src 'none'; img-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
     fn docs(n: usize) -> Vec<(String, String, String)> {
-        (0..n).map(|i| (format!("/docs/{i}/"), format!("page {i}"), SW_CSP.to_string())).collect()
+        (0..n)
+            .map(|i| {
+                (
+                    format!("/docs/{i}/"),
+                    format!("page {i}"),
+                    SW_CSP.to_string(),
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn sibling_folding_precedes_version_sharing_and_retries_after_it() {
-        let chapters = |n: usize| (0..n).flat_map(|i| (0..if i == 0 { 2 } else { 1 }).map(move |j|
-            (format!("/book/{i}/{j}/"), format!("section {i}-{j}"), SW_CSP.to_string())
-        )).collect::<Vec<_>>();
+        let chapters = |n: usize| {
+            (0..n)
+                .flat_map(|i| {
+                    (0..if i == 0 { 2 } else { 1 }).map(move |j| {
+                        (
+                            format!("/book/{i}/{j}/"),
+                            format!("section {i}-{j}"),
+                            SW_CSP.to_string(),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
 
         // 96 chapter rules, three stored pages and /static/* plus /sw.js.
         // Sharing the stored versions would get below the limit, but is unnecessary.
         let mut mixed = docs(3);
         mixed.extend(chapters(96));
-        let (report, js, headers) = sw_build("sw-siblings", "/docs/", &mixed, "image", "", true).unwrap();
+        let (report, js, headers) =
+            sw_build("sw-siblings", "/docs/", &mixed, "image", "", true).unwrap();
         assert!(report.one_version.is_none(), "{report:?}");
         let (_, own) = sw_versions(&js);
         assert_eq!(own.len(), 3);
@@ -2112,18 +3170,29 @@ mod tests {
 
         // Every page is stored. Even after sharing, one rule per chapter is too many.
         let mut stored = chapters(101);
-        let (report, js, headers) = sw_build("sw-shared-siblings", "/", &stored, "image", "", true).unwrap();
+        let (report, js, headers) =
+            sw_build("sw-shared-siblings", "/", &stored, "image", "", true).unwrap();
         assert!(report.one_version.is_some());
         let (_, pages) = sw_versions(&js);
         assert_eq!(pages.len(), stored.len());
         assert!(pages.iter().all(|(_, v)| v == &pages[0].1));
-        assert_eq!(served_versions(&headers), [("/book/:folder/:page/".into(), pages[0].1.clone())]);
+        assert_eq!(
+            served_versions(&headers),
+            [("/book/:folder/:page/".into(), pages[0].1.clone())]
+        );
         assert!(diagnose_public(&d_public("sw-shared-siblings")).is_empty());
 
         stored[0].2.push_str("; font-src 'self'");
         let failed = sw_build("sw-siblings-apart", "/", &stored, "image", "", true).unwrap_err();
-        assert!(failed.iter().any(|f| f.message.contains("/book/:folder/:page/") && f.message.contains("/book/0/0/") &&
-            f.message.contains("content-security-policy") && !f.message.contains("hermet-sw-version")), "{failed:?}");
+        assert!(
+            failed
+                .iter()
+                .any(|f| f.message.contains("/book/:folder/:page/")
+                    && f.message.contains("/book/0/0/")
+                    && f.message.contains("content-security-policy")
+                    && !f.message.contains("hermet-sw-version")),
+            "{failed:?}"
+        );
         assert!(!d_public("sw-siblings-apart").join("sw.js").exists());
     }
 
@@ -2132,104 +3201,269 @@ mod tests {
     /// only then: at the limit and under it, and where folding the other pages is enough, each keeps its own.
     #[test]
     fn stored_pages_share_one_version_only_when_their_rules_must_be_folded() {
-        let distinct = |pages: &[(String, String)]| pages.iter().map(|(_, v)| v.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        let distinct = |pages: &[(String, String)]| {
+            pages
+                .iter()
+                .map(|(_, v)| v.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        };
         // 120 stored pages: built (it stopped at "121 rules" before). One rule for all of them, with the one version
         // /sw.js lists for each page; the build says so
         let (report, js, headers) = sw_build("sw-120", "/", &docs(120), "image", "", true).unwrap();
         let (_, pages) = sw_versions(&js);
         assert_eq!((pages.len(), distinct(&pages)), (120, 1), "{pages:?}");
-        assert_eq!(served_versions(&headers), [("/docs/:p/".to_string(), pages[0].1.clone())], "{headers}");
+        assert_eq!(
+            served_versions(&headers),
+            [("/docs/:p/".to_string(), pages[0].1.clone())],
+            "{headers}"
+        );
         assert_eq!(report.rule_urls, ["/sw.js", "/docs/:p/"], "{report:?}");
         let line = report.one_version.as_deref().unwrap();
         assert!(line.starts_with("Service Worker: _headers has more rules than it may, so the 120 stored pages carry one version (") && line.contains(&pages[0].1), "{line}");
-        assert_eq!(diagnose_public(&d_public("sw-120")), Vec::new(), "the published folder passes the checks");
+        assert_eq!(
+            diagnose_public(&d_public("sw-120")),
+            Vec::new(),
+            "the published folder passes the checks"
+        );
 
         // The limit is 100 rules: /static/*, /sw.js and 98 pages are 100, and each page keeps its own version in its own
         // rule (a browser then fetches only the pages that changed). One page more is 101, and they share one
         let (report, js, headers) = sw_build("sw-98", "/", &docs(98), "image", "", true).unwrap();
         let (own_version, own) = sw_versions(&js);
-        assert_eq!((own.len(), distinct(&own), report.one_version.is_none()), (98, 98, true), "{report:?}");
-        assert_eq!(served_versions(&headers), own, "each page's rule carries the version /sw.js lists for it");
+        assert_eq!(
+            (own.len(), distinct(&own), report.one_version.is_none()),
+            (98, 98, true),
+            "{report:?}"
+        );
+        assert_eq!(
+            served_versions(&headers),
+            own,
+            "each page's rule carries the version /sw.js lists for it"
+        );
         let (report, js, _) = sw_build("sw-99", "/", &docs(99), "image", "", true).unwrap();
-        assert_eq!((distinct(&sw_versions(&js).1), report.one_version.is_some()), (1, true), "{report:?}");
+        assert_eq!(
+            (distinct(&sw_versions(&js).1), report.one_version.is_some()),
+            (1, true),
+            "{report:?}"
+        );
 
         // Where folding the pages the Service Worker does not store is enough, the stored ones keep their own versions
         let mut mixed = docs(3);
-        mixed.extend((0..120).map(|i| (format!("/blog/{i}/"), format!("post {i}"), SW_CSP.to_string())));
-        let (report, js, headers) = sw_build("sw-mixed", "/docs/", &mixed, "image", "", true).unwrap();
+        mixed.extend((0..120).map(|i| {
+            (
+                format!("/blog/{i}/"),
+                format!("post {i}"),
+                SW_CSP.to_string(),
+            )
+        }));
+        let (report, js, headers) =
+            sw_build("sw-mixed", "/docs/", &mixed, "image", "", true).unwrap();
         let (_, pages) = sw_versions(&js);
-        assert_eq!((pages.len(), distinct(&pages), report.one_version.is_none()), (3, 3, true), "{report:?}");
+        assert_eq!(
+            (pages.len(), distinct(&pages), report.one_version.is_none()),
+            (3, 3, true),
+            "{report:?}"
+        );
         assert_eq!(served_versions(&headers), pages);
-        assert!(report.rule_urls.contains(&"/blog/:p/".to_string()) && !report.rule_urls.iter().any(|u| u.starts_with("/docs/:")), "{report:?}");
+        assert!(
+            report.rule_urls.contains(&"/blog/:p/".to_string())
+                && !report.rule_urls.iter().any(|u| u.starts_with("/docs/:")),
+            "{report:?}"
+        );
 
         // Going between the two: the same 98 pages and files, and three more rules of the site's own. The stored pages now
         // share one version, which is none of the versions they had; and /sw.js is another version than before, so a
         // browser installs it and takes no page stored the other way for a page of this one. Back again is the first build
         let more = "/a.txt\n  X-A: 1\n/b.txt\n  X-A: 1\n/c.txt\n  X-A: 1\n";
-        let (report, js, headers) = sw_build("sw-98-more", "/", &docs(98), "image", more, true).unwrap();
+        let (report, js, headers) =
+            sw_build("sw-98-more", "/", &docs(98), "image", more, true).unwrap();
         let (one_version, one) = sw_versions(&js);
-        assert_eq!((distinct(&one), report.one_version.is_some()), (1, true), "{report:?}");
-        assert!(!own.iter().any(|(_, v)| *v == one[0].1) && one_version != own_version, "{one_version} {own_version}");
-        assert_eq!(served_versions(&headers), [("/docs/:p/".to_string(), one[0].1.clone())]);
+        assert_eq!(
+            (distinct(&one), report.one_version.is_some()),
+            (1, true),
+            "{report:?}"
+        );
+        assert!(
+            !own.iter().any(|(_, v)| *v == one[0].1) && one_version != own_version,
+            "{one_version} {own_version}"
+        );
+        assert_eq!(
+            served_versions(&headers),
+            [("/docs/:p/".to_string(), one[0].1.clone())]
+        );
         let (_, js, _) = sw_build("sw-98-back", "/", &docs(98), "image", "", true).unwrap();
         assert_eq!(sw_versions(&js), (own_version, own));
 
         // With one version, what changes it: the HTML of one page, or the pages' policy. Another file's contents change
         // the Service Worker's version and not the pages' (they are not fetched again)
-        let base = sw_versions(&sw_build("sw-one-base", "/", &docs(120), "image", "", true).unwrap().1);
+        let base = sw_versions(
+            &sw_build("sw-one-base", "/", &docs(120), "image", "", true)
+                .unwrap()
+                .1,
+        );
         let mut edited = docs(120);
         edited[7].1 = "page 7, edited".to_string();
-        let html = sw_versions(&sw_build("sw-one-html", "/", &edited, "image", "", true).unwrap().1);
-        let policy: Vec<_> = docs(120).into_iter().map(|(u, b, csp)| (u, b, format!("{csp}; font-src 'self'"))).collect();
-        let csp = sw_versions(&sw_build("sw-one-csp", "/", &policy, "image", "", true).unwrap().1);
-        let file = sw_versions(&sw_build("sw-one-file", "/", &docs(120), "another image", "", true).unwrap().1);
-        assert!(html.1[0].1 != base.1[0].1 && csp.1[0].1 != base.1[0].1 && html.1[0].1 != csp.1[0].1, "{base:?} {html:?} {csp:?}");
+        let html = sw_versions(
+            &sw_build("sw-one-html", "/", &edited, "image", "", true)
+                .unwrap()
+                .1,
+        );
+        let policy: Vec<_> = docs(120)
+            .into_iter()
+            .map(|(u, b, csp)| (u, b, format!("{csp}; font-src 'self'")))
+            .collect();
+        let csp = sw_versions(
+            &sw_build("sw-one-csp", "/", &policy, "image", "", true)
+                .unwrap()
+                .1,
+        );
+        let file = sw_versions(
+            &sw_build("sw-one-file", "/", &docs(120), "another image", "", true)
+                .unwrap()
+                .1,
+        );
+        assert!(
+            html.1[0].1 != base.1[0].1 && csp.1[0].1 != base.1[0].1 && html.1[0].1 != csp.1[0].1,
+            "{base:?} {html:?} {csp:?}"
+        );
         assert!(html.0 != base.0 && csp.0 != base.0);
         assert!(file.1 == base.1 && file.0 != base.0, "{file:?}");
         // The same build twice is the same version twice
-        assert_eq!(sw_versions(&sw_build("sw-one-again", "/", &docs(120), "image", "", true).unwrap().1), base);
+        assert_eq!(
+            sw_versions(
+                &sw_build("sw-one-again", "/", &docs(120), "image", "", true)
+                    .unwrap()
+                    .1
+            ),
+            base
+        );
 
         // Pages with another policy are not folded with the others. In two folders, each folder gets its rule, with its
         // policy and the one version
-        let two: Vec<_> = (0..120).map(|i| (format!("/{}/{i}/", if i < 60 { "a" } else { "b" }), format!("page {i}"), if i < 60 { SW_CSP.to_string() } else { format!("{SW_CSP}; font-src 'self'") })).collect();
-        let (report, js, headers) = sw_build("sw-two-folders", "/", &two, "image", "", true).unwrap();
+        let two: Vec<_> = (0..120)
+            .map(|i| {
+                (
+                    format!("/{}/{i}/", if i < 60 { "a" } else { "b" }),
+                    format!("page {i}"),
+                    if i < 60 {
+                        SW_CSP.to_string()
+                    } else {
+                        format!("{SW_CSP}; font-src 'self'")
+                    },
+                )
+            })
+            .collect();
+        let (report, js, headers) =
+            sw_build("sw-two-folders", "/", &two, "image", "", true).unwrap();
         let one = sw_versions(&js).1[0].1.clone();
-        assert_eq!(served_versions(&headers), [("/a/:p/".to_string(), one.clone()), ("/b/:p/".to_string(), one)]);
-        let csp_of = |url: &str| parse_headers(&headers).into_iter().find(|(u, _)| u == url).unwrap().1.into_iter().find(|(k, _)| k == "content-security-policy").unwrap().1;
-        assert!(!csp_of("/a/:p/").contains("font-src") && csp_of("/b/:p/").contains("font-src") && report.one_version.is_some(), "{headers}");
+        assert_eq!(
+            served_versions(&headers),
+            [
+                ("/a/:p/".to_string(), one.clone()),
+                ("/b/:p/".to_string(), one)
+            ]
+        );
+        let csp_of = |url: &str| {
+            parse_headers(&headers)
+                .into_iter()
+                .find(|(u, _)| u == url)
+                .unwrap()
+                .1
+                .into_iter()
+                .find(|(k, _)| k == "content-security-policy")
+                .unwrap()
+                .1
+        };
+        assert!(
+            !csp_of("/a/:p/").contains("font-src")
+                && csp_of("/b/:p/").contains("font-src")
+                && report.one_version.is_some(),
+            "{headers}"
+        );
         // In one folder, nothing is folded and the build stops as before: with the count, and with the header that keeps
         // the pages apart (their policy, not the version)
-        let apart: Vec<_> = (0..120).map(|i| (format!("/docs/{i}/"), format!("page {i}"), if i % 2 == 0 { SW_CSP.to_string() } else { format!("{SW_CSP}; font-src 'self'") })).collect();
+        let apart: Vec<_> = (0..120)
+            .map(|i| {
+                (
+                    format!("/docs/{i}/"),
+                    format!("page {i}"),
+                    if i % 2 == 0 {
+                        SW_CSP.to_string()
+                    } else {
+                        format!("{SW_CSP}; font-src 'self'")
+                    },
+                )
+            })
+            .collect();
         let problems = sw_build("sw-apart", "/", &apart, "image", "", true).unwrap_err();
         let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).collect();
-        assert!(said.contains(&"_headers has 122 rules (the limit is 100)") && said.iter().any(|m| m.starts_with("The 120 page rules under /docs/ were not folded into /docs/:p/.") && m.contains("content-security-policy") && !m.contains("hermet-sw-version")), "{said:?}");
-        assert!(!d_public("sw-apart").join("sw.js").exists(), "nothing is published");
+        assert!(
+            said.contains(&"_headers has 122 rules (the limit is 100)")
+                && said.iter().any(|m| m.starts_with(
+                    "The 120 page rules under /docs/ were not folded into /docs/:p/."
+                ) && m.contains("content-security-policy")
+                    && !m.contains("hermet-sw-version")),
+            "{said:?}"
+        );
+        assert!(
+            !d_public("sw-apart").join("sw.js").exists(),
+            "nothing is published"
+        );
         // Folding turned off by the site: the stored pages keep their own versions, and the build stops on the count
         let problems = sw_build("sw-fold-off", "/", &docs(120), "image", "", false).unwrap_err();
-        assert!(problems.iter().any(|f| f.message == "_headers has 122 rules (the limit is 100)"), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.message == "_headers has 122 rules (the limit is 100)"),
+            "{problems:?}"
+        );
 
         // The public functions by themselves (service_worker::apply, then reflect_with) do the same as the build
         let d = tmp("sw-public");
         let (out, public) = (d.join("out"), d.join("public"));
-        write(&public.join("_headers"), "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        write(
+            &public.join("_headers"),
+            "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+        );
         let mut rules = String::new();
         for i in 0..120 {
             write(&out.join(format!("docs/{i}/index.html")), &format!("<!doctype html><html><head><title>t</title></head><body><p>page {i}</p></body></html>"));
-            rules.push_str(&format_rule(&format!("/docs/{i}/"), &[("content-security-policy".into(), SW_CSP.into())]));
+            rules.push_str(&format_rule(
+                &format!("/docs/{i}/"),
+                &[("content-security-policy".into(), SW_CSP.into())],
+            ));
         }
         write(&out.join("_headers"), &rules);
-        crate::service_worker::apply(&out, &public, &crate::target::ServiceWorker::Scope("/".to_string())).unwrap();
+        crate::service_worker::apply(
+            &out,
+            &public,
+            &crate::target::ServiceWorker::Scope("/".to_string()),
+        )
+        .unwrap();
         // A publication that stops on a check leaves the output as apply wrote it: /sw.js there still has a version for
         // each page, as its _headers has, so the same output is published once the cause is gone (written into the output
         // before the checks, /sw.js had the one version and _headers had not, and the second run folded nothing)
-        let (applied_js, applied_headers) = (fs::read_to_string(out.join("sw.js")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap());
+        let (applied_js, applied_headers) = (
+            fs::read_to_string(out.join("sw.js")).unwrap(),
+            fs::read_to_string(out.join("_headers")).unwrap(),
+        );
         write(&public.join("docs/0/index.html"), "in the way");
         let problems = reflect_with(&out, &public, true).unwrap_err();
         assert!(problems.iter().any(|f| f.message == "docs/0/index.html already exists in .hermet/public (a file written by hermet-build cannot be overwritten)"), "{problems:?}");
-        assert_eq!((fs::read_to_string(out.join("sw.js")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap()), (applied_js.clone(), applied_headers));
+        assert_eq!(
+            (
+                fs::read_to_string(out.join("sw.js")).unwrap(),
+                fs::read_to_string(out.join("_headers")).unwrap()
+            ),
+            (applied_js.clone(), applied_headers)
+        );
         assert!(!public.join("sw.js").exists(), "nothing is published");
         fs::remove_file(public.join("docs/0/index.html")).unwrap();
-        assert_eq!(reflect_with(&out, &public, true).unwrap().rule_urls, ["/sw.js", "/docs/:p/"]);
+        assert_eq!(
+            reflect_with(&out, &public, true).unwrap().rule_urls,
+            ["/sw.js", "/docs/:p/"]
+        );
         let (_, pages) = sw_versions(&fs::read_to_string(public.join("sw.js")).unwrap());
         assert_eq!((pages.len(), distinct(&pages)), (120, 1));
         // Published with the one version; the output itself is still as apply wrote it
@@ -2242,16 +3476,35 @@ mod tests {
         write(&out.join("sw.js"), own_js);
         let mut rules = String::new();
         for i in 0..120 {
-            write(&out.join(format!("docs/{i}/index.html")), "<!doctype html><title>t</title><p>p</p>");
-            rules.push_str(&format_rule(&format!("/docs/{i}/"), &[("content-security-policy".into(), "default-src 'none'".into()), ("hermet-sw-version".into(), format!("x{i}"))]));
+            write(
+                &out.join(format!("docs/{i}/index.html")),
+                "<!doctype html><title>t</title><p>p</p>",
+            );
+            rules.push_str(&format_rule(
+                &format!("/docs/{i}/"),
+                &[
+                    (
+                        "content-security-policy".into(),
+                        "default-src 'none'".into(),
+                    ),
+                    ("hermet-sw-version".into(), format!("x{i}")),
+                ],
+            ));
         }
         write(&out.join("_headers"), &rules);
         let problems = reflect_with(&out, &public, true).unwrap_err();
-        assert!(problems.iter().any(|f| f.message == "_headers has 120 rules (the limit is 100)"), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.message == "_headers has 120 rules (the limit is 100)"),
+            "{problems:?}"
+        );
         assert_eq!(fs::read_to_string(out.join("sw.js")).unwrap(), own_js);
     }
     fn d_public(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("hermet-prerender-{name}-{}", std::process::id())).join("public")
+        std::env::temp_dir()
+            .join(format!("hermet-prerender-{name}-{}", std::process::id()))
+            .join("public")
     }
 
     /// With 100 rules or fewer, nothing is merged (the served responses do not change at all). Only above 100, page rules with the same headers in the same
@@ -2260,60 +3513,142 @@ mod tests {
     #[test]
     fn reflect_folds_page_rules_only_over_the_limit() {
         let (out, public, _) = setup("fold-small", "<p>b</p>");
-        assert_eq!(reflect_with(&out, &public, true).unwrap().rule_urls, ["/guide/a/", "/guide/b/"], "100 or fewer: not merged");
+        assert_eq!(
+            reflect_with(&out, &public, true).unwrap().rule_urls,
+            ["/guide/a/", "/guide/b/"],
+            "100 or fewer: not merged"
+        );
         let pages = |name: &str, distinct: bool| {
             let d = tmp(name);
             let (out, public) = (d.join("out"), d.join("public"));
-            write(&public.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+            write(
+                &public.join("_headers"),
+                "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+            );
             write(&public.join("assets/x.js"), "x");
             let mut rules = String::new();
             for i in 0..120 {
-                write(&out.join(format!("p/{i}/index.html")), "<!doctype html><title>p</title><p>p</p>");
-                let csp = if distinct { format!("default-src 'none'; img-src https://i{i}.example") } else { "default-src 'none'".to_string() };
-                rules.push_str(&format_rule(&format!("/p/{i}/"), &[("content-security-policy".into(), csp), ("cache-control".into(), "private, no-store".into())]));
+                write(
+                    &out.join(format!("p/{i}/index.html")),
+                    "<!doctype html><title>p</title><p>p</p>",
+                );
+                let csp = if distinct {
+                    format!("default-src 'none'; img-src https://i{i}.example")
+                } else {
+                    "default-src 'none'".to_string()
+                };
+                rules.push_str(&format_rule(
+                    &format!("/p/{i}/"),
+                    &[
+                        ("content-security-policy".into(), csp),
+                        ("cache-control".into(), "private, no-store".into()),
+                    ],
+                ));
             }
             write(&out.join("_headers"), &rules);
             (out, public)
         };
         let (out, public) = pages("fold-same", false);
         let report = reflect_with(&out, &public, true).unwrap();
-        assert_eq!(report.rule_urls, ["/p/:p/"], "120 pages with the same headers become one rule");
-        assert_eq!(diagnose_public(&public), Vec::new(), "pages still pass the check after merging");
+        assert_eq!(
+            report.rule_urls,
+            ["/p/:p/"],
+            "120 pages with the same headers become one rule"
+        );
+        assert_eq!(
+            diagnose_public(&public),
+            Vec::new(),
+            "pages still pass the check after merging"
+        );
         let hermet = public.parent().unwrap().join(".hermet-fold");
         fs::create_dir_all(&hermet).unwrap();
         write_manifest(&hermet, &report).unwrap();
-        assert_eq!(remove_previous(&hermet, &public).unwrap(), (120, 1), "the next run's cleanup removes merged rules too");
-        assert_eq!(fs::read_to_string(public.join("_headers")).unwrap(), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        assert_eq!(
+            remove_previous(&hermet, &public).unwrap(),
+            (120, 1),
+            "the next run's cleanup removes merged rules too"
+        );
+        assert_eq!(
+            fs::read_to_string(public.join("_headers")).unwrap(),
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n"
+        );
         // With pattern redirects (_redirects), do not merge; stop with the count and the limit
         let (out, public) = pages("fold-redirect", false);
         write(&out.join("_redirects"), "/old/* /p/:splat 301\n");
         let problems = reflect_with(&out, &public, true).unwrap_err();
-        assert!(problems.iter().any(|f| f.message.contains("_headers has 121 rules (the limit is 100)")), "{problems:?}");
+        assert!(
+            problems.iter().any(|f| f
+                .message
+                .contains("_headers has 121 rules (the limit is 100)")),
+            "{problems:?}"
+        );
         assert!(problems.iter().any(|f| f.message == "No page rules were folded: _redirects has the source /old/*, a pattern or a URL with a host, so the URLs that redirect cannot be listed."), "{problems:?}");
         // If all headers differ, nothing can be merged; stop with the count and the limit. Nothing is published
         let (out, public) = pages("fold-distinct", true);
         let problems = reflect_with(&out, &public, true).unwrap_err();
-        assert!(problems.iter().any(|f| f.message.contains("_headers has 121 rules (the limit is 100)")), "{problems:?}");
+        assert!(
+            problems.iter().any(|f| f
+                .message
+                .contains("_headers has 121 rules (the limit is 100)")),
+            "{problems:?}"
+        );
         assert!(problems.iter().any(|f| f.message == "The 120 page rules under /p/ were not folded into /p/:p/. No two of the pages carry the same headers (content-security-policy differs)."), "{problems:?}");
         assert!(!public.join("p").exists(), "nothing is published");
         // Folding turned off by the site's settings: said with the count, though every page rule is the same. Not said when folding was on
         let (out, public) = pages("fold-off", false);
         let problems = unfolded_by_setting(reflect_with(&out, &public, false).unwrap_err(), false);
         let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).collect();
-        assert_eq!(said[..2], ["_headers has 121 rules (the limit is 100)", UNFOLDED_BY_SETTING], "the sentence follows the count (then the pages past the limit)");
-        assert_eq!(unfolded_by_setting(vec![Failure::new(Step::Check, "_headers has 121 rules (the limit is 100)")], true).len(), 1);
-        assert_eq!(unfolded_by_setting(vec![Failure::new(Step::Check, "other")], false).len(), 1);
+        assert_eq!(
+            said[..2],
+            [
+                "_headers has 121 rules (the limit is 100)",
+                UNFOLDED_BY_SETTING
+            ],
+            "the sentence follows the count (then the pages past the limit)"
+        );
+        assert_eq!(
+            unfolded_by_setting(
+                vec![Failure::new(
+                    Step::Check,
+                    "_headers has 121 rules (the limit is 100)"
+                )],
+                true
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            unfolded_by_setting(vec![Failure::new(Step::Check, "other")], false).len(),
+            1
+        );
         // One page with another policy keeps its folder apart: the error names it and the header. A folder that was folded is not named
         let (out, public) = pages("fold-one-apart", false);
         let mut rules = fs::read_to_string(out.join("_headers")).unwrap();
         for i in 0..120 {
-            write(&out.join(format!("q/{i}/index.html")), "<!doctype html><title>q</title><p>q</p>");
-            let csp = if i == 7 { "default-src 'none'; script-src 'self'" } else { "default-src 'none'" };
-            rules.push_str(&format_rule(&format!("/q/{i}/"), &[("content-security-policy".into(), csp.into()), ("cache-control".into(), "private, no-store".into())]));
+            write(
+                &out.join(format!("q/{i}/index.html")),
+                "<!doctype html><title>q</title><p>q</p>",
+            );
+            let csp = if i == 7 {
+                "default-src 'none'; script-src 'self'"
+            } else {
+                "default-src 'none'"
+            };
+            rules.push_str(&format_rule(
+                &format!("/q/{i}/"),
+                &[
+                    ("content-security-policy".into(), csp.into()),
+                    ("cache-control".into(), "private, no-store".into()),
+                ],
+            ));
         }
         write(&out.join("_headers"), &rules);
         let problems = reflect_with(&out, &public, true).unwrap_err();
-        let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).filter(|m| m.contains("folded")).collect();
+        let said: Vec<&str> = problems
+            .iter()
+            .map(|f| f.message.as_str())
+            .filter(|m| m.contains("folded"))
+            .collect();
         assert_eq!(said, ["The 120 page rules under /q/ were not folded into /q/:p/. /q/7/ differs from the other pages in content-security-policy."], "{problems:?}");
     }
 
@@ -2322,33 +3657,68 @@ mod tests {
         use hermet_syntax::{page_styles_list, stylesheet_link, PageStyle};
         let out = tmp("styles-of-pages");
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
-        let card_tag = stylesheet_link("/assets/style-components-card.1111111111111111.css", "CARD=");
+        let card_tag = stylesheet_link(
+            "/assets/style-components-card.1111111111111111.css",
+            "CARD=",
+        );
         let hero_tag = "<style>@layer pages {\n.hero_abcdef{color:red}\n}\n</style>";
         let list = page_styles_list(&[
-            PageStyle { classes: &["card_123456"], tag: &card_tag },
-            PageStyle { classes: &["hero_abcdef"], tag: hero_tag },
+            PageStyle {
+                classes: &["card_123456"],
+                tag: &card_tag,
+            },
+            PageStyle {
+                classes: &["hero_abcdef"],
+                tag: hero_tag,
+            },
         ]);
-        let page = |body: &str| format!("<!doctype html><html><head>{base}{card_tag}{hero_tag}</head><body>{body}</body></html>\n");
-        write(&out.join("index.html"), &page("<div class=\"hero_abcdef\"></div>"));
-        write(&out.join("assembled.html"), &page("<section class=\"card_123456\"></section>"));
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{base}{card_tag}{hero_tag}</head><body>{body}</body></html>\n")
+        };
+        write(
+            &out.join("index.html"),
+            &page("<div class=\"hero_abcdef\"></div>"),
+        );
+        write(
+            &out.join("assembled.html"),
+            &page("<section class=\"card_123456\"></section>"),
+        );
         write(&out.join("plain.html"), &page("<p>plain</p>"));
 
         drop_unused_styles(&out, &list).unwrap();
 
         let home = fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(home.contains(&base) && !home.contains(&card_tag) && home.contains(hero_tag), "{home}");
+        assert!(
+            home.contains(&base) && !home.contains(&card_tag) && home.contains(hero_tag),
+            "{home}"
+        );
         let assembled = fs::read_to_string(out.join("assembled.html")).unwrap();
-        assert!(assembled.contains(&base) && assembled.contains(&card_tag) && !assembled.contains(hero_tag), "{assembled}");
+        assert!(
+            assembled.contains(&base)
+                && assembled.contains(&card_tag)
+                && !assembled.contains(hero_tag),
+            "{assembled}"
+        );
         let plain = fs::read_to_string(out.join("plain.html")).unwrap();
-        assert!(plain.contains(&base) && !plain.contains(&card_tag) && !plain.contains(hero_tag), "{plain}");
+        assert!(
+            plain.contains(&base) && !plain.contains(&card_tag) && !plain.contains(hero_tag),
+            "{plain}"
+        );
         let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
     fn single_pass_prunes_scripts_and_styles_without_touching_unchanged_files() {
-        use hermet_syntax::{module_script, page_scripts_list, page_styles_list, stylesheet_link, ElementScript, PageStyle};
+        use hermet_syntax::{
+            module_script, page_scripts_list, page_styles_list, stylesheet_link, ElementScript,
+            PageStyle,
+        };
         let out = tmp("scripts-and-styles-one-pass");
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
         let chart_tag = module_script(chart.src, chart.integrity);
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
         let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
@@ -2356,45 +3726,92 @@ mod tests {
 
         let scripts_list = page_scripts_list(&[chart]);
         let styles_list = page_styles_list(&[
-            PageStyle { classes: &["card_123456"], tag: &card_tag },
-            PageStyle { classes: &["hero_abcdef"], tag: hero_tag },
+            PageStyle {
+                classes: &["card_123456"],
+                tag: &card_tag,
+            },
+            PageStyle {
+                classes: &["hero_abcdef"],
+                tag: hero_tag,
+            },
         ]);
-        let page = |body: &str| format!("<!doctype html><html><head>{base}{chart_tag}{card_tag}{hero_tag}</head><body>{body}</body></html>\n");
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{base}{chart_tag}{card_tag}{hero_tag}</head><body>{body}</body></html>\n")
+        };
 
-        write(&out.join("both-kept.html"), &page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>"));
+        write(
+            &out.join("both-kept.html"),
+            &page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>"),
+        );
         write(&out.join("script-only.html"), &page("<x-chart></x-chart>"));
-        write(&out.join("style-only.html"), &page("<div class=\"card_123456\"></div>"));
+        write(
+            &out.join("style-only.html"),
+            &page("<div class=\"card_123456\"></div>"),
+        );
         write(&out.join("plain.html"), &page("<p>plain</p>"));
         // Non-UTF-8 HTML file must be skipped cleanly
         fs::write(out.join("invalid-utf8.html"), [0xff, 0xfe, 0xfd]).unwrap();
 
         let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let unchanged_path = out.join("both-kept.html");
-        fs::OpenOptions::new().write(true).open(&unchanged_path).unwrap().set_modified(past).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&unchanged_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         let mtime_before = fs::metadata(&unchanged_path).unwrap().modified().unwrap();
 
         drop_unused_scripts_and_styles(&out, Some(&scripts_list), Some(&styles_list)).unwrap();
 
         // Unchanged file was not rewritten
-        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
-        assert_eq!(fs::read_to_string(&unchanged_path).unwrap(), page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>"));
+        assert_eq!(
+            fs::metadata(&unchanged_path).unwrap().modified().unwrap(),
+            mtime_before
+        );
+        assert_eq!(
+            fs::read_to_string(&unchanged_path).unwrap(),
+            page("<x-chart class=\"card_123456 hero_abcdef\"></x-chart>")
+        );
 
         let script_only = fs::read_to_string(out.join("script-only.html")).unwrap();
-        assert!(script_only.contains(&chart_tag) && !script_only.contains(&card_tag) && !script_only.contains(hero_tag), "{script_only}");
+        assert!(
+            script_only.contains(&chart_tag)
+                && !script_only.contains(&card_tag)
+                && !script_only.contains(hero_tag),
+            "{script_only}"
+        );
 
         let style_only = fs::read_to_string(out.join("style-only.html")).unwrap();
-        assert!(!style_only.contains(&chart_tag) && style_only.contains(&card_tag) && !style_only.contains(hero_tag), "{style_only}");
+        assert!(
+            !style_only.contains(&chart_tag)
+                && style_only.contains(&card_tag)
+                && !style_only.contains(hero_tag),
+            "{style_only}"
+        );
 
         let plain = fs::read_to_string(out.join("plain.html")).unwrap();
-        assert!(plain.contains(&base) && !plain.contains(&chart_tag) && !plain.contains(&card_tag) && !plain.contains(hero_tag), "{plain}");
+        assert!(
+            plain.contains(&base)
+                && !plain.contains(&chart_tag)
+                && !plain.contains(&card_tag)
+                && !plain.contains(hero_tag),
+            "{plain}"
+        );
 
         // Non-UTF-8 file left intact for reflect_inner
-        assert_eq!(fs::read(out.join("invalid-utf8.html")).unwrap(), vec![0xff, 0xfe, 0xfd]);
+        assert_eq!(
+            fs::read(out.join("invalid-utf8.html")).unwrap(),
+            vec![0xff, 0xfe, 0xfd]
+        );
 
         // Missing/empty lists are no-ops
         drop_unused_scripts_and_styles(&out, None, None).unwrap();
         drop_unused_scripts_and_styles(&out, Some(""), Some("")).unwrap();
-        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
+        assert_eq!(
+            fs::metadata(&unchanged_path).unwrap().modified().unwrap(),
+            mtime_before
+        );
 
         let _ = fs::remove_dir_all(&out);
     }
@@ -2407,37 +3824,83 @@ mod tests {
     fn a_page_loses_the_scripts_listed_for_it_alone() {
         use hermet_syntax::{module_script, page_scripts_lines, page_scripts_list, ElementScript};
         let out = tmp("scripts-of-pages");
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let (path, integrity) = hermet_syntax::folder_script_asset("customElements.define(\"x-menu\", class extends HTMLElement {});");
-        let menu = ElementScript { elements: &["x-menu"], src: &path, integrity: &integrity };
-        let (site, folder) = (module_script(chart.src, chart.integrity), module_script(menu.src, menu.integrity));
-        let page = |body: &str| format!("<!doctype html><html><head>{site}{folder}</head><body>{body}</body></html>\n");
-        for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let (path, integrity) = hermet_syntax::folder_script_asset(
+            "customElements.define(\"x-menu\", class extends HTMLElement {});",
+        );
+        let menu = ElementScript {
+            elements: &["x-menu"],
+            src: &path,
+            integrity: &integrity,
+        };
+        let (site, folder) = (
+            module_script(chart.src, chart.integrity),
+            module_script(menu.src, menu.integrity),
+        );
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{site}{folder}</head><body>{body}</body></html>\n")
+        };
+        for (file, body) in [
+            ("index.html", "<x-chart></x-chart>"),
+            ("blog/index.html", "<p>blog</p>"),
+            ("blog/with/index.html", "<x-menu></x-menu>"),
+            ("docs/index.html", "<p>docs</p>"),
+        ] {
             write(&out.join(file), &page(body));
         }
         // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
         // the pages were written: the site's first, or a folder's
-        let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
-        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
-            for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+        let own = format!(
+            "{}{}",
+            page_scripts_lines("blog/index.html", &[menu]),
+            page_scripts_lines("blog/with/index.html", &[menu])
+        );
+        for list in [
+            format!("{}{own}", page_scripts_list(&[chart])),
+            format!("{own}{}", page_scripts_list(&[chart])),
+        ] {
+            for (file, body) in [
+                ("index.html", "<x-chart></x-chart>"),
+                ("blog/index.html", "<p>blog</p>"),
+                ("blog/with/index.html", "<x-menu></x-menu>"),
+                ("docs/index.html", "<p>docs</p>"),
+            ] {
                 write(&out.join(file), &page(body));
             }
             drop_unused_scripts(&out, &list).unwrap();
             let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
             assert_eq!(read("index.html"), page("<x-chart></x-chart>"));
-            assert_eq!(read("blog/index.html"), page("<p>blog</p>").replace(&site, "").replace(&folder, ""));
-            assert_eq!(read("blog/with/index.html"), page("<x-menu></x-menu>").replace(&site, ""));
-            assert_eq!(read("docs/index.html"), page("<p>docs</p>").replace(&site, ""));
+            assert_eq!(
+                read("blog/index.html"),
+                page("<p>blog</p>").replace(&site, "").replace(&folder, "")
+            );
+            assert_eq!(
+                read("blog/with/index.html"),
+                page("<x-menu></x-menu>").replace(&site, "")
+            );
+            assert_eq!(
+                read("docs/index.html"),
+                page("<p>docs</p>").replace(&site, "")
+            );
         }
     }
 
     #[test]
     fn single_pass_prunes_lazy_head_with_scripts_and_styles() {
         use hermet_syntax::{
-            module_script, page_scripts_list_with_lazy, page_styles_list, stylesheet_link, ElementScript, LazyHead, PageStyle,
+            module_script, page_scripts_list_with_lazy, page_styles_list, stylesheet_link,
+            ElementScript, LazyHead, PageStyle,
         };
         let out = tmp("lazy-scripts-and-styles-one-pass");
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
         let chart_tag = module_script(chart.src, chart.integrity);
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
         let card_tag = stylesheet_link("/assets/card.1111111111111111.css", "CARD=");
@@ -2450,7 +3913,10 @@ mod tests {
         };
 
         let scripts_list = page_scripts_list_with_lazy(&[chart], Some(lazy));
-        let styles_list = page_styles_list(&[PageStyle { classes: &["card_123456"], tag: &card_tag }]);
+        let styles_list = page_styles_list(&[PageStyle {
+            classes: &["card_123456"],
+            tag: &card_tag,
+        }]);
         let page = |body: &str| {
             format!("<!doctype html><html><head>{base}{import_map}{loader}{chart_tag}{card_tag}</head><body>{body}</body></html>\n")
         };
@@ -2460,16 +3926,27 @@ mod tests {
         // Page that still needs the loader (via lazy element) and drops unused chart script + card style
         write(&out.join("lazy-only.html"), &page("<x-stage></x-stage>"));
         // Page that needs everything (must not be rewritten)
-        write(&out.join("all-kept.html"), &page("<x-stage></x-stage><x-chart class=\"card_123456\"></x-chart>"));
+        write(
+            &out.join("all-kept.html"),
+            &page("<x-stage></x-stage><x-chart class=\"card_123456\"></x-chart>"),
+        );
 
         let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let unchanged_path = out.join("all-kept.html");
-        fs::OpenOptions::new().write(true).open(&unchanged_path).unwrap().set_modified(past).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&unchanged_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         let mtime_before = fs::metadata(&unchanged_path).unwrap().modified().unwrap();
 
         drop_unused_scripts_and_styles(&out, Some(&scripts_list), Some(&styles_list)).unwrap();
 
-        assert_eq!(fs::metadata(&unchanged_path).unwrap().modified().unwrap(), mtime_before);
+        assert_eq!(
+            fs::metadata(&unchanged_path).unwrap().modified().unwrap(),
+            mtime_before
+        );
         let plain = fs::read_to_string(out.join("plain.html")).unwrap();
         assert!(
             plain.contains(&base)
@@ -2503,7 +3980,11 @@ mod tests {
         let out = tmp("lazy-head-post-assemble");
         let style = "<style>body{}</style>";
         let eager = module_script("/assets/theme.0.js", "THEME=");
-        let for_chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.3.js", integrity: "CHART=" };
+        let for_chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.3.js",
+            integrity: "CHART=",
+        };
         let import_map = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
         let import_map_mod = "<script type=\"importmap\">{\"imports\":{\"util\":\"/assets/util.2.js\"},\"integrity\":{\"/assets/util.2.js\":\"sha256-UTIL=\",\"/assets/stage.1.js\":\"sha256-STAGE=\"}}</script>";
         let loader = "<script>(()=>{/*lazy-loader*/})()</script>";
@@ -2524,7 +4005,11 @@ mod tests {
             ("chart.html", chart_head.as_str(), "<x-chart></x-chart>"),
             ("eager.html", eager.as_str(), "<p>has eager script</p>"),
             ("index.html", chart_head.as_str(), "<x-stage></x-stage>"),
-            ("island.html", chart_head.as_str(), "<div data-island=\"cart\">loading</div>"),
+            (
+                "island.html",
+                chart_head.as_str(),
+                "<div data-island=\"cart\">loading</div>",
+            ),
         ] {
             write(&out.join(file), &page(import_map, extra_head, body));
         }
@@ -2532,13 +4017,31 @@ mod tests {
         drop_unused_scripts(&out, &list).unwrap();
         let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
         let guide = read("guide.html");
-        assert!(!guide.contains(loader) && !guide.contains(import_map) && !guide.contains(&chart_head) && guide.contains(style), "{guide}");
-        assert_eq!(read("chart.html"), page(import_map, &chart_head, "<x-chart></x-chart>"));
-        assert_eq!(read("eager.html"), page(import_map, &eager, "<p>has eager script</p>"));
+        assert!(
+            !guide.contains(loader)
+                && !guide.contains(import_map)
+                && !guide.contains(&chart_head)
+                && guide.contains(style),
+            "{guide}"
+        );
+        assert_eq!(
+            read("chart.html"),
+            page(import_map, &chart_head, "<x-chart></x-chart>")
+        );
+        assert_eq!(
+            read("eager.html"),
+            page(import_map, &eager, "<p>has eager script</p>")
+        );
         let index = read("index.html");
-        assert!(index.contains(loader) && index.contains(import_map) && !index.contains(&chart_head), "{index}");
+        assert!(
+            index.contains(loader) && index.contains(import_map) && !index.contains(&chart_head),
+            "{index}"
+        );
         let island = read("island.html");
-        assert!(island.contains(loader) && island.contains(import_map) && !island.contains(&chart_head), "{island}");
+        assert!(
+            island.contains(loader) && island.contains(import_map) && !island.contains(&chart_head),
+            "{island}"
+        );
 
         // 2. Non-empty modules: static page drops only loader and retains import map
         let lazy_keep_map = LazyHead {
@@ -2546,10 +4049,23 @@ mod tests {
             loader_tag: loader,
             prunable_import_map_tag: None,
         };
-        write(&out.join("faq.html"), &page(import_map_mod, &chart_head, "<p>faq</p>"));
-        drop_unused_scripts(&out, &page_scripts_list_with_lazy(&[for_chart], Some(lazy_keep_map))).unwrap();
+        write(
+            &out.join("faq.html"),
+            &page(import_map_mod, &chart_head, "<p>faq</p>"),
+        );
+        drop_unused_scripts(
+            &out,
+            &page_scripts_list_with_lazy(&[for_chart], Some(lazy_keep_map)),
+        )
+        .unwrap();
         let faq = read("faq.html");
-        assert!(!faq.contains(loader) && faq.contains(import_map_mod) && !faq.contains(&chart_head) && faq.contains(style), "{faq}");
+        assert!(
+            !faq.contains(loader)
+                && faq.contains(import_map_mod)
+                && !faq.contains(&chart_head)
+                && faq.contains(style),
+            "{faq}"
+        );
     }
 
     /// The JS a render package writes with its pages gets the rule the site's build writes for its own, once (Issue #125)
@@ -2558,24 +4074,36 @@ mod tests {
         let d = tmp("assets-rule");
         let (out, public) = (d.join("out"), d.join("public"));
         let body = "export const pages = [];";
-        let named = format!("assets/index.{}.js", &hermet_syntax::hex(&hermet_syntax::sha256(body.as_bytes()))[..16]);
+        let named = format!(
+            "assets/index.{}.js",
+            &hermet_syntax::hex(&hermet_syntax::sha256(body.as_bytes()))[..16]
+        );
         write(&out.join("_headers"), "/a/\n  Cache-Control: no-cache");
         fs::create_dir_all(&public).unwrap();
         // No file under assets/, or only one whose name is not the hash of its contents: nothing is added
         assets_rule(&out, &public).unwrap();
         write(&out.join("assets/other.0123456789abcdef.js"), "x");
         assets_rule(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache");
+        assert_eq!(
+            fs::read_to_string(out.join("_headers")).unwrap(),
+            "/a/\n  Cache-Control: no-cache"
+        );
         // With one: the rule, once
         write(&out.join(&named), body);
         assets_rule(&out, &public).unwrap();
         assets_rule(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), format!("/a/\n  Cache-Control: no-cache\n{ASSETS_RULE}"));
+        assert_eq!(
+            fs::read_to_string(out.join("_headers")).unwrap(),
+            format!("/a/\n  Cache-Control: no-cache\n{ASSETS_RULE}")
+        );
         // The site's build wrote the rule already (the site's package has JS of its own): not written twice
         write(&out.join("_headers"), "/a/\n  Cache-Control: no-cache\n");
         write(&public.join("_headers"), ASSETS_RULE);
         assets_rule(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache\n");
+        assert_eq!(
+            fs::read_to_string(out.join("_headers")).unwrap(),
+            "/a/\n  Cache-Control: no-cache\n"
+        );
         // The JS of a folder of Markdown's layout.html is in a folder of its own under assets/ (Issue #350): it counts
         let d = tmp("assets-rule-folder");
         let (out, public) = (d.join("out"), d.join("public"));
@@ -2584,7 +4112,10 @@ mod tests {
         assert!(path.starts_with("/assets/hermet/markdown."), "{path}");
         write(&out.join(path.trim_start_matches('/')), body);
         assets_rule(&out, &public).unwrap();
-        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), ASSETS_RULE);
+        assert_eq!(
+            fs::read_to_string(out.join("_headers")).unwrap(),
+            ASSETS_RULE
+        );
     }
 
     /// Do not merge when Static Assets also answers URLs with no static file (not_found_handling)
@@ -2592,18 +4123,42 @@ mod tests {
     fn folding_is_off_when_assets_answer_unknown_paths() {
         let base = "name = \"x\"\n[assets]\ndirectory = \".hermet/public\"\n";
         assert!(!crate::assets_answer_unknown_paths(base));
-        assert!(!crate::assets_answer_unknown_paths(&format!("{base}not_found_handling = \"none\"\n")));
-        assert!(crate::assets_answer_unknown_paths(&format!("{base}not_found_handling = \"404-page\"\n")));
+        assert!(!crate::assets_answer_unknown_paths(&format!(
+            "{base}not_found_handling = \"none\"\n"
+        )));
+        assert!(crate::assets_answer_unknown_paths(&format!(
+            "{base}not_found_handling = \"404-page\"\n"
+        )));
     }
 
     #[test]
     fn public_types_are_checked_even_without_html_pages() {
         let dir = tmp("public-types");
-        for name in ["_headers", "_redirects", "assets/app.js", "app.css", "logo.PNG", "font.woff2", ".well-known/security.txt", "data.json", "app.webmanifest"] {
+        for name in [
+            "_headers",
+            "_redirects",
+            "assets/app.js",
+            "app.css",
+            "logo.PNG",
+            "font.woff2",
+            ".well-known/security.txt",
+            "data.json",
+            "app.webmanifest",
+        ] {
             write(&dir.join(name), "");
         }
         assert_eq!(diagnose_public(&dir).len(), 0);
-        for name in ["a.htm", "a.HTML", "a.xhtml", "a.xht", "a.shtml", "a", "a.unknown", "dir/.png", "dir/_headers"] {
+        for name in [
+            "a.htm",
+            "a.HTML",
+            "a.xhtml",
+            "a.xht",
+            "a.shtml",
+            "a",
+            "a.unknown",
+            "dir/.png",
+            "dir/_headers",
+        ] {
             write(&dir.join(name), "");
             let errors = diagnose_public(&dir);
             assert_eq!(errors.len(), 1, "{name}");
@@ -2618,7 +4173,9 @@ mod tests {
         let (out, public, _) = setup("public-types-reflect", "<p>b</p>");
         for dir in [&out, &public] {
             write(&dir.join("guide/extra.htm"), "");
-            let errors = reflect(&out, &public).err().expect("unsupported output type");
+            let errors = reflect(&out, &public)
+                .err()
+                .expect("unsupported output type");
             assert!(errors.iter().any(|e| e.message.contains("guide/extra.htm")));
             assert!(!public.join("guide/a/index.html").exists());
             fs::remove_file(dir.join("guide/extra.htm")).unwrap();
@@ -2628,16 +4185,33 @@ mod tests {
     /// The public directory check also uses the headers actually attached: another rule removing the page's CSP, an SVG name containing `#` (2026-11-23. Review of 91a7690)
     #[test]
     fn diagnose_public_uses_what_is_served() {
-        let codes = |dir: &Path| diagnose_public(dir).into_iter().map(|d| (d.code, d.file)).collect::<Vec<_>>();
+        let codes = |dir: &Path| {
+            diagnose_public(dir)
+                .into_iter()
+                .map(|d| (d.code, d.file))
+                .collect::<Vec<_>>()
+        };
         let d = tmp("public-served");
-        write(&d.join("docs/index.html"), "<!doctype html><title>d</title><p>d</p>");
-        write(&d.join("_headers"), "/docs/\n  Content-Security-Policy: default-src 'none'\n");
+        write(
+            &d.join("docs/index.html"),
+            "<!doctype html><title>d</title><p>d</p>",
+        );
+        write(
+            &d.join("_headers"),
+            "/docs/\n  Content-Security-Policy: default-src 'none'\n",
+        );
         assert_eq!(codes(&d), []);
         write(&d.join("_headers"), "/docs/\n  Content-Security-Policy: default-src 'none'\n/docs/*\n  ! Content-Security-Policy\n");
         assert_eq!(codes(&d), [("public.page", "docs/index.html".to_string())]);
         let v = tmp("public-served-svg");
-        write(&v.join("hash.svg#mark.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-        let own = format!("/hash.svg\n  Content-Security-Policy: {}\n  X-Content-Type-Options: nosniff\n", hermet_syntax::prerender::SVG_CSP);
+        write(
+            &v.join("hash.svg#mark.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        );
+        let own = format!(
+            "/hash.svg\n  Content-Security-Policy: {}\n  X-Content-Type-Options: nosniff\n",
+            hermet_syntax::prerender::SVG_CSP
+        );
         write(&v.join("_headers"), &own);
         assert_eq!(codes(&v), [("public.svg", "hash.svg#mark.svg".to_string())]);
         write(&v.join("_headers"), &hermet_syntax::prerender::svg_rule());
@@ -2649,9 +4223,21 @@ mod tests {
     fn remove_rules_ignores_indentation() {
         let text = "/static/*\n  Cache-Control: x\n/page/\nCache-Control: no-store\n! X-Robots-Tag\n# comment\n  /other/\n  X-A: 1\n";
         let (kept, n) = remove_rules(text, &["/page/".to_string()]);
-        assert_eq!((kept.as_str(), n), ("/static/*\n  Cache-Control: x\n# comment\n  /other/\n  X-A: 1\n", 1));
+        assert_eq!(
+            (kept.as_str(), n),
+            (
+                "/static/*\n  Cache-Control: x\n# comment\n  /other/\n  X-A: 1\n",
+                1
+            )
+        );
         // The remaining lines do not attach to the previous rule
-        assert_eq!(parse_headers(&kept)[0], ("/static/*".to_string(), vec![("cache-control".to_string(), "x".to_string())]));
+        assert_eq!(
+            parse_headers(&kept)[0],
+            (
+                "/static/*".to_string(),
+                vec![("cache-control".to_string(), "x".to_string())]
+            )
+        );
         let (kept, n) = remove_rules(text, &["/other/".to_string()]);
         assert_eq!((kept.as_str(), n), ("/static/*\n  Cache-Control: x\n/page/\nCache-Control: no-store\n! X-Robots-Tag\n# comment\n", 1));
     }
@@ -2660,10 +4246,17 @@ mod tests {
     #[test]
     fn reflect_refuses_a_page_rule_replaced_by_a_later_rule() {
         let (out, public, _) = setup("replaced", "<p>b</p>");
-        let h = fs::read_to_string(out.join("_headers")).unwrap() + "/guide/a/?v=1\n  Cache-Control: no-store\n";
+        let h = fs::read_to_string(out.join("_headers")).unwrap()
+            + "/guide/a/?v=1\n  Cache-Control: no-store\n";
         write(&out.join("_headers"), &h);
         let problems = reflect(&out, &public).unwrap_err();
-        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/guide/a/") && f.message.contains("content-security-policy")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|f| f.url.as_deref() == Some("/guide/a/")
+                    && f.message.contains("content-security-policy")),
+            "{problems:?}"
+        );
     }
 
     /// Review item 4b: a static generation site stops if its settings do not serve the public directory
@@ -2672,8 +4265,14 @@ mod tests {
         let ok = "name = \"x\"\n[assets]\ndirectory = \".hermet/public\"\n";
         assert!(assets_problems(ok).is_empty());
         let missing = assets_problems("name = \"x\"\n");
-        assert!(missing.len() == 1 && missing[0].contains("does not serve .hermet/public"), "{missing:?}");
-        assert_eq!(assets_problems("name = \"x\"\n[assets]\ndirectory = \"dist\"\n").len(), 1);
+        assert!(
+            missing.len() == 1 && missing[0].contains("does not serve .hermet/public"),
+            "{missing:?}"
+        );
+        assert_eq!(
+            assets_problems("name = \"x\"\n[assets]\ndirectory = \"dist\"\n").len(),
+            1
+        );
     }
 
     /// Backing up `.hermet/public` refuses a symbolic link in it rather than following it with `fs::copy`, and leaves
@@ -2686,23 +4285,48 @@ mod tests {
         let public = hermet.join("public");
         let outside = root.join("outside.txt");
         write(&outside, "secret-outside-public");
-        write(&public.join("index.html"), "<!doctype html><title>a</title>");
+        write(
+            &public.join("index.html"),
+            "<!doctype html><title>a</title>",
+        );
         write(&public.join("assets/app.js"), "1");
         // In a folder below, so that the files beside it are copied first whatever the order of the listing
         let link = public.join("assets/deep/linked.txt");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         let untouched = || {
-            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link is still a link");
-            assert_eq!(fs::read_link(&link).unwrap(), outside, "and points where it did");
-            assert_eq!(fs::read_to_string(&outside).unwrap(), "secret-outside-public");
-            assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the link is still a link"
+            );
+            assert_eq!(
+                fs::read_link(&link).unwrap(),
+                outside,
+                "and points where it did"
+            );
+            assert_eq!(
+                fs::read_to_string(&outside).unwrap(),
+                "secret-outside-public"
+            );
+            assert_eq!(
+                fs::read_to_string(public.join("index.html")).unwrap(),
+                "<!doctype html><title>a</title>"
+            );
         };
 
         let err = keep_previous(&hermet, &public).unwrap_err();
         assert!(err.contains("linked.txt is a symbolic link, and links are not followed. Remove it and run again"), "{err}");
-        assert!(!hermet.join(PREVIOUS).exists(), "a refused copy is not .hermet/previous");
-        assert!(!hermet.join("previous.tmp").exists(), "and its part is not left in .hermet/previous.tmp");
+        assert!(
+            !hermet.join(PREVIOUS).exists(),
+            "a refused copy is not .hermet/previous"
+        );
+        assert!(
+            !hermet.join("previous.tmp").exists(),
+            "and its part is not left in .hermet/previous.tmp"
+        );
         untouched();
 
         // With no copy, restoring refuses too and touches nothing
@@ -2712,7 +4336,10 @@ mod tests {
         // Once the link is removed, the same folder is copied
         fs::remove_file(&link).unwrap();
         keep_previous(&hermet, &public).unwrap();
-        assert_eq!(fs::read_to_string(hermet.join(PREVIOUS).join("public/assets/app.js")).unwrap(), "1");
+        assert_eq!(
+            fs::read_to_string(hermet.join(PREVIOUS).join("public/assets/app.js")).unwrap(),
+            "1"
+        );
     }
 
     /// `.hermet/public` itself as a symbolic link (to a folder, to a file, to nothing) or as a file: refused in the
@@ -2722,7 +4349,12 @@ mod tests {
     #[test]
     fn keep_previous_refuses_a_public_folder_that_is_a_link_or_a_file() {
         use std::os::unix::fs::symlink;
-        let cases: [(&str, &str); 4] = [("to-folder", "a symbolic link"), ("to-file", "a symbolic link"), ("to-nothing", "a symbolic link"), ("a-file", "is a file where a folder is expected")];
+        let cases: [(&str, &str); 4] = [
+            ("to-folder", "a symbolic link"),
+            ("to-file", "a symbolic link"),
+            ("to-nothing", "a symbolic link"),
+            ("a-file", "is a file where a folder is expected"),
+        ];
         for (case, said) in cases {
             let root = tmp(&format!("public-is-{case}"));
             let hermet = root.join(".hermet");
@@ -2739,19 +4371,43 @@ mod tests {
             let before = fs::symlink_metadata(&public).unwrap().file_type();
 
             let err = keep_previous(&hermet, &public).unwrap_err();
-            assert!(err.contains(said) && err.contains("Remove it and run again"), "{case}: {err}");
-            assert!(!hermet.join(PREVIOUS).exists() && !hermet.join("previous.tmp").exists(), "{case}: nothing of the copy is left");
+            assert!(
+                err.contains(said) && err.contains("Remove it and run again"),
+                "{case}: {err}"
+            );
+            assert!(
+                !hermet.join(PREVIOUS).exists() && !hermet.join("previous.tmp").exists(),
+                "{case}: nothing of the copy is left"
+            );
             // A failed run restores from the copy: there is none, so `.hermet/public` is what it was
             assert!(restore_previous(&hermet, &public).is_err(), "{case}");
-            assert_eq!(fs::symlink_metadata(&public).unwrap().file_type(), before, "{case}: .hermet/public is the same kind of thing");
+            assert_eq!(
+                fs::symlink_metadata(&public).unwrap().file_type(),
+                before,
+                "{case}: .hermet/public is the same kind of thing"
+            );
             if case != "a-file" {
                 assert!(fs::read_link(&public).is_ok(), "{case}: still the link");
             }
-            assert_eq!(fs::read_to_string(root.join("real-public/index.html")).unwrap(), "kept", "{case}");
-            assert_eq!(fs::read_to_string(root.join("a-file.txt")).unwrap(), "kept", "{case}");
+            assert_eq!(
+                fs::read_to_string(root.join("real-public/index.html")).unwrap(),
+                "kept",
+                "{case}"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("a-file.txt")).unwrap(),
+                "kept",
+                "{case}"
+            );
             // The copy made when generation succeeds refuses it as well
-            assert!(copy_dir(&public, &hermet.join("public.next")).is_err(), "{case}");
-            assert!(!hermet.join("public.next").exists(), "{case}: nothing is written for a source that is refused");
+            assert!(
+                copy_dir(&public, &hermet.join("public.next")).is_err(),
+                "{case}"
+            );
+            assert!(
+                !hermet.join("public.next").exists(),
+                "{case}: nothing is written for a source that is refused"
+            );
         }
     }
 
@@ -2765,8 +4421,17 @@ mod tests {
         assert!(hermet.join(PREVIOUS).is_dir() && !hermet.join(PREVIOUS).join("public").exists());
     }
 
-    fn ref_check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&str) -> bool) -> Pages {
-        let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
+    fn ref_check_pages(
+        base: &Path,
+        files: &[String],
+        headers: &str,
+        exists: &dyn Fn(&str) -> bool,
+    ) -> Pages {
+        let mut pages = Pages {
+            problems: Vec::new(),
+            html: 0,
+            bytes: 0,
+        };
         let urls: Vec<String> = files.iter().filter_map(|r| served_url(r)).collect();
         let rules = hermet_syntax::prerender::served_rules(headers, &urls);
         let rules = rules.as_slice();
@@ -2775,24 +4440,42 @@ mod tests {
             let text = match fs::read_to_string(base.join(rel)) {
                 Ok(t) => t,
                 Err(e) => {
-                    pages.problems.push(Diagnostic::new("public.unreadable", rel.as_str(), format!("cannot read {rel}: {e}")));
+                    pages.problems.push(Diagnostic::new(
+                        "public.unreadable",
+                        rel.as_str(),
+                        format!("cannot read {rel}: {e}"),
+                    ));
                     continue;
                 }
             };
             let detached = hermet_syntax::prerender::csp_detach_problem(&url, headers);
-            let found: Vec<String> = check_page(&url, &text, rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
-            pages.problems.extend(detached.into_iter().chain(found).map(|m| Diagnostic::new("public.page", rel.as_str(), m)));
+            let found: Vec<String> = check_page(&url, &text, rules, exists)
+                .into_iter()
+                .filter(|m| detached.is_none() || !m.contains("no content-security-policy"))
+                .collect();
+            pages.problems.extend(
+                detached
+                    .into_iter()
+                    .chain(found)
+                    .map(|m| Diagnostic::new("public.page", rel.as_str(), m)),
+            );
             pages.html += 1;
             pages.bytes += text.len();
         }
         pages
     }
 
-    fn build_public_fixture(name: &str, pages: usize, folders: usize, with_hosts: bool) -> (PathBuf, Vec<String>, String) {
+    fn build_public_fixture(
+        name: &str,
+        pages: usize,
+        folders: usize,
+        with_hosts: bool,
+    ) -> (PathBuf, Vec<String>, String) {
         let dir = tmp(name);
         let mut files = vec!["assets/app.js".to_string()];
         write(&dir.join("assets/app.js"), "console.log(1);");
-        let mut headers = String::from("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        let mut headers =
+            String::from("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
         if with_hosts {
             headers.push_str("https://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/*\n  Cache-Control: public\n");
         }
@@ -2815,10 +4498,28 @@ mod tests {
         let dir = tmp("check-pages-equiv");
         write(&dir.join("assets/app.js"), "1");
         write(&dir.join("ok/index.html"), "<!doctype html><title>ok</title><script type=\"module\" src=\"/assets/app.js\"></script>");
-        write(&dir.join("missing-csp/index.html"), "<!doctype html><title>m</title><p>hi</p>");
-        write(&dir.join("detached/index.html"), "<!doctype html><title>d</title><p>hi</p>");
-        write(&dir.join("bad-hash/index.html"), "<!doctype html><title>b</title><script>alert(1)</script><img src=\"/missing.png\">");
-        let files: Vec<String> = ["assets/app.js", "ok/index.html", "missing-csp/index.html", "detached/index.html", "bad-hash/index.html", "does-not-exist/index.html"].map(String::from).to_vec();
+        write(
+            &dir.join("missing-csp/index.html"),
+            "<!doctype html><title>m</title><p>hi</p>",
+        );
+        write(
+            &dir.join("detached/index.html"),
+            "<!doctype html><title>d</title><p>hi</p>",
+        );
+        write(
+            &dir.join("bad-hash/index.html"),
+            "<!doctype html><title>b</title><script>alert(1)</script><img src=\"/missing.png\">",
+        );
+        let files: Vec<String> = [
+            "assets/app.js",
+            "ok/index.html",
+            "missing-csp/index.html",
+            "detached/index.html",
+            "bad-hash/index.html",
+            "does-not-exist/index.html",
+        ]
+        .map(String::from)
+        .to_vec();
         let headers = "\
 /ok/
   Content-Security-Policy: default-src 'none'
@@ -2836,10 +4537,23 @@ https://one.example/detached/*
         assert_eq!(actual.html, expected.html);
         assert_eq!(actual.bytes, expected.bytes);
         assert_eq!(actual.problems, expected.problems);
-        assert!(actual.problems.iter().any(|d| d.file == "missing-csp/index.html" && d.message.contains("no content-security-policy")));
-        assert!(actual.problems.iter().any(|d| d.file == "detached/index.html" && d.message.contains("removes content-security-policy")));
-        assert!(actual.problems.iter().any(|d| d.file == "bad-hash/index.html" && d.message.contains("not covered by a hash")));
-        assert!(actual.problems.iter().any(|d| d.file == "does-not-exist/index.html" && d.code == "public.unreadable"));
+        assert!(actual
+            .problems
+            .iter()
+            .any(|d| d.file == "missing-csp/index.html"
+                && d.message.contains("no content-security-policy")));
+        assert!(actual
+            .problems
+            .iter()
+            .any(|d| d.file == "detached/index.html"
+                && d.message.contains("removes content-security-policy")));
+        assert!(actual.problems.iter().any(
+            |d| d.file == "bad-hash/index.html" && d.message.contains("not covered by a hash")
+        ));
+        assert!(actual
+            .problems
+            .iter()
+            .any(|d| d.file == "does-not-exist/index.html" && d.code == "public.unreadable"));
     }
 
     #[test]
@@ -2850,9 +4564,16 @@ https://one.example/detached/*
         let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
         let result = check_pages(&dir, &files, &validator, &exists);
         let elapsed = start.elapsed();
-        assert!(result.problems.is_empty(), "unexpected problems: {:?}", result.problems);
+        assert!(
+            result.problems.is_empty(),
+            "unexpected problems: {:?}",
+            result.problems
+        );
         assert_eq!(result.html, 350);
-        assert!(elapsed < std::time::Duration::from_secs(5), "check_pages on 350 pages took {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "check_pages on 350 pages took {elapsed:?}"
+        );
     }
 
     /// Reproducible release benchmark comparing reference vs single-pass `check_pages` at 200, 350, and 500 pages.
@@ -2861,7 +4582,8 @@ https://one.example/detached/*
     #[ignore]
     fn check_pages_bench() {
         for (pages, folders) in [(200, 10), (350, 18), (500, 25)] {
-            let (dir, files, headers) = build_public_fixture(&format!("check-pages-bench-{pages}"), pages, folders, true);
+            let (dir, files, headers) =
+                build_public_fixture(&format!("check-pages-bench-{pages}"), pages, folders, true);
             let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
 
             let t_ref = std::time::Instant::now();
@@ -2893,20 +4615,40 @@ https://one.example/detached/*
         write(&public.join("static-page/index.html"), static_html);
         write(&public.join("_headers"), "");
         write(&out.join("new/index.html"), new_html);
-        write(&out.join("_headers"), "/new/\n  Content-Security-Policy: default-src 'none'\n");
+        write(
+            &out.join("_headers"),
+            "/new/\n  Content-Security-Policy: default-src 'none'\n",
+        );
 
-        let errs = reflect(&out, &public).expect_err("invalid pre-existing HTML in public must fail reflect");
+        let errs = reflect(&out, &public)
+            .expect_err("invalid pre-existing HTML in public must fail reflect");
         assert!(
-            errs.iter().any(|f| f.url.as_deref() == Some("/static-page/") && f.message.contains("no content-security-policy")),
+            errs.iter()
+                .any(|f| f.url.as_deref() == Some("/static-page/")
+                    && f.message.contains("no content-security-policy")),
             "expected CSP error for /static-page/, got: {errs:?}"
         );
-        assert!(!public.join("new/index.html").exists(), "public must remain untouched on validation failure");
+        assert!(
+            !public.join("new/index.html").exists(),
+            "public must remain untouched on validation failure"
+        );
 
         // 2. When pre-existing static HTML has a valid CSP rule, `reflect` succeeds and `Report.html`/`Report.bytes` count only `out`
-        write(&public.join("_headers"), "/static-page/\n  Content-Security-Policy: default-src 'none'\n");
-        let report = reflect(&out, &public).expect("valid pre-existing HTML and new HTML must publish");
-        assert_eq!(report.html, 1, "Report.html must count only newly generated pages");
-        assert_eq!(report.bytes, new_html.len(), "Report.bytes must count only newly generated pages");
+        write(
+            &public.join("_headers"),
+            "/static-page/\n  Content-Security-Policy: default-src 'none'\n",
+        );
+        let report =
+            reflect(&out, &public).expect("valid pre-existing HTML and new HTML must publish");
+        assert_eq!(
+            report.html, 1,
+            "Report.html must count only newly generated pages"
+        );
+        assert_eq!(
+            report.bytes,
+            new_html.len(),
+            "Report.bytes must count only newly generated pages"
+        );
         assert!(public.join("new/index.html").is_file());
         assert!(public.join("static-page/index.html").is_file());
         assert_eq!(diagnose_public(&public), Vec::new());
@@ -2934,7 +4676,10 @@ https://one.example/detached/*
             cur_headers.push_str(&hermet_syntax::prerender::svg_rule());
             cur_headers.push_str(&hermet_syntax::prerender::xml_rule());
             for i in 0..svgs {
-                write(&public.join(format!("icons/icon-{i:03}.svg")), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+                write(
+                    &public.join(format!("icons/icon-{i:03}.svg")),
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                );
             }
             for i in 0..xmls {
                 write(&public.join(format!("feeds/feed-{i:03}.xml")), "<rss/>");
@@ -2948,7 +4693,10 @@ https://one.example/detached/*
             let html = "<!doctype html><title>p</title><script type=\"module\" src=\"/assets/app.js\"></script><p>hello</p>";
             for i in 0..pages {
                 let folder = i % folders;
-                write(&out.join(format!("sec-{folder:02}/page-{i:04}/index.html")), html);
+                write(
+                    &out.join(format!("sec-{folder:02}/page-{i:04}/index.html")),
+                    html,
+                );
             }
             write(&out.join("_headers"), &staged_headers);
             let combined = format!("{cur_headers}{staged_headers}");
@@ -2963,16 +4711,36 @@ https://one.example/detached/*
             walk(&out_base, &out_base, &mut files).unwrap();
             let mut pub_files = Vec::new();
             walk(&pub_base, &pub_base, &mut pub_files).unwrap();
-            let exists = |rel: &str| !rel.is_empty() && (out_base.join(rel).is_file() || pub_base.join(rel).is_file());
-            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
-                assert_eq!(hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined), None);
+            let exists = |rel: &str| {
+                !rel.is_empty() && (out_base.join(rel).is_file() || pub_base.join(rel).is_file())
+            };
+            for rel in files
+                .iter()
+                .chain(pub_files.iter())
+                .filter(|r| r.to_ascii_lowercase().ends_with(".xml"))
+            {
+                assert_eq!(
+                    hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined),
+                    None
+                );
             }
-            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
-                assert_eq!(hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &combined), None);
+            for rel in files
+                .iter()
+                .chain(pub_files.iter())
+                .filter(|r| r.to_ascii_lowercase().ends_with(".svg"))
+            {
+                assert_eq!(
+                    hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &combined),
+                    None
+                );
             }
             let v1 = hermet_syntax::prerender::HeaderValidator::new(&combined);
-            assert!(check_pages(&out_base, &files, &v1, &exists).problems.is_empty());
-            assert!(check_pages(&pub_base, &pub_files, &v1, &exists).problems.is_empty());
+            assert!(check_pages(&out_base, &files, &v1, &exists)
+                .problems
+                .is_empty());
+            assert!(check_pages(&pub_base, &pub_files, &v1, &exists)
+                .problems
+                .is_empty());
         }
         let base_ms = t_base.elapsed().as_secs_f64() * 1000.0;
 
@@ -2984,16 +4752,30 @@ https://one.example/detached/*
             walk(&out_opt, &out_opt, &mut files).unwrap();
             let mut pub_files = Vec::new();
             walk(&pub_opt, &pub_opt, &mut pub_files).unwrap();
-            let exists = |rel: &str| !rel.is_empty() && (out_opt.join(rel).is_file() || pub_opt.join(rel).is_file());
+            let exists = |rel: &str| {
+                !rel.is_empty() && (out_opt.join(rel).is_file() || pub_opt.join(rel).is_file())
+            };
             let validator = hermet_syntax::prerender::HeaderValidator::new(&combined_opt);
-            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+            for rel in files
+                .iter()
+                .chain(pub_files.iter())
+                .filter(|r| r.to_ascii_lowercase().ends_with(".xml"))
+            {
                 assert_eq!(validator.xml_problem(&format!("/{rel}")), None);
             }
-            for rel in files.iter().chain(pub_files.iter()).filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
+            for rel in files
+                .iter()
+                .chain(pub_files.iter())
+                .filter(|r| r.to_ascii_lowercase().ends_with(".svg"))
+            {
                 assert_eq!(validator.svg_problem(&format!("/{rel}")), None);
             }
-            assert!(check_pages(&out_opt, &files, &validator, &exists).problems.is_empty());
-            assert!(check_pages(&pub_opt, &pub_files, &validator, &exists).problems.is_empty());
+            assert!(check_pages(&out_opt, &files, &validator, &exists)
+                .problems
+                .is_empty());
+            assert!(check_pages(&pub_opt, &pub_files, &validator, &exists)
+                .problems
+                .is_empty());
         }
         let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
 
@@ -3007,10 +4789,19 @@ https://one.example/detached/*
     #[test]
     fn indexed_exists_covers_servable_forms_and_consecutive_slashes() {
         let dir = tmp("indexed-servable-and-slashes");
-        write(&dir.join("index.html"), "<!doctype html><title>home</title><p>home</p>");
+        write(
+            &dir.join("index.html"),
+            "<!doctype html><title>home</title><p>home</p>",
+        );
         write(&dir.join("assets/app.js"), "console.log(1);");
-        write(&dir.join("about.html"), "<!doctype html><title>about</title><p>about</p>");
-        write(&dir.join("docs/index.html"), "<!doctype html><title>docs</title><p>docs</p>");
+        write(
+            &dir.join("about.html"),
+            "<!doctype html><title>about</title><p>about</p>",
+        );
+        write(
+            &dir.join("docs/index.html"),
+            "<!doctype html><title>docs</title><p>docs</p>",
+        );
         write(
             &dir.join("page/index.html"),
             concat!(
@@ -3037,10 +4828,18 @@ https://one.example/detached/*
         );
 
         let problems = diagnose_public(&dir);
-        assert_eq!(problems.len(), 1, "expected only the missing asset diagnostic, got: {problems:?}");
+        assert_eq!(
+            problems.len(),
+            1,
+            "expected only the missing asset diagnostic, got: {problems:?}"
+        );
         assert_eq!(problems[0].code, "public.page");
         assert_eq!(problems[0].file, "page/index.html");
-        assert!(problems[0].message.contains("/missing//file.png"), "unexpected message: {}", problems[0].message);
+        assert!(
+            problems[0].message.contains("/missing//file.png"),
+            "unexpected message: {}",
+            problems[0].message
+        );
     }
 
     #[test]
@@ -3049,16 +4848,26 @@ https://one.example/detached/*
         let public = dir.join("public");
         let out = dir.join("out");
         write(&public.join("_redirects"), "/a /b 301\n");
-        write(&public.join("_headers"), "/\n  Content-Security-Policy: default-src 'none'\n");
+        write(
+            &public.join("_headers"),
+            "/\n  Content-Security-Policy: default-src 'none'\n",
+        );
         let html = r#"<img src="/_headers"><img srcset="/_redirects 2x">"#;
         write(&public.join("index.html"), html);
         let problems = diagnose_public(&public);
-        assert_eq!(problems.iter().filter(|p| p.code == "public.page").count(), 2, "{problems:?}");
+        assert_eq!(
+            problems.iter().filter(|p| p.code == "public.page").count(),
+            2,
+            "{problems:?}"
+        );
         fs::create_dir_all(&out).unwrap();
         fs::rename(public.join("index.html"), out.join("index.html")).unwrap();
         let failures = reflect(&out, &public).unwrap_err();
         for file in ["_headers", "_redirects"] {
-            assert!(failures.iter().any(|f| f.message.contains(file)), "{failures:?}");
+            assert!(
+                failures.iter().any(|f| f.message.contains(file)),
+                "{failures:?}"
+            );
         }
         assert!(!public.join("index.html").exists());
     }
@@ -3069,7 +4878,10 @@ https://one.example/detached/*
         let dir = tmp("regular-files");
         let _socket = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
         let error = walk(&dir, &dir, &mut Vec::new()).unwrap_err();
-        assert!(error.contains("socket") && error.contains("regular file"), "{error}");
+        assert!(
+            error.contains("socket") && error.contains("regular file"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3080,12 +4892,21 @@ https://one.example/detached/*
         fs::create_dir_all(public.join("empty-dir")).unwrap();
         write(&public.join("_headers"), "");
         write(&out.join("empty-dir"), "not a directory");
-        write(&out.join("index.html"), "<!doctype html><title>ok</title><p>hi</p>");
-        write(&out.join("_headers"), "/\n  Content-Security-Policy: default-src 'none'\n");
+        write(
+            &out.join("index.html"),
+            "<!doctype html><title>ok</title><p>hi</p>",
+        );
+        write(
+            &out.join("_headers"),
+            "/\n  Content-Security-Policy: default-src 'none'\n",
+        );
 
-        let errs = reflect(&out, &public).expect_err("staged file colliding with empty dir in public must fail");
+        let errs = reflect(&out, &public)
+            .expect_err("staged file colliding with empty dir in public must fail");
         assert!(
-            errs.iter().any(|f| f.message.contains("empty-dir already exists in .hermet/public")),
+            errs.iter().any(|f| f
+                .message
+                .contains("empty-dir already exists in .hermet/public")),
             "expected empty directory collision error, got: {errs:?}"
         );
     }
@@ -3097,10 +4918,17 @@ https://one.example/detached/*
         let out = dir.join("out");
         write(&public.join("nested/leaf"), "already a file");
         write(&public.join("_headers"), "");
-        write(&out.join("nested/leaf/deep/index.html"), "<!doctype html><title>deep</title><p>hi</p>");
-        write(&out.join("_headers"), "/nested/leaf/deep/\n  Content-Security-Policy: default-src 'none'\n");
+        write(
+            &out.join("nested/leaf/deep/index.html"),
+            "<!doctype html><title>deep</title><p>hi</p>",
+        );
+        write(
+            &out.join("_headers"),
+            "/nested/leaf/deep/\n  Content-Security-Policy: default-src 'none'\n",
+        );
 
-        let errs = reflect(&out, &public).expect_err("staged file under existing public file must fail");
+        let errs =
+            reflect(&out, &public).expect_err("staged file under existing public file must fail");
         assert!(
             errs.iter().any(|f| f.message == "nested/leaf/deep/index.html is under nested/leaf, which is a file already in .hermet/public. Remove one of them"),
             "expected innermost ancestor file collision error, got: {errs:?}"
@@ -3121,9 +4949,15 @@ https://one.example/detached/*
         let refs_per_page = 20usize;
 
         for r in 0..refs_per_page {
-            write(&public.join(format!("assets/r{r:02}.js")), &format!("console.log({r});"));
+            write(
+                &public.join(format!("assets/r{r:02}.js")),
+                &format!("console.log({r});"),
+            );
         }
-        write(&public.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        write(
+            &public.join("_headers"),
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+        );
 
         let mut staged_headers = String::new();
         for f in 0..folders {
@@ -3131,18 +4965,27 @@ https://one.example/detached/*
         }
         let mut refs = String::new();
         for r in 0..(refs_per_page - 2) {
-            refs.push_str(&format!("<script type=\"module\" src=\"/assets/r{r:02}.js\"></script>"));
+            refs.push_str(&format!(
+                "<script type=\"module\" src=\"/assets/r{r:02}.js\"></script>"
+            ));
         }
         // Include clean-URL references that probe `rel`, `{rel}.html`, and `{rel}/index.html`
-        refs.push_str("<link rel=\"stylesheet\" href=\"/sec-00/page-0000\"><img src=\"/sec-01/page-0001/\">");
+        refs.push_str(
+            "<link rel=\"stylesheet\" href=\"/sec-00/page-0000\"><img src=\"/sec-01/page-0001/\">",
+        );
         let html = format!("<!doctype html><title>p</title>{refs}<p>hello</p>");
         for i in 0..pages {
             let folder = i % folders;
-            write(&out.join(format!("sec-{folder:02}/page-{i:04}/index.html")), &html);
+            write(
+                &out.join(format!("sec-{folder:02}/page-{i:04}/index.html")),
+                &html,
+            );
         }
         write(&out.join("_headers"), &staged_headers);
 
-        let combined = format!("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{staged_headers}");
+        let combined = format!(
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{staged_headers}"
+        );
         let validator = hermet_syntax::prerender::HeaderValidator::new(&combined);
 
         let mut files = Vec::new();
@@ -3168,12 +5011,19 @@ https://one.example/detached/*
                 }
             }
             for rel in files.iter().filter(|r| *r != "_headers") {
-                if Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).any(|a| public.join(a).is_file()) {
+                if Path::new(rel)
+                    .ancestors()
+                    .skip(1)
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .any(|a| public.join(a).is_file())
+                {
                     conflicts += 1;
                 }
             }
             assert_eq!(conflicts, 0);
-            let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
+            let exists = |rel: &str| {
+                !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file())
+            };
             check_pages(&out, &files, &validator, &exists)
         };
         let disk_ms = t_disk.elapsed().as_secs_f64() * 1000.0;
@@ -3184,7 +5034,8 @@ https://one.example/detached/*
             let out_set: HashSet<&str> = files.iter().map(String::as_str).collect();
             let public_file_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
             let public_dir_set: HashSet<&str> = public_dirs.iter().map(String::as_str).collect();
-            let public_exists = |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
+            let public_exists =
+                |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
             let mut conflicts = 0usize;
             for rel in &files {
                 if rel != "_headers" && public_exists(rel) {
@@ -3199,7 +5050,11 @@ https://one.example/detached/*
                 }
             }
             for rel in files.iter().filter(|r| *r != "_headers") {
-                if rel.rmatch_indices('/').map(|(i, _)| &rel[..i]).any(|a| public_file_set.contains(a)) {
+                if rel
+                    .rmatch_indices('/')
+                    .map(|(i, _)| &rel[..i])
+                    .any(|a| public_file_set.contains(a))
+                {
                     conflicts += 1;
                 }
             }
@@ -3212,11 +5067,14 @@ https://one.example/detached/*
         assert_eq!(mem_pages.html, disk_pages.html);
         assert_eq!(mem_pages.bytes, disk_pages.bytes);
         assert_eq!(mem_pages.problems, disk_pages.problems);
-        assert!(mem_pages.problems.is_empty(), "unexpected problems: {:?}", mem_pages.problems);
+        assert!(
+            mem_pages.problems.is_empty(),
+            "unexpected problems: {:?}",
+            mem_pages.problems
+        );
         let speedup = disk_ms / mem_ms.max(0.001);
         eprintln!(
             "[indexed_lookup]      pages={pages} refs={refs_per_page} disk={disk_ms:7.2} ms  mem={mem_ms:7.2} ms  speedup={speedup:5.2}x"
         );
     }
 }
-

@@ -767,8 +767,19 @@ pub struct ServerIsland<L: SiteLocale = NoLocale> {
 }
 
 impl<L: SiteLocale> ServerIsland<L> {
-    pub(crate) fn new(deps: GetDeps, session: Option<Session>, params: RouteParams, lang: crate::locale::IslandLang) -> Self {
-        ServerIsland { deps, session, params, shared: std::cell::OnceCell::new(), locale: L::current(lang) }
+    pub(crate) fn new(
+        deps: GetDeps,
+        session: Option<Session>,
+        params: RouteParams,
+        lang: crate::locale::IslandLang,
+    ) -> Self {
+        ServerIsland {
+            deps,
+            session,
+            params,
+            shared: std::cell::OnceCell::new(),
+            locale: L::current(lang),
+        }
     }
 
     /// The visitor's session, or `None` for a guest: who they are (`session.user`) and their member type
@@ -870,7 +881,12 @@ pub struct Form<L: SiteLocale = NoLocale> {
 
 impl<L: SiteLocale> Form<L> {
     pub(crate) fn new(deps: crate::Deps, session: Option<Session>, locale: L::Current) -> Self {
-        Form { deps, session, locale, shared: std::cell::OnceCell::new() }
+        Form {
+            deps,
+            session,
+            locale,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session, or `None` for a guest, as it was when the form arrived.
@@ -907,7 +923,10 @@ impl<L: Locale> Form<L> {
     ///
     /// An Island of another language type than the site's makes the answer 500, before any Island runs, with the
     /// reason in the log: the compiler does not compare them (the template is written apart from the site's type).
-    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(
+        &self,
+        document: &U,
+    ) -> crate::InvalidPage {
         crate::InvalidPage::of_in(self.locale, document)
     }
 
@@ -937,8 +956,17 @@ pub struct AccessForm<L: SiteLocale = NoLocale> {
 }
 
 impl<L: SiteLocale> AccessForm<L> {
-    pub(crate) fn new(deps: crate::Deps, identity: std::rc::Rc<crate::AccessIdentity>, locale: L::Current) -> Self {
-        AccessForm { deps, identity, locale, shared: std::cell::OnceCell::new() }
+    pub(crate) fn new(
+        deps: crate::Deps,
+        identity: std::rc::Rc<crate::AccessIdentity>,
+        locale: L::Current,
+    ) -> Self {
+        AccessForm {
+            deps,
+            identity,
+            locale,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
@@ -971,7 +999,10 @@ impl<L: Locale> AccessForm<L> {
 
     /// The page to show for input that was not accepted, in the form's language, as [`Form::invalid_page`]. Its Server
     /// Islands have the person of this form (`ctx.identity()`).
-    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(
+        &self,
+        document: &U,
+    ) -> crate::InvalidPage {
         crate::InvalidPage::of_in(self.locale, document)
     }
 
@@ -1001,7 +1032,12 @@ pub struct ApiGet {
 
 impl ApiGet {
     pub(crate) fn new(deps: GetDeps, session: Option<Session>, query: Query) -> Self {
-        ApiGet { deps, session, query, shared: std::cell::OnceCell::new() }
+        ApiGet {
+            deps,
+            session,
+            query,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session, or `None` for a guest: who they are (`session.user`) and their member type
@@ -1073,7 +1109,11 @@ pub struct ApiPost {
 
 impl ApiPost {
     pub(crate) fn new(deps: crate::Deps, session: Option<Session>) -> Self {
-        ApiPost { deps, session, shared: std::cell::OnceCell::new() }
+        ApiPost {
+            deps,
+            session,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session, or `None` for a guest, as it was when the request arrived.
@@ -1106,7 +1146,11 @@ pub struct LoggedInApiPost {
 
 impl LoggedInApiPost {
     pub(crate) fn new(deps: crate::Deps, session: Session) -> Self {
-        LoggedInApiPost { deps, session, shared: std::cell::OnceCell::new() }
+        LoggedInApiPost {
+            deps,
+            session,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session, as it was when the request arrived. A `&Session`, and not an `Option`: the Gate answers a guest
@@ -1141,7 +1185,11 @@ pub struct AccessApiPost {
 
 impl AccessApiPost {
     pub(crate) fn new(deps: crate::Deps, identity: std::rc::Rc<crate::AccessIdentity>) -> Self {
-        AccessApiPost { deps, identity, shared: std::cell::OnceCell::new() }
+        AccessApiPost {
+            deps,
+            identity,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
@@ -1180,7 +1228,13 @@ pub struct LoggedInApiGet {
 
 impl LoggedInApiGet {
     pub(crate) fn new(deps: GetDeps, session: Session, params: RouteParams, query: Query) -> Self {
-        LoggedInApiGet { deps, session, params, query, shared: std::cell::OnceCell::new() }
+        LoggedInApiGet {
+            deps,
+            session,
+            params,
+            query,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session: who they are (`session.user`) and their member type (`session.member`). A `&Session`, and not
@@ -1229,8 +1283,19 @@ pub struct AccessApiGet {
 }
 
 impl AccessApiGet {
-    pub(crate) fn new(deps: GetDeps, identity: std::rc::Rc<crate::AccessIdentity>, params: RouteParams, query: Query) -> Self {
-        AccessApiGet { deps, identity, params, query, shared: std::cell::OnceCell::new() }
+    pub(crate) fn new(
+        deps: GetDeps,
+        identity: std::rc::Rc<crate::AccessIdentity>,
+        params: RouteParams,
+        query: Query,
+    ) -> Self {
+        AccessApiGet {
+            deps,
+            identity,
+            params,
+            query,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The person Cloudflare Access let in for this request. Always there: the Gate answers anyone else 403 without
@@ -1280,7 +1345,12 @@ pub struct WebSocket {
 
 impl WebSocket {
     pub(crate) fn new(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Self {
-        WebSocket { deps, session, params, shared: std::cell::OnceCell::new() }
+        WebSocket {
+            deps,
+            session,
+            params,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The visitor's session, or `None` for a guest. A route with `.only_for(…)` is not called for a guest.
@@ -1323,7 +1393,10 @@ pub struct Webhook {
 
 impl Webhook {
     pub(crate) fn new(deps: crate::Deps) -> Self {
-        Webhook { deps, shared: std::cell::OnceCell::new() }
+        Webhook {
+            deps,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The site's D1, KV, R2, secrets and variables.
@@ -1337,12 +1410,18 @@ impl Webhook {
     }
 
     /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
-    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+    pub async fn purge(
+        &self,
+        items: &[crate::Purge],
+    ) -> Result<crate::PurgeOutcome, crate::Reject> {
         self.deps.purge(items).await
     }
 
     /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a receipt after a payment, say.
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+    pub fn email(
+        &self,
+        name: impl crate::BindingName<crate::Email>,
+    ) -> crate::Result<worker::SendEmail> {
         self.deps.email(name)
     }
 
@@ -1358,7 +1437,11 @@ impl Webhook {
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         self.deps.room(route, room)
     }
 
@@ -1369,13 +1452,23 @@ impl Webhook {
 
     /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
     /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
-        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    pub async fn revoke_user_with_disconnect(
+        &self,
+        user: &crate::User,
+        operation: Option<&crate::OperationId>,
+    ) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps
+            .sessions()
+            .revoke_user_with_disconnect(user, operation)
+            .await
     }
 
     /// Goes on with the closing of an ended session's WebSocket connections (same as
     /// `SessionCtl::retry_session_disconnect`).
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+    pub async fn retry_session_disconnect(
+        &self,
+        value: &crate::SessionDisconnect,
+    ) -> Result<crate::Closing, crate::Reject> {
         self.deps.sessions().retry_session_disconnect(value).await
     }
 }
@@ -1395,7 +1488,12 @@ pub struct ProgramApi<C = ()> {
 
 impl<C> ProgramApi<C> {
     pub(crate) fn new(deps: crate::Deps, headers: crate::program::ReadHeaders, caller: C) -> Self {
-        ProgramApi { deps, headers, caller, shared: std::cell::OnceCell::new() }
+        ProgramApi {
+            deps,
+            headers,
+            caller,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// Who calls: what the function of [`Callers::checked`](crate::Callers::checked) returned for the token.
@@ -1409,7 +1507,8 @@ impl<C> ProgramApi<C> {
     /// A header the route does not declare is an error (`Reject::Internal`: 500, with the reason in the log), so that a
     /// name that was forgotten or misspelled in the manifest does not look like a request without the header.
     pub fn header(&self, name: &str) -> Result<Option<&str>, crate::Reject> {
-        crate::program::declared_header(&self.headers, name).map_err(|why| crate::Reject::Internal(worker::Error::RustError(why)))
+        crate::program::declared_header(&self.headers, name)
+            .map_err(|why| crate::Reject::Internal(worker::Error::RustError(why)))
     }
 
     /// The site's D1, KV, R2, secrets and variables.
@@ -1423,7 +1522,11 @@ impl<C> ProgramApi<C> {
     }
 
     /// Counts this call against a Rate Limiting binding (same as [`Deps::limit`](crate::Deps::limit)).
-    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> Result<(), crate::Reject> {
+    pub async fn limit(
+        &self,
+        name: impl crate::BindingName<crate::RateLimit>,
+        key: &str,
+    ) -> Result<(), crate::Reject> {
         self.deps.limit(name, key).await
     }
 
@@ -1434,12 +1537,18 @@ impl<C> ProgramApi<C> {
     }
 
     /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
-    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+    pub async fn purge(
+        &self,
+        items: &[crate::Purge],
+    ) -> Result<crate::PurgeOutcome, crate::Reject> {
         self.deps.purge(items).await
     }
 
     /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)).
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+    pub fn email(
+        &self,
+        name: impl crate::BindingName<crate::Email>,
+    ) -> crate::Result<worker::SendEmail> {
         self.deps.email(name)
     }
 
@@ -1455,7 +1564,11 @@ impl<C> ProgramApi<C> {
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         self.deps.room(route, room)
     }
 
@@ -1466,13 +1579,23 @@ impl<C> ProgramApi<C> {
 
     /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
     /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
-        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    pub async fn revoke_user_with_disconnect(
+        &self,
+        user: &crate::User,
+        operation: Option<&crate::OperationId>,
+    ) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps
+            .sessions()
+            .revoke_user_with_disconnect(user, operation)
+            .await
     }
 
     /// Goes on with the closing of an ended session's WebSocket connections (same as
     /// `SessionCtl::retry_session_disconnect`).
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+    pub async fn retry_session_disconnect(
+        &self,
+        value: &crate::SessionDisconnect,
+    ) -> Result<crate::Closing, crate::Reject> {
         self.deps.sessions().retry_session_disconnect(value).await
     }
 }
@@ -1487,7 +1610,10 @@ pub struct CallerCheck {
 
 impl CallerCheck {
     pub(crate) fn new(bindings: Bindings) -> Self {
-        CallerCheck { bindings, shared: std::cell::OnceCell::new() }
+        CallerCheck {
+            bindings,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The site's D1, KV, R2, secrets and variables.
@@ -1513,7 +1639,10 @@ pub struct Queue {
 
 impl Queue {
     pub(crate) fn new(deps: crate::Deps) -> Self {
-        Queue { deps, shared: std::cell::OnceCell::new() }
+        Queue {
+            deps,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The site's D1, KV, R2, secrets and variables.
@@ -1527,12 +1656,18 @@ impl Queue {
     }
 
     /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
-    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+    pub async fn purge(
+        &self,
+        items: &[crate::Purge],
+    ) -> Result<crate::PurgeOutcome, crate::Reject> {
         self.deps.purge(items).await
     }
 
     /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)).
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+    pub fn email(
+        &self,
+        name: impl crate::BindingName<crate::Email>,
+    ) -> crate::Result<worker::SendEmail> {
         self.deps.email(name)
     }
 
@@ -1547,7 +1682,11 @@ impl Queue {
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         self.deps.room(route, room)
     }
 
@@ -1558,13 +1697,23 @@ impl Queue {
 
     /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
     /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
-    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> Result<crate::Revoked, crate::RevokeError> {
-        self.deps.sessions().revoke_user_with_disconnect(user, operation).await
+    pub async fn revoke_user_with_disconnect(
+        &self,
+        user: &crate::User,
+        operation: Option<&crate::OperationId>,
+    ) -> Result<crate::Revoked, crate::RevokeError> {
+        self.deps
+            .sessions()
+            .revoke_user_with_disconnect(user, operation)
+            .await
     }
 
     /// Goes on with the closing of an ended session's WebSocket connections, from the value a handler saved in the
     /// message (same as `SessionCtl::retry_session_disconnect`).
-    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> Result<crate::Closing, crate::Reject> {
+    pub async fn retry_session_disconnect(
+        &self,
+        value: &crate::SessionDisconnect,
+    ) -> Result<crate::Closing, crate::Reject> {
         self.deps.sessions().retry_session_disconnect(value).await
     }
 }
@@ -1582,7 +1731,10 @@ pub struct IncomingEmail {
 
 impl IncomingEmail {
     pub(crate) fn new(deps: crate::Deps) -> Self {
-        IncomingEmail { deps, shared: std::cell::OnceCell::new() }
+        IncomingEmail {
+            deps,
+            shared: std::cell::OnceCell::new(),
+        }
     }
 
     /// The site's D1, KV, R2, secrets and variables.
@@ -1597,7 +1749,11 @@ impl IncomingEmail {
 
     /// Counts this message against a Rate Limiting binding (same as [`Deps::limit`](crate::Deps::limit)). With `?`, a
     /// message over the limit is a temporary failure, and its sender's server may send it again later.
-    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> Result<(), crate::Reject> {
+    pub async fn limit(
+        &self,
+        name: impl crate::BindingName<crate::RateLimit>,
+        key: &str,
+    ) -> Result<(), crate::Reject> {
         self.deps.limit(name, key).await
     }
 
@@ -1608,13 +1764,19 @@ impl IncomingEmail {
     }
 
     /// Purges the Shared Renderer cache (same as [`Deps::purge`](crate::Deps::purge)).
-    pub async fn purge(&self, items: &[crate::Purge]) -> Result<crate::PurgeOutcome, crate::Reject> {
+    pub async fn purge(
+        &self,
+        items: &[crate::Purge],
+    ) -> Result<crate::PurgeOutcome, crate::Reject> {
         self.deps.purge(items).await
     }
 
     /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a notice to the site's owner, say. An
     /// answer to the message itself is `message.reply(…)`, and it needs no binding.
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+    pub fn email(
+        &self,
+        name: impl crate::BindingName<crate::Email>,
+    ) -> crate::Result<worker::SendEmail> {
         self.deps.email(name)
     }
 
@@ -1631,7 +1793,11 @@ impl IncomingEmail {
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         self.deps.room(route, room)
     }
 }
@@ -1656,10 +1822,15 @@ impl Cron {
 
     /// A D1 the Shared Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)`
     /// gives; this one also checks the declaration.
-    pub fn shared_d1(&self, name: impl crate::BindingName<crate::D1>) -> crate::Result<worker::D1Database> {
+    pub fn shared_d1(
+        &self,
+        name: impl crate::BindingName<crate::D1>,
+    ) -> crate::Result<worker::D1Database> {
         let name = name.binding_name();
         if !crate::is_shared(name, &self.bindings.shared.d1) {
-            return Err(worker::Error::RustError(format!("{name} is not a shared-data D1 declared with App::shared_d1")));
+            return Err(worker::Error::RustError(format!(
+                "{name} is not a shared-data D1 declared with App::shared_d1"
+            )));
         }
         self.bindings.env.d1(name)
     }
@@ -1667,10 +1838,15 @@ impl Cron {
     /// A KV the Shared Renderer reads (declared with `App::shared_kv`), readable and writable. The same store
     /// `bindings().kv(name)` gives. In production a value written here may take a while to be read everywhere (KV is
     /// eventually consistent): see `Shared::kv_text`.
-    pub fn shared_kv(&self, name: impl crate::BindingName<crate::Kv>) -> crate::Result<worker::kv::KvStore> {
+    pub fn shared_kv(
+        &self,
+        name: impl crate::BindingName<crate::Kv>,
+    ) -> crate::Result<worker::kv::KvStore> {
         let name = name.binding_name();
         if !crate::is_shared(name, &self.bindings.shared.kv) {
-            return Err(worker::Error::RustError(format!("{name} is not a shared-data KV declared with App::shared_kv")));
+            return Err(worker::Error::RustError(format!(
+                "{name} is not a shared-data KV declared with App::shared_kv"
+            )));
         }
         self.bindings.env.kv(name)
     }
@@ -1683,13 +1859,20 @@ impl Cron {
     /// Records what to purge in the purge queue (`App::purge_queue`). After the job, the same scheduled run processes the
     /// queue.
     pub async fn purge_later(&self, items: &[crate::Purge]) -> crate::Result<()> {
-        let db = self.queue.ok_or_else(|| worker::Error::RustError("App::purge_queue is not declared".into()))?;
-        crate::runtime::enqueue(&self.bindings.env, db, items).await.map_err(|e| worker::Error::RustError(format!("{e:?}")))
+        let db = self
+            .queue
+            .ok_or_else(|| worker::Error::RustError("App::purge_queue is not declared".into()))?;
+        crate::runtime::enqueue(&self.bindings.env, db, items)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e:?}")))
     }
 
     /// The binding that sends email (same as [`Deps::email`](crate::Deps::email)): a scheduled job sends a report or a
     /// reminder with it.
-    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> crate::Result<worker::SendEmail> {
+    pub fn email(
+        &self,
+        name: impl crate::BindingName<crate::Email>,
+    ) -> crate::Result<worker::SendEmail> {
         self.bindings.email(name.binding_name())
     }
 
@@ -1705,7 +1888,11 @@ impl Cron {
     }
 
     /// A room of a WebSocket route, to send to (same as [`Deps::room`](crate::Deps::room)).
-    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+    pub fn room<B: 'static, H: 'static, S: 'static>(
+        &self,
+        route: crate::WebSocketRoute<B, H, S>,
+        room: &str,
+    ) -> crate::RoomCall<H> {
         crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
 }
@@ -1723,7 +1910,10 @@ pub struct Room<ToBrowser> {
 
 impl<ToBrowser> Room<ToBrowser> {
     pub(crate) fn new(inner: crate::websocket::RoomInner) -> Self {
-        Room { inner, types: std::marker::PhantomData }
+        Room {
+            inner,
+            types: std::marker::PhantomData,
+        }
     }
 }
 
@@ -1780,7 +1970,10 @@ impl<L: Locale> Login<L> {
 
     /// The page to show again (422), written in the form's language: `{hermet:lang}`, `{hermet:dir}` and
     /// `{hermet:lang-field}` write it, and its Server Islands run in it. As [`Form::invalid_page`].
-    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(
+        &self,
+        document: &U,
+    ) -> crate::InvalidPage {
         crate::InvalidPage::of_in(self.locale, document)
     }
 

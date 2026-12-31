@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use hermet::{App, Cache, DocumentTemplate, Generated, Islands, Middleware, Page, Result, Template};
+use hermet::{
+    App, Cache, DocumentTemplate, Generated, Islands, Middleware, Page, Result, Template,
+};
 
 static GENERATED: Generated = Generated {
     head: "",
@@ -136,8 +138,18 @@ fn cached_app_with_an_expression_builds_once_across_callers() {
 #[ignore]
 fn bench_manifest_rebuild_vs_cached_app() {
     for (label, build, rebuild_iters, cached_iters) in [
-        ("25-route manifest", manifest_25 as fn() -> App, 2_000usize, 1_000_000usize),
-        ("100-route manifest", manifest_100 as fn() -> App, 500usize, 1_000_000usize),
+        (
+            "25-route manifest",
+            manifest_25 as fn() -> App,
+            2_000usize,
+            1_000_000usize,
+        ),
+        (
+            "100-route manifest",
+            manifest_100 as fn() -> App,
+            500usize,
+            1_000_000usize,
+        ),
     ] {
         // Warm up once for the cached path (cold start)
         let _cold = hermet::cached_app!(build);

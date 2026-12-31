@@ -25,5 +25,9 @@ pub fn paths() -> Vec<String> {
 /// Returns a page for any URL, so if Load ran in the Worker for a URL that was not generated, it would be 200 (the checks
 /// verify that it does not run and the result is 404)
 pub async fn load() -> Result<Option<Note>> {
-    Ok(Some(Note { title: "First note", body: "HERMET_PRERENDER_WORKER_BODY: body text rendered natively at build time.", greet: Markup::of(&GreetView { label: "Say hello" }) }))
+    Ok(Some(Note {
+        title: "First note",
+        body: "HERMET_PRERENDER_WORKER_BODY: body text rendered natively at build time.",
+        greet: Markup::of(&GreetView { label: "Say hello" }),
+    }))
 }

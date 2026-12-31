@@ -15,5 +15,7 @@ pub async fn load() -> hermet::Result<HomeView> {
 }
 
 pub async fn count(ctx: hermet::context::ServerIsland) -> hermet::Result<hermet::Markup> {
-    Ok(hermet::Markup::of(&Count { count: crate::counter::read(&ctx).await? }))
+    Ok(hermet::Markup::of(&Count {
+        count: crate::counter::read(&ctx).await?,
+    }))
 }

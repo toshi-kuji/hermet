@@ -5,15 +5,15 @@
 use std::sync::OnceLock;
 
 mod access;
-pub mod context;
-pub mod locale;
 mod binding;
 mod cache;
+pub mod context;
 mod data;
 mod download;
 mod flow;
 mod form;
 mod http;
+pub mod locale;
 #[cfg(feature = "markdown")]
 pub mod markdown;
 /// Without the `markdown` feature, `hermet::markdown!` says what to turn on, instead of "cannot find macro"
@@ -38,50 +38,102 @@ mod value;
 mod webhook;
 mod websocket;
 
+pub use access::{
+    decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member,
+    Session, User,
+};
+pub use cache::{
+    cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, tag_key,
+    valid_tag, Cache, CachePolicy, Purge, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL,
+    PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, SHARED_RENDERER_TAG, UNTIL_DEPLOY_TTL,
+};
+pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};
+pub use download::{
+    content_disposition, parse_range, public_file_browser_cache, range_for_method, range_request,
+    shared_renderer_age_secs, single_range, usable_range, ByteRange, FileKind, RangeRequest, Text,
+    TextKind, PUBLIC_FILE_BROWSER_MAX_AGE, RANGE_NUMBER_MAX, TEXT_CSP,
+};
+pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
+pub use form::{
+    FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules,
+};
 pub use hermet_macros::{build_time, html, static_url, template, FormInput, Locale};
+pub use http::{
+    allow_header, cookie_value, island_query, names_status_429, origin_allowed,
+    same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX,
+    ISLAND_QUERY_VALUE_MAX,
+};
+pub use identity::{AccessApp, AccessIdentity};
 pub use locale::{Dir, Locale, NoLocale, PagePath, PagePathRefused, Prefix};
 #[cfg(feature = "locales")]
 pub use locale::{OnlyIn, Unlocalized};
-pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
-pub use identity::{AccessApp, AccessIdentity};
-pub use access::{decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member, Session, User};
-pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, SHARED_RENDERER_TAG, UNTIL_DEPLOY_TTL};
-pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};
-pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, shared_renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
-pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
-pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
-pub use session::{set_target, SetRefused, ended_key, ended_ref_key, marker_ttl_secs, unseen_end_until_ms, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_mac, session_cookie_value, SessionCookie, session_expired, session_id_from, session_key, session_ref, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
-pub use program::{Answer, BearerToken, BodyLimit, Callers, ProgramApi, PROGRAM_BODY_LIMIT_MAX};
-pub use upload::{IncomingFile, SentFile, Upload};
-pub use prerender::prerender_refusal;
-#[cfg(not(target_arch = "wasm32"))]
-pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};
-pub use prerender::PrerenderUrl;
 #[cfg(feature = "markdown")]
 pub use markdown::{Markdown, MarkdownEntry, MarkdownPage};
-pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
-pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
-pub use websocket::{
-    read_websocket_message, websocket_message_size, websocket_object_name, websocket_object_name_parts, websocket_route_id_ok, __websocket_route_at, __websocket_route_entry, ClosedConnection, Connection,
-    DisconnectError, MessageTooLarge, Room, RoomCall, RoomNameTooLong, RoomSendError, RoomStorage, WebSocketAt, WebSocketClasses, WebSocketClose, WebSocketRoomObject, REVOCATION_RECORD, WEBSOCKET_CLASSES,
-    WebSocketRoute, WebSocketSendError, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
+pub use prerender::prerender_refusal;
+pub use prerender::PrerenderUrl;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prerender::{
+    render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV,
 };
-pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
-pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, SrcsetUrl, Template, TextValue, TrustedHtml, Url};
+pub use program::{Answer, BearerToken, BodyLimit, Callers, ProgramApi, PROGRAM_BODY_LIMIT_MAX};
+pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
+pub use route::{
+    best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern,
+    RouteParams, RESERVED_SEGMENTS,
+};
+pub use session::{
+    ended_key, ended_ref_key, marker_ttl_secs, parse_session_cookie, revoked_by, revoked_key,
+    session_cookie_mac, session_cookie_value, session_expired, session_id_from, session_key,
+    session_ref, session_values_ok, session_version_ok, set_target, unseen_end_until_ms, user_tag,
+    valid_session_id, SessionCookie, SetRefused, SESSION_COOKIE, SESSION_FORMAT_VERSION,
+    SESSION_TTL_MAX_DAYS, SESSION_VALUES_LIMIT,
+};
+pub use upload::{IncomingFile, SentFile, Upload};
+pub use value::{
+    escape_attr, escape_text, placeholder_content, shared_placeholder_name, AttrValue, Closed,
+    DocumentTemplate, EmbeddableTemplate, ExternalUrl, Islands, LocalUrl, Markup, PageMarkup,
+    PlaceholderContent, SrcsetUrl, Template, TextValue, TrustedHtml, Url,
+};
+pub use webhook::{
+    constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT,
+    WEBHOOK_TOLERANCE_SECS,
+};
+pub use websocket::{
+    __websocket_route_at, __websocket_route_entry, read_websocket_message, websocket_message_size,
+    websocket_object_name, websocket_object_name_parts, websocket_route_id_ok, ClosedConnection,
+    Connection, DisconnectError, MessageTooLarge, Room, RoomCall, RoomNameTooLong, RoomSendError,
+    RoomStorage, WebSocketAt, WebSocketClasses, WebSocketClose, WebSocketRoomObject,
+    WebSocketRoute, WebSocketSendError, REVOCATION_RECORD, WEBSOCKET_CLASSES,
+    WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX,
+    WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
+};
 
 mod limit;
 mod members;
-pub use members::{Closing, OperationId, OperationRefused, SessionDisconnect, WebSocketRegistryObject, WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED, WEBSOCKET_REGISTRY_BINDING};
-pub use limit::{combined_limits, limit_key, limit_key_hash, Brake, Counted, Exact, ExactWindow, Limit, LimitFor, Per, LIMITS_SWEEP_SQL, LIMITS_TABLE_SQL, LIMITS_TAKE_SQL};
+pub use limit::{
+    combined_limits, limit_key, limit_key_hash, Brake, Counted, Exact, ExactWindow, Limit,
+    LimitFor, Per, LIMITS_SWEEP_SQL, LIMITS_TABLE_SQL, LIMITS_TAKE_SQL,
+};
+pub use members::{
+    Closing, OperationId, OperationRefused, SessionDisconnect, WebSocketRegistryObject,
+    WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED, WEBSOCKET_REGISTRY_BINDING,
+};
 
 mod login;
-pub use login::{login_address, login_code_from, login_code_typed, login_id_ok, login_mac, login_request_key, CodeRefused, LoginCode, LoginMessage, LOGIN_ADDRESS_MAX, LOGIN_ANSWER_SQL, LOGIN_ASK_SQL, LOGIN_CODES_PER_HOUR, LOGIN_CODE_DIGITS, LOGIN_CODE_TRIES, LOGIN_COOKIE, LOGIN_DROP_ANSWERS_SQL, LOGIN_KIND_CODE, LOGIN_MINUTES, LOGIN_READ_ANSWER_SQL, LOGIN_SWEEP_ANSWERS_SQL, LOGIN_SWEEP_SQL, LOGIN_TABLES_SQL, LOGIN_TRY_SQL, LOGIN_USE_SQL, LOGIN_WRONG_PER_HOUR};
+pub use login::{
+    login_address, login_code_from, login_code_typed, login_id_ok, login_mac, login_request_key,
+    CodeRefused, LoginCode, LoginMessage, LOGIN_ADDRESS_MAX, LOGIN_ANSWER_SQL, LOGIN_ASK_SQL,
+    LOGIN_CODES_PER_HOUR, LOGIN_CODE_DIGITS, LOGIN_CODE_TRIES, LOGIN_COOKIE,
+    LOGIN_DROP_ANSWERS_SQL, LOGIN_KIND_CODE, LOGIN_MINUTES, LOGIN_READ_ANSWER_SQL,
+    LOGIN_SWEEP_ANSWERS_SQL, LOGIN_SWEEP_SQL, LOGIN_TABLES_SQL, LOGIN_TRY_SQL, LOGIN_USE_SQL,
+    LOGIN_WRONG_PER_HOUR,
+};
 
 mod runtime;
 pub use runtime::*;
 
-pub use queue::{MessageOf, QueueSender};
 pub use binding::{Ai, BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
+pub use queue::{MessageOf, QueueSender};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {
@@ -131,14 +183,14 @@ pub struct Generated {
     pub lazy_head: Option<LazyHead<'static>>,
 }
 
-pub use hermet_syntax::{ElementScript, LazyHead, PageStyle};
-#[cfg(not(target_arch = "wasm32"))]
-pub use prerender::{built_html, built_modules};
 /// For HTML a site converts at build time (Markdown, for example), before [`built_html`]: the `id`s a converter wrote
 /// and the links to them get the `c-` prefix trusted HTML asks for, on one page and from one page to another. Only a
 /// render program has them, as it alone has `built_html`.
 #[cfg(not(target_arch = "wasm32"))]
 pub use hermet_syntax::{collect_content_ids, rewrite_content_anchors};
+pub use hermet_syntax::{ElementScript, LazyHead, PageStyle};
+#[cfg(not(target_arch = "wasm32"))]
+pub use prerender::{built_html, built_modules};
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 

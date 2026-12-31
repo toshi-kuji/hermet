@@ -3,7 +3,11 @@
 //! templates are read with, so where a value may stand and how it is escaped are the same rules.
 
 use crate::css::{check_layout_style, light_styles, scope_file};
-use crate::{check_comments, check_head_placement, check_scripts, data_islands, extract_scripts_mapped, find_tag, is_document, mask_html, parse_template_with_offsets, rfind_tag, Extracted, Part, SyntaxError};
+use crate::{
+    check_comments, check_head_placement, check_scripts, data_islands, extract_scripts_mapped,
+    find_tag, is_document, mask_html, parse_template_with_offsets, rfind_tag, Extracted, Part,
+    SyntaxError,
+};
 
 /// A value of the page that is text: escaped where it is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,8 +103,21 @@ fn parse_for(rel: &str, src: &str, languages: bool) -> Result<Layout, Vec<Syntax
     // before, and a line found in it is said as the line of the file
     let scripts = extract_scripts_mapped(src);
     let script_lines = script_lines(src, scripts.scripts.len());
-    let (pieces, lang, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line), languages)?;
-    Ok(Layout { pieces, lang, css, classes, keyframes, scripts, script_lines })
+    let (pieces, lang, css, classes, keyframes) = parse_html(
+        rel,
+        &scripts.html,
+        &|line| scripts.original_line(line),
+        languages,
+    )?;
+    Ok(Layout {
+        pieces,
+        lang,
+        css,
+        classes,
+        keyframes,
+        scripts,
+        script_lines,
+    })
 }
 
 /// The line of each of the first `count` `<script>` start tags of `src`, outside comments, `<style>` and attribute values.
@@ -109,14 +126,22 @@ fn script_lines(src: &str, count: usize) -> Vec<usize> {
     let mut lines = Vec::with_capacity(count);
     let mut from = 0;
     while lines.len() < count {
-        let Some(at) = find_tag(&lower, "<script", from) else { break };
+        let Some(at) = find_tag(&lower, "<script", from) else {
+            break;
+        };
         lines.push(src[..at].matches('\n').count() + 1);
         from = at + 1;
     }
     lines
 }
 
-type Read = (Vec<Piece>, Option<String>, String, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>);
+type Read = (
+    Vec<Piece>,
+    Option<String>,
+    String,
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+);
 
 /// The static `lang` attribute of the first `<html>` start tag outside comments, `<script>`, `<style>` and
 /// `<template>`, trimmed of whitespace. `None` when absent, empty, or containing a placeholder (such as `{hermet:lang}`).
@@ -126,7 +151,12 @@ fn html_lang(parts: &[Part]) -> Option<String> {
     for part in parts {
         match part {
             Part::Lit(s) => text.push_str(s),
-            Part::PageLang | Part::PageDir | Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push(MARK),
+            Part::PageLang
+            | Part::PageDir
+            | Part::Text(_)
+            | Part::Attr(_)
+            | Part::Url(_)
+            | Part::SrcsetUrl(_) => text.push(MARK),
             Part::Head | Part::LangField => {}
         }
     }
@@ -145,7 +175,12 @@ fn html_lang(parts: &[Part]) -> Option<String> {
 /// [`parse`] for a file without `<script>`: the pieces, the CSS, the file's own classes and its `@keyframes`.
 /// `file_line` gives the line in the file as it was written for a line of `src` (not 0, the file as a whole): every
 /// line said, in a problem or in its message, is one of the file.
-fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, languages: bool) -> Result<Read, Vec<SyntaxError>> {
+fn parse_html(
+    rel: &str,
+    src: &str,
+    file_line: &dyn Fn(usize) -> usize,
+    languages: bool,
+) -> Result<Read, Vec<SyntaxError>> {
     let in_file = |mut e: SyntaxError| {
         e.line = file_line(e.line);
         e
@@ -154,8 +189,15 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
     // What the folder's style.css cannot have, a <style> here cannot have either, with the line in this file
     for (css, first) in light_styles(src).map_err(|e| vec![in_file(e)])? {
         if let Err(why) = check_layout_style(&css) {
-            let (line, why) = why.strip_prefix("line ").and_then(|rest| rest.split_once(": ")).and_then(|(n, why)| Some((n.parse::<usize>().ok()?, why))).map_or((first, why.as_str()), |(n, why)| (first + n - 1, why));
-            problems.push(SyntaxError { line: file_line(line), msg: why.to_string() });
+            let (line, why) = why
+                .strip_prefix("line ")
+                .and_then(|rest| rest.split_once(": "))
+                .and_then(|(n, why)| Some((n.parse::<usize>().ok()?, why)))
+                .map_or((first, why.as_str()), |(n, why)| (first + n - 1, why));
+            problems.push(SyntaxError {
+                line: file_line(line),
+                msg: why.to_string(),
+            });
         }
     }
     if !problems.is_empty() {
@@ -196,20 +238,38 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
     };
     // Where <body> starts (after </head>) and where the page ends: a rendered page is cut at its last </body>
     // (postprocess_rendered_html), found the same way here
-    let body_open = find_tag(&lower, "<head", 0).and_then(|open| find_tag(&lower, "</head", open)).and_then(|close| find_tag(&lower, "<body", close));
+    let body_open = find_tag(&lower, "<head", 0)
+        .and_then(|open| find_tag(&lower, "</head", open))
+        .and_then(|close| find_tag(&lower, "<body", close));
     let body_close = rfind_tag(&lower, "</body");
     let mut pieces = Vec::new();
     let (mut bodies, mut heads): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     let mut offsets = offsets.into_iter();
     for part in parts {
-        let at = if matches!(part, Part::Lit(_)) { 0 } else { offsets.next().unwrap_or(0) };
-        let mut problem = |msg: String| problems.push(SyntaxError { line: line(at), msg });
+        let at = if matches!(part, Part::Lit(_)) {
+            0
+        } else {
+            offsets.next().unwrap_or(0)
+        };
+        let mut problem = |msg: String| {
+            problems.push(SyntaxError {
+                line: line(at),
+                msg,
+            })
+        };
         // {hermet:head} has its own check of its place, below
-        if let Part::Text(name) | Part::Attr(name) | Part::Url(name) | Part::SrcsetUrl(name) = &part {
-            let known = matches!(name.as_str(), "title" | "description" | "body" | "nav" | "pagination");
+        if let Part::Text(name) | Part::Attr(name) | Part::Url(name) | Part::SrcsetUrl(name) = &part
+        {
+            let known = matches!(
+                name.as_str(),
+                "title" | "description" | "body" | "nav" | "pagination"
+            );
             let misplaced = if known && body_close.is_some_and(|close| at > close) {
                 Some(format!("{{{name}}} is after </body>, and a page ends at </body>: the value would be in no page. Write it before </body>"))
-            } else if matches!(part, Part::Text(_)) && matches!(name.as_str(), "body" | "nav" | "pagination") && body_open.is_some_and(|open| at < open) {
+            } else if matches!(part, Part::Text(_))
+                && matches!(name.as_str(), "body" | "nav" | "pagination")
+                && body_open.is_some_and(|open| at < open)
+            {
                 Some(format!("{{{name}}} is before <body>: it is HTML of the page's content. Write it between <body> and </body>"))
             } else {
                 None
@@ -259,26 +319,44 @@ fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize, language
             },
         }
     }
-    for (name, found, why) in [("{body}", &bodies, "the converted Markdown goes there"), ("{hermet:head}", &heads, "the CSS of the pages goes there")] {
+    for (name, found, why) in [
+        ("{body}", &bodies, "the converted Markdown goes there"),
+        ("{hermet:head}", &heads, "the CSS of the pages goes there"),
+    ] {
         match found.as_slice() {
-            [] => problems.push(SyntaxError { line: 0, msg: format!("{name} is missing: write it once ({why})") }),
+            [] => problems.push(SyntaxError {
+                line: 0,
+                msg: format!("{name} is missing: write it once ({why})"),
+            }),
             [_] => {}
-            [first, more @ ..] => problems.extend(more.iter().map(|l| SyntaxError { line: *l, msg: format!("{name} is already at line {first}: write it once") })),
+            [first, more @ ..] => problems.extend(more.iter().map(|l| SyntaxError {
+                line: *l,
+                msg: format!("{name} is already at line {first}: write it once"),
+            })),
         }
     }
     if !is_document(src) {
-        problems.push(SyntaxError { line: 0, msg: "layout.html is a whole document: <head>…</head> and then <body>".to_string() });
+        problems.push(SyntaxError {
+            line: 0,
+            msg: "layout.html is a whole document: <head>…</head> and then <body>".to_string(),
+        });
     } else if heads.len() == 1 {
         // Where {hermet:head} stands, checked as it is in every rendered page, with a text in its place: a site without
         // CSS has an empty head, and the check of the pages would then pass whatever the place
         const MARK: &str = "<meta name=\"hermet-head\">";
-        let probe: String = pieces.iter().map(|piece| match piece {
-            Piece::Lit(text) => text.as_str(),
-            Piece::Head => MARK,
-            _ => "",
-        }).collect();
+        let probe: String = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Lit(text) => text.as_str(),
+                Piece::Head => MARK,
+                _ => "",
+            })
+            .collect();
         if let Err(why) = check_head_placement(&probe, MARK) {
-            problems.push(SyntaxError { line: heads[0], msg: why });
+            problems.push(SyntaxError {
+                line: heads[0],
+                msg: why,
+            });
         }
     }
     if problems.is_empty() {
@@ -298,80 +376,228 @@ mod tests {
     const REL: &str = "content/layout.html";
 
     fn problems(src: &str) -> Vec<(usize, String)> {
-        parse(REL, src).unwrap_err().into_iter().map(|e| (e.line, e.msg)).collect()
+        parse(REL, src)
+            .unwrap_err()
+            .into_iter()
+            .map(|e| (e.line, e.msg))
+            .collect()
     }
 
     #[test]
     fn the_language_of_the_page_is_a_value_on_a_site_with_languages_only() {
-        let src = OK.replacen("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">", 1);
+        let src = OK.replacen(
+            "<html lang=\"en\">",
+            "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">",
+            1,
+        );
         let parsed = parse_in_languages(REL, &src).unwrap();
         assert_eq!(parsed.lang, None);
         let pieces = parsed.pieces;
-        assert_eq!(pieces.iter().filter(|p| matches!(p, Piece::Lang | Piece::Dir)).count(), 2);
-        assert!(matches!(pieces[1], Piece::Lang) && matches!(pieces[3], Piece::Dir), "{pieces:?}");
+        assert_eq!(
+            pieces
+                .iter()
+                .filter(|p| matches!(p, Piece::Lang | Piece::Dir))
+                .count(),
+            2
+        );
+        assert!(
+            matches!(pieces[1], Piece::Lang) && matches!(pieces[3], Piece::Dir),
+            "{pieces:?}"
+        );
         let refused = parse(REL, &src).unwrap_err();
         assert_eq!(refused.len(), 2);
         assert!(refused.iter().all(|e| e.line == 2 && e.msg.starts_with("{hermet:lang} and {hermet:dir} are values of layout.html on a site with languages (App::locales) only")), "{refused:?}");
         // Only in <html lang> and <html dir>, as in a template of the site
-        assert!(parse_in_languages(REL, &OK.replacen("<main>", "<main lang=\"{hermet:lang}\">", 1)).is_err());
+        assert!(parse_in_languages(
+            REL,
+            &OK.replacen("<main>", "<main lang=\"{hermet:lang}\">", 1)
+        )
+        .is_err());
     }
 
     #[test]
     fn html_lang_attribute_is_extracted() {
         assert_eq!(parse(REL, OK).unwrap().lang.as_deref(), Some("en"));
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"ja\">", 1)).unwrap().lang.as_deref(), Some("ja"));
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<HTML LANG=\" en-GB \">", 1)).unwrap().lang.as_deref(), Some("en-GB"));
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<!-- <html lang=\"fr\"> --><html lang=\"ja\">", 1)).unwrap().lang.as_deref(), Some("ja"));
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html>", 1)).unwrap().lang, None);
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"\">", 1)).unwrap().lang, None);
-        assert_eq!(parse(REL, &OK.replacen("<html lang=\"en\">", "<html lang=\"   \">", 1)).unwrap().lang, None);
+        assert_eq!(
+            parse(
+                REL,
+                &OK.replacen("<html lang=\"en\">", "<html lang=\"ja\">", 1)
+            )
+            .unwrap()
+            .lang
+            .as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            parse(
+                REL,
+                &OK.replacen("<html lang=\"en\">", "<HTML LANG=\" en-GB \">", 1)
+            )
+            .unwrap()
+            .lang
+            .as_deref(),
+            Some("en-GB")
+        );
+        assert_eq!(
+            parse(
+                REL,
+                &OK.replacen(
+                    "<html lang=\"en\">",
+                    "<!-- <html lang=\"fr\"> --><html lang=\"ja\">",
+                    1
+                )
+            )
+            .unwrap()
+            .lang
+            .as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            parse(REL, &OK.replacen("<html lang=\"en\">", "<html>", 1))
+                .unwrap()
+                .lang,
+            None
+        );
+        assert_eq!(
+            parse(
+                REL,
+                &OK.replacen("<html lang=\"en\">", "<html lang=\"\">", 1)
+            )
+            .unwrap()
+            .lang,
+            None
+        );
+        assert_eq!(
+            parse(
+                REL,
+                &OK.replacen("<html lang=\"en\">", "<html lang=\"   \">", 1)
+            )
+            .unwrap()
+            .lang,
+            None
+        );
     }
 
     #[test]
     fn a_layout_is_split_at_its_values() {
         let Layout { pieces, css, .. } = parse(REL, OK).unwrap();
         assert!(css.is_empty());
-        let values: Vec<&Piece> = pieces.iter().filter(|p| !matches!(p, Piece::Lit(_))).collect();
-        assert_eq!(values, [&Piece::Attr(Value::Title), &Piece::Attr(Value::Description), &Piece::Head, &Piece::Nav, &Piece::Body, &Piece::Pagination]);
+        let values: Vec<&Piece> = pieces
+            .iter()
+            .filter(|p| !matches!(p, Piece::Lit(_)))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                &Piece::Attr(Value::Title),
+                &Piece::Attr(Value::Description),
+                &Piece::Head,
+                &Piece::Nav,
+                &Piece::Body,
+                &Piece::Pagination
+            ]
+        );
         // {nav} and {pagination} are optional, and a value can be written again; a comment is not read
         let small = "<html><head><title>{title}</title>{hermet:head}</head><body><!-- {other} --><h1>{title}</h1>{body}</body></html>";
-        assert_eq!(parse(REL, small).unwrap().pieces.iter().filter(|p| matches!(p, Piece::Text(Value::Title) | Piece::Attr(Value::Title))).count(), 2);
+        assert_eq!(
+            parse(REL, small)
+                .unwrap()
+                .pieces
+                .iter()
+                .filter(|p| matches!(p, Piece::Text(Value::Title) | Piece::Attr(Value::Title)))
+                .count(),
+            2
+        );
     }
 
     /// A <style> is the layout's CSS, read as the <style> of a template of a site is: out of the HTML, with the file's
     /// own classes renamed in the CSS and in the class attributes.
     #[test]
     fn the_style_of_a_layout_is_scoped_as_a_template_s_is() {
-        let styled = OK.replacen("<main>{body}</main>", "<main class=\"article wide\">{body}</main>", 1) + "\n<style>\n.article { max-width: 48rem }\n.article h1 { color: blue }\n</style>\n";
+        let styled = OK.replacen(
+            "<main>{body}</main>",
+            "<main class=\"article wide\">{body}</main>",
+            1,
+        )
+            + "\n<style>\n.article { max-width: 48rem }\n.article h1 { color: blue }\n</style>\n";
         let Layout { pieces, css, classes, keyframes, .. } = parse(REL, &styled.replacen(".article h1 { color: blue }", ".article h1 { color: blue; animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }", 1)).unwrap();
         // The names the check against the site's CSS needs: the class as written, and the @keyframes (not renamed)
-        assert_eq!((classes.iter().map(String::as_str).collect::<Vec<_>>(), keyframes.iter().map(String::as_str).collect::<Vec<_>>()), (vec!["article"], vec!["fade"]));
+        assert_eq!(
+            (
+                classes.iter().map(String::as_str).collect::<Vec<_>>(),
+                keyframes.iter().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (vec!["article"], vec!["fade"])
+        );
         assert!(css.contains("@keyframes fade"), "{css}");
         let name = crate::css::local_class_name(REL, "article");
         assert!(name.starts_with("article_") && name.len() == "article_".len() + 6);
-        assert!(css.contains(&format!(".{name}")) && css.contains(&format!(".{name} h1")) && !css.contains(".article "), "{css}");
-        let html: String = pieces.iter().filter_map(|p| if let Piece::Lit(text) = p { Some(text.as_str()) } else { None }).collect();
+        assert!(
+            css.contains(&format!(".{name}"))
+                && css.contains(&format!(".{name} h1"))
+                && !css.contains(".article "),
+            "{css}"
+        );
+        let html: String = pieces
+            .iter()
+            .filter_map(|p| {
+                if let Piece::Lit(text) = p {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         // The class the CSS names is renamed, the other is as written, and no <style> is left in the HTML
-        assert!(html.contains(&format!("<main class=\"{name} wide\">")) && !html.contains("<style"), "{html}");
+        assert!(
+            html.contains(&format!("<main class=\"{name} wide\">")) && !html.contains("<style"),
+            "{html}"
+        );
         // The same file under another name gets other names: two folders can each have a .article
         assert_ne!(parse("content/blog/layout.html", &styled).unwrap().css, css);
         // A <style> in <head> is read the same way, and the lines of what follows it are the lines of the file
-        let in_head = styled.replacen("{hermet:head}\n", "{hermet:head}\n<style>\n.wide { margin: 0 }\n</style>\n", 1);
+        let in_head = styled.replacen(
+            "{hermet:head}\n",
+            "{hermet:head}\n<style>\n.wide { margin: 0 }\n</style>\n",
+            1,
+        );
         assert!(parse(REL, &in_head).unwrap().css.contains(".wide_"));
-        assert_eq!(problems(&in_head.replacen("{pagination}", "{sidebar}", 1))[0].0, 14);
+        assert_eq!(
+            problems(&in_head.replacen("{pagination}", "{sidebar}", 1))[0].0,
+            14
+        );
 
         // A class no class attribute of the file has: the message of the site's templates, and where such a rule goes
         let other = problems(&(OK.to_string() + "<style>\n.md-nav a { color: red }\n</style>\n"));
-        assert!(other.len() == 1 && other[0].1.starts_with("the CSS class .md-nav does not appear in any class attribute in this file") && other[0].1.ends_with("write their rules in the folder's style.css"), "{other:?}");
+        assert!(
+            other.len() == 1
+                && other[0].1.starts_with(
+                    "the CSS class .md-nav does not appear in any class attribute in this file"
+                )
+                && other[0]
+                    .1
+                    .ends_with("write their rules in the folder's style.css"),
+            "{other:?}"
+        );
         // What style.css cannot have, with the line in the file
-        let url = problems(&(OK.to_string() + "<style>\nbody { margin: 0 }\nbody { background: url(/a.png) }\n</style>\n"));
+        let url = problems(
+            &(OK.to_string()
+                + "<style>\nbody { margin: 0 }\nbody { background: url(/a.png) }\n</style>\n"),
+        );
         assert_eq!(url, [(16, "url(…) is not allowed in the <style> of layout.html. Name a font or an image in src/global.css, which reads it from static/".to_string())]);
         let import = problems(&(OK.to_string() + "<style>@import \"a.css\";</style>\n"));
         assert_eq!(import, [(14, "@import is not allowed (it is invalid inside @layer and would be silently ignored)".to_string())]);
         // CSS the parser of the site's CSS does not read, and a <style> of a declarative Shadow DOM
         assert!(!problems(&(OK.to_string() + "<style>\n.a { color: red\n</style>\n")).is_empty());
         let shadow = problems(&OK.replacen("{nav}", "<x-a><template shadowrootmode=\"open\"><style>p { margin: 0 }</style><slot></slot></template></x-a>", 1));
-        assert!(shadow.len() == 1 && shadow[0].0 == 9 && shadow[0].1.starts_with("a <style> inside a declarative Shadow DOM"), "{shadow:?}");
+        assert!(
+            shadow.len() == 1
+                && shadow[0].0 == 9
+                && shadow[0]
+                    .1
+                    .starts_with("a <style> inside a declarative Shadow DOM"),
+            "{shadow:?}"
+        );
     }
 
     #[test]
@@ -380,30 +606,100 @@ mod tests {
         let unknown = problems(&with("{nav}", "{sidebar}"));
         assert_eq!(unknown.len(), 1);
         assert_eq!(unknown[0].0, 9);
-        assert!(unknown[0].1.starts_with("{sidebar} is not a value of layout.html. Its values are {title}"), "{unknown:?}");
-        assert_eq!(problems(&with("{body}", "")), [(0, "{body} is missing: write it once (the converted Markdown goes there)".to_string())]);
-        assert_eq!(problems(&with("{hermet:head}\n", "")), [(0, "{hermet:head} is missing: write it once (the CSS of the pages goes there)".to_string())]);
-        assert_eq!(problems(&with("{pagination}", "{body}")), [(11, "{body} is already at line 10: write it once".to_string())]);
-        assert_eq!(problems(&with("{nav}", "{hermet:head}")), [(9, "{hermet:head} is already at line 6: write it once".to_string())]);
+        assert!(
+            unknown[0]
+                .1
+                .starts_with("{sidebar} is not a value of layout.html. Its values are {title}"),
+            "{unknown:?}"
+        );
+        assert_eq!(
+            problems(&with("{body}", "")),
+            [(
+                0,
+                "{body} is missing: write it once (the converted Markdown goes there)".to_string()
+            )]
+        );
+        assert_eq!(
+            problems(&with("{hermet:head}\n", "")),
+            [(
+                0,
+                "{hermet:head} is missing: write it once (the CSS of the pages goes there)"
+                    .to_string()
+            )]
+        );
+        assert_eq!(
+            problems(&with("{pagination}", "{body}")),
+            [(
+                11,
+                "{body} is already at line 10: write it once".to_string()
+            )]
+        );
+        assert_eq!(
+            problems(&with("{nav}", "{hermet:head}")),
+            [(
+                9,
+                "{hermet:head} is already at line 6: write it once".to_string()
+            )]
+        );
         // HTML in an attribute or in <title>, and a value as a URL
-        assert!(problems(&with("content=\"{description}\"", "content=\"{body}\""))[0].1.starts_with("{body} is HTML, and cannot be the value of an attribute"));
+        assert!(
+            problems(&with("content=\"{description}\"", "content=\"{body}\""))[0]
+                .1
+                .starts_with("{body} is HTML, and cannot be the value of an attribute")
+        );
         assert_eq!(problems(&with("{title} | Site", "{nav}"))[0], (4, "{nav} is HTML, and <title> holds text: write it in the content of an element in <body>".to_string()));
-        assert_eq!(problems(&with("{nav}", "<a href=\"{title}\">x</a>"))[0], (9, "{title} cannot be the URL of an attribute: no value of layout.html is a URL".to_string()));
+        assert_eq!(
+            problems(&with("{nav}", "<a href=\"{title}\">x</a>"))[0],
+            (
+                9,
+                "{title} cannot be the URL of an attribute: no value of layout.html is a URL"
+                    .to_string()
+            )
+        );
         // A Server Island's placeholder
-        assert!(problems(&with("{nav}", "<div data-island=\"cart\"></div>"))[0].1.starts_with("data-island=\"cart\" is a Server Island's placeholder"));
+        assert!(
+            problems(&with("{nav}", "<div data-island=\"cart\"></div>"))[0]
+                .1
+                .starts_with("data-island=\"cart\" is a Server Island's placeholder")
+        );
         // A fragment, and {hermet:head} outside <head>
-        assert_eq!(problems("<main>{body}</main>{hermet:head}"), [(0, "layout.html is a whole document: <head>…</head> and then <body>".to_string())]);
-        let outside = problems(&with("{hermet:head}\n</head>\n<body>", "</head>\n<body>{hermet:head}"));
-        assert_eq!(outside, [(7, "{hermet:head} is outside <head>. Write it inside <head>".to_string())]);
+        assert_eq!(
+            problems("<main>{body}</main>{hermet:head}"),
+            [(
+                0,
+                "layout.html is a whole document: <head>…</head> and then <body>".to_string()
+            )]
+        );
+        let outside = problems(&with(
+            "{hermet:head}\n</head>\n<body>",
+            "</head>\n<body>{hermet:head}",
+        ));
+        assert_eq!(
+            outside,
+            [(
+                7,
+                "{hermet:head} is outside <head>. Write it inside <head>".to_string()
+            )]
+        );
         // A value after </body> would be in no page: a page ends there. And the HTML values stand inside <body>
-        for (line, value) in [("<main>{body}</main>\n", "{body}"), ("{nav}\n", "{nav}"), ("{pagination}\n", "{pagination}")] {
-            let after = OK.replacen(line, "", 1).replacen("</body>\n", &format!("</body>\n{value}\n"), 1);
+        for (line, value) in [
+            ("<main>{body}</main>\n", "{body}"),
+            ("{nav}\n", "{nav}"),
+            ("{pagination}\n", "{pagination}"),
+        ] {
+            let after =
+                OK.replacen(line, "", 1)
+                    .replacen("</body>\n", &format!("</body>\n{value}\n"), 1);
             assert_eq!(problems(&after), [(12, format!("{value} is after </body>, and a page ends at </body>: the value would be in no page. Write it before </body>"))], "{value}");
         }
         assert_eq!(problems(&with("</html>", "<p>{title}</p></html>")), [(13, "{title} is after </body>, and a page ends at </body>: the value would be in no page. Write it before </body>".to_string())]);
         assert_eq!(problems(&with("{hermet:head}\n", "{hermet:head}\n{nav}\n").replacen("<body>\n{nav}\n", "<body>\n", 1)), [(7, "{nav} is before <body>: it is HTML of the page's content. Write it between <body> and </body>".to_string())]);
         // </body> in a comment or in an attribute value is not the page's end, and the last </body> is
-        assert!(parse(REL, &with("<body>", "<body><!-- </body> --><p title=\"</body>\">x</p>")).is_ok());
+        assert!(parse(
+            REL,
+            &with("<body>", "<body><!-- </body> --><p title=\"</body>\">x</p>")
+        )
+        .is_ok());
         // What the parser of the site's templates refuses is refused here, with its message
         assert!(problems(&with("{nav}", "<p class={title}>x</p>")).len() == 1);
     }
@@ -413,35 +709,87 @@ mod tests {
     #[test]
     fn a_script_is_taken_out_and_returned_as_it_is() {
         let js = "\ncustomElements.define(\"x-toc\", class extends HTMLElement {});\n";
-        let src = OK.replacen("{pagination}\n", &format!("{{pagination}}\n<script for=\"x-toc\" load=\"visible\">{js}</script>\n"), 1);
+        let src = OK.replacen(
+            "{pagination}\n",
+            &format!("{{pagination}}\n<script for=\"x-toc\" load=\"visible\">{js}</script>\n"),
+            1,
+        );
         let layout = parse(REL, &src).unwrap();
         assert_eq!(layout.scripts.scripts, [js]);
-        assert_eq!(layout.scripts.attrs, [vec![("for".to_string(), Some("x-toc".to_string())), ("load".to_string(), Some("visible".to_string()))]]);
+        assert_eq!(
+            layout.scripts.attrs,
+            [vec![
+                ("for".to_string(), Some("x-toc".to_string())),
+                ("load".to_string(), Some("visible".to_string()))
+            ]]
+        );
         assert_eq!(layout.script_lines, [12]);
         // The pages are written from the file without it: the pieces are the ones of the file that never had it, but
         // for the line break that followed it
-        let lit = |layout: &Layout| layout.pieces.iter().filter_map(|piece| if let Piece::Lit(text) = piece { Some(text.as_str()) } else { None }).collect::<String>();
-        assert!(!lit(&layout).contains("<script") && !lit(&layout).contains("x-toc"), "{}", lit(&layout));
-        assert_eq!(lit(&layout), lit(&parse(REL, OK).unwrap()).replacen("\n</body>", "\n\n</body>", 1));
+        let lit = |layout: &Layout| {
+            layout
+                .pieces
+                .iter()
+                .filter_map(|piece| {
+                    if let Piece::Lit(text) = piece {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>()
+        };
+        assert!(
+            !lit(&layout).contains("<script") && !lit(&layout).contains("x-toc"),
+            "{}",
+            lit(&layout)
+        );
+        assert_eq!(
+            lit(&layout),
+            lit(&parse(REL, OK).unwrap()).replacen("\n</body>", "\n\n</body>", 1)
+        );
         // A file without one: nothing
         let none = parse(REL, OK).unwrap();
         assert!(none.scripts.scripts.is_empty() && none.script_lines.is_empty());
         // Every <script> is returned: that a file has one only is a rule of the reader of the JS, as it is for a Client Island
         let two = parse(REL, &src.replacen("{nav}", "<script>one()</script>", 1)).unwrap();
-        assert_eq!((two.scripts.scripts.len(), two.script_lines.as_slice()), (2, &[9, 12][..]));
+        assert_eq!(
+            (two.scripts.scripts.len(), two.script_lines.as_slice()),
+            (2, &[9, 12][..])
+        );
         // "<script" in an attribute value is not one, and in a comment it is refused as it is in every template
         let text = parse(REL, &OK.replacen("{nav}", "<p title=\"<script>\">x</p>", 1)).unwrap();
         assert!(text.scripts.scripts.is_empty() && text.script_lines.is_empty());
-        assert!(problems(&OK.replacen("{nav}", "<!-- <script>a()</script> -->", 1))[0].1.starts_with("<script> is not allowed inside an HTML comment"));
+        assert!(
+            problems(&OK.replacen("{nav}", "<!-- <script>a()</script> -->", 1))[0]
+                .1
+                .starts_with("<script> is not allowed inside an HTML comment")
+        );
 
         // A problem after the <script> comes with its line in the file, not in the file without the <script>
         let before = OK.replacen("<body>\n", &format!("<body>\n<script>{js}</script>\n"), 1);
-        assert_eq!(problems(&before.replacen("{pagination}", "{sidebar}", 1))[0].0, 14);
-        assert_eq!(problems(&before.replacen("{pagination}", "{body}", 1)), [(14, "{body} is already at line 13: write it once".to_string())]);
+        assert_eq!(
+            problems(&before.replacen("{pagination}", "{sidebar}", 1))[0].0,
+            14
+        );
+        assert_eq!(
+            problems(&before.replacen("{pagination}", "{body}", 1)),
+            [(
+                14,
+                "{body} is already at line 13: write it once".to_string()
+            )]
+        );
         // How a <script> is written, as in a file under src/components/
-        let inside = problems(&OK.replacen("{nav}", "<template><script>a()</script></template>", 1));
+        let inside =
+            problems(&OK.replacen("{nav}", "<template><script>a()</script></template>", 1));
         assert_eq!(inside, [(9, "<script> is not allowed inside <template> (it would escape extraction and the build checks). Write it at the top level of layout.html".to_string())]);
-        assert!(problems(&OK.replacen("{nav}", "<script>a()", 1))[0].1.starts_with("<script> has no end tag"));
-        assert!(problems(&OK.replacen("{nav}", "<script src=\"/a.js\"/>", 1))[0].1.starts_with("<script/> is not allowed"));
+        assert!(problems(&OK.replacen("{nav}", "<script>a()", 1))[0]
+            .1
+            .starts_with("<script> has no end tag"));
+        assert!(
+            problems(&OK.replacen("{nav}", "<script src=\"/a.js\"/>", 1))[0]
+                .1
+                .starts_with("<script/> is not allowed")
+        );
     }
 }

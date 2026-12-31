@@ -17,5 +17,10 @@ pub async fn load(ctx: context::BundledPage) -> Result<Option<RoomView>> {
     let Some(room) = ctx.params().get("room").and_then(crate::rooms::room_name) else {
         return Ok(None);
     };
-    Ok(Some(RoomView { room: room.to_string(), island: Markup::of(&RoomIsland { room: room.to_string() }) }))
+    Ok(Some(RoomView {
+        room: room.to_string(),
+        island: Markup::of(&RoomIsland {
+            room: room.to_string(),
+        }),
+    }))
 }

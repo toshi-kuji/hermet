@@ -16,7 +16,9 @@ pub fn form_redirect_check(location: &str, allowed: &[&str]) -> std::result::Res
     if crate::LocalUrl::new(location).is_some() {
         return Ok(());
     }
-    let origin = url::Url::parse(location).map(|u| u.origin().ascii_serialization()).unwrap_or_else(|_| "null".to_string());
+    let origin = url::Url::parse(location)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|_| "null".to_string());
     if allowed.contains(&origin.as_str()) {
         Ok(())
     } else {
@@ -33,8 +35,16 @@ pub fn form_redirect_check(location: &str, allowed: &[&str]) -> std::result::Res
 /// 4. If neither is present, pass (browsers always send one of them, so this is not CSRF)
 ///
 /// Headers starting with `Sec-` cannot be set or changed by page JavaScript.
-pub fn origin_allowed(method: &str, sec_fetch_site: Option<&str>, origin: Option<&str>, self_origin: &str) -> bool {
-    if matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS") {
+pub fn origin_allowed(
+    method: &str,
+    sec_fetch_site: Option<&str>,
+    origin: Option<&str>,
+    self_origin: &str,
+) -> bool {
+    if matches!(
+        method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS"
+    ) {
         return true;
     }
     same_origin_request(sec_fetch_site, origin, self_origin)
@@ -43,9 +53,16 @@ pub fn origin_allowed(method: &str, sec_fetch_site: Option<&str>, origin: Option
 /// Whether the request comes from the same origin (steps 2–4 of `origin_allowed`; the method is not checked).
 /// GET APIs (`Api::get`; plan 12.1, stage 1 of D32) use this to restrict to the same site.
 /// `Sec-Fetch-Site: none` (typed in the address bar, opened from a bookmark) is opened by the user themselves, so it passes.
-pub fn same_origin_request(sec_fetch_site: Option<&str>, origin: Option<&str>, self_origin: &str) -> bool {
+pub fn same_origin_request(
+    sec_fetch_site: Option<&str>,
+    origin: Option<&str>,
+    self_origin: &str,
+) -> bool {
     if let Some(site) = sec_fetch_site {
-        return matches!(site.trim().to_ascii_lowercase().as_str(), "same-origin" | "none");
+        return matches!(
+            site.trim().to_ascii_lowercase().as_str(),
+            "same-origin" | "none"
+        );
     }
     match origin {
         Some(origin) => origin.trim().eq_ignore_ascii_case(self_origin),
@@ -62,9 +79,14 @@ pub fn same_origin_request(sec_fetch_site: Option<&str>, origin: Option<&str>, s
 ///
 /// A browser may send no `Sec-Fetch-Site` with a handshake (Chromium 158 sends none): the `Origin` then decides. Where
 /// one is sent, it has to agree, as for a form.
-pub fn websocket_origin_allowed(sec_fetch_site: Option<&str>, origin: Option<&str>, self_origin: &str) -> bool {
+pub fn websocket_origin_allowed(
+    sec_fetch_site: Option<&str>,
+    origin: Option<&str>,
+    self_origin: &str,
+) -> bool {
     let Some(origin) = origin else { return false };
-    origin.trim().eq_ignore_ascii_case(self_origin) && same_origin_request(sec_fetch_site, Some(origin), self_origin)
+    origin.trim().eq_ignore_ascii_case(self_origin)
+        && same_origin_request(sec_fetch_site, Some(origin), self_origin)
 }
 
 fn hex_value(b: u8) -> Option<u8> {
@@ -118,7 +140,10 @@ impl FormData {
 
     /// The first value.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Every pair, in the order sent
@@ -178,13 +203,17 @@ pub fn island_query(raw: &str, declared: &[&str]) -> FormData {
         } else {
             k
         };
-        let Some(&name) = declared.iter().find(|d| **d == name) else { continue };
+        let Some(&name) = declared.iter().find(|d| **d == name) else {
+            continue;
+        };
         if seen.contains(&name) {
             continue;
         }
         seen.push(name);
         match form_decode(v) {
-            Some(value) if value.len() <= ISLAND_QUERY_VALUE_MAX => pairs.push((name.to_string(), value)),
+            Some(value) if value.len() <= ISLAND_QUERY_VALUE_MAX => {
+                pairs.push((name.to_string(), value))
+            }
             _ => {}
         }
     }
@@ -229,7 +258,11 @@ impl std::fmt::Debug for Cookie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // An empty value (the cookie that deletes one) says nothing, and is told from one that has a value
         let value = if self.value.is_empty() { "" } else { NOT_SHOWN };
-        f.debug_struct("Cookie").field("name", &self.name).field("value", &value).field("max_age", &self.max_age).finish()
+        f.debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("value", &value)
+            .field("max_age", &self.max_age)
+            .finish()
     }
 }
 
@@ -240,11 +273,21 @@ impl Cookie {
     /// The name and value may contain only characters that can be written in a cookie as is (RFC 6265). Otherwise `None`.
     pub fn new(name: &str, value: &str) -> Option<Cookie> {
         let name_ok = !name.is_empty()
-            && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c));
-        let value_ok = value
-            .bytes()
-            .all(|c| c == 0x21 || (0x23..=0x2b).contains(&c) || (0x2d..=0x3a).contains(&c) || (0x3c..=0x5b).contains(&c) || (0x5d..=0x7e).contains(&c));
-        (name_ok && value_ok).then(|| Cookie { name: name.to_string(), value: value.to_string(), max_age: None })
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c));
+        let value_ok = value.bytes().all(|c| {
+            c == 0x21
+                || (0x23..=0x2b).contains(&c)
+                || (0x2d..=0x3a).contains(&c)
+                || (0x3c..=0x5b).contains(&c)
+                || (0x5d..=0x7e).contains(&c)
+        });
+        (name_ok && value_ok).then(|| Cookie {
+            name: name.to_string(),
+            value: value.to_string(),
+            max_age: None,
+        })
     }
 
     pub fn max_age(mut self, seconds: u32) -> Self {
@@ -253,7 +296,10 @@ impl Cookie {
     }
 
     pub fn header_value(&self) -> String {
-        let mut s = format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Lax", self.name, self.value);
+        let mut s = format!(
+            "{}={}; Path=/; HttpOnly; Secure; SameSite=Lax",
+            self.name, self.value
+        );
         if let Some(age) = self.max_age {
             s.push_str(&format!("; Max-Age={age}"));
         }
@@ -272,7 +318,9 @@ pub fn names_status_429(message: &str) -> bool {
     let b = message.as_bytes();
     message.match_indices("429").any(|(at, _)| {
         let alone = !b.get(at + 3).is_some_and(|c| c.is_ascii_alphanumeric());
-        let as_status = ["failed: ", "status ", "status: ", "HTTP "].iter().any(|lead| message[..at].ends_with(lead));
+        let as_status = ["failed: ", "status ", "status: ", "HTTP "]
+            .iter()
+            .any(|lead| message[..at].ends_with(lead));
         alone && as_status
     })
 }
@@ -281,7 +329,14 @@ pub fn names_status_429(message: &str) -> bool {
 mod tests {
     #[test]
     fn a_rate_limit_is_told_from_other_numbers() {
-        for yes in ["KV PUT failed: 429 Too Many Requests", "KV PUT failed: 429", "status 429", "status: 429.", "HTTP 429", "Too Many Requests"] {
+        for yes in [
+            "KV PUT failed: 429 Too Many Requests",
+            "KV PUT failed: 429",
+            "status 429",
+            "status: 429.",
+            "HTTP 429",
+            "Too Many Requests",
+        ] {
             assert!(super::names_status_429(yes), "{yes}");
         }
         for no in [
@@ -307,24 +362,67 @@ mod tests {
         let allowed = ["https://pay.example.com", "https://auth.example.com:8443"];
         assert_eq!(check("/thanks?id=1", &allowed), Ok(()));
         assert_eq!(check("/", &[]), Ok(()));
-        assert_eq!(check("https://pay.example.com/checkout?session=secret", &allowed), Ok(()));
+        assert_eq!(
+            check("https://pay.example.com/checkout?session=secret", &allowed),
+            Ok(())
+        );
         assert_eq!(check("https://PAY.example.com:443/c", &allowed), Ok(()));
-        assert_eq!(check("https://auth.example.com:8443/login", &allowed), Ok(()));
+        assert_eq!(
+            check("https://auth.example.com:8443/login", &allowed),
+            Ok(())
+        );
         // Only the origin is logged (not the path and query)
-        assert_eq!(check("https://evil.example/steal?session=secret", &allowed), Err("https://evil.example".to_string()));
-        assert_eq!(check("https://auth.example.com/login", &allowed), Err("https://auth.example.com".to_string()));
-        assert_eq!(check("http://pay.example.com/c", &allowed), Err("http://pay.example.com".to_string()));
-        assert_eq!(check("https://pay.example.com.evil.example/", &allowed), Err("https://pay.example.com.evil.example".to_string()));
-        assert_eq!(check("//pay.example.com/c", &allowed), Err("null".to_string()));
-        assert_eq!(check("https://pay.example.com/c", &[]), Err("https://pay.example.com".to_string()));
+        assert_eq!(
+            check("https://evil.example/steal?session=secret", &allowed),
+            Err("https://evil.example".to_string())
+        );
+        assert_eq!(
+            check("https://auth.example.com/login", &allowed),
+            Err("https://auth.example.com".to_string())
+        );
+        assert_eq!(
+            check("http://pay.example.com/c", &allowed),
+            Err("http://pay.example.com".to_string())
+        );
+        assert_eq!(
+            check("https://pay.example.com.evil.example/", &allowed),
+            Err("https://pay.example.com.evil.example".to_string())
+        );
+        assert_eq!(
+            check("//pay.example.com/c", &allowed),
+            Err("null".to_string())
+        );
+        assert_eq!(
+            check("https://pay.example.com/c", &[]),
+            Err("https://pay.example.com".to_string())
+        );
         // The form normalized by the build is the same as the url crate's origin form (matching does not drift)
-        for origin in ["https://pay.example.com", "https://auth.example.com:8443", "https://xn--n8j502mt1b.example"] {
-            assert_eq!(url::Url::parse(origin).unwrap().origin().ascii_serialization(), origin);
+        for origin in [
+            "https://pay.example.com",
+            "https://auth.example.com:8443",
+            "https://xn--n8j502mt1b.example",
+        ] {
+            assert_eq!(
+                url::Url::parse(origin)
+                    .unwrap()
+                    .origin()
+                    .ascii_serialization(),
+                origin
+            );
         }
         // A destination with a Japanese domain is matched against the declaration as the build rewrote it (xn--)
-        assert_eq!(check("https://支払い.example/c?id=1", &["https://xn--n8j502mt1b.example"]), Ok(()));
+        assert_eq!(
+            check(
+                "https://支払い.example/c?id=1",
+                &["https://xn--n8j502mt1b.example"]
+            ),
+            Ok(())
+        );
         // Hexadecimal IPv4 is read as 127.0.0.1, per the URL standard (the build refuses IP address declarations like this)
-        assert_eq!(check("https://0x7f.0x1/", &allowed), Err("https://127.0.0.1".to_string()));
+        assert_eq!(
+            check("https://0x7f.0x1/", &allowed),
+            Err("https://127.0.0.1".to_string())
+        );
     }
 
     #[test]
@@ -339,18 +437,40 @@ mod tests {
     #[test]
     fn an_islands_query_is_its_declared_names_read_pair_by_pair() {
         let q = island_query("sort=oldest&page=2&utm_source=mail", &["sort", "page"]);
-        assert_eq!((q.get("sort"), q.get("page"), q.get("utm_source")), (Some("oldest"), Some("2"), None));
+        assert_eq!(
+            (q.get("sort"), q.get("page"), q.get("utm_source")),
+            (Some("oldest"), Some("2"), None)
+        );
         // A broken pair that was not declared does not cost the declared ones (FormData::parse would refuse it all)
         assert_eq!(FormData::parse("sort=oldest&utm_x=%zz"), None);
-        assert_eq!(island_query("sort=oldest&utm_x=%zz", &["sort"]).get("sort"), Some("oldest"));
+        assert_eq!(
+            island_query("sort=oldest&utm_x=%zz", &["sort"]).get("sort"),
+            Some("oldest")
+        );
         // A declared pair that is broken, or not UTF-8, is dropped alone
         let q = island_query("sort=%zz&page=3&q=%ff", &["sort", "page", "q"]);
-        assert_eq!((q.get("sort"), q.get("page"), q.get("q")), (None, Some("3"), None));
+        assert_eq!(
+            (q.get("sort"), q.get("page"), q.get("q")),
+            (None, Some("3"), None)
+        );
         // The first value of a name wins; + and %20 are spaces; a name without = has an empty value
-        assert_eq!(island_query("sort=a&sort=b", &["sort"]).get("sort"), Some("a"));
-        assert_eq!(island_query("q=cache+purge&r=a%20b&flag", &["q", "r", "flag"]), FormData(vec![("q".into(), "cache purge".into()), ("r".into(), "a b".into()), ("flag".into(), String::new())]));
+        assert_eq!(
+            island_query("sort=a&sort=b", &["sort"]).get("sort"),
+            Some("a")
+        );
+        assert_eq!(
+            island_query("q=cache+purge&r=a%20b&flag", &["q", "r", "flag"]),
+            FormData(vec![
+                ("q".into(), "cache purge".into()),
+                ("r".into(), "a b".into()),
+                ("flag".into(), String::new())
+            ])
+        );
         // The first pair of a name decides even when it is broken or too long: the second does not stand in for it
-        assert_eq!(island_query("sort=%zz&sort=oldest", &["sort"]).get("sort"), None);
+        assert_eq!(
+            island_query("sort=%zz&sort=oldest", &["sort"]).get("sort"),
+            None
+        );
         let long = "x".repeat(ISLAND_QUERY_VALUE_MAX + 1);
         let q = island_query(&format!("q={long}&q=other&page=2"), &["q", "page"]);
         assert_eq!((q.get("q"), q.get("page")), (None, Some("2")));
@@ -364,7 +484,10 @@ mod tests {
     fn a_long_value_is_dropped_not_cut_and_a_long_query_is_not_read() {
         let at = "x".repeat(ISLAND_QUERY_VALUE_MAX);
         let over = "x".repeat(ISLAND_QUERY_VALUE_MAX + 1);
-        assert_eq!(island_query(&format!("q={at}"), &["q"]).get("q"), Some(at.as_str()));
+        assert_eq!(
+            island_query(&format!("q={at}"), &["q"]).get("q"),
+            Some(at.as_str())
+        );
         let q = island_query(&format!("q={over}&page=2"), &["q", "page"]);
         assert_eq!((q.get("q"), q.get("page")), (None, Some("2")));
         // Counted after decoding, in bytes
@@ -384,7 +507,12 @@ mod tests {
     fn origin_table() {
         // (method, Sec-Fetch-Site, Origin, passes?)
         let cases: &[(&str, Option<&str>, Option<&str>, bool)] = &[
-            ("GET", Some("cross-site"), Some("https://evil.example"), true),
+            (
+                "GET",
+                Some("cross-site"),
+                Some("https://evil.example"),
+                true,
+            ),
             ("HEAD", Some("cross-site"), None, true),
             ("OPTIONS", Some("cross-site"), None, true),
             ("POST", Some("same-origin"), None, true),
@@ -403,7 +531,11 @@ mod tests {
             ("put", None, Some("https://evil.example"), false),
         ];
         for &(method, site, origin, want) in cases {
-            assert_eq!(origin_allowed(method, site, origin, ME), want, "{method} {site:?} {origin:?}");
+            assert_eq!(
+                origin_allowed(method, site, origin, ME),
+                want,
+                "{method} {site:?} {origin:?}"
+            );
         }
     }
 
@@ -420,7 +552,11 @@ mod tests {
             (None, Some("null"), false),
             (None, None, true),
         ] {
-            assert_eq!(same_origin_request(site, origin, ME), want, "{site:?} {origin:?}");
+            assert_eq!(
+                same_origin_request(site, origin, ME),
+                want,
+                "{site:?} {origin:?}"
+            );
         }
     }
 
@@ -446,7 +582,11 @@ mod tests {
             (Some("cross-site"), Some(ME), false),
             (Some("cross-site"), Some("https://evil.example"), false),
         ] {
-            assert_eq!(websocket_origin_allowed(site, origin, ME), want, "{site:?} {origin:?}");
+            assert_eq!(
+                websocket_origin_allowed(site, origin, ME),
+                want,
+                "{site:?} {origin:?}"
+            );
         }
     }
 
@@ -467,13 +607,26 @@ mod tests {
 
     #[test]
     fn cookies() {
-        assert_eq!(cookie_value("a=1; demo_cart=1.2 ; b=3", "demo_cart"), Some("1.2"));
+        assert_eq!(
+            cookie_value("a=1; demo_cart=1.2 ; b=3", "demo_cart"),
+            Some("1.2")
+        );
         assert_eq!(cookie_value("a=1", "demo_cart"), None);
         assert_eq!(
-            Cookie::new("demo_cart", "1.2.1").unwrap().max_age(86400).header_value(),
+            Cookie::new("demo_cart", "1.2.1")
+                .unwrap()
+                .max_age(86400)
+                .header_value(),
             "demo_cart=1.2.1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400"
         );
-        for (name, value) in [("", "x"), ("a b", "x"), ("a", "x;y"), ("a", "x y"), ("a", "\"x\""), ("a", "あ")] {
+        for (name, value) in [
+            ("", "x"),
+            ("a b", "x"),
+            ("a", "x;y"),
+            ("a", "x y"),
+            ("a", "\"x\""),
+            ("a", "あ"),
+        ] {
             assert!(Cookie::new(name, value).is_none(), "{name:?} {value:?}");
         }
     }
@@ -488,17 +641,34 @@ mod tests {
 
     #[test]
     fn cookie_values_keep_non_http_whitespace() {
-        assert_eq!(cookie_value("cart= \t\u{a0}2\u{2000} ", "cart"), Some("\u{a0}2\u{2000}"));
+        assert_eq!(
+            cookie_value("cart= \t\u{a0}2\u{2000} ", "cart"),
+            Some("\u{a0}2\u{2000}")
+        );
     }
 
     #[test]
     fn debug_does_not_print_a_cookie_s_value() {
-        let cookie = Cookie::new("__Host-hermet-session", "ab12cd34.BAAAAAAAAAAAAAAAAAAAAA").unwrap().max_age(3600);
+        let cookie = Cookie::new("__Host-hermet-session", "ab12cd34.BAAAAAAAAAAAAAAAAAAAAA")
+            .unwrap()
+            .max_age(3600);
         let shown = format!("{cookie:?} {:#?} {:?}", cookie, Some(&cookie));
-        assert!(!shown.contains("BAAAAAAAAAAAAAAAAAAAAA") && !shown.contains("ab12cd34"), "{shown}");
-        assert_eq!(format!("{cookie:?}"), r#"Cookie { name: "__Host-hermet-session", value: "(not shown)", max_age: Some(3600) }"#);
+        assert!(
+            !shown.contains("BAAAAAAAAAAAAAAAAAAAAA") && !shown.contains("ab12cd34"),
+            "{shown}"
+        );
+        assert_eq!(
+            format!("{cookie:?}"),
+            r#"Cookie { name: "__Host-hermet-session", value: "(not shown)", max_age: Some(3600) }"#
+        );
         // The cookie that deletes one has no value to hide, and is told from one that has
-        assert_eq!(format!("{:?}", Cookie::new("__Host-hermet-session", "").unwrap().max_age(0)), r#"Cookie { name: "__Host-hermet-session", value: "", max_age: Some(0) }"#);
+        assert_eq!(
+            format!(
+                "{:?}",
+                Cookie::new("__Host-hermet-session", "").unwrap().max_age(0)
+            ),
+            r#"Cookie { name: "__Host-hermet-session", value: "", max_age: Some(0) }"#
+        );
         // The header is unchanged
         assert_eq!(cookie.header_value(), "__Host-hermet-session=ab12cd34.BAAAAAAAAAAAAAAAAAAAAA; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600");
     }

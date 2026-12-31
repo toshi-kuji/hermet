@@ -47,7 +47,11 @@
 //! that language alone (a translation changed), in every language (one added or removed, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
-use hermet::{context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState, InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge, PurgeOutcome, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage};
+use hermet::{
+    context, App, Cache, CodeRefused, Deps, EmailLogin, Form, FormData, FormInput, FormState,
+    InvalidPage, LocalUrl, LoggedIn, LoginCode, LoginMessage, Markup, Member, Page, Purge,
+    PurgeOutcome, Reason, Redirect, Reject, Result, Retry, Sessions, Url, User, WithPage,
+};
 use serde::Deserialize;
 
 /// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer<Translation>`)
@@ -74,14 +78,25 @@ pub fn app() -> App<Lang> {
     site.shared_kv(NOTES)
         // One cache policy for every language; one entry per language
         .page(Page::at("/checks/notes/{id}", note).cache(Cache::Ttl(3600)))
-        .page(Page::at("/checks/kept/{id}", note).cache(Cache::Ttl(3600)).keep_across_deploys(1))
-        .page(Page::at("/checks/plain/{id}", plain).cache(Cache::Ttl(3600)).unlocalized())
+        .page(
+            Page::at("/checks/kept/{id}", note)
+                .cache(Cache::Ttl(3600))
+                .keep_across_deploys(1),
+        )
+        .page(
+            Page::at("/checks/plain/{id}", plain)
+                .cache(Cache::Ttl(3600))
+                .unlocalized(),
+        )
         .form(Form::at("/checks/notes", write))
         .page(Page::at("/checks/contact", contact).until_deploy())
         .page(Page::at("/checks/thanks", thanks).until_deploy())
         .form(Form::at("/checks/contact", send))
         // A closure that reads the language names no type: its path is from the site's routes
-        .form(Form::at(routes.form("/checks/mixed"), |ctx, _form| async move { Err(Reject::Invalid(ctx.invalid_page(&Mixed))) }))
+        .form(Form::at(
+            routes.form("/checks/mixed"),
+            |ctx, _form| async move { Err(Reject::Invalid(ctx.invalid_page(&Mixed))) },
+        ))
         .api(hermet::Api::get("/checks/island-calls", island_calls))
         .form(Form::at("/checks/no-language", no_language))
         .api(hermet::Api::get("/checks/no-language", no_language_api))
@@ -91,8 +106,17 @@ pub fn app() -> App<Lang> {
         .guest_redirect("/checks/login")
         .email_login(login_in_languages())
         .email_login(login_in_the_default_language())
-        .page(Page::at("/checks/account", account).only_for([MEMBER]).until_deploy())
-        .page(Page::at("/checks/help", help).only_for([MEMBER]).until_deploy().unlocalized())
+        .page(
+            Page::at("/checks/account", account)
+                .only_for([MEMBER])
+                .until_deploy(),
+        )
+        .page(
+            Page::at("/checks/help", help)
+                .only_for([MEMBER])
+                .until_deploy()
+                .unlocalized(),
+        )
         .form(Form::at("/checks/members", members).only_for([MEMBER]))
 }
 
@@ -131,18 +155,35 @@ fn login_in_languages() -> EmailLogin<WithPage, WithPage, Lang> {
         .with_locale::<Lang>()
         .secret("LOGIN_KEY")
         .from_var("LOGIN_FROM")
-        .ask(Page::at("/checks/login", login_page).until_deploy(), |ctx, typed, next| {
-            let view = LoginView { said: format!("not an address {}", ctx.locale().tag()), typed: typed.to_string(), next: next.map(|n| n.as_str().to_string()).unwrap_or_default() };
-            ctx.invalid_page(&view)
+        .ask(
+            Page::at("/checks/login", login_page).until_deploy(),
+            |ctx, typed, next| {
+                let view = LoginView {
+                    said: format!("not an address {}", ctx.locale().tag()),
+                    typed: typed.to_string(),
+                    next: next.map(|n| n.as_str().to_string()).unwrap_or_default(),
+                };
+                ctx.invalid_page(&view)
+            },
+        )
+        .code(
+            Page::at("/checks/login/code", code_page).until_deploy(),
+            |ctx, why| {
+                let why = match why {
+                    CodeRefused::Wrong => "wrong",
+                    CodeRefused::Gone => "gone",
+                };
+                ctx.invalid_page(&CodeView {
+                    said: format!("{why} {}", ctx.locale().tag()),
+                })
+            },
+        )
+        .message(|ctx, code| {
+            LoginMessage::new(
+                format!("code {}", ctx.locale().tag()),
+                format!("{}\n", code.digits()),
+            )
         })
-        .code(Page::at("/checks/login/code", code_page).until_deploy(), |ctx, why| {
-            let why = match why {
-                CodeRefused::Wrong => "wrong",
-                CodeRefused::Gone => "gone",
-            };
-            ctx.invalid_page(&CodeView { said: format!("{why} {}", ctx.locale().tag()) })
-        })
-        .message(|ctx, code| LoginMessage::new(format!("code {}", ctx.locale().tag()), format!("{}\n", code.digits())))
         .member(member)
         .then("/checks/account")
 }
@@ -152,33 +193,57 @@ fn login_in_the_default_language() -> EmailLogin<WithPage, WithPage> {
     EmailLogin::new(DB, MAIL)
         .secret("LOGIN_KEY")
         .from_var("LOGIN_FROM")
-        .ask(Page::at("/checks/plain-login", plain_login_page).until_deploy(), plain_refused)
-        .code(Page::at("/checks/plain-login/code", plain_code_page).until_deploy(), |_why| InvalidPage::of(&PlainCodeView { said: "refused".to_string() }))
+        .ask(
+            Page::at("/checks/plain-login", plain_login_page).until_deploy(),
+            plain_refused,
+        )
+        .code(
+            Page::at("/checks/plain-login/code", plain_code_page).until_deploy(),
+            |_why| {
+                InvalidPage::of(&PlainCodeView {
+                    said: "refused".to_string(),
+                })
+            },
+        )
         .message(|code: &LoginCode| LoginMessage::new("code plain", format!("{}\n", code.digits())))
         .member(member)
         .then("/checks/account")
 }
 
 fn plain_refused(typed: &str, _next: Option<&LocalUrl>) -> InvalidPage {
-    InvalidPage::of(&PlainLoginView { said: "not an address".to_string(), typed: typed.to_string() })
+    InvalidPage::of(&PlainLoginView {
+        said: "not an address".to_string(),
+        typed: typed.to_string(),
+    })
 }
 
 async fn login_page(ctx: context::BundledPage<Lang>) -> Result<LoginView> {
-    Ok(LoginView { said: format!("login {}", ctx.locale().tag()), typed: String::new(), next: String::new() })
+    Ok(LoginView {
+        said: format!("login {}", ctx.locale().tag()),
+        typed: String::new(),
+        next: String::new(),
+    })
 }
 
 async fn code_page(ctx: context::BundledPage<Lang>) -> Result<CodeView> {
-    Ok(CodeView { said: format!("code {}", ctx.locale().tag()) })
+    Ok(CodeView {
+        said: format!("code {}", ctx.locale().tag()),
+    })
 }
 
 /// The pages of a flow without a language read none: they are in every language of the site all the same, and write
 /// the language of their URL (`{hermet:lang}`)
 async fn plain_login_page() -> Result<PlainLoginView> {
-    Ok(PlainLoginView { said: "login".to_string(), typed: String::new() })
+    Ok(PlainLoginView {
+        said: "login".to_string(),
+        typed: String::new(),
+    })
 }
 
 async fn plain_code_page() -> Result<PlainCodeView> {
-    Ok(PlainCodeView { said: "code".to_string() })
+    Ok(PlainCodeView {
+        said: "code".to_string(),
+    })
 }
 
 /// Anyone may log in: the address is the member
@@ -188,17 +253,23 @@ async fn member(_deps: Deps, address: String) -> std::result::Result<LoggedIn, R
 
 /// For members, in the language of the page
 async fn account(ctx: context::BundledMemberPage<Lang>) -> Result<Note> {
-    Ok(Note { text: format!("account {}", ctx.locale().tag()) })
+    Ok(Note {
+        text: format!("account {}", ctx.locale().tag()),
+    })
 }
 
 /// For members, at its path only
 async fn help(_ctx: context::BundledMemberPage) -> Result<Note> {
-    Ok(Note { text: "help".to_string() })
+    Ok(Note {
+        text: "help".to_string(),
+    })
 }
 
 /// `POST /checks/members`: a form for members
 async fn members(_ctx: context::Form, _form: FormData) -> std::result::Result<Redirect, Reject> {
-    Ok(Redirect::to(LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?))
+    Ok(Redirect::to(
+        LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?,
+    ))
 }
 
 async fn up(_ctx: context::ApiGet) -> std::result::Result<&'static str, Reject> {
@@ -218,7 +289,11 @@ async fn note(ctx: context::Page<Lang>) -> Result<Option<Note>> {
     let mut here = None;
     let mut available = Vec::new();
     for lang in Lang::ALL {
-        if let Some(text) = ctx.shared().kv_text(NOTES, &format!("{id}:{}", lang.tag())).await? {
+        if let Some(text) = ctx
+            .shared()
+            .kv_text(NOTES, &format!("{id}:{}", lang.tag()))
+            .await?
+        {
             available.push(*lang);
             if *lang == ctx.locale() {
                 here = Some(Note { text });
@@ -232,7 +307,11 @@ async fn note(ctx: context::Page<Lang>) -> Result<Option<Note>> {
 /// At its path only
 async fn plain(ctx: context::Page<Lang>) -> Result<Option<Note>> {
     let key = format!("{}:plain", ctx.params().require("id")?);
-    Ok(ctx.shared().kv_text(NOTES, &key).await?.map(|text| Note { text }))
+    Ok(ctx
+        .shared()
+        .kv_text(NOTES, &key)
+        .await?
+        .map(|text| Note { text }))
 }
 
 /// Which pages a write purges
@@ -266,7 +345,10 @@ impl Translation {
         if self.lang == "plain" {
             let purges = match self.purge {
                 Purged::None => Vec::new(),
-                _ => vec![Purge::Page(Url::local(&format!("/checks/plain/{}", self.id))?)],
+                _ => vec![Purge::Page(Url::local(&format!(
+                    "/checks/plain/{}",
+                    self.id
+                ))?)],
             };
             return Some((format!("{}:plain", self.id), purges));
         }
@@ -293,20 +375,36 @@ async fn write(ctx: context::Form, form: FormData) -> std::result::Result<Redire
         _ => return Err(Reject::BadRequest),
     };
     let field = |name| form.get(name).unwrap_or_default().to_string();
-    let translation = Translation { id: field("id"), lang: field("lang"), text: field("text"), purge };
+    let translation = Translation {
+        id: field("id"),
+        lang: field("lang"),
+        text: field("text"),
+        purge,
+    };
     let (key, purges) = translation.plan().ok_or(Reject::BadRequest)?;
     put(&ctx.bindings().kv(NOTES)?, &key, &translation.text).await?;
     match ctx.purge(&purges).await? {
         PurgeOutcome::Done => {}
         // Not purged now: the checks are to see that it was, so the answer says it
-        other => return Err(Reject::Internal(worker::Error::RustError(format!("the purge was not done: {other:?}")))),
+        other => {
+            return Err(Reject::Internal(worker::Error::RustError(format!(
+                "the purge was not done: {other:?}"
+            ))))
+        }
     }
-    Ok(Redirect::to(LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?))
+    Ok(Redirect::to(
+        LocalUrl::new("/checks/up").ok_or(Reject::BadRequest)?,
+    ))
 }
 
 /// The consumer of the queue TRANSLATED: the same as the form, for a translation that arrives by a queue
-async fn translated(ctx: context::Queue, translation: Translation) -> std::result::Result<(), Retry> {
-    let (key, purges) = translation.plan().ok_or_else(|| Retry::because("a translation of an id or a language the site does not have"))?;
+async fn translated(
+    ctx: context::Queue,
+    translation: Translation,
+) -> std::result::Result<(), Retry> {
+    let (key, purges) = translation.plan().ok_or_else(|| {
+        Retry::because("a translation of an id or a language the site does not have")
+    })?;
     put(&ctx.bindings().kv(NOTES)?, &key, &translation.text).await?;
     match ctx.purge(&purges).await? {
         PurgeOutcome::Done => Ok(()),
@@ -334,7 +432,9 @@ pub struct Contact {
 pub fn wording(lang: Lang) -> impl Fn(&str, &Reason) -> Option<String> {
     move |field, reason| match (lang, field, reason) {
         (Lang::Ja, "name", Reason::Missing) => Some("お名前を入力してください。".to_string()),
-        (Lang::Ja, _, Reason::TooLong { max }) => Some(format!("{max}文字以内で入力してください。")),
+        (Lang::Ja, _, Reason::TooLong { max }) => {
+            Some(format!("{max}文字以内で入力してください。"))
+        }
         _ => None,
     }
 }
@@ -359,7 +459,11 @@ hermet::template!(Where, "pages/where.html");
 
 impl ContactView {
     fn of(state: &FormState) -> Self {
-        ContactView { name: state.value("name"), error: state.message("name").unwrap_or_default().to_string(), part: Markup::of(&Part) }
+        ContactView {
+            name: state.value("name"),
+            error: state.message("name").unwrap_or_default().to_string(),
+            part: Markup::of(&Part),
+        }
     }
 }
 
@@ -368,7 +472,9 @@ async fn contact(_ctx: context::BundledPage<Lang>) -> Result<ContactView> {
 }
 
 async fn where_island(ctx: context::ServerIsland<Lang>) -> Result<Where> {
-    Ok(Where { tag: ctx.locale().tag() })
+    Ok(Where {
+        tag: ctx.locale().tag(),
+    })
 }
 
 async fn thanks(ctx: context::BundledPage<Lang>) -> Result<Note> {
@@ -376,7 +482,9 @@ async fn thanks(ctx: context::BundledPage<Lang>) -> Result<Note> {
         Lang::En => "Sent",
         Lang::Ja => "送信しました",
     };
-    Ok(Note { text: text.to_string() })
+    Ok(Note {
+        text: text.to_string(),
+    })
 }
 
 /// `POST /checks/contact`: to the thanks page in the form's language, or the page again (422) in it
@@ -384,9 +492,13 @@ async fn send(ctx: context::Form<Lang>, form: FormData) -> std::result::Result<R
     match form.read::<Contact>()? {
         Ok(_contact) => {
             let thanks = ctx.locale().url(&Lang::path("/checks/thanks")?);
-            Ok(Redirect::to(LocalUrl::new(thanks.as_str()).ok_or(Reject::BadRequest)?))
+            Ok(Redirect::to(
+                LocalUrl::new(thanks.as_str()).ok_or(Reject::BadRequest)?,
+            ))
         }
-        Err(state) => Err(Reject::Invalid(ctx.invalid_page(&ContactView::of(&state.worded(wording(ctx.locale())))))),
+        Err(state) => Err(Reject::Invalid(
+            ctx.invalid_page(&ContactView::of(&state.worded(wording(ctx.locale())))),
+        )),
     }
 }
 
@@ -410,12 +522,16 @@ static ISLAND_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 async fn first_island(ctx: context::ServerIsland<Lang>) -> Result<Where> {
     ISLAND_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(Where { tag: ctx.locale().tag() })
+    Ok(Where {
+        tag: ctx.locale().tag(),
+    })
 }
 
 async fn second_island(ctx: context::ServerIsland<other::Lang>) -> Result<Where> {
     ISLAND_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(Where { tag: ctx.locale().tag() })
+    Ok(Where {
+        tag: ctx.locale().tag(),
+    })
 }
 
 /// `GET /checks/island-calls`: how many times the Islands of `Mixed` were called
@@ -441,7 +557,9 @@ async fn no_language(_ctx: context::Form, form: FormData) -> std::result::Result
         Some("page") => Err(Reject::Invalid(hermet::InvalidPage::of(&Again))),
         Some("redirect") => {
             let _part = Markup::of(&Part);
-            Ok(Redirect::to(LocalUrl::new("/en/checks/thanks").ok_or(Reject::BadRequest)?))
+            Ok(Redirect::to(
+                LocalUrl::new("/en/checks/thanks").ok_or(Reject::BadRequest)?,
+            ))
         }
         Some("island") => Err(Reject::Invalid(hermet::InvalidPage::of(&Bare))),
         _ => Err(Reject::BadRequest),
@@ -481,26 +599,60 @@ mod tests {
     use super::*;
 
     fn translation(id: &str, lang: &str, purge: Purged) -> Translation {
-        Translation { id: id.into(), lang: lang.into(), text: "text".into(), purge }
+        Translation {
+            id: id.into(),
+            lang: lang.into(),
+            text: "text".into(),
+            purge,
+        }
     }
 
     fn pages(purges: &[Purge]) -> Vec<&str> {
-        purges.iter().map(|p| if let Purge::Page(url) = p { url.as_str() } else { "" }).collect()
+        purges
+            .iter()
+            .map(|p| {
+                if let Purge::Page(url) = p {
+                    url.as_str()
+                } else {
+                    ""
+                }
+            })
+            .collect()
     }
 
     fn refused(lang: Lang, body: &str) -> FormState {
-        FormData::parse(body).unwrap().read::<Contact>().unwrap().unwrap_err().worded(wording(lang))
+        FormData::parse(body)
+            .unwrap()
+            .read::<Contact>()
+            .unwrap()
+            .unwrap_err()
+            .worded(wording(lang))
     }
 
     #[test]
     fn the_reasons_are_in_the_forms_language() {
-        assert_eq!(refused(Lang::Ja, "name=").message("name"), Some("お名前を入力してください。"));
-        assert_eq!(refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).message("name"), Some("20文字以内で入力してください。"));
+        assert_eq!(
+            refused(Lang::Ja, "name=").message("name"),
+            Some("お名前を入力してください。")
+        );
+        assert_eq!(
+            refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).message("name"),
+            Some("20文字以内で入力してください。")
+        );
         // Hermet's English where the site words nothing: every reason in English, and a reason not worded in Japanese
-        assert_eq!(refused(Lang::En, "name=").message("name"), Some(Reason::Missing.text().as_str()));
-        assert_eq!(refused(Lang::En, &format!("name={}", "a".repeat(21))).message("name"), Some(Reason::TooLong { max: 20 }.text().as_str()));
+        assert_eq!(
+            refused(Lang::En, "name=").message("name"),
+            Some(Reason::Missing.text().as_str())
+        );
+        assert_eq!(
+            refused(Lang::En, &format!("name={}", "a".repeat(21))).message("name"),
+            Some(Reason::TooLong { max: 20 }.text().as_str())
+        );
         // What was sent is kept, whatever the language
-        assert_eq!(refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).value("name"), "あ".repeat(21));
+        assert_eq!(
+            refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).value("name"),
+            "あ".repeat(21)
+        );
     }
 
     #[test]
@@ -514,15 +666,36 @@ mod tests {
     #[test]
     fn a_write_purges_the_pages_of_its_language_or_of_every_language() {
         let (key, purges) = translation("1", "ja", Purged::One).plan().unwrap();
-        assert_eq!((key.as_str(), pages(&purges)), ("1:ja", vec!["/ja/checks/notes/1", "/ja/checks/kept/1"]));
+        assert_eq!(
+            (key.as_str(), pages(&purges)),
+            ("1:ja", vec!["/ja/checks/notes/1", "/ja/checks/kept/1"])
+        );
         let (_, purges) = translation("1", "ja", Purged::Every).plan().unwrap();
-        assert_eq!(pages(&purges), ["/en/checks/notes/1", "/ja/checks/notes/1", "/en/checks/kept/1", "/ja/checks/kept/1"]);
-        assert!(translation("1", "en", Purged::None).plan().unwrap().1.is_empty());
+        assert_eq!(
+            pages(&purges),
+            [
+                "/en/checks/notes/1",
+                "/ja/checks/notes/1",
+                "/en/checks/kept/1",
+                "/ja/checks/kept/1"
+            ]
+        );
+        assert!(translation("1", "en", Purged::None)
+            .plan()
+            .unwrap()
+            .1
+            .is_empty());
         let (key, purges) = translation("1", "plain", Purged::One).plan().unwrap();
-        assert_eq!((key.as_str(), pages(&purges)), ("1:plain", vec!["/checks/plain/1"]));
+        assert_eq!(
+            (key.as_str(), pages(&purges)),
+            ("1:plain", vec!["/checks/plain/1"])
+        );
         // What the site does not have
         for (id, lang) in [("", "en"), ("a/b", "en"), ("1", "fr")] {
-            assert!(translation(id, lang, Purged::One).plan().is_none(), "{id} {lang}");
+            assert!(
+                translation(id, lang, Purged::One).plan().is_none(),
+                "{id} {lang}"
+            );
         }
     }
 }

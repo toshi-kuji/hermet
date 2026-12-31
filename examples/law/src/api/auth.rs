@@ -15,12 +15,22 @@ pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
         )));
     }
     let next = next_param.unwrap_or_else(|| LocalUrl::new("/laws").expect("a same-site path"));
-    let cookie = ctx.sessions().start(User { id: name.to_string() }, READER, &[]).await?;
+    let cookie = ctx
+        .sessions()
+        .start(
+            User {
+                id: name.to_string(),
+            },
+            READER,
+            &[],
+        )
+        .await?;
     Ok(Redirect::to(next).set_cookie(cookie))
 }
 
 /// External target for checks (stands in for a payment page). This origin is declared in form_redirects in Cargo.toml.
-pub const EXTERNAL_DECLARED: &str = "https://hermet-shop-step1.zushi323.workers.dev/products?from=law";
+pub const EXTERNAL_DECLARED: &str =
+    "https://hermet-shop-step1.zushi323.workers.dev/products?from=law";
 /// Undeclared external target for checks. It is not followed; the response is 500.
 pub const EXTERNAL_UNDECLARED: &str = "https://example.com/checkout?demo=1";
 

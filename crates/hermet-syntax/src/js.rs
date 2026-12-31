@@ -55,18 +55,37 @@ enum Brace {
 
 /// Words after which an expression starts (so a `/` there starts a regular expression). `await` is always a keyword in
 /// a module, which is what a Client Island's JS and a file of `src/modules/` are. (`of` is one only in `for (… of …)`.)
-const BEFORE_EXPRESSION: [&str; 14] = ["return", "typeof", "instanceof", "in", "new", "delete", "void", "throw", "case", "yield", "await", "default", "extends", "of"];
+const BEFORE_EXPRESSION: [&str; 14] = [
+    "return",
+    "typeof",
+    "instanceof",
+    "in",
+    "new",
+    "delete",
+    "void",
+    "throw",
+    "case",
+    "yield",
+    "await",
+    "default",
+    "extends",
+    "of",
+];
 
 /// Words after which a statement starts: `else /re/.test(s)`, `do {`. After `break`, `continue` and `debugger` nothing
 /// of the statement can follow but a label, so a `/` there starts a regular expression (`break` + line break + `/re/`).
-const BEFORE_STATEMENT: [&str; 7] = ["else", "do", "try", "finally", "break", "continue", "debugger"];
+const BEFORE_STATEMENT: [&str; 7] = [
+    "else", "do", "try", "finally", "break", "continue", "debugger",
+];
 
 /// Words whose `(…)` is followed by a statement, not by an operator: `if (ready) /re/.test(s)`.
 const BEFORE_CONDITION: [&str; 4] = ["if", "while", "for", "with"];
 
 /// Part of a name or a number. A character outside ASCII is part of a name unless it is whitespace ([`blank_len`]).
 fn is_word(b: &[u8], i: usize) -> bool {
-    b.get(i).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || (c >= 0x80 && blank_len(b, i) == 0))
+    b.get(i).is_some_and(|&c| {
+        c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || (c >= 0x80 && blank_len(b, i) == 0)
+    })
 }
 
 /// The length in bytes of the whitespace character at `i`, or 0 when there is none. JavaScript's whitespace and line
@@ -75,7 +94,11 @@ fn blank_len(b: &[u8], i: usize) -> usize {
     match b[i..] {
         [b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C, ..] => 1,
         [0xC2, 0xA0, ..] => 2,
-        [0xE1, 0x9A, 0x80, ..] | [0xE2, 0x80, 0x80..=0x8A | 0xA8 | 0xA9 | 0xAF, ..] | [0xE2, 0x81, 0x9F, ..] | [0xE3, 0x80, 0x80, ..] | [0xEF, 0xBB, 0xBF, ..] => 3,
+        [0xE1, 0x9A, 0x80, ..]
+        | [0xE2, 0x80, 0x80..=0x8A | 0xA8 | 0xA9 | 0xAF, ..]
+        | [0xE2, 0x81, 0x9F, ..]
+        | [0xE3, 0x80, 0x80, ..]
+        | [0xEF, 0xBB, 0xBF, ..] => 3,
         _ => 0,
     }
 }
@@ -271,7 +294,11 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
     let mut declaring: Option<(usize, usize, usize)> = None;
     let mut bare = false;
     // A first line `#!…` is a comment
-    let mut i = if b.starts_with(b"#!") { (0..b.len()).find(|&j| line_end(b, j)).unwrap_or(b.len()) } else { 0 };
+    let mut i = if b.starts_with(b"#!") {
+        (0..b.len()).find(|&j| line_end(b, j)).unwrap_or(b.len())
+    } else {
+        0
+    };
     // Reads the text of a template literal from `i` (after the opening backquote, or after the `}` that ends a `${…}`).
     // Returns the position after it: after the closing backquote (`false`), or after a `${` (`true`: code follows)
     let template_text = |mut i: usize| -> (usize, bool) {
@@ -291,7 +318,8 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
             i = blank;
             continue;
         }
-        let (word_before, before_word, word_started) = std::mem::replace(&mut last_word, ("", Prev::Start, false));
+        let (word_before, before_word, word_started) =
+            std::mem::replace(&mut last_word, ("", Prev::Start, false));
         let start = i;
         let new_line = (prev_end..start).any(|j| line_end(b, j));
         let depth = (parens.len(), braces.len(), brackets);
@@ -326,7 +354,11 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
                 if body {
                     value_body = None;
                 }
-                braces.push(if body || prev == Prev::Operator { Brace::Value } else { Brace::Block });
+                braces.push(if body || prev == Prev::Operator {
+                    Brace::Value
+                } else {
+                    Brace::Block
+                });
                 i += 1;
                 prev = Prev::Start;
             }
@@ -359,7 +391,10 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
                 prev = Prev::Operator;
                 bare = declaring == Some(depth);
             }
-            b'/' => match matches!(prev, Prev::Start | Prev::Operator).then(|| skip_regex(b, i)).flatten() {
+            b'/' => match matches!(prev, Prev::Start | Prev::Operator)
+                .then(|| skip_regex(b, i))
+                .flatten()
+            {
                 Some(end) => {
                     i = end;
                     prev = Prev::Value;
@@ -376,7 +411,11 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
             }
             b')' => {
                 i += 1;
-                prev = if parens.pop() == Some(true) { Prev::Start } else { Prev::Value };
+                prev = if parens.pop() == Some(true) {
+                    Prev::Start
+                } else {
+                    Prev::Value
+                };
             }
             b'[' => {
                 brackets += 1;
@@ -404,7 +443,8 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
             // (an object's property, `a ? b : c`, `case x:`) comes before an expression
             b':' => {
                 i += 1;
-                let label = word_started && !matches!(braces.last(), Some(Brace::Value | Brace::Template));
+                let label =
+                    word_started && !matches!(braces.last(), Some(Brace::Value | Brace::Template));
                 prev = if label { Prev::Start } else { Prev::Operator };
             }
             // The `#` of a private name: `this.#if(a) / 2` is a call, `#x in o` starts with a name
@@ -412,7 +452,11 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
             b'.' => {
                 i += 1;
                 // `...` spreads an expression; `.` and `?.` name a property
-                prev = if b[i..].starts_with(b"..") { Prev::Operator } else { Prev::Dot };
+                prev = if b[i..].starts_with(b"..") {
+                    Prev::Operator
+                } else {
+                    Prev::Dot
+                };
                 while i < b.len() && b[i] == b'.' {
                     i += 1;
                 }
@@ -429,12 +473,17 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
                 let top = braces.is_empty() && parens.is_empty() && brackets == 0;
                 let declaration = match word {
                     "import" if statement && top => import_rest(b, i).map(|end| ("import", end)),
-                    "export" if statement && top => export_rest(b, i).map(|end| ("export … from", end)),
+                    "export" if statement && top => {
+                        export_rest(b, i).map(|end| ("export … from", end))
+                    }
                     _ => None,
                 };
                 if let Some((form, end)) = declaration {
                     // Nothing goes on after the declaration's string: a statement starts
-                    found.push(StaticImport { line: line(start), form });
+                    found.push(StaticImport {
+                        line: line(start),
+                        form,
+                    });
                     i = end;
                     prev = Prev::Start;
                     prev_end = i;
@@ -443,15 +492,24 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
                 // `function` or `class` where an expression is expected (`async function` too): its body ends a value.
                 // After `export default` it is a declaration
                 if keyword && matches!(word, "function" | "class") {
-                    let expected = if word_before == "async" && !new_line { before_word } else { prev };
+                    let expected = if word_before == "async" && !new_line {
+                        before_word
+                    } else {
+                        prev
+                    };
                     if expected == Prev::Operator && word_before != "default" {
                         value_body = Some(parens.len());
                     }
                 }
                 let entered = prev;
                 // A name right after `let`, `var` or the `,` of their list
-                bare = keyword && (was_bare || (matches!(word_before, "let" | "var") && declaring == Some(depth)));
-                if keyword && matches!(word, "let" | "var") && (statement || word_before == "export") {
+                bare = keyword
+                    && (was_bare
+                        || (matches!(word_before, "let" | "var") && declaring == Some(depth)));
+                if keyword
+                    && matches!(word, "let" | "var")
+                    && (statement || word_before == "export")
+                {
                     declaring = Some(depth);
                 }
                 prev = match word {
@@ -488,7 +546,10 @@ mod tests {
     use super::static_imports;
 
     fn forms(src: &str) -> Vec<(usize, &'static str)> {
-        static_imports(src).into_iter().map(|s| (s.line, s.form)).collect()
+        static_imports(src)
+            .into_iter()
+            .map(|s| (s.line, s.form))
+            .collect()
     }
 
     #[test]
@@ -508,7 +569,10 @@ mod tests {
         ] {
             assert_eq!(forms(src), [(1, form)], "{src}");
         }
-        assert_eq!(forms("const a = 1;\n\nimport x from \"x\";\nexport * from \"y\";"), [(3, "import"), (4, "export … from")]);
+        assert_eq!(
+            forms("const a = 1;\n\nimport x from \"x\";\nexport * from \"y\";"),
+            [(3, "import"), (4, "export … from")]
+        );
     }
 
     #[test]
@@ -553,11 +617,21 @@ mod tests {
             "a\u{2028}import x from \"x\"",
             "a\r\nimport x from \"x\"",
         ] {
-            assert_eq!(static_imports(src).last().map(|s| s.form), Some("import"), "{src}");
+            assert_eq!(
+                static_imports(src).last().map(|s| s.form),
+                Some("import"),
+                "{src}"
+            );
         }
         // A string goes on after a `\\` and a line break, CR LF included
-        assert_eq!(forms("const s = \"a\\\r\n import x from 'x' \";\r\nimport \"y\";"), [(3, "import")]);
-        assert_eq!(forms("const s = \"a\\\n import x from 'x' \";\nimport \"y\";"), [(3, "import")]);
+        assert_eq!(
+            forms("const s = \"a\\\r\n import x from 'x' \";\r\nimport \"y\";"),
+            [(3, "import")]
+        );
+        assert_eq!(
+            forms("const s = \"a\\\n import x from 'x' \";\nimport \"y\";"),
+            [(3, "import")]
+        );
     }
 
     #[test]
@@ -614,8 +688,14 @@ mod tests {
             assert_eq!(forms(src), [], "{src}");
         }
         // After a declaration nothing goes on: a `/` on the next line starts a regular expression
-        assert_eq!(forms("import \"x\"\n/;import \"x\"/.test(s);"), [(1, "import")]);
-        assert_eq!(forms("import y from \"x\"\n/;import \"x\"/.test(s);"), [(1, "import")]);
+        assert_eq!(
+            forms("import \"x\"\n/;import \"x\"/.test(s);"),
+            [(1, "import")]
+        );
+        assert_eq!(
+            forms("import y from \"x\"\n/;import \"x\"/.test(s);"),
+            [(1, "import")]
+        );
         assert_eq!(forms("export * from \"x\"\n/;import \"x\"/.test(s);\nexport { a } from \"y\"\n/;import \"x\"/.test(s);"), [(1, "export … from"), (3, "export … from")]);
         // A declaration is at the top level of the file: nothing inside brackets is one, however it is written
         for src in [
@@ -644,7 +724,11 @@ mod tests {
             "let a = 1, b\nimport \"x\";",
             "import a from \"a\" with { type: \"json\" }\nimport \"x\";",
         ] {
-            assert_eq!(static_imports(src).last().map(|s| s.form), Some("import"), "{src}");
+            assert_eq!(
+                static_imports(src).last().map(|s| s.form),
+                Some("import"),
+                "{src}"
+            );
         }
         // Where a `/` is read as a division (here in text that is not JavaScript), what follows it is read as code. It
         // is not reported: it is not a whole declaration at the start of a statement
@@ -704,10 +788,19 @@ mod tests {
             assert_eq!(forms(src), [], "{src}");
         }
         // A division is not the start of a regular expression: what follows it is still code
-        assert_eq!(forms("const a = b / c;\nimport x from \"x\"; const d = e / f;"), [(2, "import")]);
-        assert_eq!(forms("const a = (b) / 2; const s = x[0] / 2;\nimport \"x\""), [(2, "import")]);
+        assert_eq!(
+            forms("const a = b / c;\nimport x from \"x\"; const d = e / f;"),
+            [(2, "import")]
+        );
+        assert_eq!(
+            forms("const a = (b) / 2; const s = x[0] / 2;\nimport \"x\""),
+            [(2, "import")]
+        );
         // After a template literal and after `${…}`, code goes on
         assert_eq!(forms("const s = `a${b}c`;\nimport \"x\""), [(2, "import")]);
-        assert_eq!(forms("const s = `${ {a: 1}.a }`;\nexport * from \"x\""), [(2, "export … from")]);
+        assert_eq!(
+            forms("const s = `${ {a: 1}.a }`;\nexport * from \"x\""),
+            [(2, "export … from")]
+        );
     }
 }

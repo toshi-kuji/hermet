@@ -64,7 +64,11 @@ fn scan_filtered_performs_zero_heap_allocations_on_large_non_matching_page() {
         ));
     }
     html.push_str("</body></html>");
-    assert!(html.len() > 40_000, "page should be large: {} bytes", html.len());
+    assert!(
+        html.len() > 40_000,
+        "page should be large: {} bytes",
+        html.len()
+    );
 
     let mut matched = 0usize;
     let (flow, allocs) = count_allocs(|| {
@@ -75,7 +79,10 @@ fn scan_filtered_performs_zero_heap_allocations_on_large_non_matching_page() {
     });
     assert!(flow.is_continue());
     assert_eq!(matched, 0);
-    assert_eq!(allocs, 0, "expected zero heap allocations while scanning large non-matching page, got {allocs}");
+    assert_eq!(
+        allocs, 0,
+        "expected zero heap allocations while scanning large non-matching page, got {allocs}"
+    );
 }
 
 #[test]
@@ -137,5 +144,8 @@ fn scan_elements_performs_zero_heap_allocations_on_plain_html() {
     });
     assert_eq!(seen_tags, 9);
     assert!(seen_attr_bytes > 0);
-    assert_eq!(allocs, 0, "expected zero heap allocations in scan_elements + decode_refs_cow, got {allocs}");
+    assert_eq!(
+        allocs, 0,
+        "expected zero heap allocations in scan_elements + decode_refs_cow, got {allocs}"
+    );
 }

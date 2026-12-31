@@ -8,5 +8,7 @@ pub struct Home {
 hermet::template!(Home, "pages/home.html");
 
 pub async fn load() -> Result<Option<Home>> {
-    Ok(Some(Home { title: "Offline checks" }))
+    Ok(Some(Home {
+        title: "Offline checks",
+    }))
 }

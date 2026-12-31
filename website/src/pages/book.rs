@@ -136,7 +136,9 @@ fn url(s: &str) -> Url {
     Url::local(s).unwrap()
 }
 fn split(s: &str) -> (&str, &str) {
-    s.split_once(" — ").or_else(|| s.split_once('　')).unwrap_or(("", s))
+    s.split_once(" — ")
+        .or_else(|| s.split_once('　'))
+        .unwrap_or(("", s))
 }
 fn section(e: &MarkdownEntry, ja: bool) -> (&str, &str) {
     let title = e.title();
@@ -265,11 +267,20 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             routes_label: tr("Choose a reading goal", "目的に合わせて読む"),
             route1_label: tr("Chapters 1–4", "第1〜4章"),
             route1_title: tr("Build your first site", "最初のサイトを作る"),
-            route1_desc: tr("Run your site locally and learn how to prepare for deployment.", "手元でサイトを動かし、公開前の確認をします。"),
+            route1_desc: tr(
+                "Run your site locally and learn how to prepare for deployment.",
+                "手元でサイトを動かし、公開前の確認をします。",
+            ),
             route2_label: tr("Volume 2 · Chapters 14–28", "第2巻・第14〜28章"),
             route2_title: tr("Build a web app", "Webアプリを作る"),
-            route2_desc: tr("Add forms, store data, and let members log in.", "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。"),
-            route3_label: tr("For experienced Rust web developers", "RustでのWeb開発経験がある方へ"),
+            route2_desc: tr(
+                "Add forms, store data, and let members log in.",
+                "フォームで入力を受け取り、データを保存し、会員がログインできるようにします。",
+            ),
+            route3_label: tr(
+                "For experienced Rust web developers",
+                "RustでのWeb開発経験がある方へ",
+            ),
             route3_title: tr("Understand how Hermet works", "Hermetの仕組みを知る"),
             route3_k: tr("Appendix K", "付録K"),
             route3_chapters: tr("Chapters 10–13", "第10〜13章"),
@@ -293,7 +304,10 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         }
         let key = folder(p.entry());
         let start = entries.iter().position(|e| folder(e) == key).unwrap();
-        let n = entries[start..].iter().take_while(|e| folder(e) == key).count();
+        let n = entries[start..]
+            .iter()
+            .take_while(|e| folder(e) == key)
+            .count();
         let (chapter, name) = if let Some(num) = key.strip_prefix("chapter-") {
             let num = num.parse::<usize>().expect("numbered chapter directory");
             split(
@@ -325,7 +339,8 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             title: title.into(),
             number: number.into(),
             #[cfg(not(target_arch = "wasm32"))]
-            body: p.body_with_images(|path| FIGURES.get().expect("book prepared").image(path))
+            body: p
+                .body_with_images(|path| FIGURES.get().expect("book prepared").image(path))
                 .expect("valid book image dimensions and sources"),
             #[cfg(target_arch = "wasm32")]
             body: Markup::empty(),
@@ -384,7 +399,10 @@ pub fn prepare() -> std::io::Result<&'static figures::Figures> {
         fs::remove_dir_all(&stage)?;
     }
     fs::create_dir_all(&stage)?;
-    fs::write(stage.join("style.css"), concat!(include_str!("book.css"), "\n", include_str!("figures.css")))?;
+    fs::write(
+        stage.join("style.css"),
+        concat!(include_str!("book.css"), "\n", include_str!("figures.css")),
+    )?;
     let mut figures = figures::Figures::default();
     let mut source_kinds = std::collections::HashMap::new();
     for lang in ["en", "ja"] {
@@ -408,15 +426,22 @@ pub fn prepare() -> std::io::Result<&'static figures::Figures> {
             };
             let title = heading.trim_start_matches('#').trim().replace('`', "");
             let title = title.replace('　', " ");
-            let body = rewrite_body(body, Some((&mut figures, lang)), &mut source_kinds).map_err(|err| {
-                std::io::Error::new(err.kind(), format!("docs/beginners-book/{lang}/{name}: {err}"))
-            })?;
+            let body = rewrite_body(body, Some((&mut figures, lang)), &mut source_kinds).map_err(
+                |err| {
+                    std::io::Error::new(
+                        err.kind(),
+                        format!("docs/beginners-book/{lang}/{name}: {err}"),
+                    )
+                },
+            )?;
             let path = out.join(name);
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, manuscript(&title, i + 1, &body))?;
         }
     }
-    FIGURES.set(figures).map_err(|_| std::io::Error::other("book prepared twice"))?;
+    FIGURES
+        .set(figures)
+        .map_err(|_| std::io::Error::other("book prepared twice"))?;
     Ok(FIGURES.get().expect("book prepared"))
 }
 
@@ -465,7 +490,10 @@ fn rewrite_body(
                 }
             }
             Event::Start(Tag::Link { dest_url, .. }) if !heading => {
-                let path = match (dest_url.strip_prefix("../../../../"), dest_url.strip_prefix("../../practice/")) {
+                let path = match (
+                    dest_url.strip_prefix("../../../../"),
+                    dest_url.strip_prefix("../../practice/"),
+                ) {
                     (Some(path), _) if path.starts_with("examples/") => path.to_string(),
                     (_, Some(path)) => format!("docs/beginners-book/practice/{path}"),
                     _ => continue,
@@ -477,9 +505,14 @@ fn rewrite_body(
                 let kind = if let Some(&kind) = source_kinds.get(&path) {
                     kind
                 } else {
-                    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&path);
+                    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("..")
+                        .join(&path);
                     let metadata = source.metadata().map_err(|err| {
-                        std::io::Error::new(err.kind(), format!("cannot resolve source link to {path}: {err}"))
+                        std::io::Error::new(
+                            err.kind(),
+                            format!("cannot resolve source link to {path}: {err}"),
+                        )
                     })?;
                     let kind = if metadata.is_dir() { "tree" } else { "blob" };
                     source_kinds.insert(path.clone(), kind);
@@ -488,7 +521,9 @@ fn rewrite_body(
                 out.push_str(&body[cursor..range.start]);
                 out.push_str(label);
                 let revision = book_source_ref(env!("CARGO_PKG_VERSION"));
-                out.push_str(&format!("(https://github.com/toshi-kuji/hermet/{kind}/{revision}/{path})"));
+                out.push_str(&format!(
+                    "(https://github.com/toshi-kuji/hermet/{kind}/{revision}/{path})"
+                ));
                 cursor = range.end;
             }
             Event::Start(Tag::Heading {
@@ -560,23 +595,34 @@ mod tests {
 
     #[test]
     fn book_sources_stay_pinned_after_release() {
-        assert_eq!(book_source_ref("0.12.0"), "82b4394580755cfeab1a8d6c4958af5a321e04d4");
+        assert_eq!(
+            book_source_ref("0.12.0"),
+            "82b4394580755cfeab1a8d6c4958af5a321e04d4"
+        );
         assert_eq!(book_source_ref("0.14.0"), "v0.14.0");
         assert_eq!(book_source_ref("0.15.0"), "v0.14.0");
     }
 
     #[test]
     fn missing_source_links_fail_even_with_a_prose_label() {
-        let err = adapt_body("[the Markdown example](../../../../examples/markdown/no-such-page.rs)").unwrap_err();
+        let err =
+            adapt_body("[the Markdown example](../../../../examples/markdown/no-such-page.rs)")
+                .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-        assert!(err.to_string().contains("examples/markdown/no-such-page.rs"));
+        assert!(err
+            .to_string()
+            .contains("examples/markdown/no-such-page.rs"));
     }
 
     #[test]
     fn titles_round_trip_through_toml() {
         let title = "書店 \"Cafe\u{301}\" \\ Rust\u{200b}";
         let page = manuscript(title, 7, "Body");
-        let front = page.strip_prefix("+++\n").unwrap().strip_suffix("+++\nBody").unwrap();
+        let front = page
+            .strip_prefix("+++\n")
+            .unwrap()
+            .strip_suffix("+++\nBody")
+            .unwrap();
         let table: toml::Table = toml::from_str(front).unwrap();
         assert_eq!(table["title"].as_str(), Some(title));
         assert_eq!(table["order"].as_integer(), Some(7));
@@ -623,6 +669,11 @@ mod tests {
         assert_eq!(out, expected);
         assert_eq!(source_kinds.len(), 2);
         assert_eq!(source_kinds.get("examples/login").copied(), Some("tree"));
-        assert_eq!(source_kinds.get("docs/beginners-book/practice/src").copied(), Some("tree"));
+        assert_eq!(
+            source_kinds
+                .get("docs/beginners-book/practice/src")
+                .copied(),
+            Some("tree")
+        );
     }
 }
