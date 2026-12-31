@@ -414,6 +414,33 @@ impl Api {
         )
     }
 
+    /// Opens an address of the deployed site as a visitor does, without the token and without following a redirect: the
+    /// status and `Location`. With a mock API, the mock is asked for `/site/<host><path>`.
+    pub(crate) fn visit(&self, host: &str, path: &str) -> Result<(u16, Option<String>), String> {
+        let (url, mock) = if self.base == BASE {
+            (format!("https://{host}{path}"), false)
+        } else {
+            (format!("{}/site/{host}{path}", self.base), true)
+        };
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("hermet-cli");
+        if mock {
+            builder = builder.no_proxy();
+        }
+        let answer = builder
+            .build()
+            .and_then(|client| client.get(url).send())
+            .map_err(|e| chain(&e))?;
+        let to = answer
+            .headers()
+            .get("location")
+            .and_then(|to| to.to_str().ok())
+            .map(str::to_string);
+        Ok((answer.status().as_u16(), to))
+    }
+
     /// Same as [`Api::call`], but authenticates with `bearer` (instead of the account token). Public file uploads are
     /// sent with the JWT received when the upload session starts (same as Wrangler).
     pub(crate) fn call_as(

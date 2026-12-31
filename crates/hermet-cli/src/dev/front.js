@@ -5,6 +5,10 @@
 // FILES: { "<file path, decoded>": { "type": "<Content-Type>" | null } }
 // HEADERS: the rules of _headers, [{ "pattern": "<path with * or :name>", "actions": [[name, value | null], ...] }]
 // REDIRECTS: the text of _redirects ("" without one)
+// BASE_PATH: the base path of the site ("/blog"), only for a site that has one. The site and its files are under it, as
+// behind the route "<host>/blog/*" on Cloudflare. FILES has the files without it, and _headers and _redirects are written
+// with it. /blog alone goes to /blog/ with its query, which is what the Redirect Rule or the site that is there does in
+// production, and any other path is a 404 that says where the site is.
 //
 // In order: _redirects, then the file for the URL (a page's index.html answers its folder's URL; other spellings of
 // the same page get a 307 to it), then the Worker. _headers rules are added to every answer given here.
@@ -267,6 +271,11 @@ export default {
       return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
     }
     redirects ??= parseRedirects(env.REDIRECTS);
+    const base = env.BASE_PATH ?? "";
+    if (base && url.pathname === base) return new Response(null, { status: 307, headers: { location: `${base}/${url.search}` } });
+    if (base && !url.pathname.startsWith(`${base}/`)) {
+      return new Response(`This site is under ${base}/ (base_path in cloudflare.rs), and ${url.pathname} is not. In production the site at the root of the host answers it.\nOpen ${url.origin}${base}/\n`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     let pathname = url.pathname;
     let proxied = false;
     const rule = redirectFor(redirects, pathname);
@@ -278,7 +287,8 @@ export default {
       const location = to.origin === url.origin ? `${to.pathname}${to.search || url.search}${to.hash}` : `${to.href.slice(0, to.href.length - (to.search.length + to.hash.length))}${to.search || url.search}${to.hash}`;
       return withHeaders(env, url, new Response(null, { status: rule.status, headers: { location } }));
     }
-    const decoded = proxied ? decodePath(pathname) : decodePath(url.pathname);
+    if (base && !pathname.startsWith(`${base}/`)) return withHeaders(env, url, new Response(null, { status: 404 }));
+    const decoded = decodePath(pathname.slice(base.length));
     const intent = intentFor(env.FILES, decoded);
     if (!intent) {
       // A 200 rule that names no file is a 404 here; anything else is the site's
@@ -286,7 +296,7 @@ export default {
       return env.SITE.fetch(await toSite(request, env));
     }
     if (request.method !== "GET" && request.method !== "HEAD") return withHeaders(env, url, new Response(null, { status: 405 }));
-    const destination = encodePath(intent.redirect ?? decoded);
+    const destination = base + encodePath(intent.redirect ?? decoded);
     if ((destination !== pathname && intent.file !== undefined) || intent.redirect !== undefined) {
       return withHeaders(env, url, new Response(null, { status: 307, headers: { location: destination + url.search } }));
     }

@@ -53,8 +53,9 @@ const SUPPORTED: [&str; 25] = [
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
 /// (`diagnose_wrangler_assets`). Any other key stops, because silently ignoring it would produce a Worker that differs from the configuration
-const ASSETS_SUPPORTED: [&str; 4] = [
+const ASSETS_SUPPORTED: [&str; 5] = [
     "directory",
+    "base_path",
     "binding",
     "html_handling",
     "not_found_handling",
@@ -1168,7 +1169,7 @@ impl Resolved {
         // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
         if let Some(a) = assets {
             let mut config = Vec::new();
-            for key in ["html_handling", "not_found_handling"] {
+            for key in ["html_handling", "not_found_handling", "base_path"] {
                 if let Some(v) = lookup(&self.table, &["assets", key]).and_then(|v| v.as_str()) {
                     config.push(format!("{}:{}", json_string(key), json_string(v)));
                 }

@@ -331,6 +331,7 @@ fn run_build(
                 dir,
                 build_process(&argv, dir, mode),
                 me.main(),
+                &me.base_path,
                 &opts,
             )?;
             if !status.success() {
@@ -399,7 +400,7 @@ fn artifacts(
     // Public files: with [assets], check the whole public directory and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
     let public = if me.has_assets() {
-        let problems = prerender::diagnose_public(&public_dir);
+        let problems = prerender::diagnose_public(&public_dir, &me.base_path);
         if !problems.is_empty() {
             for d in &problems {
                 println!(
@@ -414,7 +415,7 @@ fn artifacts(
             return Ok(None);
         }
         // Links to an id the linked page does not have: said, and nothing is stopped
-        for d in prerender::diagnose_fragments(&public_dir) {
+        for d in prerender::diagnose_fragments(&public_dir, &me.base_path) {
             println!(
                 "warning [{}] {}/{}: {}",
                 d.code, PUBLIC_DIR, d.file, d.message
@@ -600,10 +601,13 @@ fn manifest_checked(
 /// Whether a site whose Worker has sessions names the hosts of its routes ([`routes::sessions_not_agreed`]). If not, the
 /// problem is printed, ending with `stopped`.
 fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
-    let Some(problem) =
-        routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts)
-            .filter(|_| sessions)
-    else {
+    let Some(problem) = routes::sessions_not_agreed(
+        &me.domains(),
+        &me.routes(),
+        &me.shared_session_hosts,
+        &me.base_path,
+    )
+    .filter(|_| sessions) else {
         return true;
     };
     print_text(&[problem]);
@@ -633,13 +637,15 @@ fn routes_checked(
         );
         return Ok(false);
     };
-    let files: Vec<String> = built
+    // The routes are of the host, so the site's paths are compared with its base path before them
+    let base = me.base_path.as_str();
+    let names: Vec<&str> = built
         .public
         .iter()
-        .flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone()))
+        .flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.as_str()))
         .collect();
     let mut generated = Vec::new();
-    for file in files.iter().filter(|file| file.ends_with(".html")) {
+    for file in names.iter().filter(|file| file.ends_with(".html")) {
         let path = dir.join(PUBLIC_DIR).join(&file[1..]);
         let html = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -648,20 +654,31 @@ fn routes_checked(
             .strip_suffix("index.html")
             .filter(|url| url.ends_with('/'))
             .unwrap_or_else(|| file.trim_end_matches(".html"));
-        generated.push((url.to_string(), html));
+        generated.push((format!("{base}{url}"), html));
     }
+    let files: Vec<String> = names.iter().map(|file| format!("{base}{file}")).collect();
+    let rendered: Vec<String> = paths.pages.iter().map(|p| format!("{base}{p}")).collect();
+    let endpoints: Vec<String> = paths
+        .endpoints
+        .iter()
+        .map(|endpoint| match endpoint.split_once(':') {
+            Some((method, path)) => format!("{method}:{base}{path}"),
+            None => endpoint.clone(),
+        })
+        .collect();
     let pages = routes::Pages {
-        rendered: &paths.pages,
+        rendered: &rendered,
         generated: &generated,
         files: &files,
+        base_path: base,
     };
     // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
     let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
-    print_text(&routes::unused(&declared, &paths.endpoints, &pages));
+    print_text(&routes::unused(&declared, &endpoints, &pages));
     let mut problems = if elsewhere {
         Vec::new()
     } else {
-        routes::unreachable(&declared, &paths.endpoints, &pages)
+        routes::unreachable(&declared, &endpoints, &pages)
     };
     problems.extend(routes::missing_files(&me.domains(), &declared, &pages));
     print_text(&problems);
@@ -1351,6 +1368,25 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &queue_plan,
         &route_plan,
     );
+    // The address without the slash at its end, on the hosts where only a route brings requests here
+    if !me.base_path.is_empty() {
+        let mut hosts: Vec<&str> = declared_routes
+            .iter()
+            .filter_map(|route| route.strip_suffix(&format!("{}/*", me.base_path)))
+            .filter(|host| !domains.iter().any(|d| d == host))
+            .collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        for host in hosts {
+            match routes::without_slash(&api, host, &me.base_path) {
+                None => println!(
+                    "  https://{host}{0} goes to {0}/ and keeps its query",
+                    me.base_path
+                ),
+                Some(why) => println!("  warning: {why}"),
+            }
+        }
+    }
     // Which addresses bring email to this Worker is set at Cloudflare, and a deploy neither reads nor changes it
     if receives_email {
         println!("  incoming email: this Worker has a handler. The addresses that go to it are set in the Cloudflare dashboard (Email Routing, a routing rule with the action \"Send to a Worker\"); hermet deploy does not read or change them");
@@ -2355,10 +2391,15 @@ fn report(
     let crons = me.crons().unwrap_or_default();
     let (subdomain, names) = fetch_report_info(api, script, me.workers_dev());
     println!("Deployed: {name}");
+    // Where the site begins under each address
+    let at = match me.base_path.as_str() {
+        "" => String::new(),
+        base => format!("{base}/"),
+    };
     // Fetch the account's subdomain only when a URL is shown
     let url = if me.workers_dev() {
         match subdomain {
-            Some(s) => format!("https://{name}.{s}.workers.dev"),
+            Some(s) => format!("https://{name}.{s}.workers.dev{at}"),
             None => format!(
                 "enabled (could not fetch the account subdomain; {name}.<subdomain>.workers.dev)"
             ),
@@ -2381,7 +2422,7 @@ fn report(
             "  domains: {}",
             domains
                 .iter()
-                .map(|d| format!("https://{d}"))
+                .map(|d| format!("https://{d}{at}"))
                 .collect::<Vec<_>>()
                 .join(", ")
         );

@@ -1677,6 +1677,45 @@ pub fn diagnose_config(config: &str) -> Vec<Diagnostic> {
     }
 }
 
+/// Warnings for a site with a base path: a `fetch("/…")` with the path written out, in the JS of a Client Island or a module of
+/// `src/modules/`. A browser sends it to the site at the root of the host. Only a warning: that can be what is wanted.
+pub fn diagnose_raw_fetches(root: &Path, base_path: &str) -> Vec<Diagnostic> {
+    let mut files = Vec::new();
+    // What cannot be read is a problem of the checks of the site, not of this one
+    let _ = collect_ext(&root.join("src/components"), "html", &mut files);
+    let _ = collect_ext(&root.join(MODULES_DIR), "js", &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for file in &files {
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        let parts = match file.extension().is_some_and(|kind| kind == "js") {
+            true => vec![text.clone()],
+            false => hermet_syntax::extract_scripts_mapped(&text).scripts,
+        };
+        let rel = file.strip_prefix(root).unwrap_or(file);
+        for js in parts {
+            let before = text
+                .find(js.as_str())
+                .map_or(0, |at| text[..at].matches('\n').count());
+            for (line, path) in hermet_syntax::js::raw_fetches(&js) {
+                found.push(
+                    Diagnostic::new(
+                        "base_path.fetch",
+                        rel.to_string_lossy().replace('\\', "/"),
+                        format!("fetch(\"{path}\") goes to {path} at the root of the host, not to this site, which is under {base_path}/"),
+                    )
+                    .line(before + line)
+                    .fix("Write the path in hermet.siteUrl(\"…\") (nothing to import), or the full URL if the request is for the other site")
+                    .warning(),
+                );
+            }
+        }
+    }
+    found
+}
+
 /// Turns problems that come back grouped over several lines (`static/…: message`, `src/…:line: message`) into one diagnostic per line.
 fn split_problems(code: &'static str, file: &str, joined: &str) -> Vec<Diagnostic> {
     joined

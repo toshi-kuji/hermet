@@ -253,6 +253,8 @@ pub(crate) struct Plan {
     pub(crate) ai: Option<(String, String, Vec<String>)>,
     /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
     pub(crate) public: Option<(String, String, String)>,
+    /// The base path of the site ("" at the root)
+    pub(crate) base_path: String,
     /// The text of `_redirects` among the public files ("" without one)
     pub(crate) redirects: String,
     /// Host names answered besides `localhost`, `127.0.0.1` and `[::1]` (`--allow-host`), as a request's URL has them
@@ -523,6 +525,12 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         "    (name = \"REDIRECTS\", text = {}),\n",
         q(&plan.redirects)
     ));
+    if !plan.base_path.is_empty() {
+        front_bindings.push_str(&format!(
+            "    (name = \"BASE_PATH\", text = {}),\n",
+            q(&plan.base_path)
+        ));
+    }
     let hosts = format!(
         "[{}]",
         plan.hosts
@@ -1821,6 +1829,8 @@ fn allowed_host(value: &str) -> Result<String, String> {
 struct Live {
     child: Child,
     port: u16,
+    /// The base path of the site ("" at the root)
+    base_path: String,
     #[allow(dead_code)]
     admin_file: AdminFile,
     record: (crate::record::Record, crate::record::Facts),
@@ -2335,6 +2345,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
             None => (binding.clone(), "{}".to_string(), Vec::new()),
         }),
         public,
+        base_path: me.base_path.clone(),
         redirects: redirects_text.clone().unwrap_or_default(),
         hosts: site.hosts.clone(),
         access_email: site.access_email.clone(),
@@ -2458,7 +2469,11 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Ok(file) => file,
         Err(why) => return stop(&mut child, why),
     };
-    println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
+    let at = match me.base_path.as_str() {
+        "" => String::new(),
+        base => format!("{base}/"),
+    };
+    println!("Ready: http://127.0.0.1:{port}{at} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
     if record.1.development {
         println!("  Development build: the Worker is not optimized, and it is not deployed. To run the one a deploy sends: hermet build{0}, then hermet dev --no-build{0}", env.as_deref().map(|m| format!(" --mode {m}")).unwrap_or_default());
     }
@@ -2589,6 +2604,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     *live = Some(Live {
         child,
         port,
+        base_path: me.base_path.clone(),
         admin_file,
         record,
         signature,
@@ -2983,6 +2999,7 @@ mod tests {
             ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
             ai: Some(("AI".to_string(), "{\"@cf/a\":[{\"file\":\"cat.png\"}]}".to_string(), vec!["cat.png".to_string()])),
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
+            base_path: String::new(),
             redirects: "/old /new 301\n".to_string(),
             access_email: None,
             hosts: vec!["dev.example.test".to_string()],
