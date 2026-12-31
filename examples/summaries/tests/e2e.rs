@@ -34,16 +34,27 @@ fn a_post_gets_its_summary_or_is_given_up() {
     let site = Site::at(&url);
     assert_eq!(posts(), [], "the local storage is not empty. Run the test with --fresh:\n  {RUN_WITH}");
 
-    // Refused before the queue and the model
-    assert_eq!(site.send(" ").0, 400);
-    assert_eq!(site.send(&"a".repeat(2001)).0, 400);
+    // Refused before the queue and the model: re-renders the form (422) with preserved input and inline error
+    let (status, _, body) = site.send(" ");
+    assert_eq!(status, 422);
+    assert!(body.contains(r#"aria-invalid="true" aria-describedby="text-error"> </textarea>"#), "{body}");
+    assert!(body.contains(r#"<p class="field-error" id="text-error" role="alert">Enter a post (spaces alone do not count).</p>"#), "{body}");
+
+    let too_long = "a".repeat(2001);
+    let (status, _, body) = site.send(&too_long);
+    assert_eq!(status, 422);
+    assert!(body.contains(&format!(r#"aria-invalid="true" aria-describedby="text-error">{too_long}</textarea>"#)), "{body}");
+    assert!(body.contains(r#"<p class="field-error" id="text-error" role="alert">The post is too long: shorten it to 2000 characters or fewer.</p>"#), "{body}");
 
     // The form answers at once with a redirect, and the summary is saved afterwards. The model is asked once
     const SUMMARY: &str = "A summary written in dev/ai.json, with <b>HTML</b> in it.";
-    assert_eq!(site.send("Hello, <i>world</i>."), (303, Some("/".to_string())));
+    let (status, location, _) = site.send("Hello, <i>world</i>.");
+    assert_eq!((status, location), (303, Some("/".to_string())));
     wait_for_posts(&[post(1, "done", 1, Some(SUMMARY))]);
     // What the visitor and the model wrote is text on the page
     let page = site.page();
+    assert!(page.contains(r#"aria-invalid="false" aria-describedby="""#), "{page}");
+    assert!(!page.contains(r#"role="alert""#), "{page}");
     let shown = r#"<article class="card" data-state="done"><p class="summary">A summary written in dev/ai.json, with &lt;b&gt;HTML&lt;/b&gt; in it.</p><p class="post">Hello, &lt;i&gt;world&lt;/i&gt;.</p><p class="state">Summarized (asked once)</p></article>"#;
     assert!(page.contains(shown), "the page does not show {shown}\n{page}");
 
@@ -104,10 +115,13 @@ impl Site {
         Site { url: url.to_string(), http: config.build().into() }
     }
 
-    /// Sends the form as a browser does: the status, and where the answer leads.
-    fn send(&self, text: &str) -> (u16, Option<String>) {
-        let answer = self.http.post(format!("{}/", self.url)).header("origin", &self.url).send_form([("text", text)]).unwrap();
-        (answer.status().as_u16(), answer.headers().get("location").map(|value| value.to_str().unwrap().to_string()))
+    /// Sends the form as a browser does: the status, where the answer leads, and the response body.
+    fn send(&self, text: &str) -> (u16, Option<String>, String) {
+        let mut answer = self.http.post(format!("{}/", self.url)).header("origin", &self.url).send_form([("text", text)]).unwrap();
+        let status = answer.status().as_u16();
+        let location = answer.headers().get("location").map(|value| value.to_str().unwrap().to_string());
+        let body = answer.body_mut().read_to_string().unwrap();
+        (status, location, body)
     }
 
     fn page(&self) -> String {
