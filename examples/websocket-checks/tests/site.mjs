@@ -3,10 +3,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { request, wait } from "../../../scripts/site-test.mjs";
+import { request, sessionKv, stop, wait } from "../../../scripts/site-test.mjs";
 import { Client, isClose } from "./ws.mjs";
 
 export const HOST = "127.0.0.1:8805";
@@ -47,7 +46,7 @@ export async function withDev(mode, during, { fresh = true, host = HOST } = {}) 
   const dev = spawn(HERMET, ["dev", "--no-build", "--no-watch", ...(fresh ? ["--fresh"] : []), "--mode", mode, "--port", host.split(":")[1]], { cwd: SITE, stdio: ["ignore", log, log] });
   closeSync(log);
   let failed;
-  const exited = new Promise((resolve) => dev.on("exit", resolve).on("error", (error) => resolve((failed = error))));
+  dev.on("error", (error) => (failed = error));
   const running = () => !failed && dev.exitCode === null && dev.signalCode === null;
   const answers = async () => /^Ready/m.test(said()) && (await request(`http://${host}/classes`).catch(() => ({}))).status === 200;
   try {
@@ -59,28 +58,9 @@ export async function withDev(mode, during, { fresh = true, host = HOST } = {}) 
     await during(said);
   } finally {
     Client.cutAll();
-    if (running()) {
-      dev.kill("SIGTERM");
-      const stopped = await Promise.race([exited.then(() => true), new Promise((resolve) => setTimeout(resolve, 60_000, false).unref())]);
-      if (!stopped) {
-        dev.kill("SIGKILL");
-        throw new Error("hermet dev did not stop within 60 seconds of SIGTERM");
-      }
-    }
+    if (running()) await stop(dev, said);
     if (existsSync(folder)) rmSync(folder, { recursive: true });
   }
-}
-
-/** Reads the local session KV over hermet dev's own door for it. */
-export function sessionKv(mode, at) {
-  const admin = JSON.parse(readFileSync(path.join(SITE, ".hermet", "dev", mode, "admin.json"), "utf8"));
-  return new Promise((resolve, reject) => {
-    https.get({ host: "127.0.0.1", port: admin.port, path: `/kv/SESSIONS/${at}`, ca: admin.certificate, headers: { "x-hermet-dev-token": admin.token }, timeout: 5000 }, async (answer) => {
-      const text = (await answer.toArray()).join("");
-      if (answer.statusCode === 200) resolve(text);
-      else reject(new Error(`session KV returned HTTP ${answer.statusCode}`));
-    }).on("error", reject);
-  });
 }
 
 /** The keys of the local session KV under a prefix, sorted. */
@@ -88,7 +68,7 @@ export async function keys(mode, prefix = "") {
   const names = [];
   let cursor;
   do {
-    const page = JSON.parse(await sessionKv(mode, "?" + new URLSearchParams({ prefix, ...(cursor && { cursor }) })));
+    const page = JSON.parse(await sessionKv(SITE, mode, "?" + new URLSearchParams({ prefix, ...(cursor && { cursor }) })));
     names.push(...page.keys.map((key) => key.name));
     cursor = page.list_complete === false ? page.cursor : undefined;
   } while (cursor);

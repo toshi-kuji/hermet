@@ -17,8 +17,8 @@
 //    leaves a marker from the time in the ID on; an ID past its 24 hours, or ahead of the clock at all, is refused
 // The faults of the record's writes come from hermet's feature test-faults (Cargo.toml).
 import { cpSync, rmSync } from "node:fs";
-import { wait } from "../../../scripts/site-test.mjs";
-import { build, classes, closedWith, fault, keys, login, member, operation, post, recordFault, revoke, sessionKv, state, whoami, withDev } from "./site.mjs";
+import { sessionKv, wait } from "../../../scripts/site-test.mjs";
+import { SITE, build, classes, closedWith, fault, keys, login, member, operation, post, recordFault, revoke, state, whoami, withDev } from "./site.mjs";
 import { check, isNone } from "./ws.mjs";
 
 const complete = ({ status, answer }) => status === 200 && answer.closing === "complete";
@@ -28,7 +28,7 @@ const isGuest = async (cookie) => (await whoami(cookie)) === "guest";
 /** The time of revocation the session store holds for a cookie's user (Unix milliseconds), if any. */
 async function marker(mode, cookie) {
   const key = `revoked:${cookie.split("=")[1].split(".")[0]}`;
-  return (await keys(mode, key)).includes(key) ? Number(await sessionKv(mode, encodeURIComponent(key))) : undefined;
+  return (await keys(mode, key)).includes(key) ? Number(await sessionKv(SITE, mode, encodeURIComponent(key))) : undefined;
 }
 /** Waits until the cookie's session is refused. Returns whether it came to that, and after how many milliseconds. */
 async function untilGuest(cookie, limit) {

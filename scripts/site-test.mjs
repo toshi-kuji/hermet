@@ -8,6 +8,7 @@
 // tests choose every header.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -131,6 +132,32 @@ export function hermetDev(site, ...args) {
   const result = spawnSync(process.env.HERMET ?? "hermet", ["dev", ...args], { cwd: site, encoding: "utf8", timeout: 180_000, maxBuffer: Infinity });
   if (result.error) throw result.error;
   return { status: result.status, stdout: result.stdout, output: result.stdout + result.stderr };
+}
+
+/** Reads the local session KV of a running `hermet dev`, over its own door for it. The whole answer has 5 seconds. */
+export async function sessionKv(site, mode, at) {
+  const admin = JSON.parse(readFileSync(path.join(site, ".hermet", "dev", mode, "admin.json"), "utf8"));
+  const outgoing = https.get({ host: "127.0.0.1", port: admin.port, path: `/kv/SESSIONS/${at}`, ca: admin.certificate,
+    headers: { "x-hermet-dev-token": admin.token }, agent: false, signal: AbortSignal.timeout(5000) });
+  const [answer] = await once(outgoing, "response");
+  const text = Buffer.concat(await answer.toArray()).toString();
+  if (answer.statusCode !== 200) throw new Error(`session KV returned HTTP ${answer.statusCode}`);
+  return text;
+}
+
+/** Stops a `hermet dev` this test started. One that is still there after the time is killed, and the test fails. */
+export async function stop(child, log, limit = 60_000) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, limit, "late")));
+  const stopped = (await Promise.race([exited, late])) !== "late";
+  clearTimeout(timer);
+  if (stopped) return;
+  child.kill("SIGKILL");
+  await exited;
+  throw new Error(`hermet dev did not stop within ${limit / 1000} seconds of SIGTERM:\n${log().slice(-3000)}`);
 }
 
 /** Seconds since 1970. */

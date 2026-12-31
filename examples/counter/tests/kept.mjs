@@ -6,10 +6,9 @@
 //  3. Started again with --fresh: the number is 0
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import path from "node:path";
 import { test } from "node:test";
-import { client, wait } from "../../../scripts/site-test.mjs";
+import { client, stop, wait } from "../../../scripts/site-test.mjs";
 import { shownIn } from "./shown.mjs";
 
 const PORT = 8803;
@@ -21,7 +20,6 @@ const add = async () => (await send("/", { form: {} })).status;
 async function dev(options, use) {
   const child = spawn(process.env.HERMET ?? "hermet", ["dev", "--no-build", "--no-watch", "--port", String(PORT), ...options],
     { cwd: path.join(import.meta.dirname, ".."), stdio: ["ignore", "pipe", "pipe"] });
-  const exited = once(child, "exit");
   let log = "";
   for (const output of [child.stdout, child.stderr]) output.on("data", (data) => (log += data));
   try {
@@ -33,8 +31,7 @@ async function dev(options, use) {
     }
     await use();
   } finally {
-    child.kill("SIGTERM");
-    await exited;
+    await stop(child, () => log);
   }
 }
 
