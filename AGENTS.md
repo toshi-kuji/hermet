@@ -24,18 +24,10 @@ Before you design a feature or change a public API, read "How it works" in the
 README and the guide's philosophy chapter
 (`website/src/components/guide/chapters/philosophy.html`).
 
-Keep site development as simple as possible. Any additional complexity for the
-site's developer should have a clear benefit that justifies it. Hermet may take
-on more complexity internally to reduce the work required of site developers.
-
-When evaluating a design, compare it with implementing the same functionality
-and guarantees using workers-rs alone:
-
-- how much code the site's developer writes
-- how many files they edit
-- how many times they declare the same information
-- how many new concepts they learn
-- what Hermet handles and guarantees
+Then compare the work required of site developers with Hermet and with
+workers-rs alone for the same task and guarantees. Consider code, files to
+edit, repeated declarations, and new concepts to learn. What work could Hermet
+take on instead?
 
 ## Pull requests
 
