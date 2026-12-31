@@ -4,7 +4,7 @@ use std::{
     ops::ControlFlow,
 };
 
-use hermet_syntax::prerender::scan_filtered;
+use hermet_syntax::prerender::{decode_refs_cow, scan_elements, scan_filtered};
 
 struct ThreadCountingAlloc;
 
@@ -109,4 +109,33 @@ fn scan_filtered_borrows_plain_attrs_and_raw_text_without_allocating() {
     assert!(seen_attr_bytes > 0);
     assert!(seen_content_bytes > 0);
     assert_eq!(allocs, 0, "expected zero heap allocations when borrowing plain attributes and RAW_TEXT content, got {allocs}");
+}
+
+#[test]
+fn scan_elements_performs_zero_heap_allocations_on_plain_html() {
+    let html = concat!(
+        "<!doctype html><html><head>",
+        "<LINK REL=\"stylesheet\" HREF=\"/static/app.css\">",
+        "<STYLE>body { color: black; }</STYLE>",
+        "</head><body>",
+        "<div class=\"card\"><a href=\"/docs/\">Docs</a>",
+        "<IMG SRC=\"/static/a.png\" SRCSET=\"/static/a.png 1x, /static/b.png 2x\">",
+        "<SCRIPT TYPE=\"module\" SRC=\"/static/app.js\"></SCRIPT></div>",
+        "</body></html>"
+    );
+
+    let mut seen_tags = 0usize;
+    let mut seen_attr_bytes = 0usize;
+    let (_, allocs) = count_allocs(|| {
+        scan_elements(html, |el| {
+            seen_tags += 1;
+            for (_, raw) in el.raw_attrs() {
+                seen_attr_bytes += decode_refs_cow(raw).len();
+            }
+            ControlFlow::<()>::Continue(())
+        })
+    });
+    assert_eq!(seen_tags, 9);
+    assert!(seen_attr_bytes > 0);
+    assert_eq!(allocs, 0, "expected zero heap allocations in scan_elements + decode_refs_cow, got {allocs}");
 }

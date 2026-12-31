@@ -10,7 +10,13 @@
 //! take a route from another Worker. Reading the routes is open to a token that may only read them, so a passed read does
 //! not say that a route can be added: that is known when it is.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
+    fs,
+    ops::ControlFlow,
+    path::Path,
+};
 
 use hermet_build::{Diagnostic, Severity, CONFIG_RS};
 use hermet_syntax::prerender;
@@ -59,34 +65,123 @@ fn reaches(route: &str, page: &str) -> bool {
         })
 }
 
+const ATTR_SRC: u16 = 1 << 0;
+const ATTR_HREF: u16 = 1 << 1;
+const ATTR_POSTER: u16 = 1 << 2;
+const ATTR_DATA: u16 = 1 << 3;
+const ATTR_XLINK_HREF: u16 = 1 << 4;
+const ATTR_SRCSET: u16 = 1 << 5;
+const ATTR_IMAGESRCSET: u16 = 1 << 6;
+const ATTR_STYLE: u16 = 1 << 7;
+const ATTR_TYPE: u16 = 1 << 8;
+
 /// The files of `files` that the HTML of the page at `url` asks for: the URLs in its attributes, and those in its
 /// scripts and styles. Text that only names a file (`<code>/sw.js</code>`), a comment and a script that is data ask for none.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    for element in prerender::scan(html) {
-        let code = match element.name.as_str() {
-            "style" => true,
-            "script" => element.attrs.iter().find(|(name, _)| name == "type").is_none_or(|(_, kind)| {
-                let kind = kind.trim().to_ascii_lowercase();
-                matches!(kind.as_str(), "" | "module" | "importmap") || kind.contains("javascript")
-            }),
-            _ => false,
-        };
-        let code = element.content.as_deref().filter(|_| code).unwrap_or_default();
-        let named = |file: &str| {
-            let is = |value: &str| prerender::resolve(url, value).as_deref() == Some(&file[1..]);
-            code.contains(file)
-                || element.attrs.iter().any(|(name, value)| match name.as_str() {
-                    "src" | "href" | "poster" | "data" | "xlink:href" => is(value),
-                    "srcset" | "imagesrcset" => prerender::srcset_urls(value).any(is),
-                    "style" => value.contains(file),
-                    _ => false,
-                })
-        };
-        found.extend(files.iter().copied().filter(|file| named(file)));
+    if files.is_empty() {
+        return Vec::new();
     }
+    let index: HashMap<&'a str, &'a str> = files.iter().map(|&file| (&file[1..], file)).collect();
+    asked_for_indexed(url, html, files, &index)
+}
+
+fn asked_for_indexed<'a>(url: &str, html: &str, files: &[&'a str], index: &HashMap<&'a str, &'a str>) -> Vec<&'a str> {
+    if index.is_empty() {
+        return Vec::new();
+    }
+    let mut found: HashSet<&'a str> = HashSet::new();
+    let _ = prerender::scan_elements(html, |element| {
+        let is_script = element.name.eq_ignore_ascii_case("script");
+        let is_style = element.name.eq_ignore_ascii_case("style");
+        let mut seen: u16 = 0;
+        let mut script_type: Option<Cow<'_, str>> = None;
+        for (aname, raw_value) in element.raw_attrs() {
+            let bit = if aname.eq_ignore_ascii_case("src") {
+                ATTR_SRC
+            } else if aname.eq_ignore_ascii_case("href") {
+                ATTR_HREF
+            } else if aname.eq_ignore_ascii_case("poster") {
+                ATTR_POSTER
+            } else if aname.eq_ignore_ascii_case("data") {
+                ATTR_DATA
+            } else if aname.eq_ignore_ascii_case("xlink:href") {
+                ATTR_XLINK_HREF
+            } else if aname.eq_ignore_ascii_case("srcset") {
+                ATTR_SRCSET
+            } else if aname.eq_ignore_ascii_case("imagesrcset") {
+                ATTR_IMAGESRCSET
+            } else if aname.eq_ignore_ascii_case("style") {
+                ATTR_STYLE
+            } else if aname.eq_ignore_ascii_case("type") {
+                ATTR_TYPE
+            } else {
+                continue;
+            };
+            if seen & bit != 0 {
+                continue;
+            }
+            seen |= bit;
+            let value = prerender::decode_refs_cow(raw_value);
+            match bit {
+                ATTR_SRC | ATTR_HREF | ATTR_POSTER | ATTR_DATA | ATTR_XLINK_HREF => {
+                    if let Some(resolved) = prerender::resolve(url, &value) {
+                        if let Some(&file) = index.get(resolved.as_str()) {
+                            found.insert(file);
+                        }
+                    }
+                }
+                ATTR_SRCSET | ATTR_IMAGESRCSET => {
+                    for candidate in prerender::srcset_urls(&value) {
+                        if let Some(resolved) = prerender::resolve(url, candidate) {
+                            if let Some(&file) = index.get(resolved.as_str()) {
+                                found.insert(file);
+                            }
+                        }
+                    }
+                }
+                ATTR_STYLE => {
+                    if !value.is_empty() && found.len() < index.len() {
+                        for &file in files {
+                            if !found.contains(file) && value.contains(file) {
+                                found.insert(file);
+                            }
+                        }
+                    }
+                }
+                ATTR_TYPE => {
+                    if is_script {
+                        script_type = Some(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found.len() < index.len() {
+            if let Some(content) = element.content.filter(|c| !c.is_empty()) {
+                let code = is_style
+                    || (is_script
+                        && script_type.as_deref().is_none_or(|kind| {
+                            let kind = kind.trim().to_ascii_lowercase();
+                            matches!(kind.as_str(), "" | "module" | "importmap") || kind.contains("javascript")
+                        }));
+                if code {
+                    for &file in files {
+                        if !found.contains(file) && content.contains(file) {
+                            found.insert(file);
+                        }
+                    }
+                }
+            }
+        }
+        if found.len() == index.len() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    let mut found: Vec<&'a str> = found.into_iter().collect();
     found.sort_unstable();
-    found.dedup();
     found
 }
 
@@ -94,8 +189,8 @@ pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a
 pub(crate) struct Pages<'a> {
     /// The pages the Worker renders, as the manifest has them
     pub(crate) rendered: &'a [String],
-    /// The pages generated at build time: URL and HTML
-    pub(crate) generated: &'a [(String, String)],
+    /// The URLs of the pages generated at build time
+    pub(crate) generated: &'a [String],
     /// The URLs of the public files
     pub(crate) files: &'a [String],
 }
@@ -106,7 +201,12 @@ pub(crate) struct Pages<'a> {
 /// An API or a webhook needs no file, so a route with no page under it is never a problem, whatever files the site has.
 /// The files of a generated page are the ones its HTML asks for ([`asked_for`]). Those of a page the Worker renders are not known before it is
 /// rendered, so there every file the build made for pages counts.
-pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages) -> Vec<Diagnostic> {
+pub(crate) fn missing_files(
+    domains: &[String],
+    routes: &[String],
+    pages: &Pages,
+    mut html_for: impl FnMut(&str) -> Result<String, String>,
+) -> Result<Vec<Diagnostic>, String> {
     let mut hosts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for route in routes {
         let (host, path) = split(route);
@@ -114,17 +214,23 @@ pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages
     }
     let made_for_pages = |file: &str| file.starts_with("/assets/") || file.starts_with("/static/") || file == "/sw.js";
     let mut found = Vec::new();
+    let mut loaded_html: HashMap<&str, String> = HashMap::new();
     // On a host that is a custom domain of this Worker, every path is this Worker's
     for (host, paths) in hosts.into_iter().filter(|(host, _)| !domains.iter().any(|d| d == host)) {
         let outside: Vec<&str> = pages.files.iter().map(String::as_str).filter(|file| made_for_pages(file) && !paths.iter().any(|path| matches(path, file))).collect();
         if outside.is_empty() {
             continue;
         }
+        let index: HashMap<&str, &str> = outside.iter().map(|&file| (&file[1..], file)).collect();
         let rendered: Vec<&str> = pages.rendered.iter().map(String::as_str).filter(|page| paths.iter().any(|path| reaches(path, page))).collect();
         let mut needing = rendered.clone();
         let mut needed: Vec<&str> = if rendered.is_empty() { Vec::new() } else { outside.clone() };
-        for (url, html) in pages.generated.iter().filter(|(url, _)| paths.iter().any(|path| matches(path, url))) {
-            let used = asked_for(url, html, &outside);
+        for url in pages.generated.iter().map(String::as_str).filter(|url| paths.iter().any(|path| matches(path, url))) {
+            let html = match loaded_html.entry(url) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(html_for(url)?),
+            };
+            let used = asked_for_indexed(url, html, &outside, &index);
             if !used.is_empty() {
                 needing.push(url);
                 needed.extend(used);
@@ -155,7 +261,7 @@ pub(crate) fn missing_files(domains: &[String], routes: &[String], pages: &Pages
             )),
         );
     }
-    found
+    Ok(found)
 }
 
 /// What the Worker answers and no route covers: Cloudflare sends the Worker the whole path, so a request for `/api/users`
@@ -181,7 +287,7 @@ pub(crate) fn unreachable(routes: &[String], endpoints: &[String], pages: &Pages
         .fix(suggested(routes, path))
     };
     let mut found: Vec<Diagnostic> = methods.iter().map(|(path, methods)| problem(&format!("{} {path} is", methods.join(" and ")), path)).collect();
-    let generated: Vec<&str> = pages.generated.iter().map(|(url, _)| url.as_str()).filter(|url| outside(url, matches)).collect();
+    let generated: Vec<&str> = pages.generated.iter().map(String::as_str).filter(|url| outside(url, matches)).collect();
     if let [first, ..] = generated[..] {
         found.push(problem(&format!("the generated {} {} {}", if generated.len() == 1 { "page" } else { "pages" }, some(&generated), if generated.len() == 1 { "is" } else { "are" }), first));
     }
@@ -216,7 +322,7 @@ pub(crate) fn unused(routes: &[String], endpoints: &[String], pages: &Pages) -> 
         .filter(|route| {
             let route = split(route).1;
             !pages.rendered.iter().map(String::as_str).chain(endpoints.iter().copied()).any(|path| reaches(route, path))
-                && !pages.generated.iter().map(|(url, _)| url).chain(pages.files).any(|path| matches(route, path))
+                && !pages.generated.iter().chain(pages.files).any(|path| matches(route, path))
         })
         .map(|route| {
             let mut found = Diagnostic::new("deploy.unused_route", CONFIG_RS, format!("the Worker has nothing under its route {route}: no page, form, API, webhook or file is at a path it covers. Cloudflare sends the Worker the full path of a request and takes nothing off")).key("triggers");
@@ -491,8 +597,7 @@ mod tests {
     #[test]
     fn every_path_is_under_a_route() {
         let check = |routes: &[&str], endpoints: &[&str], rendered: &[&str], generated: &[&str]| {
-            let generated: Vec<(String, String)> = generated.iter().map(|url| (url.to_string(), String::new())).collect();
-            unreachable(&list(routes), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &[] })
+            unreachable(&list(routes), &list(endpoints), &Pages { rendered: &list(rendered), generated: &list(generated), files: &[] })
         };
         const API: &str = "example.com/api/*";
         for (routes, path, covered) in [
@@ -528,7 +633,7 @@ mod tests {
     fn a_route_with_nothing_under_it() {
         let files = list(&["/assets/app.1.js"]);
         let check = |routes: &[&str], endpoints: &[&str], rendered: &[&str]| {
-            let generated = [("/docs/".to_string(), String::new())];
+            let generated = ["/docs/".to_string()];
             unused(&list(routes), &list(endpoints), &Pages { rendered: &list(rendered), generated: &generated, files: &files }).iter().map(|d| (d.severity, d.message.contains("nothing under its route example.com/api/*:"))).collect::<Vec<_>>()
         };
         assert_eq!(check(&["example.com/api/*"], &["GET:/users"], &["/"]), [(Severity::Warning, true)]);
@@ -540,8 +645,13 @@ mod tests {
     fn files_of_pages_under_a_route() {
         let files = list(&["/assets/app.1.js", "/static/fonts.2.css", "/static/logo.3.svg", "/robots.txt", "/docs/index.html"]);
         let check = |domains: &[&str], routes: &[&str], rendered: &[&str], generated: &[(&str, &str)]| {
-            let generated: Vec<(String, String)> = generated.iter().map(|(url, html)| (url.to_string(), html.to_string())).collect();
-            missing_files(&list(domains), &list(routes), &Pages { rendered: &list(rendered), generated: &generated, files: &files }).iter().map(|d| format!("{} | {}", d.message, d.fix.clone().unwrap())).collect::<Vec<_>>()
+            let urls: Vec<String> = generated.iter().map(|(url, _)| url.to_string()).collect();
+            let html_map: HashMap<&str, &str> = generated.iter().copied().collect();
+            missing_files(&list(domains), &list(routes), &Pages { rendered: &list(rendered), generated: &urls, files: &files }, |url| Ok(html_map[url].to_string()))
+                .unwrap()
+                .iter()
+                .map(|d| format!("{} | {}", d.message, d.fix.clone().unwrap()))
+                .collect::<Vec<_>>()
         };
         // An API alone: the pages are elsewhere, and the files are not needed under the route
         assert!(check(&[], &["example.com/api/*"], &["/", "/docs/{slug}"], &[]).is_empty());
@@ -601,5 +711,137 @@ mod tests {
         let found = stops(&["shop.example.com"], &["example.com/api/*", "example.org/api/*", "example.org/hook"], &["example.com"]).unwrap();
         assert_eq!((found.severity, found.code), (Severity::Error, "deploy.route_sessions"));
         assert!(found.message.contains("a route at example.org, and") && found.fix.as_ref().unwrap().contains(".shared_session_hosts([\"example.com\", \"example.org\"])"), "{found:?}");
+    }
+
+    #[test]
+    fn missing_files_loads_html_lazily_and_at_most_once() {
+        let files = list(&["/assets/app.1.js", "/static/logo.3.svg", "/docs/index.html", "/about.html"]);
+        let generated = list(&["/docs/", "/about"]);
+        let pages = Pages { rendered: &[], generated: &generated, files: &files };
+
+        // Custom domains cover all route hosts -> zero HTML loads
+        let mut loads = 0usize;
+        let diags = missing_files(&list(&["example.com"]), &list(&["example.com/docs/*"]), &pages, |_| {
+            loads += 1;
+            Ok(String::new())
+        })
+        .unwrap();
+        assert!(diags.is_empty());
+        assert_eq!(loads, 0);
+
+        // `outside` is empty (all asset paths covered by routes) -> zero HTML loads
+        let mut loads = 0usize;
+        let diags = missing_files(
+            &[],
+            &list(&["example.com/docs/*", "example.com/assets/*", "example.com/static/*"]),
+            &pages,
+            |_| {
+                loads += 1;
+                Ok(String::new())
+            },
+        )
+        .unwrap();
+        assert!(diags.is_empty());
+        assert_eq!(loads, 0);
+
+        // No generated page matches any route -> zero HTML loads
+        let mut loads = 0usize;
+        let diags = missing_files(&[], &list(&["example.com/api/*"]), &pages, |_| {
+            loads += 1;
+            Ok(String::new())
+        })
+        .unwrap();
+        assert!(diags.is_empty());
+        assert_eq!(loads, 0);
+
+        // Multiple hosts matching the same generated page -> loaded at most once per URL
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let diags = missing_files(
+            &[],
+            &list(&["a.example.com/docs/*", "b.example.com/docs/*"]),
+            &pages,
+            |url| {
+                *counts.entry(url.to_string()).or_default() += 1;
+                Ok("<img src=\"/static/logo.3.svg\">".to_string())
+            },
+        )
+        .unwrap();
+        assert_eq!(diags.len(), 2);
+        assert_eq!(counts.get("/docs/").copied(), Some(1));
+        assert!(!counts.contains_key("/about"));
+
+        // Loader error is propagated
+        let err = missing_files(&[], &list(&["example.com/docs/*"]), &pages, |url| {
+            Err(format!("cannot read .hermet/public{url}index.html: boom"))
+        })
+        .unwrap_err();
+        assert_eq!(err, "cannot read .hermet/public/docs/index.html: boom");
+    }
+
+    #[test]
+    fn asked_for_preserves_html_dedup_entities_and_script_types() {
+        let files = ["/sw.js", "/assets/app.1.js", "/static/logo.3.svg", "/static/big.4.svg"];
+        let asked = |html: &str| asked_for("/docs/a", html, &files).join(" ");
+
+        // First-attribute-wins deduplication (including mixed ASCII case)
+        assert_eq!(asked("<img SRC=\"/other.png\" src=\"/static/logo.3.svg\">"), "");
+        assert_eq!(asked("<img src=\"/static/logo.3.svg\" SRC=\"/static/big.4.svg\">"), "/static/logo.3.svg");
+        assert_eq!(asked("<script TYPE=\"application/ld+json\" type=\"module\">\"/sw.js\"</script>"), "");
+        assert_eq!(asked("<script type=\"module\" TYPE=\"application/ld+json\">\"/sw.js\"</script>"), "/sw.js");
+        assert_eq!(asked("<div style=\"color:red\" STYLE=\"background:url('/static/logo.3.svg')\"></div>"), "");
+
+        // Entity-encoded attribute URLs and style attributes
+        assert_eq!(asked("<img src=\"&#x2f;static/logo.3.svg?a=1&amp;b=2\">"), "/static/logo.3.svg");
+        assert_eq!(asked("<div style=\"background:url(&quot;/static/logo.3.svg&quot;)\"></div>"), "/static/logo.3.svg");
+
+        // srcset and imagesrcset with entity-encoded URLs and mixed case
+        assert_eq!(
+            asked("<IMG SRCSET=\"&#x2f;static/logo.3.svg 1x, /static/big.4.svg 2x\">"),
+            "/static/big.4.svg /static/logo.3.svg"
+        );
+        assert_eq!(
+            asked("<LINK rel=preload as=image IMAGESRCSET=\"/other.png 1x, &#x2f;static/big.4.svg?x=1&amp;y=2 2x\">"),
+            "/static/big.4.svg"
+        );
+
+        // Inline <style> and executable vs non-executable <script>
+        assert_eq!(asked("<STYLE>.hero{background:url(/static/logo.3.svg)}</STYLE>"), "/static/logo.3.svg");
+        assert_eq!(asked("<SCRIPT type=\"TEXT/JAVASCRIPT; charset=utf-8\">fetch('/sw.js')</SCRIPT>"), "/sw.js");
+        assert_eq!(asked("<script type=\"application/json\">{\"url\":\"/sw.js\"}</script>"), "");
+        // Non-executable script still checks src attribute, matching prerender::scan behavior
+        assert_eq!(asked("<script type=\"application/ld+json\" src=\"/assets/app.1.js\">\"/sw.js\"</script>"), "/assets/app.1.js");
+    }
+
+    #[test]
+    #[ignore]
+    fn route_validation_bench() {
+        let mut files: Vec<String> = (0..75).map(|i| format!("/assets/chunk-{i:03}.js")).collect();
+        files.extend((0..75).map(|i| format!("/static/img-{i:03}.svg")));
+        let mut generated_urls: Vec<String> = Vec::with_capacity(200);
+        let mut html_by_url: HashMap<String, String> = HashMap::with_capacity(200);
+        for p in 0..200 {
+            let mut html = String::with_capacity(16 * 1024);
+            html.push_str("<!doctype html><html><head><meta charset=\"utf-8\">");
+            html.push_str(&format!("<link rel=\"stylesheet\" href=\"/static/img-{:03}.svg\">", p % 75));
+            html.push_str(&format!("<script type=\"module\" src=\"/assets/chunk-{:03}.js\"></script>", p % 75));
+            html.push_str("</head><body>");
+            // 294 elements in body + 6 above = 300 elements per page
+            for e in 0..98 {
+                html.push_str(&format!(
+                    "<div class=\"item\" data-idx=\"{e}\"><a href=\"/docs/p{e:03}/\">Item {e}</a><img src=\"/other/icon-{e}.png\" alt=\"icon\"></div>"
+                ));
+            }
+            html.push_str("</body></html>");
+            let url = format!("/docs/p{p:03}/");
+            generated_urls.push(url.clone());
+            html_by_url.insert(url, html);
+        }
+        let routes = list(&["example.com/docs/*"]);
+        let pages = Pages { rendered: &[], generated: &generated_urls, files: &files };
+        let start = std::time::Instant::now();
+        let diags = missing_files(&[], &routes, &pages, |url| Ok(html_by_url[url].clone())).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(diags.len(), 1);
+        println!("POST-FIX route_validation_bench: {:.2} ms | msg={}", elapsed.as_secs_f64() * 1000.0, diags[0].message);
     }
 }

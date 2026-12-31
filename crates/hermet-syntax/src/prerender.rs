@@ -1734,7 +1734,7 @@ pub struct Element {
     pub content: Option<String>,
 }
 
-/// A borrowed HTML start tag yielded by [`scan_filtered`].
+/// A borrowed HTML start tag yielded by [`scan_filtered`] and [`scan_elements`].
 ///
 /// `name` is the raw tag name slice from the input (preserving original ASCII case).
 /// Attributes are parsed lazily from the input slice; [`ScannedElement::attr`] performs
@@ -1947,6 +1947,18 @@ pub(crate) fn scan_tags<'a, B>(
     ControlFlow::Continue(())
 }
 
+/// Streams all borrowed HTML start tags in source order, invoking `visit` for each tag
+/// with early-stop support via [`ControlFlow`].
+///
+/// Uses the exact tokenization rules of [`scan`] without allocating [`Element`] structs
+/// or owned attribute strings.
+pub fn scan_elements<'a, B>(
+    html: &'a str,
+    visit: impl FnMut(ScannedElement<'a>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    scan_core(html, None, visit)
+}
+
 /// Streams borrowed HTML start tags matching any lowercase ASCII tag name in `tags`,
 /// invoking `visit` for each match with early-stop support via [`ControlFlow`].
 ///
@@ -1979,7 +1991,7 @@ pub fn scan(html: &str) -> Vec<Element> {
 }
 
 /// Decodes character references in attribute values into a `Cow`, borrowing directly when no `&` appears.
-pub(crate) fn decode_refs_cow(v: &str) -> Cow<'_, str> {
+pub fn decode_refs_cow(v: &str) -> Cow<'_, str> {
     if !v.contains('&') {
         return Cow::Borrowed(v);
     }
@@ -3577,5 +3589,42 @@ https://two.example/docs/v:ver/:file.html
         });
         assert_eq!(visited, 2);
         assert_eq!(result, ControlFlow::Break("/p".to_string()));
+    }
+
+    #[test]
+    fn scan_elements_matches_scan_and_supports_early_stop() {
+        let html = "<!doctype html><html><HEAD><LINK rel=\"stylesheet\" href=\"/a.css?x=1&amp;y=2\"></HEAD><body><SCRIPT type=\"module\">var x = 1;</SCRIPT><img src=\"/b.png\" src=\"/ignored.png\"></body></html>";
+        let expected = scan(html);
+        let mut streamed = Vec::new();
+        let flow = scan_elements(html, |el| {
+            streamed.push((
+                el.name.to_ascii_lowercase(),
+                el.attr("href").or_else(|| el.attr("src")).map(Cow::into_owned),
+                el.content.map(str::to_string),
+            ));
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(flow.is_continue());
+        assert_eq!(streamed.len(), expected.len());
+        for (got, want) in streamed.iter().zip(&expected) {
+            assert_eq!(got.0, want.name);
+            let want_url = want.attrs.iter().find(|(k, _)| k == "href").or_else(|| want.attrs.iter().find(|(k, _)| k == "src")).map(|(_, v)| v.clone());
+            assert_eq!(got.1, want_url);
+            assert_eq!(got.2, want.content);
+        }
+        assert_eq!(decode_refs_cow("/plain/path"), Cow::Borrowed("/plain/path"));
+        assert_eq!(decode_refs_cow("/a?x=1&amp;y=2"), Cow::<str>::Owned("/a?x=1&y=2".to_string()));
+
+        let mut count = 0usize;
+        let stopped = scan_elements(html, |el| {
+            count += 1;
+            if el.name.eq_ignore_ascii_case("link") {
+                ControlFlow::Break(el.name)
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(count, 3);
+        assert_eq!(stopped, ControlFlow::Break("LINK"));
     }
 }

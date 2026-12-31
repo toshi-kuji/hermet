@@ -36,7 +36,7 @@
 //! Running the same command again completes every step (each step replaces its settings wholesale).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -502,19 +502,23 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&m
     };
     let files: Vec<String> = built.public.iter().flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone())).collect();
     let mut generated = Vec::new();
+    let mut html_paths: HashMap<&str, &str> = HashMap::new();
     for file in files.iter().filter(|file| file.ends_with(".html")) {
-        let path = dir.join(PUBLIC_DIR).join(&file[1..]);
-        let html = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         // /docs/index.html is served at /docs/, and /about.html at /about
         let url = file.strip_suffix("index.html").filter(|url| url.ends_with('/')).unwrap_or_else(|| file.trim_end_matches(".html"));
-        generated.push((url.to_string(), html));
+        generated.push(url.to_string());
+        html_paths.insert(url, file.as_str());
     }
     let pages = routes::Pages { rendered: &paths.pages, generated: &generated, files: &files };
     // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
     let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
     print_text(&routes::unused(&declared, &paths.endpoints, &pages));
     let mut problems = if elsewhere { Vec::new() } else { routes::unreachable(&declared, &paths.endpoints, &pages) };
-    problems.extend(routes::missing_files(&me.domains(), &declared, &pages));
+    problems.extend(routes::missing_files(&me.domains(), &declared, &pages, |url| {
+        let file = html_paths[url];
+        let path = dir.join(PUBLIC_DIR).join(&file[1..]);
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+    })?);
     print_text(&problems);
     if !problems.is_empty() {
         println!("Problems: {}. {stopped}", problems.len());
