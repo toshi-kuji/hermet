@@ -127,6 +127,14 @@ fn toc(lang: Lang, current: Option<&str>) -> Markup {
     }))
 }
 
+/// The version shown in the guide footer, derived from `website/Cargo.toml`.
+fn foot_version(lang: Lang) -> &'static str {
+    lang.pick(
+        concat!(" (version ", env!("CARGO_PKG_VERSION"), ")"),
+        concat!("（バージョン", env!("CARGO_PKG_VERSION"), "）"),
+    )
+}
+
 /// `/guide`: what the guide is, and its contents.
 pub struct Index {
     font_preload: Markup,
@@ -222,7 +230,7 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
         shared: lang.pick("Shared HTML", "共有HTML"),
         chapters: lang.pick("Chapters", "章の一覧"),
         foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
-        foot_version: lang.pick(" (version 0.15.0)", "（バージョン0.15.0）"),
+        foot_version: foot_version(lang),
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.description,
         title: text.title,
@@ -325,7 +333,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         guide_url: index,
         chapters: lang.pick("Chapters", "前後の章"),
         foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
-        foot_version: lang.pick(" (version 0.15.0)", "（バージョン0.15.0）"),
+        foot_version: foot_version(lang),
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.summary.replace('`', ""),
         toc: toc(lang, Some(here.slug)),

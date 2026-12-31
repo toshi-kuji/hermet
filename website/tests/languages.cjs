@@ -14,6 +14,8 @@ const path = require("node:path");
 
 const root = path.resolve(process.argv[2] || path.join(__dirname, "../.hermet/public"));
 const origin = "https://hermet.build";
+const version = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)?.[1];
+assert.ok(version, "website/Cargo.toml version");
 const pages = new Map(); // URL path -> HTML
 for (const file of fs.readdirSync(root, { recursive: true })) {
   if (!file.endsWith(".html")) continue;
@@ -26,7 +28,7 @@ const japanese = (url) => (url === "/" ? "/ja" : "/ja" + url);
 const english = (url) => url.slice(3) || "/";
 const all = (html, pattern) => Array.from(html.matchAll(pattern), (match) => match[1]);
 
-let checked = 0, both = 0, englishLinks = 0;
+let checked = 0, both = 0, englishLinks = 0, guideFooters = 0;
 for (const [url, html] of pages) {
   if (isBook(url)) continue;
   const ja = isJapanese(url), base = ja ? english(url) : url;
@@ -41,6 +43,12 @@ for (const [url, html] of pages) {
   assert.deepEqual(alternates, ["en", "ja", "x-default"], `${url}: hreflang`);
   const other = ja ? base : japanese(base);
   assert.ok(switches.length === 1 && switches[0].includes(`href="${other}"`), `${url}: the header's link to ${other}`);
+  if (base === "/guide" || base.startsWith("/guide/")) {
+    const footer = html.match(/<footer\b[\s\S]*?<\/footer>/)?.[0] ?? "";
+    const expected = ja ? `（バージョン${version}）` : ` (version ${version})`;
+    assert.ok(footer.includes(expected), `${url}: guide footer is missing "${expected}"`);
+    guideFooters++;
+  }
   if (!ja) continue;
   both++;
   const source = pages.get(base);
@@ -83,5 +91,5 @@ for (const [url, html] of pages) {
     assert.ok(isJapanese(target), `${url}: links to ${target}, which is in Japanese at ${japanese(target)}`);
   }
 }
-assert.ok(both > 20 && links > 0 && englishLinks > 0, "the pages were read");
-console.log(`${checked} pages outside the book, ${both} of them in Japanese; ${links} links from Japanese pages to Japanese ones; ${englishLinks} English-labeled README links with lang="en"`);
+assert.ok(both > 20 && links > 0 && englishLinks > 0 && guideFooters > 0, "the pages were read");
+console.log(`${checked} pages outside the book, ${both} of them in Japanese; ${links} links from Japanese pages to Japanese ones; ${englishLinks} English-labeled README links with lang="en"; ${guideFooters} guide footers with version ${version}`);

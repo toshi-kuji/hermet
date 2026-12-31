@@ -69,9 +69,8 @@ case "${1:-}" in
     if ! grep -q -F -- ">$number<" "$root/$guide/setup.html" || ! grep -q -F "<code>hermet $number</code>" "$root/$guide/setup.html"; then
       fail "$guide/setup.html does not name $number in its install line and in the output of hermet --version: change them first."
     fi
-    for file in "$guide/about.html" website/src/pages/guide/index.html website/src/pages/guide/chapter.html; do
-      grep -q -F "(version $number)" "$root/$file" || fail "$file does not say (version $number): change the version there first."
-    done
+    grep -q -F "(version $number)" "$root/$guide/about.html" \
+      || fail "$guide/about.html does not say (version $number): change the version there first."
     echo "Every place names $number."
     ;;
 
